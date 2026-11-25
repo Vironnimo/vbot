@@ -138,9 +138,9 @@ def _include_failed_attempt_usage(
     if not repaired or delta.get("type") != "usage":
         return delta
     result = dict(delta)
-    result["last_request_usage"] = {
-        key: delta[key] for key in (*_USAGE_TOTAL_FIELDS, "cost") if key in delta
-    }
+    last = {key: delta[key] for key in (*_USAGE_TOTAL_FIELDS, "cost") if key in delta}
+    if last:
+        result["last_request_usage"] = last
     if failed is None:
         return result
     for key in _USAGE_TOTAL_FIELDS:

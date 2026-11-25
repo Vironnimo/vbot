@@ -213,6 +213,124 @@ def _prefer_richer_reasoning_item(
     return merged
 
 
+def count_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> int:
+    """Count opaque or summarized reasoning entries in Provider ``reasoning_meta``.
+
+    Inspects only Provider-owned continuity shapes so Chat never interprets
+    ``reasoning_meta`` directly. Redundant Responses views are deduplicated
+    (``response_output`` supersedes ``reasoning_items``, which supersedes
+    ``encrypted_content``) so adding a terminal snapshot does not look like a
+    new reasoning block.
+    """
+
+    if not isinstance(reasoning_meta, Mapping):
+        return 0
+    count = 0
+    response_output = reasoning_meta.get("response_output")
+    reasoning_items = reasoning_meta.get("reasoning_items")
+    if isinstance(response_output, list):
+        count += sum(1 for item in response_output if _is_hidden_responses_reasoning_item(item))
+    elif isinstance(reasoning_items, list):
+        count += sum(1 for item in reasoning_items if _is_hidden_responses_reasoning_item(item))
+    elif "encrypted_content" in reasoning_meta:
+        encrypted = reasoning_meta.get("encrypted_content")
+        if _has_non_empty_text(encrypted):
+            count += 1
+        elif isinstance(encrypted, list):
+            count += sum(1 for item in encrypted if _has_non_empty_text(item))
+
+    content_blocks = reasoning_meta.get("content_blocks")
+    if isinstance(content_blocks, list):
+        for block in content_blocks:
+            if not isinstance(block, Mapping):
+                continue
+            block_type = block.get("type")
+            if block_type == "redacted_thinking" or (
+                block_type == "thinking"
+                and _has_non_empty_text(block.get("signature"))
+                and not _has_non_empty_text(block.get("thinking"))
+                and not _has_non_empty_text(block.get("text"))
+            ):
+                count += 1
+
+    reasoning_details = reasoning_meta.get("reasoning_details")
+    if isinstance(reasoning_details, list):
+        for detail in reasoning_details:
+            if not isinstance(detail, Mapping):
+                continue
+            detail_type = detail.get("type")
+            if detail_type in {"reasoning.encrypted", "reasoning.summary"} or (
+                not _has_non_empty_text(detail.get("text"))
+                and (
+                    _has_non_empty_text(detail.get("data"))
+                    or _has_non_empty_text(detail.get("encrypted_content"))
+                    or _has_non_empty_text(detail.get("summary"))
+                    or _has_non_empty_text(detail.get("signature"))
+                )
+            ):
+                count += 1
+
+    gemini_parts = reasoning_meta.get("gemini_parts")
+    if isinstance(gemini_parts, list):
+        for part in gemini_parts:
+            if isinstance(part, Mapping) and (
+                part.get("thought") is True
+                or _has_non_empty_text(part.get("thoughtSignature"))
+                or _has_non_empty_text(part.get("thought_signature"))
+            ):
+                count += 1
+
+    content_chunks = reasoning_meta.get("content_chunks")
+    if isinstance(content_chunks, list):
+        thinking_chunks = [
+            chunk
+            for chunk in content_chunks
+            if isinstance(chunk, Mapping) and chunk.get("type") == "thinking"
+        ]
+        if thinking_chunks and not any(
+            _has_structured_text(chunk.get("thinking")) for chunk in thinking_chunks
+        ):
+            count += 1
+
+    return count
+
+
+def has_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> bool:
+    """Whether ``reasoning_meta`` carries opaque or summarized reasoning."""
+
+    return count_hidden_reasoning_meta(reasoning_meta) > 0
+
+
+def _is_hidden_responses_reasoning_item(item: Any) -> bool:
+    if not isinstance(item, Mapping) or item.get("type") != "reasoning":
+        return False
+    if _has_non_empty_text(item.get("encrypted_content")):
+        return True
+    return not (_has_structured_text(item.get("content")) or _has_non_empty_text(item.get("text")))
+
+
+def _has_non_empty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _has_structured_text(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value)
+    if isinstance(value, list):
+        return any(
+            (isinstance(part, str) and bool(part))
+            or (
+                isinstance(part, Mapping)
+                and (
+                    _has_non_empty_text(part.get("text"))
+                    or _has_non_empty_text(part.get("thinking"))
+                )
+            )
+            for part in value
+        )
+    return False
+
+
 def normalize_thinking_effort(value: Any) -> str:
     """Return a canonical vBot thinking effort or an empty string."""
 

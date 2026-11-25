@@ -38,7 +38,11 @@ from core.providers.errors import (
     ProviderTimeoutError,
     ProviderUsageLimitError,
 )
-from core.providers.reasoning import merge_reasoning_meta, split_inline_reasoning
+from core.providers.reasoning import (
+    count_hidden_reasoning_meta,
+    merge_reasoning_meta,
+    split_inline_reasoning,
+)
 from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     REASONING_DELTA_EVENT,
@@ -869,7 +873,10 @@ class StreamingAccumulator:
         reasoning_meta = delta.get("reasoning_meta")
         if not isinstance(reasoning_meta, dict):
             raise StreamingDeltaError("reasoning_meta delta must include an object")
+        before = count_hidden_reasoning_meta(self._reasoning_meta)
         self._reasoning_meta = merge_reasoning_meta(self._reasoning_meta, reasoning_meta)
+        if count_hidden_reasoning_meta(self._reasoning_meta) > before:
+            self._output_timer.reasoning_break()
 
     def _add_usage(self, delta: JsonObject) -> None:
         from core.models.pricing import nonnegative_amount, project_cost
@@ -890,9 +897,10 @@ class StreamingAccumulator:
             usage["cost"] = snapshot
             if snapshot["source"] == "unknown" and reported_cost is None:
                 usage.pop("reported_cost_usd", None)
-        if primary_count == 0 and reported_cost is None and snapshot is None:
+        speed_rate = reported_speed(delta.get(REPORTED_SPEED_FIELD))
+        if primary_count == 0 and reported_cost is None and snapshot is None and speed_rate is None:
             raise StreamingDeltaError(
-                "usage delta must include a primary token count or reported cost"
+                "usage delta must include a primary token count, reported cost, or decode speed"
             )
         for detail_key in ("cache_read_tokens", "cache_write_tokens", "reasoning_tokens"):
             detail_tokens = delta.get(detail_key)

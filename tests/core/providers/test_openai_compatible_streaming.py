@@ -651,6 +651,47 @@ async def test_repeated_name_is_deduplicated_but_argument_bytes_are_kept() -> No
             id="llama-cpp-decode-speed",
         ),
         pytest.param(
+            {
+                "choices": [],
+                "timings": {
+                    "predicted_n": 5,
+                    "predicted_per_second": 40.0,
+                    "predicted_ms": 100.0,
+                },
+            },
+            [
+                {
+                    "type": "usage",
+                    "reported_output_tokens_per_second": 40.0,
+                    "reported_output_duration_ms": 100.0,
+                }
+            ],
+            id="llama-cpp-timings-without-usage",
+        ),
+        pytest.param(
+            {
+                "choices": [],
+                "timings": {
+                    "predicted_per_second": 0,
+                    "predicted_ms": 100.0,
+                },
+            },
+            [],
+            id="llama-cpp-invalid-timings-omitted",
+        ),
+        pytest.param(
+            {
+                "choices": [],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 5},
+                "timings": {
+                    "predicted_per_second": 0,
+                    "predicted_ms": 100.0,
+                },
+            },
+            [{"type": "usage", "input_tokens": 9, "output_tokens": 5}],
+            id="llama-cpp-invalid-timings-do-not-attach-orphan-duration",
+        ),
+        pytest.param(
             {**_finish_chunk("stop"), "usage": "not-a-dict"},
             [{"type": "finish", "reason": "stop"}],
             id="unusable-usage-omitted",
@@ -662,6 +703,41 @@ async def test_stream_emits_usage_from_the_usage_chunk(final_chunk, expected_tai
     chunks = await stream_chunks(sse(_delta_chunk(content="Hi"), final_chunk))
 
     assert chunks == [{"type": "content_delta", "text": "Hi"}, *expected_tail]
+
+
+def test_repaired_stream_timing_only_delta_preserves_last_request_usage() -> None:
+    from core.chat.streaming import StreamingAccumulator
+    from core.providers._wire_learning import _include_failed_attempt_usage
+
+    accumulator = StreamingAccumulator()
+    failed = {"type": "usage", "input_tokens": 10, "output_tokens": 2}
+    accumulator.add_delta({**failed, "last_request_usage": {}})
+    accumulator.add_delta(
+        _include_failed_attempt_usage(
+            {"type": "usage", "input_tokens": 110, "output_tokens": 50},
+            failed,
+            repaired=True,
+        )
+    )
+    accumulator.add_delta(
+        _include_failed_attempt_usage(
+            {
+                "type": "usage",
+                "reported_output_tokens_per_second": 40.0,
+                "reported_output_duration_ms": 100.0,
+            },
+            failed,
+            repaired=True,
+        )
+    )
+
+    assert accumulator.usage == {
+        "input_tokens": 120,
+        "output_tokens": 52,
+        "reported_output_tokens_per_second": 40.0,
+        "reported_output_duration_ms": 100.0,
+        "last_request_usage": {"input_tokens": 110, "output_tokens": 50},
+    }
 
 
 # ---------------------------------------------------------------------------

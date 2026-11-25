@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -455,54 +456,56 @@ def _apply_openai_reasoning_meta(
 
 
 def _extract_openai_usage(response: dict[str, Any]) -> dict[str, Any] | None:
-    """Extract token usage from an OpenAI-compatible response.
+    """Extract token usage and Provider timings from an OpenAI-compatible response.
 
     Maps ``prompt_tokens`` → ``input_tokens`` and
-    ``completion_tokens`` → ``output_tokens``.  Returns ``None`` when
-    the response has no usable usage data.
+    ``completion_tokens`` → ``output_tokens``, and reads llama.cpp's sibling
+    ``timings`` decode measurements even when ``usage`` is absent. Returns
+    ``None`` when the response carries neither usable counters/cost nor a
+    valid decode speed.
     """
-    usage = response.get("usage")
-    if not isinstance(usage, dict):
-        return None
-    prompt_tokens = _optional_non_negative_usage_int(usage.get("prompt_tokens"))
-    completion_tokens = _optional_non_negative_usage_int(usage.get("completion_tokens"))
-    normalized = opencode_usage(usage)
-    if prompt_tokens is None and completion_tokens is None and not normalized:
-        return None
-    if prompt_tokens is not None:
-        normalized["input_tokens"] = prompt_tokens
-    if completion_tokens is not None:
-        normalized["output_tokens"] = completion_tokens
-    cache_read_tokens = _openai_cached_prompt_tokens(usage)
-    if cache_read_tokens is not None:
-        normalized["cache_read_tokens"] = cache_read_tokens
-    cache_write_tokens = _openai_cache_write_tokens(usage)
-    if cache_write_tokens is not None:
-        normalized["cache_write_tokens"] = cache_write_tokens
-    reasoning_tokens = reasoning_token_count(usage)
-    if isinstance(reasoning_tokens, int) and reasoning_tokens >= 0:
-        normalized["reasoning_tokens"] = reasoning_tokens
+    raw_usage = response.get("usage")
+    usage = raw_usage if isinstance(raw_usage, dict) else None
+    normalized = opencode_usage(usage) if usage is not None else {}
+    if usage is not None:
+        prompt_tokens = _optional_non_negative_usage_int(usage.get("prompt_tokens"))
+        completion_tokens = _optional_non_negative_usage_int(usage.get("completion_tokens"))
+        if prompt_tokens is not None:
+            normalized["input_tokens"] = prompt_tokens
+        if completion_tokens is not None:
+            normalized["output_tokens"] = completion_tokens
+        if prompt_tokens is not None or completion_tokens is not None or normalized:
+            cache_read_tokens = _openai_cached_prompt_tokens(usage)
+            if cache_read_tokens is not None:
+                normalized["cache_read_tokens"] = cache_read_tokens
+            cache_write_tokens = _openai_cache_write_tokens(usage)
+            if cache_write_tokens is not None:
+                normalized["cache_write_tokens"] = cache_write_tokens
+            reasoning_tokens = reasoning_token_count(usage)
+            if isinstance(reasoning_tokens, int) and reasoning_tokens >= 0:
+                normalized["reasoning_tokens"] = reasoning_tokens
     # llama.cpp's server measures its decode speed beside the Usage.
     timings = response.get("timings")
     if isinstance(timings, dict):
-        speed = timings.get("predicted_per_second")
-        if isinstance(speed, int | float) and not isinstance(speed, bool):
+        speed = _optional_positive_finite_number(timings.get("predicted_per_second"))
+        if speed is not None:
             normalized["reported_output_tokens_per_second"] = speed
-        duration_ms = timings.get("predicted_ms")
-        if isinstance(duration_ms, int | float) and not isinstance(duration_ms, bool):
-            normalized["reported_output_duration_ms"] = duration_ms
-    return normalized
+            duration_ms = _optional_positive_finite_number(timings.get("predicted_ms"))
+            if duration_ms is not None:
+                normalized["reported_output_duration_ms"] = duration_ms
+    return normalized or None
 
 
 def _extract_stream_usage(chunk: dict[str, Any]) -> dict[str, Any] | None:
-    """Extract token usage from an OpenAI-compatible streaming chunk.
+    """Extract token usage or Provider timings from an OpenAI-compatible streaming chunk.
 
-    Yields a usage delta only when the chunk contains a ``usage`` dict
-    with at least one integer primary token counter. Maps ``prompt_tokens``
-    → ``input_tokens`` and ``completion_tokens`` → ``output_tokens``;
-    an absent counter remains absent for Chat to estimate independently.
+    Yields a usage delta when the chunk contains usable token counters,
+    OpenCode billing metadata, or valid llama.cpp ``timings``. Maps
+    ``prompt_tokens`` → ``input_tokens`` and ``completion_tokens`` →
+    ``output_tokens``; an absent counter remains absent for Chat to estimate
+    independently.
 
-    Returns ``None`` when the chunk has no usable usage data, so that
+    Returns ``None`` when the chunk has no usable usage or timing data, so that
     callers can skip yielding anything.
     """
     usage = _extract_openai_usage(chunk)
@@ -545,3 +548,13 @@ def _optional_non_negative_usage_int(value: Any) -> int | None:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         return None
     return value
+
+
+def _optional_positive_finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number > 0 else None

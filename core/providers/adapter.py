@@ -291,8 +291,9 @@ class ProviderAdapter(ABC):
       as a subset of output; ``input_tokens`` is always the total prompt
       including cached tokens; either primary token counter may be omitted when
       the upstream Provider reports only the other one. A known
-      ``reported_cost_usd`` or a Provider billing breakdown in ``cost`` can
-      also arrive without token counts. Chat
+      ``reported_cost_usd``, a Provider billing breakdown in ``cost``, or a
+      Provider-measured ``reported_output_tokens_per_second`` can also arrive
+      without token counts. Chat
       estimates the missing counters. Optional ``reported_output_tokens_per_second`` when
       the Provider measured its own decode speed, as local servers do, plus
       ``reported_output_duration_ms`` for its actual measurement window)

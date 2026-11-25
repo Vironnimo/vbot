@@ -382,7 +382,9 @@ class GeminiStreamDecoder:
         if replay_state or self.finished:
             snapshot = self.pending_replay()
             if snapshot is not None:
-                deltas.append(snapshot)
+                # Emit before this chunk's answer/Tool deltas so an interleaved
+                # thoughtSignature closes the earlier answer segment first.
+                deltas.insert(0, snapshot)
         if chunk_finished:
             deltas.append(
                 {
