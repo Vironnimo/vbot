@@ -27,7 +27,7 @@
     modelFilterFooterLabel,
   } from '@vbot/extension-sdk/lib/modelSelection.js';
   import { createFactoryPageModel } from './pageModel.svelte.js';
-  import { projectName } from './presentation.js';
+  import { newRequestId, projectName } from './presentation.js';
   import './factoryPage.css';
 
   let { bridgeClient = null } = $props();
@@ -118,7 +118,7 @@
       leader_name: '',
       model: '',
       remit: '',
-      request_id: crypto.randomUUID(),
+      request_id: newRequestId(),
     };
     setupOpen = true;
   }
