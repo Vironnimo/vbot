@@ -66,6 +66,9 @@ class _FakeTemporaryAgents:
     async def owned_runs(self, group_id: str, run_ids: list[str]) -> dict[str, Any]:
         return {}
 
+    async def list(self, group_id: str, *, limit: int = 100) -> list[Any]:
+        return []
+
 
 class _FakeIdentitiesHost(FakeHost):
     def __init__(self, directory: Path, initial_groups: list[str] | None = None) -> None:
@@ -300,15 +303,17 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
             {"project_id": "project", "leader_agent_id": "leader", "name": "Ops Factory"},
         )
         factory_id = created["factory"]["id"]
-        await api.operations.invoke(
-            "job.create",
-            {
-                "factory_id": factory_id,
-                "name": "Deploy Check",
-                "prompt": "Verify staging health",
-                "description": "Checks staging endpoints.",
-            },
-        )
+        job = (
+            await api.operations.invoke(
+                "job.create",
+                {
+                    "factory_id": factory_id,
+                    "name": "Deploy Check",
+                    "prompt": "Verify staging health",
+                    "description": "Checks staging endpoints.",
+                },
+            )
+        )["job"]
         await api.operations.invoke(
             "conversation.send",
             {"project_id": "project", "text": "Hi Leader", "request_id": "req-1"},
@@ -325,6 +330,106 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
         assert "factory_job_status" in config.tool_access.denied
         assert "Deploy Check" in config.instructions
         assert "Checks staging endpoints." in config.instructions
+        execution = (await service.native.all_executions())[0]
+        runtime = execution["runtime"]
+        ctx = SimpleNamespace(
+            binding=SimpleNamespace(
+                group_id=group_id,
+                address=SessionAddress(**runtime["address"]),
+                generation_id="gen-1",
+            ),
+            agent_id=runtime["address"]["agent_id"],
+            session_id=runtime["address"]["session_id"],
+            run_id=runtime["run_id"],
+            execution_owner=SimpleNamespace(
+                epoch=runtime["group_epoch"],
+                participant_id=execution["participant_id"],
+                generation_id="gen-1",
+            ),
+        )
+        assert await service.before_request(ctx) is None
+        await api.operations.invoke("job.update", {"job_id": job["id"], "name": "Renamed"})
+        changed = await service.before_request(ctx)
+        assert changed is not None and "Renamed" in changed.entries[0]
+        assert "Deploy Check" not in changed.entries[0]
+        assert await service.before_request(ctx) == changed
+
+        async def receipt(*args: Any) -> Any:
+            return SimpleNamespace(
+                content_hash=changed.content_hash,
+                effect_kind=changed.effect_kind,
+                carrier_location={"kind": "note"},
+            )
+
+        host.temporary_agents.delivery_receipt = receipt  # type: ignore[attr-defined]
+        await service.acknowledge_delivery(ctx, changed)
+        assert await service.before_request(ctx) is None
+        await api.operations.invoke("job.delete", {"job_id": job["id"]})
+        empty = await service.before_request(ctx)
+        assert empty is not None and "Renamed" not in empty.entries[0]
+    finally:
+        await service.close()
+        if host.database is not None:
+            host.database.close()
+
+
+@pytest.mark.asyncio
+async def test_paused_factory_keeps_automatic_fires_until_resumed(tmp_path: Path) -> None:
+    api, _, service = _build_service()
+    host = _FakeIdentitiesHost(tmp_path)
+    await service.start(cast(ExtensionHost, host))
+    try:
+        factory = (
+            await api.operations.invoke(
+                "factory.create",
+                {
+                    "project_id": "project",
+                    "leader_agent_id": "leader",
+                },
+            )
+        )["factory"]
+        await api.operations.invoke(
+            "job.create",
+            {
+                "factory_id": factory["id"],
+                "name": "Build",
+                "prompt": "Build",
+                "triggers": [{"type": "schedule", "schedule": "every 1h"}, {"type": "webhook"}],
+            },
+        )
+        paused = (
+            await api.operations.invoke(
+                "factory.update",
+                {"id": factory["id"], "expected_revision": factory["revision"], "state": "paused"},
+            )
+        )["factory"]
+        assert host.triggers is not None
+        for trigger in host.triggers.list():
+            assert trigger["enabled"]
+            event = {
+                "trigger_id": trigger["id"],
+                "key": trigger["key"],
+                "due_at": "2026-11-25T12:00:00Z",
+                "requests": [{"seq": 1, "body": "delivery"}],
+            }
+            await service.job_triggers.fire(event)
+            await service.job_triggers.fire(event)
+        while tasks := [t for t in service._tasks if not t.done()]:
+            await tasks[0]
+        runs = await service.records().jobs.list_runs(factory["id"])
+        assert len(runs) == 2
+        assert {r["origin"] for r in runs} == {"schedule", "webhook"}
+        assert {r["state"] for r in runs} == {"queued"}
+        assert not host.temporary_agents.started
+        await api.operations.invoke(
+            "factory.update",
+            {"id": factory["id"], "expected_revision": paused["revision"], "state": "active"},
+        )
+        while tasks := [t for t in service._tasks if not t.done()]:
+            await tasks[0]
+        assert {group for group, _, _ in host.temporary_agents.started} == {
+            r["group_id"] for r in runs
+        }
     finally:
         await service.close()
         if host.database is not None:

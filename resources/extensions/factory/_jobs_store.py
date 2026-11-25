@@ -215,25 +215,25 @@ def receipt_position(receipt: str) -> tuple[str, int | str] | None:
 
 
 def compact_runs(runs: list[Json]) -> list[Json]:
-    return [
-        {
-            key: run.get(key)
-            for key in (
-                "id",
-                "job_id",
-                "job_name",
-                "member_id",
-                "state",
-                "origin",
-                "summary",
-                "question",
-                "reason",
-                "created_at",
-                "finished_at",
-            )
-        }
-        for run in runs
-    ]
+    """Return status and short outcome previews for Agent-facing Run lists."""
+    fields = (
+        "id",
+        "job_id",
+        "job_name",
+        "member_id",
+        "state",
+        "origin",
+        "created_at",
+        "finished_at",
+    )
+    results = []
+    for run in runs:
+        item = {key: run.get(key) for key in fields}
+        for key in ("summary", "question", "reason"):
+            value = run.get(key) or ""
+            item[key] = value if len(value) <= 400 else value[:399] + "…"
+        results.append(item)
+    return results
 
 
 def _get_job(connection: sqlite3.Connection, job_id: str) -> Json:

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from core.tools.arguments import optional_int
+from core.tools.arguments import optional_bool, optional_int, optional_string
 from core.tools.contracts import ToolContractError
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
+from ._job_agent_text import TRIGGER_SCHEMA
 from ._jobs_store import FINAL_JOB_RUN_STATES, _validate_name, _validate_triggers
 from ._values import text
 from .store import FactoryError
@@ -24,16 +25,6 @@ _LOGGER = get_logger("extensions.factory")
 _S = {"type": "string"}
 _B = {"type": "boolean"}
 _INT = {"type": "integer", "minimum": 1}
-_TRIGGER = {
-    "type": "object",
-    "properties": {
-        "id": _S,
-        "type": {"type": "string", "enum": ["schedule", "webhook"]},
-        "title": _S,
-        "schedule": _S,
-        "enabled": _B,
-    },
-}
 
 
 def _schema(properties: Json, required: tuple[str, ...] = ()) -> Json:
@@ -60,7 +51,7 @@ JOB_OPERATION_SCHEMAS: dict[str, Json] = {
             "prompt": _S,
             "description": _S,
             "agent_member_id": _S,
-            "triggers": {"type": "array", "items": _TRIGGER},
+            "triggers": {"type": "array", "items": TRIGGER_SCHEMA},
             "enabled": _B,
         },
         ("factory_id", "name", "prompt"),
@@ -72,7 +63,7 @@ JOB_OPERATION_SCHEMAS: dict[str, Json] = {
             "prompt": _S,
             "description": _S,
             "agent_member_id": _S,
-            "triggers": {"type": "array", "items": _TRIGGER},
+            "triggers": {"type": "array", "items": TRIGGER_SCHEMA},
             "enabled": _B,
             "expected_revision": _INT,
         },
@@ -182,11 +173,11 @@ class FactoryJobManagement:
 
     @property
     def _triggers(self) -> FactoryJobTriggers:
-        return self.service.job_triggers  # type: ignore[attr-defined, no-any-return]
+        return self.service.job_triggers
 
     @property
     def _execution(self) -> FactoryJobExecution:
-        return self.service.job_execution  # type: ignore[attr-defined, no-any-return]
+        return self.service.job_execution
 
     async def operation(self, name: str, arguments: Json) -> Json | None:
         if name not in JOB_OPERATION_SCHEMAS:
@@ -197,8 +188,10 @@ class FactoryJobManagement:
         if name in _READ_OPERATIONS:
             return await self._read_operation(name, arguments)
         if name == "job_run.reply":
-            run_id = _require_id(arguments, "run_id")
-            await self._execution.wait_for_turn_settle(run_id)
+            run = await settle_before_cancelling(
+                self._execution.reply_run(_require_id(arguments, "run_id"), text(arguments, "text"))
+            )
+            return {"run": run}
         if name == "job_run.cancel":
             run_id = _require_id(arguments, "run_id")
             group_to_close: str | None = None
@@ -216,20 +209,16 @@ class FactoryJobManagement:
             return await settle_before_cancelling(self._mutate_operation(name, arguments))
 
     def _publish_change(self, resource: str, ids: list[str], revision: int) -> None:
-        host = getattr(self.service, "host", None)
-        if (
-            host is not None
-            and getattr(host, "publish_change", None) is not None
-            and not getattr(self.service, "_closing", False)
-        ):
+        host = self.service.host
+        if host is not None and host.publish_change is not None and not self.service._closing:
             host.publish_change(resource, ids, revision)
 
-    async def _list_all_members(self, factory_id: str) -> list[Json]:
+    async def _list_all_members(self, factory_id: str, state: str | None = None) -> list[Json]:
         native = self.service.records().native
         members: list[Json] = []
         after = ""
         while True:
-            page = await native.list_members(factory_id, after=after, limit=100)
+            page = await native.list_members(factory_id, state=state, after=after, limit=100)
             members.extend(page)
             if len(page) < 100:
                 return members
@@ -291,35 +280,22 @@ class FactoryJobManagement:
 
         factory = await store.native.get_factory(factory_id)
         members = await self._list_all_members(factory_id)
-        native_management = getattr(self.service, "native_management", None)
-        if native_management is not None and hasattr(native_management, "identities"):
-            members = await native_management.identities.member_profiles(members)
-            leader = next(
-                (member for member in members if member["id"] == factory.get("leader_member_id")),
-                None,
-            )
-            factory = {
-                **factory,
-                "leader_available": bool(
-                    leader is not None
-                    and leader.get("state") == "active"
-                    and leader.get("profile_available")
-                ),
-            }
+        native_management = self.service.native_management
+        members = await native_management.identities.member_profiles(members)
+        leader = next(
+            (member for member in members if member["id"] == factory.get("leader_member_id")),
+            None,
+        )
+        factory = {
+            **factory,
+            "leader_available": bool(
+                leader is not None
+                and leader.get("state") == "active"
+                and leader.get("profile_available")
+            ),
+        }
         jobs = [triggers.enrich_job(job) for job in await store.jobs.list_jobs(factory_id)]
-        needs_attention_runs = await store.jobs.list_runs(
-            factory_id, state="needs_attention", limit=1000
-        )
-        failed_runs = [
-            run
-            for run in await store.jobs.list_runs(factory_id, state="failed", limit=1000)
-            if not run.get("acknowledged", False)
-        ]
-        needs_attention = sorted(
-            [*needs_attention_runs, *failed_runs],
-            key=lambda run: (run["created_at"], run["id"]),
-            reverse=True,
-        )
+        needs_attention = await store.jobs.attention_runs(factory_id)
         running_runs = await store.jobs.list_runs(factory_id, state="running", limit=1000)
         queued_runs = await store.jobs.list_runs(factory_id, state="queued", limit=1000)
         running = sorted(
@@ -341,7 +317,9 @@ class FactoryJobManagement:
             "recent_runs": recent_runs,
         }
 
-    async def _mutate_operation(self, name: str, arguments: Json) -> Json:
+    async def _mutate_operation(
+        self, name: str, arguments: Json, *, origin: str = "manual"
+    ) -> Json:
         store = self.service.records()
         triggers = self._triggers
 
@@ -373,6 +351,7 @@ class FactoryJobManagement:
                 agent_member_id="" if agent_member_id is None else agent_member_id,
                 triggers=clean_triggers,
             )
+            self.service.native.sessions.invalidate_jobs(job["factory_id"])
             await triggers.sync()
             self._publish_change("jobs", [job["id"]], job["revision"])
             return {"job": triggers.enrich_job(job)}
@@ -410,15 +389,18 @@ class FactoryJobManagement:
                 triggers=clean_triggers,
                 expected_revision=expected_revision,
             )
+            self.service.native.sessions.invalidate_jobs(job["factory_id"])
             await triggers.sync()
             self._publish_change("jobs", [job["id"]], job["revision"])
             return {"job": triggers.enrich_job(job)}
 
         if name == "job.delete":
             job_id = _require_id(arguments, "job_id")
+            previous = await store.jobs.get_job(job_id)
             await store.jobs.delete_job(job_id)
+            self.service.native.sessions.invalidate_jobs(previous["factory_id"])
             await triggers.sync()
-            self._publish_change("jobs", [job_id], 0)
+            self._publish_change("jobs", [job_id], previous["revision"] + 1)
             return {"deleted": True, "job_id": job_id}
 
         if name == "job.trigger":
@@ -434,35 +416,114 @@ class FactoryJobManagement:
             run = await store.jobs.create_run(
                 job["factory_id"],
                 job_id,
-                origin="manual",
-                member_id=member_id,
+                origin=origin,
+                member_id=await self._resolve_member(job["factory_id"], member_id)
+                if member_id
+                else None,
                 input_note=input_note,
             )
             self._publish_change("job_runs", [run["id"]], run["revision"])
             self.service.request_schedule()
             _LOGGER.info(
-                "Factory job triggered manually (factory=%s, job=%s, run=%s)",
+                "Factory job queued (origin=%s factory=%s job=%s run=%s)",
+                origin,
                 job["factory_id"],
                 job_id,
                 run["id"],
             )
             return {"run": run}
 
-        if name == "job_run.reply":
-            run_id = _require_id(arguments, "run_id")
-            reply_text = text(arguments, "text")
-            run = await self._execution.reply_run(run_id, reply_text)
-            return {"run": run}
-
         if name == "job_run.dismiss":
             run_id = _require_id(arguments, "run_id")
             run = await store.jobs.acknowledge_run(run_id)
             self._publish_change("job_runs", [run["id"]], run["revision"])
-            if hasattr(self._execution, "_refresh_badge"):
-                await self._execution._refresh_badge()
+            await self.service._badge()
             return {"run": run}
 
-        # job_run.cancel
-        run_id = _require_id(arguments, "run_id")
-        run = await self._execution.cancel_run(run_id)
-        return {"run": run}
+        raise AssertionError(f"Unhandled Factory mutation {name!r}")
+
+    async def resolve_job(
+        self, factory_id: str, arguments: Json, *, allow_name: bool = True
+    ) -> Json:
+        jobs_store = self.service.records().jobs
+        job_id = optional_string(arguments.get("job_id"), field_name="job_id")
+        if job_id:
+            job = await jobs_store.get_job(job_id)
+            if job["factory_id"] != factory_id:
+                raise FactoryError("not_found", f"Job {job_id!r} does not belong to this Factory.")
+            return job
+        if allow_name:
+            name = optional_string(arguments.get("name"), field_name="name")
+            if name:
+                matches = [
+                    item for item in await jobs_store.list_jobs(factory_id) if item["name"] == name
+                ]
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    ids = ", ".join(item["id"] for item in matches)
+                    raise FactoryError(
+                        "ambiguous_job",
+                        f"Multiple jobs share the name {name!r} ({ids}). Pass job_id instead.",
+                    )
+                raise FactoryError("not_found", f"No job named {name!r} exists in this Factory.")
+        raise FactoryError(
+            "invalid_arguments",
+            "Supply job_id" + (" or exact name." if allow_name else "."),
+        )
+
+    async def _resolve_member(self, factory_id: str, target: str) -> str:
+        members = await self._list_all_members(factory_id, state="active")
+        for member in members:
+            if member["id"] == target:
+                return str(member["id"])
+        needle = target.casefold()
+        matches = [
+            member
+            for member in members
+            if str(member.get("role") or "").strip().casefold() == needle
+            or str(member.get("name") or "").strip().casefold() == needle
+        ]
+        if len(matches) == 1:
+            return str(matches[0]["id"])
+        if len(matches) > 1:
+            ids = ", ".join(f"{m['id']} ({m.get('role') or m.get('name')})" for m in matches)
+            raise FactoryError(
+                "ambiguous_member",
+                f"Multiple active members match {target!r}: {ids}. Pass member_id instead.",
+            )
+        raise FactoryError(
+            "member_unavailable",
+            f"No active Factory member matches {target!r}.",
+        )
+
+    async def tool_job(self, action: str, factory_id: str, arguments: Json, *, origin: str) -> Json:
+        """Handle both Tools' scoped Job actions while their caller holds the service lock."""
+        if action == "list":
+            result = await self._read_operation("job.list", {"factory_id": factory_id})
+            return {"text": f"{len(result['jobs'])} job(s).", "factory_id": factory_id, **result}
+
+        args = {key: value for key, value in arguments.items() if value is not None}
+        if action != "create":
+            job = await self.resolve_job(factory_id, args, allow_name=action != "update")
+            args["job_id"] = job["id"]
+            if action == "get":
+                return {
+                    "text": f"Job {job['id']}: {job['name']}.",
+                    "job": self._triggers.enrich_job(job),
+                }
+            args["expected_revision"] = job["revision"]
+        args["factory_id"] = factory_id
+        if action in {"create", "update"} and args.get("enabled") is not None:
+            args["enabled"] = optional_bool(args["enabled"], field_name="enabled", default=True)
+        result = await self._mutate_operation(f"job.{action}", args, origin=origin)
+        if action == "delete":
+            return {
+                "text": f"Deleted job {job['id']} ({job['name']}).",
+                "deleted_job_id": job["id"],
+            }
+        if action == "trigger":
+            return {"text": f"Queued job run {result['run']['id']} for {job['name']}.", **result}
+        saved = result["job"]
+        verb = "Created" if action == "create" else "Updated"
+        return {"text": f"{verb} job {saved['id']}: {saved['name']}.", **result}

@@ -6,11 +6,13 @@ import hashlib
 from typing import TYPE_CHECKING, Any
 
 from core.tools import ToolContext, tool_failure, tool_success
-from core.tools.arguments import optional_bool, optional_int, optional_string, required_string
+from core.tools.arguments import optional_int, optional_string, required_string
 from core.tools.contracts import ToolContractError
 from core.utils.ids import new_id
+from core.utils.workers import settle_before_cancelling
 
-from ._jobs_store import _validate_triggers
+from ._job_agent_text import TRIGGER_SCHEMA
+from ._jobs_store import compact_runs
 from .store import FactoryError
 
 if TYPE_CHECKING:
@@ -20,10 +22,8 @@ type Json = dict[str, Any]
 
 PUBLIC_TOOL_NAME = "factory"
 
-PUBLIC_DESCRIPTION = (
-    "Manage Software Factories, their specialist Agents, and their Jobs across all Projects, "
-    "including creating a Factory or copying Jobs and Specialists between Projects."
-)
+PUBLIC_DESCRIPTION = "Manage Software Factories, Specialists, Jobs, and Job Runs across Projects."
+
 
 _FACTORY_ACTIONS = (
     "list_factories",
@@ -62,7 +62,8 @@ PUBLIC_PARAMETERS: Json = {
             "enum": list(_ALL_ACTIONS),
             "description": (
                 "update_factory, update_member, and update_job change only the fields you send. "
-                "trigger_job queues a Job Run. list_runs lists recent job runs. "
+                "trigger_job queues a Job Run. "
+                "list_runs lists recent Job Runs with short outcome previews. "
                 "restore_factory reopens an archived Factory in the paused state."
             ),
         },
@@ -130,23 +131,12 @@ PUBLIC_PARAMETERS: Json = {
             "type": "string",
             "description": (
                 "For create_job or update_job: Factory member id assigned to run this job. "
-                "Omit to use the Factory Leader."
+                "The default is the Leader. Send an empty string to restore that default."
             ),
         },
         "triggers": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "type": {"type": "string", "enum": ["schedule", "webhook"]},
-                    "title": {"type": "string"},
-                    "schedule": {"type": "string"},
-                    "enabled": {"type": "boolean"},
-                },
-                "required": ["type"],
-                "additionalProperties": False,
-            },
+            "items": TRIGGER_SCHEMA,
             "description": (
                 "For create_job or update_job: schedule (cron expression) or webhook triggers. "
                 "Omit for no triggers."
@@ -188,6 +178,10 @@ PUBLIC_PARAMETERS: Json = {
                 "For create_factory: model id for a newly created Leader when leader_agent_id "
                 "is omitted."
             ),
+        },
+        "after": {
+            "type": "string",
+            "description": "For list_factories and list_members, pass the previous next_after.",
         },
         "limit": {
             "type": "integer",
@@ -264,6 +258,8 @@ class FactoryPublicTool:
             op_args: Json = {}
             if project_id := optional_string(arguments.get("project_id"), field_name="project_id"):
                 op_args["project_id"] = project_id
+            if after := optional_string(arguments.get("after"), field_name="after"):
+                op_args["after"] = after
             if (
                 limit := optional_int(
                     arguments.get("limit"), field_name="limit", minimum=1, maximum=100
@@ -365,6 +361,8 @@ class FactoryPublicTool:
         if action == "list_members":
             factory = await self._resolve_factory(arguments)
             op_args: Json = {"factory_id": factory["id"]}
+            if after := optional_string(arguments.get("after"), field_name="after"):
+                op_args["after"] = after
             if (
                 limit := optional_int(
                     arguments.get("limit"), field_name="limit", minimum=1, maximum=100
@@ -447,169 +445,25 @@ class FactoryPublicTool:
         )
 
     async def _handle_job_action(self, action: str, arguments: Json) -> Json:
-        job_triggers = getattr(self.service, "job_triggers", None)
-
-        if action == "list_jobs":
-            factory = await self._resolve_factory(arguments)
+        if action != "list_runs":
+            job_action = "list" if action == "list_jobs" else action.removesuffix("_job")
             async with self.service.lock:
-                jobs = await self.service.records().jobs.list_jobs(factory["id"])
-                enriched_jobs = [
-                    job_triggers.enrich_job(job) if job_triggers is not None else job
-                    for job in jobs
-                ]
-            return tool_success(
-                {
-                    "text": f"{len(enriched_jobs)} job(s) in factory {factory['id']}.",
-                    "factory_id": factory["id"],
-                    "jobs": enriched_jobs,
-                }
-            )
-
-        if action == "get_job":
-            async with self.service.lock:
-                job = await self._resolve_job(arguments)
-                enriched = job_triggers.enrich_job(job) if job_triggers is not None else job
-            return tool_success({"text": f"Job {job['id']}: {job['name']}.", "job": enriched})
-
-        if action == "create_job":
-            factory = await self._resolve_factory(arguments)
-            name = required_string(arguments.get("name"), field_name="name")
-            prompt = required_string(arguments.get("prompt"), field_name="prompt")
-            description = (
-                optional_string(arguments.get("description"), field_name="description") or ""
-            )
-            enabled = optional_bool(arguments.get("enabled"), field_name="enabled", default=True)
-            agent_member_id = (
-                optional_string(arguments.get("agent_member_id"), field_name="agent_member_id")
-                or ""
-            )
-            triggers = arguments.get("triggers")
-            async with self.service.lock:
-                clean_triggers = _validate_triggers(triggers) if triggers is not None else None
-                if job_triggers is not None and clean_triggers:
-                    job_triggers.check({"name": name.strip(), "triggers": clean_triggers})
-                jobs_store = self.service.records().jobs
-                created = await jobs_store.create_job(
-                    factory["id"],
-                    name=name,
-                    prompt=prompt,
-                    description=description,
-                    enabled=enabled,
-                    agent_member_id=agent_member_id,
-                    triggers=clean_triggers,
-                )
-                if job_triggers is not None:
-                    await job_triggers.sync()
-                    enriched = job_triggers.enrich_job(created)
+                if (
+                    job_action in {"create", "list"}
+                    or arguments.get("factory_id")
+                    or arguments.get("project_id")
+                    or not arguments.get("job_id")
+                ):
+                    factory_id = (await self._resolve_factory(arguments))["id"]
                 else:
-                    enriched = created
-                self._publish("jobs", created["id"], created["revision"])
-            return tool_success(
-                {"text": f"Created job {created['id']}: {created['name']}.", "job": enriched}
-            )
-
-        if action == "update_job":
-            async with self.service.lock:
-                previous = await self._resolve_job(arguments, allow_name=False)
-                jobs_store = self.service.records().jobs
-                next_name = (
-                    optional_string(arguments.get("name"), field_name="name")
-                    if "name" in arguments
-                    else None
-                )
-                next_prompt = (
-                    optional_string(arguments.get("prompt"), field_name="prompt")
-                    if "prompt" in arguments
-                    else None
-                )
-                next_description = (
-                    optional_string(arguments.get("description"), field_name="description")
-                    if "description" in arguments
-                    else None
-                )
-                next_enabled = (
-                    optional_bool(arguments.get("enabled"), field_name="enabled", default=True)
-                    if "enabled" in arguments and arguments.get("enabled") is not None
-                    else None
-                )
-                next_member_id = (
-                    optional_string(arguments.get("agent_member_id"), field_name="agent_member_id")
-                    if "agent_member_id" in arguments
-                    else None
-                )
-                next_triggers = arguments.get("triggers") if "triggers" in arguments else None
-                clean_triggers = (
-                    _validate_triggers(next_triggers)
-                    if "triggers" in arguments and next_triggers is not None
-                    else None
-                )
-                if job_triggers is not None and clean_triggers is not None:
-                    job_triggers.check(
-                        {
-                            "name": (
-                                next_name.strip() if next_name is not None else previous["name"]
-                            ),
-                            "triggers": clean_triggers,
-                        }
+                    target = required_string(arguments.get("job_id"), field_name="job_id")
+                    factory_id = (await self.service.records().jobs.get_job(target))["factory_id"]
+                result = await settle_before_cancelling(
+                    self.service.job_management.tool_job(
+                        job_action, factory_id, arguments, origin="public_tool"
                     )
-                updated = await jobs_store.update_job(
-                    previous["id"],
-                    name=next_name,
-                    prompt=next_prompt,
-                    description=next_description,
-                    enabled=next_enabled,
-                    agent_member_id=next_member_id,
-                    triggers=clean_triggers,
-                    expected_revision=previous["revision"],
                 )
-                if job_triggers is not None:
-                    await job_triggers.sync()
-                    enriched = job_triggers.enrich_job(updated)
-                else:
-                    enriched = updated
-                self._publish("jobs", updated["id"], updated["revision"])
-            return tool_success(
-                {"text": f"Updated job {updated['id']}: {updated['name']}.", "job": enriched}
-            )
-
-        if action == "delete_job":
-            async with self.service.lock:
-                job = await self._resolve_job(arguments)
-                await self.service.records().jobs.delete_job(job["id"])
-                if job_triggers is not None:
-                    await job_triggers.sync()
-                self._publish("jobs", job["id"], job["revision"] + 1)
-            return tool_success(
-                {
-                    "text": f"Deleted job {job['id']} ({job['name']}).",
-                    "deleted_job_id": job["id"],
-                }
-            )
-
-        if action == "trigger_job":
-            async with self.service.lock:
-                job = await self._resolve_job(arguments)
-                raw_member = optional_string(arguments.get("member_id"), field_name="member_id")
-                member_override = (
-                    await self._resolve_member_override(job["factory_id"], raw_member)
-                    if raw_member
-                    else None
-                )
-                input_note = (
-                    optional_string(arguments.get("input_note"), field_name="input_note") or ""
-                )
-                run = await self.service.records().jobs.create_run(
-                    job["factory_id"],
-                    job["id"],
-                    origin="public_tool",
-                    member_id=member_override,
-                    input_note=input_note,
-                )
-                self._publish("job_runs", run["id"], run["revision"])
-                self.service.request_schedule()
-            return tool_success(
-                {"text": f"Queued job run {run['id']} for {job['name']}.", "run": run}
-            )
+            return tool_success(result)
 
         # list_runs
         limit = optional_int(
@@ -645,7 +499,7 @@ class FactoryPublicTool:
             {
                 "text": f"{len(runs)} job run(s).",
                 "factory_id": factory_id,
-                "runs": runs,
+                "runs": compact_runs(runs),
             }
         )
 
@@ -689,81 +543,8 @@ class FactoryPublicTool:
                 )
         return member
 
-    async def _resolve_job(self, arguments: Json, *, allow_name: bool = True) -> Json:
-        jobs_store = self.service.records().jobs
-        job_id = optional_string(arguments.get("job_id"), field_name="job_id")
-        has_factory_hint = bool(
-            optional_string(arguments.get("factory_id"), field_name="factory_id")
-            or optional_string(arguments.get("project_id"), field_name="project_id")
-        )
-        if job_id:
-            job = await jobs_store.get_job(job_id)
-            if has_factory_hint:
-                factory = await self._resolve_factory(arguments)
-                if job["factory_id"] != factory["id"]:
-                    raise FactoryError(
-                        "not_found",
-                        f"Job {job_id!r} does not belong to factory {factory['id']!r}.",
-                    )
-            return job
-        if allow_name:
-            name = optional_string(arguments.get("name"), field_name="name")
-            if name:
-                factory = await self._resolve_factory(arguments)
-                matches = [
-                    item
-                    for item in await jobs_store.list_jobs(factory["id"])
-                    if item["name"] == name
-                ]
-                if len(matches) == 1:
-                    return matches[0]
-                if len(matches) > 1:
-                    ids = ", ".join(item["id"] for item in matches)
-                    raise FactoryError(
-                        "ambiguous_job",
-                        f"Multiple jobs share the name {name!r} ({ids}). Pass job_id instead.",
-                    )
-                raise FactoryError(
-                    "not_found",
-                    f"No job named {name!r} exists in factory {factory['id']!r}.",
-                )
-        raise FactoryError(
-            "invalid_arguments",
-            "Supply job_id" + (" or factory_id/project_id with exact name." if allow_name else "."),
-        )
-
-    async def _resolve_member_override(self, factory_id: str, target: str) -> str:
-        members = await self.service.records().native.list_members(factory_id, state="active")
-        for member in members:
-            if member["id"] == target:
-                return str(member["id"])
-        needle = target.casefold()
-        matches = [
-            member
-            for member in members
-            if str(member.get("role") or "").strip().casefold() == needle
-            or str(member.get("name") or "").strip().casefold() == needle
-        ]
-        if len(matches) == 1:
-            return str(matches[0]["id"])
-        if len(matches) > 1:
-            ids = ", ".join(f"{m['id']} ({m.get('role') or m.get('name')})" for m in matches)
-            raise FactoryError(
-                "ambiguous_member",
-                f"Multiple active members match {target!r}: {ids}. Pass member_id instead.",
-            )
-        raise FactoryError(
-            "member_unavailable",
-            f"No active Factory member matches {target!r} in factory {factory_id!r}.",
-        )
-
     @staticmethod
     def _request_id(context: ToolContext) -> str:
         if context.run_id or context.tool_call_id:
             return hashlib.sha256(f"{context.run_id}:{context.tool_call_id}".encode()).hexdigest()
         return new_id("req")
-
-    def _publish(self, resource: str, record_id: str, revision: int) -> None:
-        host = self.service.host
-        if host is not None and host.publish_change is not None:
-            host.publish_change(resource, [record_id], revision)

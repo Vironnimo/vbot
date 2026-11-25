@@ -7,7 +7,7 @@ Software Factory gives each registered Project a permanent team—one **Leader**
 - Each Project has at most one Factory, created with an existing personal Agent (`leader_agent_id`) or a new Leader (`leader_name`, `leader_model`).
 - **Leader:** Chats with the user in the Project overview, orchestrates work, and manages the Factory's Jobs through its private `factory_jobs` Tool.
 - **Specialists:** Factory members with a `name`, `role`, `instructions`, and optional `model`. A member created by the Factory belongs to that Project's team; open **Team -> Edit Agent** in the UI to change its Agent profile settings (name, Model, thinking effort).
-- Retiring a member keeps historical records; archiving a Factory keeps its records while stopping new work.
+- Retiring a Specialist assigns their Jobs back to the Leader and keeps the original member on historical Job Runs. Archiving stops triggers and cancels active work. Open the Project and choose **Restore Factory** to return it to the paused state.
 
 ## Jobs, Triggers, and Runs
 
@@ -15,15 +15,16 @@ Software Factory gives each registered Project a permanent team—one **Leader**
 - **Triggers** on a Job can be:
   - `schedule`: cron expressions (e.g. `0 9 * * 1-5`), intervals (`every 2h`), relative delays (`in 30m`), or ISO timestamps.
   - `webhook`: generates a webhook URL and signing secret; incoming deliveries create Job Runs with condensed event details.
+- A paused Factory still accepts enabled schedule and webhook triggers. Their Job Runs wait on the Dashboard until you resume the Factory.
 - **Job Runs** move through `queued` -> `running` -> `done` / `needs_attention` / `failed` / `cancelled`:
   - Workers call `factory_job_status` to report `needs_attention` (with a `question` for the user), `failed` (with a `reason`), or `done` (with a dashboard `summary`). Finishing normally without calling `factory_job_status` marks the run `done`.
   - Runs in `needs_attention` notify the user and wait on the Dashboard until answered or cancelled.
 
 ## Public `factory` Tool
 
-Any Agent with the `factory` Tool can manage Factories, Specialists, and Jobs across all Projects (for example, creating a Factory for a new Project or copying Jobs and Specialists from one Project to another):
+Any Agent with the `factory` Tool can manage Factories, Specialists, and Jobs across all Projects:
 
-- **Factories:** `list_factories`, `get_factory`, `create_factory`, `update_factory`, `archive_factory`
+- **Factories:** `list_factories`, `get_factory`, `create_factory`, `update_factory`, `archive_factory`, `restore_factory`
 - **Members (Specialists):** `list_members`, `create_member`, `update_member`, `retire_member`
 - **Jobs & Runs:** `list_jobs`, `get_job`, `create_job`, `update_job`, `delete_job`, `trigger_job`, `list_runs`
 

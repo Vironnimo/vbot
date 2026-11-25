@@ -371,13 +371,30 @@ async def test_job_crud_with_trigger_sync_and_trigger_run_lifecycle(
     assert run["input_note"] == "Focus on tests/"
     assert len(scheduled_calls) == scheduled_before + 1
 
-    # list_runs filters by job_id and project_id.
+    # list_runs filters by job_id and project_id and returns outcome previews.
+    summary = "Build result. " * 100
+    await factory_store.jobs.transition_run(run["id"], "done", summary=summary)
     runs = await tool.handle(
         harness.context(tool_call_id="j-runs"),
         {"action": "list_runs", "project_id": "project", "job_id": job_id, "limit": 5},
     )
     assert runs["ok"] is True
     assert [r["id"] for r in runs["data"]["runs"]] == [run["id"]]
+
+    preview = runs["data"]["runs"][0]
+    assert {"prompt", "trigger_event", "input_note"}.isdisjoint(preview)
+    assert preview["summary"] == summary[:399] + "…"
+    assert (await factory_store.jobs.get_run(run["id"]))["summary"] == summary
+    page = await harness.call({"action": "list_members", "project_id": "project", "limit": 1})
+    next_page = await harness.call(
+        {
+            "action": "list_members",
+            "project_id": "project",
+            "limit": 1,
+            "after": page["data"]["next_after"],
+        }
+    )
+    assert next_page["data"]["members"][0]["id"] != page["data"]["members"][0]["id"]
 
     # Delete job removes host trigger.
     deleted = await tool.handle(

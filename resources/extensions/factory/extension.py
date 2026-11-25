@@ -147,7 +147,7 @@ class FactoryExtension:
                 return
             limit = self.wip_limit()
             await self.native.schedule(limit)
-            await self.job_execution.schedule(limit)
+        await self.job_execution.schedule()
 
     def _runtime_owner(self, context: Any) -> Any:
         group_id = context.binding.group_id

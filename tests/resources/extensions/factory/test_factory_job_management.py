@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,6 +17,7 @@ from resources.extensions.factory._job_management import (
     FactoryJobManagement,
 )
 from resources.extensions.factory._job_triggers import FactoryJobTriggers
+from resources.extensions.factory._native_execution import NativeFactoryExecution
 from resources.extensions.factory.store import FactoryError, FactoryStore
 from tests.resources.extensions.factory.factory_test_support import FakeHost
 
@@ -50,6 +53,12 @@ class _FakeService:
         self.host: FakeHost = FakeHost(tmp_path)
         self.lock = asyncio.Lock()
         self._closing = False
+        self.native = NativeFactoryExecution(self)
+        self.native_management = SimpleNamespace(
+            identities=SimpleNamespace(
+                member_profiles=AsyncMock(side_effect=lambda members: members)
+            )
+        )
         self.schedule_requests = 0
         self.job_triggers = FactoryJobTriggers(self)  # type: ignore[arg-type]
         self.job_execution = _FakeJobExecution(store)
@@ -234,7 +243,7 @@ async def test_job_crud_triggers_sync_and_secrets(
     deleted_res = await management.operation("job.delete", {"job_id": job["id"]})
     assert deleted_res == {"deleted": True, "job_id": job["id"]}
     assert service.host.triggers.list() == []
-    assert service.host.published[-1] == ("jobs", [job["id"]], 0)
+    assert service.host.published[-1] == ("jobs", [job["id"]], 3)
 
 
 async def test_job_create_refuses_triggers_when_host_triggers_unavailable(
