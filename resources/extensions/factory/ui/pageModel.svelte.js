@@ -99,8 +99,16 @@ export function createFactoryPageModel(bridgeClient) {
         const currentRoute = route;
         try {
           if (readCatalog || !catalog.projects) await loadCatalog();
-          const listResult = await call('factory.list', { limit: 100 });
-          const nextFactories = listResult.factories ?? [];
+          const nextFactories = [];
+          let after = '';
+          do {
+            const page = await call('factory.list', {
+              limit: 100,
+              ...(after ? { after } : {}),
+            });
+            nextFactories.push(...page.factories);
+            after = page.next_after;
+          } while (after);
 
           let nextRun = null;
           if (parts[0] === 'job-run' && parts[1]) {
@@ -112,11 +120,12 @@ export function createFactoryPageModel(bridgeClient) {
             parts[0] === 'factory'
               ? parts[1]
               : nextRun?.factory_id ||
-                nextFactories.find(
-                  (item) =>
-                    item.state !== 'archived' &&
-                    (parts[0] !== 'project' || item.project_id === parts[1]),
+                nextFactories.find((item) =>
+                  parts[0] === 'project'
+                    ? item.project_id === parts[1]
+                    : item.state !== 'archived',
                 )?.id ||
+                (parts[0] !== 'project' ? nextFactories[0]?.id : '') ||
                 '';
 
           let dashboard = null;

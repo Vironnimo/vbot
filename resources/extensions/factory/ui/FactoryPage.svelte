@@ -90,9 +90,7 @@
 
   async function chooseProject(value) {
     if (value === currentProject) return;
-    const found = model.factories.find(
-      (item) => item.project_id === value && item.state !== 'archived',
-    );
+    const found = model.factories.find((item) => item.project_id === value);
     await model.navigate(
       found
         ? `/factory/${encodeURIComponent(found.id)}`
@@ -188,7 +186,16 @@
         <span class="factory-wip" role="status">
           {t('factory.runningCount', { count: model.running.length })}
         </span>
-        {#if model.factory.state !== 'archived'}
+        {#if model.factory.state === 'archived'}
+          <Button
+            disabled={Boolean(model.pending)}
+            onClick={() =>
+              model.mutate('factory.restore', {
+                id: model.factory.id,
+                expected_revision: model.factory.revision,
+              })}>{t('factory.restore')}</Button
+          >
+        {:else}
           <Button
             variant={model.factory.state === 'active' ? 'danger' : 'secondary'}
             disabled={Boolean(model.pending)}

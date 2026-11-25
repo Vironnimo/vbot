@@ -31,6 +31,7 @@ _FACTORY_ACTIONS = (
     "create_factory",
     "update_factory",
     "archive_factory",
+    "restore_factory",
 )
 _MEMBER_ACTIONS = (
     "list_members",
@@ -61,7 +62,8 @@ PUBLIC_PARAMETERS: Json = {
             "enum": list(_ALL_ACTIONS),
             "description": (
                 "update_factory, update_member, and update_job change only the fields you send. "
-                "trigger_job starts an immediate job run. list_runs lists recent job runs."
+                "trigger_job queues a Job Run. list_runs lists recent job runs. "
+                "restore_factory reopens an archived Factory in the paused state."
             ),
         },
         "factory_id": {
@@ -344,18 +346,15 @@ class FactoryPublicTool:
                 }
             )
 
-        # archive_factory
         factory = await self._resolve_factory(arguments)
+        restore = action == "restore_factory"
         result = await management.operation(
-            "factory.archive",
+            "factory.restore" if restore else "factory.archive",
             {"id": factory["id"], "expected_revision": factory["revision"]},
         )
-        archived = result["factory"]
+        saved = result["factory"]
         return tool_success(
-            {
-                "text": f"Archived factory {archived['id']} ({archived['name']}).",
-                "factory": archived,
-            }
+            {"text": f"Factory {saved['id']} is {saved['state']}.", "factory": saved}
         )
 
     async def _handle_member_action(

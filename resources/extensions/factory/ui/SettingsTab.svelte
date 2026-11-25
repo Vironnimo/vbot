@@ -19,14 +19,16 @@
 </script>
 
 <section class="factory-settings" aria-label={t('factory.tabs.settings')}>
-  {#key model.factory.id}
-    <RecordEditor
-      bind:this={editor}
-      kind="factory"
-      record={model.factory}
-      {model}
-    />
-  {/key}
+  {#if model.factory.state !== 'archived'}
+    {#key model.factory.id}
+      <RecordEditor
+        bind:this={editor}
+        kind="factory"
+        record={model.factory}
+        {model}
+      />
+    {/key}
+  {/if}
 
   {#if ['active', 'paused'].includes(model.factory.state)}
     <div class="factory-settings-actions">

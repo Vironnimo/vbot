@@ -81,6 +81,7 @@ OPERATION_SCHEMAS = {
         },
         ("id", "expected_revision"),
     ),
+    "factory.restore": schema(REV, ("id", "expected_revision")),
     "factory.archive": schema(REV, ("id", "expected_revision")),
     "member.list": schema({"factory_id": S, **PAGING}, ("factory_id",)),
     "member.get": schema(ID, ("id",)),
@@ -104,6 +105,7 @@ OPERATION_DESCRIPTIONS = {
         "Create a permanent Project Factory with an existing Leader, or create "
         "its Leader with leader_name and leader_model."
     ),
+    "factory.restore": "Restore an archived Factory in the paused state.",
     "factory.update": (
         "Change only supplied Factory settings; expected_revision comes from factory.get."
     ),

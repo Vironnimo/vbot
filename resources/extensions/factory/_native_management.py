@@ -242,7 +242,7 @@ class NativeFactoryManagement:
             return {resource: previous}
         if previous is not None:
             self._revision(previous, args)
-        if factory and factory.get("state") == "archived":
+        if factory and factory.get("state") == "archived" and name != "factory.restore":
             raise FactoryError(
                 "factory_archived", "This Factory is archived. Its records remain readable."
             )
@@ -409,6 +409,10 @@ class NativeFactoryManagement:
                     "member_profile_unavailable", "Choose a member with an available Agent profile."
                 )
             patch["leader_member_id"] = candidate["id"]
+        if action == "restore":
+            if previous["state"] != "archived":
+                raise FactoryError("wrong_state", "Only archived Factories can be restored.")
+            patch["state"] = "paused"
         if action == "archive":
             patch["state"] = "archived"
         clear_fields = args.get("clear_fields", [])

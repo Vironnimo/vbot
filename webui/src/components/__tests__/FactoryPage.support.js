@@ -318,9 +318,9 @@ export function createFactoryBridge({ established = true } = {}) {
       return { factory: clone(f) };
     }
 
-    if (name === 'factory.archive') {
+    if (name === 'factory.archive' || name === 'factory.restore') {
       const f = findFactory(args.id);
-      f.state = 'archived';
+      f.state = name === 'factory.archive' ? 'archived' : 'paused';
       f.revision += 1;
       return { factory: clone(f) };
     }

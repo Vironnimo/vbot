@@ -6,6 +6,7 @@ export default {
   'factory.loading': 'Loading Factory…',
   'factory.runningCount': '{count} running',
   'factory.state.active': 'Active',
+  'factory.restore': 'Restore Factory',
   'factory.state.paused': 'Paused',
   'factory.state.archived': 'Archived',
   'factory.pauseTeam': 'Pause Factory',

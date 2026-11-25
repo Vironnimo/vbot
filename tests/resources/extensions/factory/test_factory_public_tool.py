@@ -126,6 +126,19 @@ async def test_public_tool_metadata_and_list_get_by_factory_and_project(
     )
     assert archived["ok"] is True
     assert archived["data"]["factory"]["state"] == "archived"
+    restored = await tool.handle(
+        harness.context(tool_call_id="c7"),
+        {"action": "restore_factory", "project_id": "project"},
+    )
+    assert restored["ok"] is True
+    assert restored["data"]["factory"]["state"] == "paused"
+    resumed = await harness.operation(
+        "factory.update",
+        id=factory_id,
+        expected_revision=restored["data"]["factory"]["revision"],
+        state="active",
+    )
+    assert resumed["factory"]["state"] == "active"
 
 
 async def test_create_factory_and_copy_specialists_and_jobs_across_projects(
