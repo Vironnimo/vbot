@@ -148,27 +148,7 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
             if proposed["project_id"] != previous["project_id"]:
                 raise _error("immutable_field", "A Factory cannot move to another Project.")
             _member(connection, factory_id, proposed["leader_member_id"])
-            saved = _save(connection, "factory", previous, patch, actor, "updated")
-            if saved["state"] == "archived":
-                for row in connection.execute(
-                    "SELECT id FROM native_tasks WHERE factory_id = ? AND state NOT IN "
-                    "('done', 'cancelled')",
-                    (factory_id,),
-                ).fetchall():
-                    task = _get(connection, "task", row[0])
-                    _save(
-                        connection,
-                        "task",
-                        task,
-                        {
-                            "state": "paused",
-                            "reason": "factory_archived",
-                            "epoch": task["epoch"] + 1,
-                        },
-                        actor,
-                        "factory_archived",
-                    )
-            return saved
+            return _save(connection, "factory", previous, patch, actor, "updated")
 
         return await self.database.run_async(
             write_profile_assignment,
@@ -325,24 +305,11 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
                 )
             saved = _save(connection, "member", previous, patch, actor, "updated")
             if saved["state"] == "retired":
-                for row in connection.execute(
-                    "SELECT id FROM native_tasks WHERE assignee_id = ? AND state NOT IN "
-                    "('done', 'cancelled')",
-                    (member_id,),
-                ).fetchall():
-                    task = _get(connection, "task", row[0])
-                    _save(
-                        connection,
-                        "task",
-                        task,
-                        {
-                            "state": "blocked",
-                            "reason": "member_retired",
-                            "epoch": task["epoch"] + 1,
-                        },
-                        actor,
-                        "member_retired",
-                    )
+                connection.execute(
+                    "UPDATE factory_jobs SET agent_member_id='', revision=revision+1, "
+                    "updated_at=? WHERE agent_member_id=? AND factory_id=?",
+                    (saved["updated_at"], member_id, previous["factory_id"]),
+                )
             return saved
 
         return await self.database.write_async(write)

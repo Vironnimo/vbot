@@ -9,7 +9,9 @@ from typing import Any
 
 from core.extensions.databases import Database
 from core.utils.ids import new_id
-from core.utils.timestamps import utc_now_timestamp
+from core.utils.timestamps import canonical_timestamp, utc_now_timestamp
+
+from ._jobs_schema import ATTENTION_FILTER
 
 type Json = dict[str, Any]
 
@@ -17,6 +19,7 @@ JOB_RUN_STATES = frozenset({"queued", "running", "needs_attention", "done", "fai
 FINAL_JOB_RUN_STATES = frozenset({"done", "failed", "cancelled"})
 ACTIVE_JOB_RUN_STATES = frozenset({"queued", "running", "needs_attention"})
 JOB_RUN_ORIGINS = frozenset({"manual", "leader", "schedule", "webhook", "public_tool"})
+MAX_WEBHOOK_RUNS = 20
 TRIGGER_TYPES = frozenset({"schedule", "webhook"})
 
 _UNSET = object()
@@ -193,6 +196,44 @@ def _decode_run(row: sqlite3.Row) -> Json:
         **body,
         **record,
     }
+
+
+def receipt_position(receipt: str) -> tuple[str, int | str] | None:
+    """Cron delivers each host trigger's numbered requests or UTC occurrences in order."""
+    host_id, _, suffix = receipt.partition(":")
+    kind, _, value = suffix.partition(":")
+    if not host_id:
+        return None
+    if kind == "request" and value.isascii() and value.isdecimal() and len(value) <= 18:
+        return host_id + ":request", int(value)
+    if kind == "due":
+        try:
+            return host_id + ":due", canonical_timestamp(value)
+        except ValueError:
+            pass
+    return None
+
+
+def compact_runs(runs: list[Json]) -> list[Json]:
+    return [
+        {
+            key: run.get(key)
+            for key in (
+                "id",
+                "job_id",
+                "job_name",
+                "member_id",
+                "state",
+                "origin",
+                "summary",
+                "question",
+                "reason",
+                "created_at",
+                "finished_at",
+            )
+        }
+        for run in runs
+    ]
 
 
 def _get_job(connection: sqlite3.Connection, job_id: str) -> Json:
@@ -409,6 +450,7 @@ class FactoryJobsStore:
         job_id: str,
         *,
         origin: str,
+        automated: bool = False,
         member_id: str | None = None,
         input_note: str = "",
         trigger_id: str = "",
@@ -426,7 +468,7 @@ class FactoryJobsStore:
         factory = _get_factory(connection, factory_id)
         if factory["state"] == "archived":
             raise _error("factory_archived", "This Factory is archived.")
-        if factory["state"] != "active":
+        if factory["state"] != "active" and not automated:
             raise _error("factory_paused", "This Factory is paused.")
 
         job: Json | None = None
@@ -531,19 +573,39 @@ class FactoryJobsStore:
             raise _error("invalid_job", "Trigger receipt must be a non-empty string.")
 
         def write(connection: sqlite3.Connection) -> Json | None:
-            now = utc_now_timestamp()
-            cursor = connection.execute(
-                "INSERT OR IGNORE INTO factory_job_trigger_receipts (receipt, created_at) "
-                "VALUES (?, ?)",
-                (receipt, now),
-            )
-            if cursor.rowcount == 0:
+            progress = receipt_position(receipt)
+            source, position = progress if progress else (None, None)
+            if (
+                progress
+                and connection.execute(
+                    "SELECT 1 FROM factory_job_trigger_receipts "
+                    "WHERE source=? AND position>=? LIMIT 1",
+                    progress,
+                ).fetchone()
+            ):
                 return None
+            inserted = connection.execute(
+                "INSERT OR IGNORE INTO factory_job_trigger_receipts "
+                "(receipt, created_at, source, position) "
+                "VALUES (?, ?, ?, ?)",
+                (receipt, utc_now_timestamp(), source, position),
+            )
+            if not inserted.rowcount:
+                return None
+            if progress:
+                # Older releases check exact receipts. Keep the whole replayable Cron batch.
+                connection.execute(
+                    "DELETE FROM factory_job_trigger_receipts WHERE source=? AND position < "
+                    "(SELECT position FROM factory_job_trigger_receipts WHERE source=? "
+                    "ORDER BY position DESC LIMIT 1 OFFSET ?)",
+                    (source, source, MAX_WEBHOOK_RUNS - 1 if origin == "webhook" else 0),
+                )
             return self._create_run_sync(
                 connection,
                 factory_id,
                 job_id,
                 origin=origin,
+                automated=True,
                 input_note=input_note,
                 trigger_id=trigger_id,
                 trigger_event=trigger_event,
@@ -551,13 +613,37 @@ class FactoryJobsStore:
 
         return await self.database.write_async(write)
 
-    async def has_trigger_receipt(self, receipt: str) -> bool:
+    async def prune_trigger_receipts(self, host_ids: list[str]) -> None:
+        sources = [f"{host_id}:{kind}" for host_id in host_ids for kind in ("request", "due")]
+        await self.database.write_async(
+            lambda conn: conn.execute(
+                "DELETE FROM factory_job_trigger_receipts "
+                "WHERE source IS NOT NULL AND source NOT IN "
+                "(SELECT value FROM json_each(?))",
+                (_dump(sources),),
+            )
+        )
+
+    async def attention_count(self) -> int:
         return await self.database.read_async(
-            lambda connection: (
+            lambda connection: int(
                 connection.execute(
-                    "SELECT 1 FROM factory_job_trigger_receipts WHERE receipt = ?", (receipt,)
-                ).fetchone()
-                is not None
+                    "SELECT COUNT(*) FROM factory_job_runs WHERE factory_id IN "
+                    "(SELECT id FROM native_factories WHERE state='active') "
+                    f"AND {ATTENTION_FILTER}"
+                ).fetchone()[0]
+            )
+        )
+
+    async def working_count(self) -> int:
+        """Count native admissions and Job Runs against the same Extension-wide limit."""
+        return await self.database.read_async(
+            lambda connection: int(
+                connection.execute(
+                    "SELECT (SELECT COUNT(*) FROM native_executions "
+                    "WHERE state IN ('admitting','running','draining')) "
+                    "+ (SELECT COUNT(*) FROM factory_job_runs WHERE state='running')"
+                ).fetchone()[0]
             )
         )
 
@@ -620,6 +706,29 @@ class FactoryJobsStore:
             return [_decode_run(row) for row in rows]
 
         return await self.database.read_async(read)
+
+    async def queued_run_ids(self) -> list[str]:
+        return await self.database.read_async(
+            lambda conn: [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM factory_job_runs WHERE state='queued' AND factory_id IN "
+                    "(SELECT id FROM native_factories WHERE state='active') ORDER BY created_at, id"
+                )
+            ]
+        )
+
+    async def attention_runs(self, factory_id: str, limit: int = 1000) -> list[Json]:
+        return await self.database.read_async(
+            lambda conn: [
+                _decode_run(row)
+                for row in conn.execute(
+                    f"SELECT {_RUN_COLUMNS} FROM factory_job_runs WHERE factory_id=? "
+                    f"AND {ATTENTION_FILTER} ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (factory_id, limit),
+                )
+            ]
+        )
 
     async def list_active_runs(self) -> list[Json]:
         def read(connection: sqlite3.Connection) -> list[Json]:

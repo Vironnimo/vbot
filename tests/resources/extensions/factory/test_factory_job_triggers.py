@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -25,12 +25,15 @@ class _FakeJobsStore:
         self.runs: list[Json] = []
         self._next_run = 1
 
+    async def prune_trigger_receipts(self, host_ids: list[str]) -> None:
+        pass
+
     async def list_all_jobs(self) -> list[Json]:
         return list(self.jobs.values())
 
     async def get_job(self, job_id: str) -> Json:
         if job_id not in self.jobs:
-            raise FactoryError("job_not_found", f"Job {job_id!r} not found.")
+            raise FactoryError("not_found", f"Job {job_id!r} not found.")
         return self.jobs[job_id]
 
     async def create_triggered_run(
@@ -64,9 +67,15 @@ class _FakeJobsStore:
         return run
 
 
+class _FakeNative:
+    async def get_factory(self, factory_id: str) -> Json:
+        return {"id": factory_id, "state": "active"}
+
+
 class _FakeRecords:
     def __init__(self, jobs: _FakeJobsStore) -> None:
         self.jobs = jobs
+        self.native = _FakeNative()
 
 
 class _FakeHost:
@@ -376,9 +385,11 @@ async def test_schedule_fire_creates_run_with_missed_count_and_deduplicates() ->
     assert service.host is not None
     jt = FactoryJobTriggers(service)  # type: ignore[arg-type]
 
+    await jt.sync()
+    assert service.host.triggers is not None
     fire_event = {
         "key": "job:fac1:job1:sched1",
-        "trigger_id": "cron-1",
+        "trigger_id": service.host.triggers.items["job:fac1:job1:sched1"]["id"],
         "fired_at": "2026-11-25T09:00:05Z",
         "due_at": "2026-11-25T09:00:00Z",
         "earlier_missed": 2,
@@ -389,7 +400,7 @@ async def test_schedule_fire_creates_run_with_missed_count_and_deduplicates() ->
     run = service.jobs_store.runs[0]
     assert run["origin"] == "schedule"
     assert run["trigger_id"] == "sched1"
-    assert run["receipt"] == "cron-1:due:2026-11-25T09:00:00Z"
+    assert run["receipt"] == f"{fire_event['trigger_id']}:due:2026-11-25T09:00:00Z"
     assert run["trigger_event"] == {
         "factory_id": "fac1",
         "job_id": "job1",
@@ -428,9 +439,11 @@ async def test_webhook_fire_condenses_limits_to_20_and_deduplicates() -> None:
         }
         for idx in range(23)
     ]
+    await jt.sync()
+    assert service.host.triggers is not None
     fire_event = {
         "key": "job:fac1:job1:hook1",
-        "trigger_id": "cron-hook",
+        "trigger_id": service.host.triggers.items["job:fac1:job1:hook1"]["id"],
         "fired_at": "2026-11-25T09:01:00Z",
         "requests": requests,
         "dropped": 2,
@@ -438,7 +451,7 @@ async def test_webhook_fire_condenses_limits_to_20_and_deduplicates() -> None:
     await jt.fire(fire_event)
     assert len(service.jobs_store.runs) == 20
     first = service.jobs_store.runs[0]
-    assert first["receipt"] == "cron-hook:request:3"
+    assert first["receipt"] == f"{fire_event['trigger_id']}:request:3"
     assert first["trigger_event"]["skipped_requests"] == 5
     req = first["trigger_event"]["request"]
     assert req["event"] == "push"
@@ -485,12 +498,13 @@ async def test_webhook_fire_origin_fallback_receipt_and_paused_factory() -> None
     assert service.jobs_store.runs[0]["origin"] == "webhook"
     assert service.jobs_store.runs[0]["receipt"]
 
-    # Paused/archived Factory from native store is skipped on fire.
-    class _PausedNative:
-        async def get_factory(self, _factory_id: str) -> Json:
+    # A delivery accepted during a Factory pause is queued once.
+    class _PausedNative(_FakeNative):
+        @override
+        async def get_factory(self, factory_id: str) -> Json:
             return {"id": "fac1", "state": "paused"}
 
-    service.records().native = _PausedNative()  # type: ignore[attr-defined]
+    service.records().native = _PausedNative()
     await jt.fire(
         {
             "key": "job:fac1:job1:hook1",
@@ -498,7 +512,7 @@ async def test_webhook_fire_origin_fallback_receipt_and_paused_factory() -> None
             "requests": [{"seq": 99, "headers": {}, "body": {"ok": True}}],
         }
     )
-    assert len(service.jobs_store.runs) == 1
+    assert len(service.jobs_store.runs) == 2
 
 
 @pytest.mark.asyncio

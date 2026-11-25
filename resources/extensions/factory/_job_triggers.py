@@ -12,8 +12,10 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from core.automation.cron import CronJobNotFoundError
 from core.utils.logging import get_logger
 
+from ._jobs_store import MAX_WEBHOOK_RUNS
 from .store import FactoryError
 
 if TYPE_CHECKING:
@@ -21,7 +23,6 @@ if TYPE_CHECKING:
 
 type Json = dict[str, Any]
 _LOGGER = get_logger("extensions.factory")
-_MAX_RUNS_PER_FIRE = 20
 _MAX_COMMITS = 20
 _TEXT_LIMIT = 4000
 
@@ -151,7 +152,7 @@ class FactoryJobTriggers:
             jobs = await self.service.records().jobs.list_all_jobs()
         wanted: dict[str, Json] = {}
         for job in jobs:
-            active_job = job.get("factory_state", "active") == "active" and bool(job["enabled"])
+            active_job = job.get("factory_state") != "archived" and bool(job["enabled"])
             for trigger in job.get("triggers") or []:
                 key = trigger_key(job["factory_id"], job["id"], trigger["id"])
                 title = trigger.get("title") or trigger["type"]
@@ -179,6 +180,8 @@ class FactoryJobTriggers:
                     # A webhook trigger keeps its URL; a changed type gets a new trigger.
                     await triggers.delete(current["id"])
                     await triggers.create(key, **values)
+                elif current["status"] == "failed" and not values["enabled"]:
+                    await triggers.update(current["id"], **values)
                 elif (
                     current["name"],
                     current["enabled"],
@@ -192,6 +195,10 @@ class FactoryJobTriggers:
                     await triggers.update(current["id"], **updates)
             except ValueError, LookupError:
                 _LOGGER.warning("Factory job trigger could not be synced (trigger=%s)", key)
+
+        await self.service.records().jobs.prune_trigger_receipts(
+            [item["id"] for item in triggers.list()]
+        )
 
     def _host_by_key(self) -> dict[str, Json]:
         triggers = self.host_triggers
@@ -228,11 +235,7 @@ class FactoryJobTriggers:
         jobs = await self.service.records().jobs.list_all_jobs()
         items: list[Json] = []
         for job in jobs:
-            if (
-                job["factory_id"] != factory_id
-                or job.get("factory_state", "active") != "active"
-                or not job["enabled"]
-            ):
+            if job["factory_id"] != factory_id or not job["enabled"]:
                 continue
             for trigger in job.get("triggers") or []:
                 if trigger["type"] != "schedule" or not trigger["enabled"]:
@@ -285,19 +288,29 @@ class FactoryJobTriggers:
         service = self.service
         async with service.lock:
             records = service.records()
-            native = getattr(records, "native", None)
-            if native is not None:
+            try:
+                factory = await records.native.get_factory(factory_id)
+            except FactoryError as exc:
+                if exc.code != "factory_not_found":
+                    raise
+                _LOGGER.warning("Factory job trigger fired for missing Factory (key=%s)", key)
+                return
+            if factory["state"] == "archived":
+                return
+            host_id = fire_event.get("trigger_id")
+            if host_id and self.host_triggers is not None:
                 try:
-                    factory = await native.get_factory(factory_id)
-                except FactoryError:
-                    _LOGGER.warning("Factory job trigger fired for missing Factory (key=%s)", key)
+                    current = self.host_triggers.get(host_id)
+                except CronJobNotFoundError:
                     return
-                if factory.get("state") != "active":
+                if current["key"] != key:
                     return
             jobs = records.jobs
             try:
                 job = await jobs.get_job(job_id)
-            except FactoryError:
+            except FactoryError as exc:
+                if exc.code != "not_found":
+                    raise
                 _LOGGER.warning("Factory job trigger fired for a deleted Job (key=%s)", key)
                 return
             if job["factory_id"] != factory_id:
@@ -306,12 +319,7 @@ class FactoryJobTriggers:
                 (item for item in (job.get("triggers") or []) if item["id"] == trigger_id),
                 None,
             )
-            if (
-                trigger is None
-                or job.get("factory_state", "active") != "active"
-                or not job["enabled"]
-                or not trigger["enabled"]
-            ):
+            if trigger is None or not job["enabled"] or not trigger["enabled"]:
                 return
             requests = fire_event.get("requests") or []
             base = {
@@ -323,7 +331,7 @@ class FactoryJobTriggers:
             }
             events: list[tuple[Json, str]] = []
             if trigger["type"] == "webhook":
-                for idx, request in enumerate(requests[-_MAX_RUNS_PER_FIRE:]):
+                for idx, request in enumerate(requests[-MAX_WEBHOOK_RUNS:]):
                     condensed = condense(request.get("headers") or {}, request.get("body"))
                     receipt = (
                         f"{fire_event['trigger_id']}:request:{request['seq']}"

@@ -169,8 +169,17 @@ async def test_run_member_resolution_and_fallbacks(factory_store: FactoryStore) 
     assert cross.value.code == "member_unavailable"
 
     await factory_store.native.update_member(worker["id"], {"state": "retired"})
+    reassigned = await jobs.get_job(job_assigned["id"])
+    assert reassigned["agent_member_id"] == ""
+    assert reassigned["revision"] == job_assigned["revision"] + 1
+    assert (await jobs.create_run(factory["id"], job_assigned["id"], origin="manual"))[
+        "member_id"
+    ] == leader["id"]
+    assert (await jobs.get_run(run_worker["id"]))["member_id"] == worker["id"]
     with pytest.raises(FactoryError) as retired:
-        await jobs.create_run(factory["id"], job_assigned["id"], origin="manual")
+        await jobs.create_run(
+            factory["id"], job_assigned["id"], origin="manual", member_id=worker["id"]
+        )
     assert retired.value.code == "member_unavailable"
 
     # Archived factory rejects new jobs and runs
@@ -253,7 +262,7 @@ async def test_atomic_trigger_receipt_deduplication(factory_store: FactoryStore)
     )
 
     receipt = "wh:delivery-123"
-    assert await jobs.has_trigger_receipt(receipt) is False
+    await factory_store.native.update_factory(factory["id"], {"state": "paused"})
 
     first = await jobs.create_triggered_run(
         factory["id"],
@@ -268,7 +277,7 @@ async def test_atomic_trigger_receipt_deduplication(factory_store: FactoryStore)
     assert first["origin"] == "webhook"
     assert first["trigger_id"] == "trg_1"
     assert first["trigger_event"] == {"event": "push", "ref": "refs/heads/main"}
-    assert await jobs.has_trigger_receipt(receipt) is True
+    assert first["state"] == "queued"
 
     duplicate = await jobs.create_triggered_run(
         factory["id"],
@@ -279,6 +288,32 @@ async def test_atomic_trigger_receipt_deduplication(factory_store: FactoryStore)
     )
     assert duplicate is None
     assert len(await jobs.list_runs(factory["id"], job_id=job["id"])) == 1
+    for seq in range(25):
+        assert await jobs.create_triggered_run(
+            factory["id"],
+            job["id"],
+            origin="webhook",
+            trigger_id="trg_1",
+            receipt=f"cron-test:request:{seq}",
+        )
+    assert (
+        await jobs.create_triggered_run(
+            factory["id"],
+            job["id"],
+            origin="webhook",
+            trigger_id="trg_1",
+            receipt="cron-test:request:0",
+        )
+        is None
+    )
+    assert (
+        await factory_store.database.read_async(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) FROM factory_job_trigger_receipts WHERE source='cron-test:request'"
+            ).fetchone()[0]
+        )
+        == 20
+    )
 
 
 async def test_jobs_schema_coexists_additively_with_legacy_tables(tmp_path: Path) -> None:
@@ -287,7 +322,11 @@ async def test_jobs_schema_coexists_additively_with_legacy_tables(tmp_path: Path
         "factory",
         DATABASE_NAME,
         SCHEMA_SQL.replace(JOBS_SCHEMA_SQL, ""),
-        migrations=MIGRATIONS,
+        migrations=tuple(
+            m
+            for m in MIGRATIONS
+            if m.name not in {"trigger_receipt_progress", "retired_job_assignments"}
+        ),
     )
     database = open_offline_database(before)
     try:
@@ -328,5 +367,77 @@ async def test_jobs_schema_coexists_additively_with_legacy_tables(tmp_path: Path
         assert failed.get("acknowledged") is False
         dismissed = await store.jobs.acknowledge_run(run["id"])
         assert dismissed["acknowledged"] is True
+    finally:
+        database.close()
+
+
+async def test_upgrade_repairs_retired_jobs_and_retains_delivery_progress(tmp_path: Path) -> None:
+    old_schema = SCHEMA_SQL.replace(" source TEXT,\n position ANY,\n", "").replace(
+        "CREATE INDEX factory_receipts_progress ON "
+        "factory_job_trigger_receipts(source, position DESC)"
+        "\n WHERE source IS NOT NULL;",
+        "",
+    )
+    old_spec = extension_database_spec(
+        tmp_path,
+        "factory",
+        DATABASE_NAME,
+        old_schema,
+        migrations=tuple(
+            m
+            for m in MIGRATIONS
+            if m.name not in {"trigger_receipt_progress", "retired_job_assignments"}
+        ),
+    )
+    database = open_offline_database(old_spec)
+    try:
+        old = FactoryStore(database)
+        factory, leader, worker = await _team(old)
+        job = await old.jobs.create_job(
+            factory["id"], name="Build", prompt="Build", agent_member_id=worker["id"]
+        )
+        original = await old.jobs.create_run(factory["id"], job["id"], origin="manual")
+        await database.write_async(
+            lambda conn: conn.execute(
+                "UPDATE native_members SET state='retired' WHERE id=?", (worker["id"],)
+            )
+        )
+        await database.write_async(
+            lambda conn: conn.executemany(
+                "INSERT INTO factory_job_trigger_receipts(receipt,created_at) VALUES (?, ?)",
+                [(f"host:request:{seq}", "2026-11-25T12:00:00Z") for seq in range(35)],
+            )
+        )
+    finally:
+        database.close()
+
+    current = extension_database_spec(
+        tmp_path, "factory", DATABASE_NAME, SCHEMA_SQL, migrations=MIGRATIONS
+    )
+    database = open_offline_database(current)
+    try:
+        store = FactoryStore(database)
+        fixed = await store.jobs.get_job(job["id"])
+        assert fixed["revision"] == job["revision"] + 1
+        assert fixed["agent_member_id"] == ""
+        assert (await store.jobs.get_run(original["id"]))["member_id"] == worker["id"]
+        assert (await store.jobs.create_run(factory["id"], job["id"], origin="manual"))[
+            "member_id"
+        ] == leader["id"]
+        assert await database.read_async(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*), MIN(position), MAX(position) FROM factory_job_trigger_receipts"
+            ).fetchone()[:]
+        ) == (20, 15, 34)
+        assert (
+            await store.jobs.create_triggered_run(
+                factory["id"],
+                job["id"],
+                origin="webhook",
+                trigger_id="trg",
+                receipt="host:request:2",
+            )
+            is None
+        )
     finally:
         database.close()

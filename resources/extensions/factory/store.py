@@ -12,7 +12,7 @@ from core.extensions.operations import ExtensionOperationError
 from core.utils.timestamps import utc_now_timestamp
 
 from ._jobs_schema import SCHEMA_SQL as JOBS_SCHEMA_SQL
-from ._jobs_store import FactoryJobsStore
+from ._jobs_store import MAX_WEBHOOK_RUNS, FactoryJobsStore, receipt_position
 from ._native_schema import SCHEMA_SQL as NATIVE_SCHEMA_SQL
 from ._native_store import NativeFactoryStore
 
@@ -313,6 +313,32 @@ def _remove_model_overrides(connection: sqlite3.Connection) -> None:
         )
 
 
+def _clear_retired_job_assignments(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "UPDATE factory_jobs SET agent_member_id='', revision=revision+1, updated_at=? "
+        "WHERE agent_member_id IN (SELECT id FROM native_members WHERE state='retired')",
+        (utc_now_timestamp(),),
+    )
+
+
+def _index_trigger_receipts(connection: sqlite3.Connection) -> None:
+    for (receipt,) in connection.execute(
+        "SELECT receipt FROM factory_job_trigger_receipts WHERE source IS NULL"
+    ):
+        if progress := receipt_position(receipt):
+            connection.execute(
+                "UPDATE factory_job_trigger_receipts SET source=?, position=? WHERE receipt=?",
+                (*progress, receipt),
+            )
+    connection.execute(
+        "DELETE FROM factory_job_trigger_receipts WHERE receipt IN ("
+        "SELECT receipt FROM (SELECT receipt, source, ROW_NUMBER() OVER "
+        "(PARTITION BY source ORDER BY position DESC) AS n FROM factory_job_trigger_receipts "
+        "WHERE source IS NOT NULL) WHERE n > CASE WHEN source LIKE '%:request' THEN ? ELSE 1 END)",
+        (MAX_WEBHOOK_RUNS,),
+    )
+
+
 # Every migration an earlier Factory recorded stays declared: an undeclared
 # ``breaks_older`` migration makes the database refuse to open. Their data
 # steps are folded into ``global_workflows``, which reads any earlier setup.
@@ -326,6 +352,8 @@ MIGRATIONS = (
     Migration("native_factory_teams"),
     Migration("factory_budget_changes"),
     Migration("agent_profile_models", apply=_remove_model_overrides),
+    Migration("trigger_receipt_progress", apply=_index_trigger_receipts),
+    Migration("retired_job_assignments", apply=_clear_retired_job_assignments),
 )
 
 
