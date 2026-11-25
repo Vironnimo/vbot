@@ -218,12 +218,6 @@ def _text(value: Any, field: str, maximum: int = 20000, *, required: bool = Fals
     return value.strip()
 
 
-def _capacity(value: Any) -> int:
-    if type(value) is not int or not 1 <= value <= 10000:
-        raise _error("invalid_capacity", "Capacity must be an integer between 1 and 10000.")
-    return value
-
-
 def _member(
     connection: sqlite3.Connection, factory_id: str, member_id: str, *, active: bool = True
 ) -> Json:

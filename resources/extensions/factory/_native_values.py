@@ -30,10 +30,9 @@ PAGING = {"after": S, "limit": {"type": "integer", "minimum": 1, "maximum": 100}
 FACTORY = {
     "name": S,
     "remit": S,
-    "capacity": INTEGER,
     "config": CONFIG,
 }
-MEMBER = {"role": S, "instructions": S, "config": CONFIG, "capacity": INTEGER, **LOCAL}
+MEMBER = {"role": S, "instructions": S, "config": CONFIG, **LOCAL}
 
 
 def schema(properties: Json, required: tuple[str, ...] = ()) -> Json:
@@ -111,5 +110,5 @@ OPERATION_DESCRIPTIONS = {
     "member.add": "Add an existing Identity Agent without changing its global configuration.",
     "member.get": "Read one Factory member record.",
     "member.create": "Create a durable Identity Agent and add it to the Factory.",
-    "member.update": "Change the member's role, instructions, capacity or access in this Factory.",
+    "member.update": "Change the member's role, instructions or access in this Factory.",
 }

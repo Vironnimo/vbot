@@ -13,7 +13,7 @@ from core.tools.contracts import ToolContractError
 from core.utils.workers import settle_before_cancelling
 
 from ._native_identities import FactoryIdentities, personal_agents
-from ._native_records import _capacity, _text
+from ._native_records import _text
 from ._native_values import CONFIG, FACTORY, LOCAL, MEMBER, OPERATION_SCHEMAS
 from ._values import text
 from .store import FactoryError
@@ -140,8 +140,12 @@ class NativeFactoryManagement:
                 "agent_settings", "Open the team member's Agent profile to change its settings."
             )
 
+        if "capacity" in args:
+            raise FactoryError(
+                "invalid_field", "Set Max concurrent runs in the Extension settings."
+            )
         args = dict(args)
-        for key in ("capacity", "limit", "expected_revision", "priority"):
+        for key in ("limit", "expected_revision", "priority"):
             if key in args:
                 try:
                     args[key] = optional_int(
@@ -297,7 +301,6 @@ class NativeFactoryManagement:
                         "state",
                         "limits",
                         "config",
-                        "capacity",
                         "remit",
                         "clear_fields",
                         "leader_member_id",
@@ -355,7 +358,6 @@ class NativeFactoryManagement:
             )
             _text(settings["name"], "name", 200)
             _text(settings.get("remit", ""), "remit")
-            _capacity(settings.get("capacity", 2))
             if args.get("leader_agent_id"):
                 if args.get("leader_name") or args.get("leader_model"):
                     raise FactoryError(
@@ -473,7 +475,6 @@ class NativeFactoryManagement:
             await self._member_config(args, actor)
             _text(args.get("role", ""), "role", 200)
             _text(args.get("instructions", ""), "instructions")
-            _capacity(args.get("capacity", 1))
             info = (
                 await self.identities._create_identity(args)
                 if action == "create"
