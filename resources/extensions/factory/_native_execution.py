@@ -70,10 +70,6 @@ class NativeFactoryExecution:
     async def group_ids(self) -> set[str]:
         return {item["group_id"] for item in await self.all_executions()}
 
-    async def running(self) -> int:
-        total, _, _ = await self.store.active_execution_counts()
-        return int(total)
-
     async def _find(self, group_id: str) -> Json:
         # The opaque execution id is the sole native group suffix, never a
         # caller-selected member or task id.
@@ -152,6 +148,8 @@ class NativeFactoryExecution:
             self.service.request_schedule()
             return
         factory_id = record["id"] if resource == "factories" else record["factory_id"]
+        if resource == "members" and record["state"] == "retired":
+            self.sessions.invalidate_jobs(factory_id)
         executions = await self.all_executions(factory_id)
         for execution in executions:
             archive = (resource == "factories" and record["state"] == "archived") or (
@@ -179,22 +177,17 @@ class NativeFactoryExecution:
                     )
                 )
         if resource in {"factories", "members"}:
-            job_triggers = getattr(self.service, "job_triggers", None)
-            if job_triggers is not None:
-                await job_triggers.sync()
-            job_execution = getattr(self.service, "job_execution", None)
-            if job_execution is not None and (
-                (resource == "factories" and record["state"] == "archived")
-                or (resource == "members" and record["state"] == "retired")
+            await self.service.job_triggers.sync()
+            job_execution = self.service.job_execution
+            if (resource == "factories" and record["state"] == "archived") or (
+                resource == "members" and record["state"] == "retired"
             ):
                 for run in await self.service.records().jobs.list_active_runs():
                     if run["factory_id"] == factory_id and (
                         resource == "factories" or run["member_id"] == record["id"]
                     ):
                         await job_execution.cancel_run(run["id"])
-            badge = getattr(self.service, "_badge", None)
-            if badge is not None:
-                await badge()
+            await self.service._badge()
         self.service.request_schedule()
 
     async def block(self, execution: Json, reason: str, detail: Json | None = None) -> None:
@@ -288,13 +281,10 @@ class NativeFactoryExecution:
                 self.sessions._launch_later(execution)
         await self._schedule_topics(limit)
 
-    async def _capacity(self, factory: Json, member: Json, limit: int | None) -> bool:
-        _ = factory, member
+    async def has_run_slot(self, limit: int | None) -> bool:
         if limit is None or limit <= 0:
             return True
-        total, _, _ = await self.store.active_execution_counts()
-        jobs_running = await self.service.job_execution.running_count()
-        return bool(total + jobs_running < limit)
+        return bool(await self.service.records().jobs.working_count() < limit)
 
     @staticmethod
     def _model_allowed(model: str, allowed: list[str]) -> bool:

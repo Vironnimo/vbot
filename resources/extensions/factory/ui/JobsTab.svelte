@@ -10,6 +10,7 @@
   import Toggle from '@vbot/extension-sdk/ui/Toggle.svelte';
   import TriggerEditor from './TriggerEditor.svelte';
   import {
+    newRequestId,
     copy,
     hasEnabledTrigger,
     memberLabel,
@@ -78,7 +79,7 @@
     form.triggers = [
       ...form.triggers,
       {
-        id: crypto.randomUUID(),
+        id: newRequestId(),
         type,
         title: '',
         schedule: type === 'schedule' ? '0 9 * * 1-5' : '',

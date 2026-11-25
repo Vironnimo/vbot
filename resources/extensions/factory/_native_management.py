@@ -13,7 +13,7 @@ from core.tools.contracts import ToolContractError
 from core.utils.workers import settle_before_cancelling
 
 from ._native_identities import FactoryIdentities, personal_agents
-from ._native_records import _capacity, _text
+from ._native_records import _text
 from ._native_values import CONFIG, FACTORY, LOCAL, MEMBER, OPERATION_SCHEMAS
 from ._values import text
 from .store import FactoryError
@@ -140,8 +140,12 @@ class NativeFactoryManagement:
                 "agent_settings", "Open the team member's Agent profile to change its settings."
             )
 
+        if "capacity" in args:
+            raise FactoryError(
+                "invalid_field", "Set Max concurrent runs in the Extension settings."
+            )
         args = dict(args)
-        for key in ("capacity", "limit", "expected_revision", "priority"):
+        for key in ("limit", "expected_revision", "priority"):
             if key in args:
                 try:
                     args[key] = optional_int(
@@ -238,7 +242,7 @@ class NativeFactoryManagement:
             return {resource: previous}
         if previous is not None:
             self._revision(previous, args)
-        if factory and factory.get("state") == "archived":
+        if factory and factory.get("state") == "archived" and name != "factory.restore":
             raise FactoryError(
                 "factory_archived", "This Factory is archived. Its records remain readable."
             )
@@ -297,7 +301,6 @@ class NativeFactoryManagement:
                         "state",
                         "limits",
                         "config",
-                        "capacity",
                         "remit",
                         "clear_fields",
                         "leader_member_id",
@@ -355,7 +358,6 @@ class NativeFactoryManagement:
             )
             _text(settings["name"], "name", 200)
             _text(settings.get("remit", ""), "remit")
-            _capacity(settings.get("capacity", 2))
             if args.get("leader_agent_id"):
                 if args.get("leader_name") or args.get("leader_model"):
                     raise FactoryError(
@@ -407,6 +409,10 @@ class NativeFactoryManagement:
                     "member_profile_unavailable", "Choose a member with an available Agent profile."
                 )
             patch["leader_member_id"] = candidate["id"]
+        if action == "restore":
+            if previous["state"] != "archived":
+                raise FactoryError("wrong_state", "Only archived Factories can be restored.")
+            patch["state"] = "paused"
         if action == "archive":
             patch["state"] = "archived"
         clear_fields = args.get("clear_fields", [])
@@ -473,7 +479,6 @@ class NativeFactoryManagement:
             await self._member_config(args, actor)
             _text(args.get("role", ""), "role", 200)
             _text(args.get("instructions", ""), "instructions")
-            _capacity(args.get("capacity", 1))
             info = (
                 await self.identities._create_identity(args)
                 if action == "create"

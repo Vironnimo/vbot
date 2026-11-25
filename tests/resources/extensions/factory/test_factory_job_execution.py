@@ -115,6 +115,7 @@ class _FakeService:
         self.host.temporary_agents = groups
         self.lock = asyncio.Lock()
         self._closing = False
+        self.limit: int | None = None
         self.schedule_requests = 0
 
     def records(self) -> FactoryStore:
@@ -122,6 +123,12 @@ class _FakeService:
 
     async def project(self, project_id: str) -> Json:
         return {"id": project_id, "cwd": str(self.host.data_dir / project_id)}
+
+    def wip_limit(self) -> int | None:
+        return self.limit
+
+    async def _badge(self) -> None:
+        self.host.set_page_badge("board", await self.store.jobs.attention_count())
 
     def request_schedule(self) -> None:
         self.schedule_requests += 1
@@ -172,9 +179,27 @@ async def test_schedule_admits_queued_runs_respecting_wip_limit(
     r2 = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
     r3 = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
 
-    await engine.schedule(wip_limit=2)
+    topic = await store.native.create_topic(
+        factory["id"], "Leader chat", participants=[factory["leader_member_id"]]
+    )
+    chat = await store.native.create_execution(
+        factory["id"],
+        "topic",
+        topic["id"],
+        factory["leader_member_id"],
+        1,
+        group_id="",
+        participant_id="leader",
+        state="admitting",
+    )
+    engine.service.limit = 1
+    await engine.schedule()
+    assert groups.started == []
+    await store.native.change_execution(chat["id"], {"state": "idle"})
+    engine.service.limit = 2
+    await engine.schedule()
 
-    assert await engine.running_count() == 2
+    assert await store.jobs.working_count() == 2
     assert (await store.jobs.get_run(r1["id"]))["state"] == "running"
     assert (await store.jobs.get_run(r2["id"]))["state"] == "running"
     assert (await store.jobs.get_run(r3["id"]))["state"] == "queued"
@@ -194,7 +219,8 @@ async def test_normal_completion_without_tool_settles_done_with_summary(
         factory["id"], name="Build", prompt="Build project", agent_member_id=worker["id"]
     )
     run = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
-    await engine.schedule(wip_limit=1)
+    engine.service.limit = 1
+    await engine.schedule()
 
     groups.snapshots[run["group_id"]] = [
         _FakeMessage(role="user", content="Build project", run_id="run-1"),
@@ -216,7 +242,8 @@ async def test_completion_after_needs_attention_keeps_state_and_notifies(
         factory["id"], name="Deploy", prompt="Deploy app", agent_member_id=worker["id"]
     )
     run = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
-    await engine.schedule(wip_limit=1)
+    engine.service.limit = 1
+    await engine.schedule()
 
     await store.jobs.transition_run(
         run["id"], "needs_attention", question="Which environment should I deploy to?"
@@ -238,11 +265,13 @@ async def test_reply_run_resumes_needs_attention_and_delivers_to_same_session(
         factory["id"], name="Deploy", prompt="Deploy app", agent_member_id=worker["id"]
     )
     run = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
-    await engine.schedule(wip_limit=1)
+    engine.service.limit = 1
+    await engine.schedule()
     await store.jobs.transition_run(
         run["id"], "needs_attention", question="Which environment?", reason="waiting_input"
     )
 
+    await engine.run_finished(_request_context(run["group_id"]), outcome="success")
     resumed = await engine.reply_run(run["id"], "Deploy to staging")
     assert resumed["state"] == "running"
     assert resumed["question"] == ""
@@ -263,13 +292,44 @@ async def test_cancel_run_transitions_cancelled_and_frees_wip(
         factory["id"], name="Lint", prompt="Run linter", agent_member_id=worker["id"]
     )
     run = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
-    await engine.schedule(wip_limit=1)
+    engine.service.limit = 1
+    await engine.schedule()
 
     cancelled = await engine.cancel_run(run["id"])
     assert cancelled["state"] == "cancelled"
-    assert await engine.running_count() == 0
+    assert await store.jobs.working_count() == 0
     assert (run["group_id"], "cancelled") in groups.closed
     assert service.schedule_requests >= 1
+
+
+async def test_cancel_during_host_admission_preserves_the_cancelled_run(
+    tmp_path: Path, factory_store: FactoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from resources.extensions.factory._job_management import FactoryJobManagement
+
+    engine, store, _, groups, service, factory, _ = await _setup(tmp_path, factory_store)
+    service.job_execution = engine  # type: ignore[attr-defined]
+    management = FactoryJobManagement(service)  # type: ignore[arg-type]
+    run = await store.jobs.create_run(factory["id"], origin="manual", prompt="Check build")
+    started, release = asyncio.Event(), asyncio.Event()
+    original_start = groups.start
+
+    async def blocked_start(*args: Any) -> Any:
+        started.set()
+        await release.wait()
+        return await original_start(*args)
+
+    monkeypatch.setattr(groups, "start", blocked_start)
+    scheduling = asyncio.create_task(engine.schedule())
+    try:
+        await started.wait()
+        assert not service.lock.locked()
+        await management.operation("job_run.cancel", {"run_id": run["id"]})
+    finally:
+        release.set()
+        await scheduling
+    assert (await store.jobs.get_run(run["id"]))["state"] == "cancelled"
+    assert await store.jobs.working_count() == 0
 
 
 async def test_reconcile_marks_orphaned_running_runs_as_failed(
@@ -334,6 +394,8 @@ async def test_tool_access_overlap_and_reply_run_edge_cases(
     await engine.run_finished(_request_context(run["group_id"], "stale-run-id"), outcome="error")
     assert (await store.jobs.get_run(run["id"]))["state"] == "running"
 
+    await engine.run_finished(_request_context(run["group_id"], "run-1"), outcome="success")
+
     # reply_run rolls back to failed if groups.start raises.
     await store.jobs.transition_run(run["id"], "needs_attention", question="Continue?")
 
@@ -362,7 +424,8 @@ async def test_cancel_via_management_does_not_deadlock_when_close_triggers_run_f
         factory["id"], name="Deadlock Check", prompt="Long task", agent_member_id=worker["id"]
     )
     run = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
-    await engine.schedule(wip_limit=1)
+    engine.service.limit = 1
+    await engine.schedule()
 
     # Simulate host close_group synchronously invoking run_finished (which acquires service.lock).
     original_close = groups.close_group
@@ -394,7 +457,8 @@ async def test_schedule_default_unlimited_and_dismiss_clears_badge(
     r2 = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
     r3 = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
 
-    await engine.schedule(wip_limit=None)
+    engine.service.limit = None
+    await engine.schedule()
     assert (await store.jobs.get_run(r1["id"]))["state"] == "running"
     assert (await store.jobs.get_run(r2["id"]))["state"] == "running"
     assert (await store.jobs.get_run(r3["id"]))["state"] == "running"

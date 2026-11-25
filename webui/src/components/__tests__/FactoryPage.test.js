@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
   button,
   calls,
@@ -12,7 +12,9 @@ import {
 } from './FactoryPage.support.js';
 
 describe('FactoryPage', () => {
+  afterEach(() => vi.unstubAllGlobals());
   it('sets up a new Factory for a Project without one', async () => {
+    vi.stubGlobal('crypto', {});
     const { bridge, operation } = createFactoryBridge({ established: false });
     await render(bridge, '/project/project-b');
 
@@ -32,6 +34,7 @@ describe('FactoryPage', () => {
     expect(calls(operation, 'factory.create')[0][1]).toMatchObject({
       project_id: 'project-b',
       leader_name: 'Atlas',
+      request_id: expect.any(String),
       leader_model: 'demo/worker',
       remit: 'Ship project B',
     });
@@ -279,6 +282,13 @@ describe('FactoryPage', () => {
     expect(calls(operation, 'factory.archive')[0][1]).toMatchObject({
       id: 'fac-one',
     });
+    await bridge.pushRoute('/project/project-a');
+    await settle();
+    expect(button(t('factory.setup.button'))).toBeUndefined();
+    button(t('factory.restore')).click();
+    await settle();
+    expect(calls(operation, 'factory.restore')[0][1].id).toBe('fac-one');
+    expect(button(t('factory.resumeTeam'))).toBeDefined();
   });
 
   it('reloads target data when navigating from Overview to a Job Run detail route', async () => {

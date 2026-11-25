@@ -5,7 +5,7 @@
   import ContextUsageRing from '@vbot/extension-sdk/ui/ContextUsageRing.svelte';
   import MarkdownContent from '@vbot/extension-sdk/ui/MarkdownContent.svelte';
   import TextArea from '@vbot/extension-sdk/ui/TextArea.svelte';
-  import { failureText } from './presentation.js';
+  import { newRequestId, failureText } from './presentation.js';
 
   let {
     model,
@@ -154,7 +154,7 @@
     };
     const signature = JSON.stringify(args);
     if (attempt?.signature !== signature)
-      attempt = { signature, id: crypto.randomUUID() };
+      attempt = { signature, id: newRequestId() };
     sending = true;
     request++;
     error = '';

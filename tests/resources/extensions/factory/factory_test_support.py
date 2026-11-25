@@ -37,6 +37,9 @@ class FakeTriggers:
     def set_handler(self, handler: Callable[[Json], Awaitable[None]] | None) -> None:
         self.handler = handler
 
+    def get(self, trigger_id: str) -> Json:
+        return next(item for item in self.items.values() if item["id"] == trigger_id)
+
     def check_schedule(self, schedule: str) -> None:
         if schedule.startswith("bad"):
             raise ValueError("Use a cron expression such as 0 9 * * *")
@@ -89,6 +92,7 @@ class FakeHost:
 
     def __init__(self, directory: Path) -> None:
         self.authority: Literal["user", "authorized_task", "none"] = "none"
+        self.pending_approvals = None
         self.inspect_prompt: Callable[[Any, str | None], Awaitable[Json]] | None = None
         self.authority_calls: list[ToolContext] = []
         self.published: list[tuple[str, list[str], int]] = []

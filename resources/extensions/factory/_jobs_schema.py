@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-SCHEMA_SQL = """
+ATTENTION_FILTER = (
+    "(state='needs_attention' OR (state='failed' AND "
+    "COALESCE(json_extract(body_json,'$.acknowledged'),0)=0))"
+)
+
+SCHEMA_SQL = f"""
 CREATE TABLE factory_jobs (
  id TEXT PRIMARY KEY,
  factory_id TEXT NOT NULL REFERENCES native_factories(id),
@@ -34,8 +39,16 @@ CREATE TABLE factory_job_runs (
 CREATE INDEX factory_job_runs_factory ON factory_job_runs(factory_id, state, created_at DESC, id);
 CREATE INDEX factory_job_runs_job ON factory_job_runs(job_id, created_at DESC, id);
 
+CREATE INDEX factory_runs_attention ON factory_job_runs(factory_id, created_at DESC, id)
+ WHERE {ATTENTION_FILTER};
+CREATE INDEX factory_runs_running ON factory_job_runs(state) WHERE state='running';
+
 CREATE TABLE factory_job_trigger_receipts (
  receipt TEXT PRIMARY KEY,
+ source TEXT,
+ position ANY,
  created_at TEXT NOT NULL
 ) STRICT;
+CREATE INDEX factory_receipts_progress ON factory_job_trigger_receipts(source, position DESC)
+ WHERE source IS NOT NULL;
 """

@@ -1,4 +1,5 @@
 <script>
+  import { newRequestId } from './presentation.js';
   import { SvelteMap } from 'svelte/reactivity';
   import { t } from '@vbot/extension-sdk/lib/i18n.js';
   import Banner from '@vbot/extension-sdk/ui/Banner.svelte';
@@ -91,7 +92,7 @@
       model: '',
       role: '',
       instructions: '',
-      request_id: crypto.randomUUID(),
+      request_id: newRequestId(),
     };
     addOpen = true;
   }

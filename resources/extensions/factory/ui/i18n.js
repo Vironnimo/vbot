@@ -6,6 +6,7 @@ export default {
   'factory.loading': 'Loading Factory…',
   'factory.runningCount': '{count} running',
   'factory.state.active': 'Active',
+  'factory.restore': 'Restore Factory',
   'factory.state.paused': 'Paused',
   'factory.state.archived': 'Archived',
   'factory.pauseTeam': 'Pause Factory',
@@ -146,7 +147,7 @@ export default {
   'factory.team.retire': 'Retire',
   'factory.team.retireTitle': 'Retire team member',
   'factory.team.retireConfirm':
-    'Retire "{name}"? Active Job Runs assigned to this member will be cancelled.',
+    'Retire "{name}"? Their Jobs will use the Leader. Active Job Runs assigned to this member will be cancelled.',
   'factory.team.retired': 'Retired',
   'factory.team.createdAgent': 'Factory-created Agent',
   'factory.team.linkedAgent': 'Linked existing Agent',

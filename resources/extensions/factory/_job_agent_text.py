@@ -8,6 +8,19 @@ from ._native_agent_text import _bounded, _data
 
 type Json = dict[str, Any]
 
+TRIGGER_SCHEMA: Json = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "type": {"type": "string", "enum": ["schedule", "webhook"]},
+        "title": {"type": "string"},
+        "schedule": {"type": "string"},
+        "enabled": {"type": "boolean"},
+    },
+    "required": ["type"],
+    "additionalProperties": False,
+}
+
 JOB_STATUS_TOOL_NAME = "factory_job_status"
 LEADER_JOBS_TOOL_NAME = "factory_jobs"
 
@@ -71,7 +84,7 @@ _LEADER_JOBS_PARAMETERS: Json = {
                 "reply",
             ],
             "description": (
-                "update changes only the fields you send. trigger starts an immediate run. "
+                "update changes only the fields you send. trigger queues a Job Run. "
                 "runs lists recent job runs. cancel stops a queued/running/waiting run. "
                 "reply resumes a waiting or failed run."
             ),
@@ -79,14 +92,13 @@ _LEADER_JOBS_PARAMETERS: Json = {
         "job_id": {
             "type": "string",
             "description": (
-                "Job id returned by list, get, or create. For get, update, delete, or "
-                "trigger (if name is omitted); optional filter for runs."
+                "Required for update. Identifies a job for get, delete, trigger, or runs."
             ),
         },
         "name": {
             "type": "string",
             "description": (
-                "Required for create. Exact job name; can identify a job for get or "
+                "Required for create. Exact job name can identify a job for get, delete, or "
                 "trigger when job_id is omitted."
             ),
         },
@@ -103,7 +115,7 @@ _LEADER_JOBS_PARAMETERS: Json = {
         "agent_member_id": {
             "type": "string",
             "description": (
-                "Factory member id assigned to run this job. Omit to use the Factory Leader."
+                "Factory member id. The default is the Leader. Send an empty string to restore it."
             ),
         },
         "member_id": {
@@ -115,16 +127,7 @@ _LEADER_JOBS_PARAMETERS: Json = {
         },
         "triggers": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "type": {"type": "string", "enum": ["schedule", "webhook"]},
-                    "title": {"type": "string"},
-                    "schedule": {"type": "string"},
-                    "enabled": {"type": "boolean"},
-                },
-            },
+            "items": TRIGGER_SCHEMA,
             "description": (
                 "Schedule (5-field cron, every <duration>, in <duration>, or ISO timestamp) "
                 "or webhook triggers for this job. Omit for no triggers."

@@ -14,7 +14,6 @@ from vbot_extension_sdk import write_profile_assignment
 from ._native_dispatch import NativeDispatchStore
 from ._native_records import (
     Json,
-    _capacity,
     _dump,
     _error,
     _get,
@@ -46,7 +45,6 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
         project_id = _text(project_id, "project_id", 200, required=True)
         leader_agent_id = _text(leader_agent_id, "leader_agent_id", 200, required=True)
         name, remit = _text(name, "name", 200), _text(remit, "remit")
-        capacity = _capacity(settings.pop("capacity", 2))
         leader_created_by_factory = bool(settings.pop("leader_created_by_factory", False))
         leader_name = _text(settings.pop("leader_name", leader_agent_id), "leader_name", 200)
 
@@ -67,7 +65,8 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
                     "name": name or project_id,
                     "remit": remit,
                     "leader_member_id": member_id,
-                    "capacity": capacity,
+                    # Older Factory versions require these values when updating a record.
+                    "capacity": 2,
                     "config": settings.get("config", {}),
                     "limits": settings.get("limits", {}),
                 },
@@ -148,29 +147,8 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
                 raise _error("invalid_state", "Factory state must be active, paused or archived.")
             if proposed["project_id"] != previous["project_id"]:
                 raise _error("immutable_field", "A Factory cannot move to another Project.")
-            _capacity(proposed["capacity"])
             _member(connection, factory_id, proposed["leader_member_id"])
-            saved = _save(connection, "factory", previous, patch, actor, "updated")
-            if saved["state"] == "archived":
-                for row in connection.execute(
-                    "SELECT id FROM native_tasks WHERE factory_id = ? AND state NOT IN "
-                    "('done', 'cancelled')",
-                    (factory_id,),
-                ).fetchall():
-                    task = _get(connection, "task", row[0])
-                    _save(
-                        connection,
-                        "task",
-                        task,
-                        {
-                            "state": "paused",
-                            "reason": "factory_archived",
-                            "epoch": task["epoch"] + 1,
-                        },
-                        actor,
-                        "factory_archived",
-                    )
-            return saved
+            return _save(connection, "factory", previous, patch, actor, "updated")
 
         return await self.database.run_async(
             write_profile_assignment,
@@ -188,14 +166,12 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
         role: str = "",
         instructions: str = "",
         config: Json | None = None,
-        capacity: int = 1,
         created_by_factory: bool = False,
         actor: str = "user",
         **fields: Any,
     ) -> Json:
         agent_id = _text(agent_id, "agent_id", 200, required=True)
         role, instructions = _text(role, "role", 200), _text(instructions, "instructions")
-        _capacity(capacity)
 
         def write(connection: sqlite3.Connection) -> Json:
             factory = _get(connection, "factory", factory_id)
@@ -222,7 +198,7 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
                     "role": role,
                     "instructions": instructions,
                     "config": config or {},
-                    "capacity": capacity,
+                    "capacity": 1,
                     "created_by_factory": created_by_factory,
                 },
                 actor,
@@ -318,7 +294,6 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
             proposed = _merge(previous, patch)
             if proposed["state"] not in {"active", "retired"}:
                 raise _error("invalid_state", "Member state must be active or retired.")
-            _capacity(proposed["capacity"])
             factory = _get(connection, "factory", previous["factory_id"])
             if (
                 proposed["state"] == "retired"
@@ -330,24 +305,11 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
                 )
             saved = _save(connection, "member", previous, patch, actor, "updated")
             if saved["state"] == "retired":
-                for row in connection.execute(
-                    "SELECT id FROM native_tasks WHERE assignee_id = ? AND state NOT IN "
-                    "('done', 'cancelled')",
-                    (member_id,),
-                ).fetchall():
-                    task = _get(connection, "task", row[0])
-                    _save(
-                        connection,
-                        "task",
-                        task,
-                        {
-                            "state": "blocked",
-                            "reason": "member_retired",
-                            "epoch": task["epoch"] + 1,
-                        },
-                        actor,
-                        "member_retired",
-                    )
+                connection.execute(
+                    "UPDATE factory_jobs SET agent_member_id='', revision=revision+1, "
+                    "updated_at=? WHERE agent_member_id=? AND factory_id=?",
+                    (saved["updated_at"], member_id, previous["factory_id"]),
+                )
             return saved
 
         return await self.database.write_async(write)

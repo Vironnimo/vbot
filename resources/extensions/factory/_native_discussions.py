@@ -94,7 +94,7 @@ class NativeDiscussions:
                             native.service.request_schedule()
                     continue
                 active = current is not None and current["state"] == "running"
-                if not active and not await native._capacity(factory, member, limit):
+                if not active and not await native.has_run_slot(limit):
                     continue
                 content = native_input(
                     "discussion",

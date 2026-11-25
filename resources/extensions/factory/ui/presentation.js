@@ -124,3 +124,10 @@ export function summaryPreview(text) {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+export function newRequestId() {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
+}
