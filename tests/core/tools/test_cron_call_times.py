@@ -365,6 +365,7 @@ def test_cron_in_a_zone_with_a_constant_offset_converts(tool: CronTool) -> None:
     ("server", "zone", "schedule", "converted"),
     [
         ("UTC", "Asia/Tokyo", "30 3,9-17 * * *", "30 18,0-8 * * *"),
+        ("UTC", "Asia/Tokyo", "0 22-2 * * *", "0 13-14,15-17 * * *"),
         ("UTC", "Asia/Tokyo", "0 3 * * 1", "0 18 * * 0"),
         ("UTC", "Asia/Tokyo", "0 1-2 * * mon-fri", "0 16-17 * * 0-4"),
         ("UTC", "Pacific/Kiritimati", "0 9 * * 0,3", "0 19 * * 2,6"),
@@ -395,6 +396,8 @@ def test_cron_under_a_constant_offset_fires_at_the_moments_the_zone_means(
         "0 3 1 * *",  # the day before the 1st is no fixed day of the month
         "0 3 * 1 *",  # 03:00 on January 1st is December 31st in UTC
         "0 * * * 1",  # Monday's hours start on Sunday in UTC
+        "60 9 * * *",  # An invalid literal minute must not roll into the next hour.
+        "0 33 * * *",  # An invalid literal hour must not roll into the next day.
         # Digits int() cannot read name no hour, weekday or step to convert.
         "0 \u00b2 * * *",
         "0 3 * * \u00b2",
