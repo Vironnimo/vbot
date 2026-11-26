@@ -114,16 +114,16 @@ from core.automation._librarian_state import (
 )
 from core.automation.learning import LearningUndoFailedError
 from core.config_validation import format_report_diagnostics, read_json_file
-from core.json_documents import write_json_document
+from core.json_documents import JsonDocumentWriteError, write_json_document
 from core.prompts.briefs import librarian_brief
-from core.runs import RunKind
+from core.runs import RunKind, RunNotFoundError
 from core.sessions import SESSION_AUTO_TITLE_INITIALIZED_KEY, SESSION_AUTO_TITLE_KEY
 from core.settings import is_valid_agent_id
 from core.skills import SkillAuthoringError, SkillAuthoringService, SkillRegistry, SkillWriter
 from core.statistics.skills import SkillActivationUse, SkillUse
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.automation.learning import LearningChanges
@@ -990,6 +990,7 @@ class LibrarianService:
             },
         )
         try:
+            run_manager = self._runtime.chat_run_manager
             run = await self._runtime.chat_loop.start_run(
                 LIBRARIAN_AGENT_ID,
                 brief,
@@ -1006,12 +1007,25 @@ class LibrarianService:
             return str(error) or type(error).__name__
         active.session_id, active.run_id = session.id, run.id
         active.consolidation = "failed"
-        await self._write_progress(agent_id, active)
-        # Observers can open the Session while its Run works.
-        self._announce()
         try:
+            try:
+                await settle_before_cancelling(self._write_progress(agent_id, active))
+            except OSError, JsonDocumentWriteError:
+                # Admission already happened. Keep the reservation and try to
+                # store the Run's references with the pass's terminal record.
+                _LOGGER.warning("Librarian Run references could not be saved (agent=%s)", agent_id)
+            # Observers can open the Session while its Run works.
+            self._announce()
             await run.wait()
         except asyncio.CancelledError:
+            with suppress(RunNotFoundError):
+                await finish_despite_cancel(
+                    run_manager.cancel(
+                        run.id,
+                        reason="shutdown" if self._closed else "user",
+                        initiator="librarian",
+                    )
+                )
             raise
         except Exception as error:
             _LOGGER.warning("Librarian consolidation failed (agent=%s): %s", agent_id, error)

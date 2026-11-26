@@ -28,6 +28,7 @@ from core.automation.librarian import (
     librarian_candidates,
     validate_librarian_state_file,
 )
+from core.json_documents import JsonDocumentWriteError
 from core.memory import MemoryService
 from core.prompts.briefs import librarian_brief
 from core.runs import RunKind
@@ -83,6 +84,7 @@ class _Harness:
         # Called with the start kwargs while the consolidation Run "runs".
         self.on_run: Any = None
         self.run_gate: asyncio.Event | None = None
+        self.cancelled_runs: list[tuple[str, str, str]] = []
         # Set once the pass awaits its consolidation Run.
         self.run_awaited = asyncio.Event()
         self.now = datetime.now(UTC) + _LATER
@@ -118,6 +120,7 @@ class _Harness:
             chat_loop=SimpleNamespace(start_run=self._start_run),
             chat_run_manager=SimpleNamespace(
                 has_activity_for_agent=lambda agent_id, *, project_id: agent_id in self.busy,
+                cancel=self._cancel_run,
             ),
         )
 
@@ -224,6 +227,11 @@ class _Harness:
 
         run.wait = wait
         return run
+
+    async def _cancel_run(self, run_id: str, *, reason: str, initiator: str) -> None:
+        self.cancelled_runs.append((run_id, reason, initiator))
+        if self.run_gate is not None:
+            self.run_gate.set()
 
 
 @pytest.fixture
@@ -791,7 +799,11 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
     assert (await harness.service.status("main"))["running_session_id"] == "lib-2"
     running = await harness.service.overview()
     assert (running["running"], running["running_session_id"]) == ("main", "lib-2")
+    # Runtime withdraws readiness before closing the Librarian.
+    del cast(Any, harness.service._runtime).chat_run_manager
     await harness.service.aclose()
+
+    assert harness.cancelled_runs == [("run-lib-2", "shutdown", "librarian")]
 
     status = await harness.service.status("main")
     interrupted = status["last_pass"]
@@ -832,6 +844,42 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
         for record in overview["passes"][:3]
     ] == [("main", "Main", "lib-2"), ("main", "Main", None), ("main", "Main", "lib-1")]
     assert overview["passes"][0]["changed"] == interrupted["changed"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [OSError, JsonDocumentWriteError])
+async def test_a_progress_write_failure_keeps_the_admitted_consolidation_reserved(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
+) -> None:
+    harness.now = datetime.now(UTC)
+    for name in ("deploy-web", "deploy-api"):
+        harness.authoring.create(harness.home("main"), name, _document(name), writer=_AGENT)
+    harness.run_gate = asyncio.Event()
+    write_progress = harness.service._write_progress
+
+    async def fail_after_admission(agent_id: str, active: Any) -> None:
+        if active.run_id is not None:
+            raise failure("Temporarily unable to persist the Run references")
+        await write_progress(agent_id, active)
+
+    monkeypatch.setattr(harness.service, "_write_progress", fail_after_admission)
+    await harness.service.run("main")
+    try:
+        await asyncio.wait_for(harness.run_awaited.wait(), timeout=2)
+        assert harness.service.running("main")
+        with pytest.raises(LibrarianBusyError):
+            await harness.service.run("main")
+    finally:
+        harness.run_gate.set()
+        await harness.service.wait_for_pass("main")
+
+    settled = (await harness.service.status("main"))["last_pass"]
+    assert (settled["outcome"], settled["consolidation"], settled["run_id"]) == (
+        "completed",
+        "ran",
+        "run-lib-1",
+    )
+    await harness.service.aclose()
 
 
 @pytest.mark.asyncio
