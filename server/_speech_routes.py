@@ -28,12 +28,12 @@ from server._http_dependencies import (
     Response,
     StreamingResponse,
 )
-from server._media_transfers import until_disconnect
 from server._request_bodies import (
     _parse_upload_file_with_limit,
     _read_json_payload_with_limit,
     _read_upload_file_with_limit,
     _require_json_media_type,
+    until_disconnect,
 )
 from server.events import RESOURCE_KIND_DEBUG_TRACES
 from server.rpc.event_bridge import publish_resource_changed

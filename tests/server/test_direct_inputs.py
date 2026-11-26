@@ -10,6 +10,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from starlette.types import Message, Scope
 
 from core.access.config import access_config
 from server._direct_inputs import register_input_routes
@@ -41,12 +42,12 @@ async def input_http():
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://localhost"
     ) as client:
-        yield client, service
+        yield client, service, app
 
 
 @pytest.mark.asyncio
 async def test_submit_poll_and_optional_wait_share_one_request(input_http):
-    client, service = input_http
+    client, service, _app = input_http
     headers = {"Authorization": "Bearer test-secret", "Idempotency-Key": "task-1"}
     body = {"prompt": "Do this", "run_overrides": {"model": "fake/model"}}
     first = await client.post("/api/inputs/input", json=body, headers=headers)
@@ -64,7 +65,7 @@ async def test_submit_poll_and_optional_wait_share_one_request(input_http):
 
 @pytest.mark.asyncio
 async def test_authentication_and_bounded_json_precede_submission(input_http):
-    client, service = input_http
+    client, service, _app = input_http
     for headers in (
         {},
         {"Authorization": "Bearer wrong"},
@@ -87,3 +88,55 @@ async def test_authentication_and_bounded_json_precede_submission(input_http):
     )
     assert oversized.status_code == 413
     service.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_ends_only_the_task_inputs_http_wait(input_http):
+    client, service, app = input_http
+    waiting = asyncio.Event()
+    queued = asyncio.get_running_loop().create_future()
+
+    async def wait_for_accepted_run(*_args):
+        waiting.set()
+        await asyncio.wait((queued,))
+
+    service.wait.side_effect = wait_for_accepted_run
+    scope: Scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "path": "/api/inputs/input",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"authorization", b"Bearer test-secret")],
+        "scheme": "http",
+        "client": ("127.0.0.1", 40000),
+        "server": ("127.0.0.1", 6656),
+    }
+    received: asyncio.Queue[Message] = asyncio.Queue()
+    received.put_nowait(
+        {"type": "http.request", "body": b'{"prompt":"work","wait":true}', "more_body": False}
+    )
+    sent: list[Message] = []
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    request = asyncio.create_task(app(scope, received.get, send))
+    try:
+        async with asyncio.timeout(2):
+            await waiting.wait()
+            received.put_nowait({"type": "http.disconnect"})
+            await request
+        assert not queued.done()
+        service.submit.assert_awaited_once()
+        assert sent[0]["status"] == 499
+        queued.set_result(None)
+        status = await client.get(
+            "/api/inputs/input/requests/request", headers={"Authorization": "Bearer test-secret"}
+        )
+        assert status.status_code == 200 and status.json()["status"] == "completed"
+    finally:
+        if not queued.done():
+            queued.cancel()
+        await asyncio.gather(request, return_exceptions=True)
