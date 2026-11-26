@@ -70,11 +70,11 @@ def _declared_name(package: Path) -> str:
     return name.strip()
 
 
-def _occupied_skill_name(destination: Path) -> bool:
-    """Check both the destination folder and existing packages declaring its name."""
+def _occupied_skill_name(destination: Path, name: str | None = None) -> bool:
+    """Check both the destination folder and existing packages declaring the name."""
+    name = destination.name if name is None else name
     return exists_strict(destination, follow_symlinks=False) or any(
-        skill.name == destination.name
-        for skill in SkillRegistry.load(destination.parent).list_all()
+        skill.name == name for skill in SkillRegistry.load(destination.parent).list_all()
     )
 
 

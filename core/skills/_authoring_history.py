@@ -35,6 +35,8 @@ from core.skills._revert import (
     revert_revisions,
 )
 from core.skills._revert_journal import read_journal, require_revert_idle, revert_pending
+from core.skills.skills import SkillRegistry
+from core.utils.ids import has_id_entry
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -57,10 +59,15 @@ class SkillRevisions:
             _check_writer(writer)
             if writer.actor != "human":
                 raise SkillAuthoringError("Only a person can pin or unpin a Skill.")
-            skill_dir = self._owner._existing_skill_dir(target_root, skill_name)
+            requested = self._owner._skill_dir(target_root, skill_name)
+            package = _named_package(requested.parent, skill_name)
+            if package is None:
+                raise SkillAuthoringError(f"Skill '{skill_name}' not found.")
+            folder = package.name
+            skill_dir = self._owner._existing_skill_dir(target_root, folder)
             history = SkillHistory(skill_dir.parent)
             require_revert_idle(history.home)
-            require_idle(history.home, skill_name)
+            require_idle(history.home, skill_name, folder)
             revision: int | None = None
             try:
                 record = history.observe(skill_name, skill_dir)
@@ -74,6 +81,7 @@ class SkillRevisions:
                         run_kind=writer.run_kind,
                         subject_created_at=writer.subject_created_at,
                         pinned=pinned,
+                        package=folder,
                     ).id
             except OSError as error:
                 raise SkillAuthoringError(
@@ -103,7 +111,7 @@ class SkillRevisions:
                 known = history.records()
                 for package in _live_packages(root):
                     record = known.get(package.name)
-                    if intent is not None and package.name == intent.name:
+                    if intent is not None and package.name == intent.package_name:
                         if not intent.matches(package):
                             continue
                     elif record is None:
@@ -140,15 +148,15 @@ class SkillRevisions:
             root = self._owner._resolve(target_root)
             history = SkillHistory(root)
             try:
-                package = _live_package(root, skill_name)
+                package = _named_package(root, skill_name)
                 if package is None:
                     return None
                 if revert_pending(root):
                     return None
                 intent = read_intent(root)
-                if intent is not None and intent.name == skill_name:
-                    return history.record(skill_name) if intent.matches(package) else None
-                return history.record(skill_name) or history.observe(skill_name, package)
+                if intent is not None and intent.package_name == package.name:
+                    return history.record(package.name) if intent.matches(package) else None
+                return history.record(package.name) or history.observe(skill_name, package)
             except (OSError, SkillAuthoringError) as error:
                 _LOGGER.warning("Skill history of %s cannot be read: %s", root, error)
                 return None
@@ -166,25 +174,33 @@ class SkillRevisions:
             if skill_name is not None:
                 _validate_skill_name(skill_name)
             try:
-                if revert_pending(root):
-                    return list(reversed(_settled_revisions(history, skill_name)))[: max(limit, 0)]
-                intent = read_intent(root)
+                folder = None
+                package = None
                 if skill_name is not None:
-                    names = {skill_name}
+                    package = _named_package(root, skill_name)
+                    if package is not None:
+                        folder = package.name
+                    else:
+                        known = history.revisions(skill_name)
+                        folder = known[-1].package_name if known else skill_name
+                if revert_pending(root):
+                    revisions = _settled_revisions(history, package=folder)
+                    return list(reversed(revisions))[: max(limit, 0)]
+                intent = read_intent(root)
+                if folder is not None and skill_name is not None:
+                    if intent is None or intent.package_name != folder:
+                        if package is not None:
+                            history.observe(skill_name, package)
+                        elif _live_package(root, folder) is None:
+                            history.observe(folder, None)
                 else:
                     names = {package.name for package in _live_packages(root)}
                     names |= set(history.records())
-                if intent is not None:
-                    names.discard(intent.name)
-                for name in sorted(names):
-                    history.observe(name, _live_package(root, name))
-                revisions = history.revisions(skill_name)
-                if intent is not None:
-                    revisions = [
-                        revision
-                        for revision in revisions
-                        if revision.restore_transaction != intent.transaction
-                    ]
+                    if intent is not None:
+                        names.discard(intent.package_name)
+                    for name in sorted(names):
+                        history.observe(name, _live_package(root, name))
+                revisions = _settled_revisions(history, package=folder)
             except OSError as error:
                 raise SkillAuthoringError(f"The Skill history cannot be read: {error}") from error
             return list(reversed(revisions))[: max(limit, 0)]
@@ -282,10 +298,12 @@ class SkillRevisions:
             record = history.observe(skill_name, skill_dir)
             pinned = record is not None and record.pinned
             if writer.background and skill_dir is not None and skill_dir.name != skill_name:
-                # A hand-edited frontmatter name still denotes the pinned package
-                # whose history the manager addresses by its folder name.
-                folder_record = history.record(skill_dir.name)
-                pinned = pinned or (folder_record is not None and folder_record.pinned)
+                # Old history may name a displaced pinned folder by this
+                # declaration. Do not assume an outside move makes it writable.
+                other = history.record(skill_name)
+                ambiguous_pin = other is not None and other.pinned
+            else:
+                ambiguous_pin = False
         except Exception as error:
             if writer.background and skill_dir is not None:
                 raise SkillProtectedError(skill_name, "unknown") from error
@@ -293,6 +311,8 @@ class SkillRevisions:
             return
         if writer.background and pinned:
             raise SkillProtectedError(skill_name, "pinned")
+        if ambiguous_pin:
+            raise SkillProtectedError(skill_name, "unknown")
 
     def _commit(
         self,
@@ -303,11 +323,14 @@ class SkillRevisions:
         kind: SkillRevisionKind,
         *,
         paths: Iterable[str] | None = None,
+        package: str | None = None,
         **fields: Any,
     ) -> int | None:
         """Record one revision of a completed write; a failure only logs."""
         try:
-            files, texts = history.changes(skill_name, skill_dir, paths)
+            if skill_dir is not None:
+                package = skill_dir.name
+            files, texts = history.changes(package or skill_name, skill_dir, paths)
             if kind == "change" and not files:
                 return None
             return history.append(
@@ -320,6 +343,7 @@ class SkillRevisions:
                 run_id=writer.run_id,
                 run_kind=writer.run_kind,
                 subject_created_at=writer.subject_created_at,
+                package=package,
                 **fields,
             ).id
         except Exception as error:
@@ -327,10 +351,10 @@ class SkillRevisions:
             return None
 
 
-def _settled_revisions(history: SkillHistory, skill_name: str | None = None) -> list[SkillRevision]:
+def _settled_revisions(history: SkillHistory, *, package: str | None = None) -> list[SkillRevision]:
     journal = read_journal(history.home)
     restore = read_intent(history.home)
-    revisions = history.revisions(skill_name)
+    revisions = history.revisions(package=package)
     if journal is None and restore is None:
         return revisions
     return [
@@ -375,6 +399,23 @@ def _live_package(root: Path, skill_name: str) -> Path | None:
     except SkillAuthoringError:
         return None
     return existing_package(root / skill_name)
+
+
+def _named_package(root: Path, name: str) -> Path | None:
+    """Resolve a folder or declared name without confusing two packages."""
+    _validate_skill_name(name)
+    matches = {
+        folder
+        for item in SkillRegistry.load(root).diagnostics()
+        if item.name == name
+        and (folder := item.path.parent).parent == root
+        and existing_package(folder) is not None
+    }
+    if has_id_entry(root, name) and (package := _live_package(root, name)) is not None:
+        matches.add(package)
+    if len(matches) > 1:
+        raise SkillAuthoringError(f"More than one package matches Skill '{name}'.")
+    return next(iter(matches), None)
 
 
 def _live_packages(root: Path) -> list[Path]:

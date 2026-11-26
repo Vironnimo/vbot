@@ -43,7 +43,7 @@ from core.skills._revert_journal import (
 from core.skills.skills import SkillRegistry
 from core.utils.atomic import atomic_write_bytes, sync_directory
 from core.utils.file_status import exists_strict, is_link_status, stat_or_none
-from core.utils.ids import new_id
+from core.utils.ids import is_reserved_name, new_id
 from core.utils.timestamps import utc_now_timestamp
 
 
@@ -100,6 +100,10 @@ class _Step:
     @property
     def skill(self) -> str:
         return self.target.skill
+
+    @property
+    def package_name(self) -> str:
+        return self.target.package_name
 
 
 @dataclass
@@ -204,9 +208,11 @@ def _plan(
         if revision is None:
             raise RevertError(f"Revision {revision_id} does not exist in this Skill home.")
         targets.append(revision)
-    for skill in {target.skill for target in targets}:
-        _skill_path(root, skill)
-        history.observe(skill, live_package(root, skill))
+    for target in targets:
+        _skill_path(root, target.skill)
+    for package_name in {target.package_name for target in targets}:
+        _skill_path(root, package_name)
+        history.observe(package_name, live_package(root, package_name))
     _check_conflicts(history, targets, related)
     steps = [_inverse(history, root, target) for target in targets]
     if not allow_pin_changes and any(step.action == "pin" for step in steps):
@@ -251,7 +257,7 @@ def _check_conflicts(
             if (
                 later.id > target.id
                 and later.id not in requested
-                and later.skill == target.skill
+                and later.package_name == target.package_name
                 and _overlaps(target, later)
             ):
                 raise RevertConflictError(target.id, later.id, target.skill)
@@ -294,11 +300,11 @@ def _inverse(history: SkillHistory, root: Path, target: SkillRevision) -> _Step:
         return _Step(target, "pin", pinned=not target.pinned)
     writes: dict[str, str | None] = {}
     for record in target.files:
-        _package_path(root / target.skill, record.path, target.id)
+        _package_path(root / target.package_name, record.path, target.id)
         if record.before is None:
             writes[record.path] = None
             continue
-        text = history.text(target.skill, record.path, record.before)
+        text = history.text(target.package_name, record.path, record.before)
         if text is None:
             raise RevertError(
                 f"Revision {target.id} cannot be reverted: the history holds no earlier "
@@ -312,8 +318,9 @@ def _inverse(history: SkillHistory, root: Path, target: SkillRevision) -> _Step:
 
 def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
     """Check every step against the state the earlier steps leave."""
-    live = {step.skill: live_package(root, step.skill) is not None for step in steps}
-    occupied = {step.skill: (root / step.skill).exists() for step in steps}
+    names = {step.package_name for step in steps}
+    live = {name: live_package(root, name) is not None for name in names}
+    occupied = {name: exists_strict(root / name, follow_symlinks=False) for name in names}
     # Include duplicate declarations too; archiving their first-loaded package
     # leaves the other declaration active. Invalid packages retain their folder
     # name here, which is already an occupied restoration destination.
@@ -336,6 +343,7 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
 
     for step in steps:
         target = step.target
+        package_name = step.package_name
         if step.action == "restore":
             assert step.archive_id is not None
             if not available(step.archive_id):
@@ -343,16 +351,16 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
                     f"Revision {target.id} cannot be reverted: the archived package of "
                     f"Skill '{step.skill}' was permanently deleted."
                 )
-            if occupied[step.skill] or step.skill in package_names.values():
+            if occupied[package_name] or step.skill in package_names.values():
                 raise RevertError(
                     f"Revision {target.id} cannot be reverted: a Skill named "
                     f"'{step.skill}' exists. Delete or rename it first."
                 )
             archived[step.archive_id] = False
-            live[step.skill] = occupied[step.skill] = True
-            package_names[root / step.skill] = step.skill
+            live[package_name] = occupied[package_name] = True
+            package_names[root / package_name] = step.skill
             continue
-        if not live[step.skill]:
+        if not live[package_name]:
             raise RevertError(
                 f"Revision {target.id} cannot be reverted: Skill '{step.skill}' is not "
                 "in this home."
@@ -364,8 +372,8 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
                 )
             if step.archive_id is not None:
                 archived[step.archive_id] = True
-            live[step.skill] = occupied[step.skill] = False
-            package_names.pop(root / step.skill, None)
+            live[package_name] = occupied[package_name] = False
+            package_names.pop(root / package_name, None)
 
 
 def _prepare(
@@ -378,7 +386,7 @@ def _prepare(
     reserved = {step.archive_id for step in steps}
     prepared: list[RevertStep] = []
     for step in steps:
-        live = root / step.skill
+        live = root / step.package_name
         source = live
         destination = live
         if step.action in ("archive", "restore"):
@@ -442,6 +450,7 @@ def _prepare(
                     archive_id=step.archive_id,
                     reverts=(step.target.id,),
                     revert_transaction=transaction,
+                    package=step.target.package,
                 ),
                 texts,
             )
@@ -505,6 +514,7 @@ def _finish(history: SkillHistory, root: Path, journal: RevertJournal) -> list[S
                 archive_id=entry.archive_id,
                 reverts=entry.reverts,
                 revert_transaction=journal.transaction,
+                package=entry.package,
             )
         )
     sync_directory(root.parent)
@@ -513,7 +523,7 @@ def _finish(history: SkillHistory, root: Path, journal: RevertJournal) -> list[S
 
 
 def _step_paths(root: Path, archive_root: Path, step: RevertStep) -> tuple[Path, Path]:
-    live = _skill_path(root, step.revision.skill)
+    live = _skill_path(root, step.revision.package_name)
     if step.action in ("archive", "restore"):
         archive_id = step.revision.archive_id
         if archive_id is None or not _is_entry_name(archive_id):
@@ -600,7 +610,7 @@ def _digests(states: dict[str, FileState]) -> dict[str, str]:
 
 
 def _skill_path(root: Path, skill: str) -> Path:
-    if not _is_entry_name(skill) or skill != skill.strip():
+    if not _is_entry_name(skill) or skill != skill.strip() or is_reserved_name(skill):
         raise RevertError(f"The history names an unsafe Skill name: {skill!r}")
     return root / skill
 

@@ -15,6 +15,7 @@ from core.skills._authoring_documents import (
     _declared_name,
     _occupied_skill_name,
     _reject_redirect,
+    _validate_skill_name,
 )
 from core.skills._authoring_history import _check_writer
 from core.skills._authoring_types import (
@@ -39,7 +40,7 @@ from core.skills._revert_journal import require_revert_idle
 from core.skills.skills import SKILL_FILENAME
 from core.utils.atomic import sync_directory
 from core.utils.file_status import exists_strict
-from core.utils.ids import has_id_entry, new_id
+from core.utils.ids import has_id_entry, is_reserved_name, new_id, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 
@@ -110,6 +111,7 @@ class SkillArchives:
                 absorbed_into=absorbed_into,
                 archive_id=archive_id,
                 followed=tuple(followed),
+                package=skill_dir.name,
             )
             return SkillWriteResult(
                 name=skill_name,
@@ -204,9 +206,11 @@ class SkillArchives:
         except OSError as error:
             raise SkillAuthoringError(f"The Skill history cannot be read: {error}") from error
         name = info.skill if info is not None else _declared_name(package)
-        destination = self._owner._skill_dir(history.home, name)
-        self._check_restore_destination(destination)
-        history.observe(name, None)
+        folder = info.package_name if info is not None else name
+        _validate_skill_name(name)
+        destination = self._restore_destination(history, folder)
+        self._check_restore_destination(destination, name)
+        history.observe(folder, None)
         status = package.lstat()
         intent = RestoreIntent(
             transaction=uuid4().hex,
@@ -218,16 +222,18 @@ class SkillArchives:
             created_at=info.created_at if info is not None else None,
             pinned=info.pinned if info is not None else False,
             writer=writer,
+            package=folder if folder != name else None,
         )
         write_intent(history.home, intent)
         return intent
 
     def _finish_restore(self, history: SkillHistory, intent: RestoreIntent) -> tuple[Path, int]:
         package = self._archive_path(history, intent.archive_id)
-        destination = self._owner._skill_dir(history.home, intent.name)
+        _validate_skill_name(intent.name)
+        destination = self._restore_destination(history, intent.package_name)
         source_exists = exists_strict(package, follow_symlinks=False)
         if source_exists:
-            self._check_restore_destination(destination, archive_id=intent.archive_id)
+            self._check_restore_destination(destination, intent.name, archive_id=intent.archive_id)
         current = package if source_exists else destination
         if not intent.matches(current):
             raise SkillAuthoringError(
@@ -239,7 +245,7 @@ class SkillArchives:
         # becomes visible in the home. A retry flushes a previously written line.
         journal = intent_path(history.home)
         sync_directory(journal.parent)
-        files, texts = history.changes(intent.name, current)
+        files, texts = history.changes(intent.package_name, current)
         revision = history.append(
             skill=intent.name,
             kind="restore",
@@ -256,11 +262,12 @@ class SkillArchives:
             created_at=intent.created_at,
             pinned=intent.pinned,
             restore_transaction=intent.transaction,
+            package=intent.package,
         )
         sync_directory(journal.parent)
         if source_exists:
             destination.parent.mkdir(exist_ok=True)
-            self._check_restore_destination(destination, archive_id=intent.archive_id)
+            self._check_restore_destination(destination, intent.name, archive_id=intent.archive_id)
             if not intent.matches(package):
                 raise SkillAuthoringError(
                     f"The package for archive '{intent.archive_id}' changed while restoring it."
@@ -272,10 +279,16 @@ class SkillArchives:
         journal.unlink()
         return destination, revision.id
 
+    def _restore_destination(self, history: SkillHistory, package_name: str) -> Path:
+        if is_reserved_name(package_name):
+            raise SkillAuthoringError(reserved_name_message("Skill folder", package_name))
+        return self._owner._skill_dir(history.home, package_name)
+
     @staticmethod
-    def _check_restore_destination(destination: Path, *, archive_id: str | None = None) -> None:
-        name = destination.name
-        if _occupied_skill_name(destination):
+    def _check_restore_destination(
+        destination: Path, name: str, *, archive_id: str | None = None
+    ) -> None:
+        if _occupied_skill_name(destination, name):
             if archive_id is not None:
                 raise SkillAuthoringError(
                     f"A Skill named '{name}' appeared during the restore. Move the conflicting "
@@ -382,7 +395,7 @@ class SkillArchives:
         entries = [_archived_entry(package, infos.get(package.name)) for package in packages]
         intent = read_intent(history.home)
         if intent is not None and all(entry.archive_id != intent.archive_id for entry in entries):
-            destination = self._owner._skill_dir(history.home, intent.name)
+            destination = self._restore_destination(history, intent.package_name)
             if intent.matches(destination):
                 entry = _archived_entry(destination, infos.get(intent.archive_id))
                 entries.append(replace(entry, archive_id=intent.archive_id))

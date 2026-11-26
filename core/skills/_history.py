@@ -159,6 +159,12 @@ class SkillRevision:
     followed: tuple[SkillReference, ...] = ()
     restore_transaction: str | None = None
     revert_transaction: str | None = None
+    package: str | None = None
+
+    @property
+    def package_name(self) -> str:
+        """The package directory, which stays stable across frontmatter edits."""
+        return self.package if self.package is not None else self.skill
 
     @property
     def attended(self) -> bool:
@@ -245,6 +251,7 @@ class SkillArchiveInfo:
     origin: str
     created_at: str
     pinned: bool
+    package_name: str
     restored: bool = False
 
 
@@ -293,10 +300,14 @@ class SkillHistory:
 
     # -- reading ---------------------------------------------------------------
 
-    def revisions(self, skill: str | None = None) -> list[SkillRevision]:
-        """Return the revisions of *skill* (all when ``None``), oldest first."""
+    def revisions(
+        self, skill: str | None = None, *, package: str | None = None
+    ) -> list[SkillRevision]:
+        """Return revisions by package or recorded Skill name, oldest first."""
         with self._lock():
             revisions = self._load().revisions
+            if package is not None:
+                return [r for r in revisions if r.package_name == package]
             return [r for r in revisions if skill is None or r.skill == skill]
 
     def revision(self, revision_id: int) -> SkillRevision | None:
@@ -340,7 +351,7 @@ class SkillHistory:
         with self._lock():
             log = self._load()
             for revision in reversed(log.revisions):
-                if revision.skill != skill:
+                if revision.package_name != skill:
                     continue
                 for record in revision.files:
                     if record.path == path and record.after == digest and record.stored:
@@ -361,9 +372,10 @@ class SkillHistory:
         Skill whose package is gone ends with an ``external`` revision that is
         not live.
         """
+        package_name = package.name if package is not None else skill
         with self._lock():
             log = self._load()
-            lineage = log.lineages.get(skill)
+            lineage = log.lineages.get(package_name)
             if package is None:
                 if lineage is not None and lineage.live:
                     removed, _ = diff_states(lineage.files, {})
@@ -383,6 +395,7 @@ class SkillHistory:
                 self._append(
                     log,
                     skill=skill,
+                    package=package_name,
                     kind="baseline",
                     actor=EXTERNAL_ACTOR,
                     files=records,
@@ -396,14 +409,15 @@ class SkillHistory:
                     self._append(
                         log,
                         skill=skill,
+                        package=package_name,
                         kind="external",
                         actor=EXTERNAL_ACTOR,
                         files=records,
                         texts=texts,
                         at=_modified_at(package),
                     )
-            lineage = log.lineages[skill]
-            return _record(skill, lineage)
+            lineage = log.lineages[package_name]
+            return _record(package_name, lineage)
 
     def append(
         self,
@@ -428,6 +442,7 @@ class SkillHistory:
         followed: Iterable[SkillReference] = (),
         restore_transaction: str | None = None,
         revert_transaction: str | None = None,
+        package: str | None = None,
     ) -> SkillRevision:
         """Append one revision; ``texts`` maps a file path to its stored text after."""
         with self._lock():
@@ -469,6 +484,7 @@ class SkillHistory:
                 followed=tuple(followed),
                 restore_transaction=restore_transaction,
                 revert_transaction=revert_transaction,
+                package=package,
             )
 
     def changes(
@@ -553,6 +569,7 @@ class SkillHistory:
         followed: tuple[SkillReference, ...] = (),
         restore_transaction: str | None = None,
         revert_transaction: str | None = None,
+        package: str | None = None,
     ) -> SkillRevision:
         stored = tuple(
             SkillFileRecord(
@@ -586,6 +603,7 @@ class SkillHistory:
             followed=followed,
             restore_transaction=restore_transaction,
             revert_transaction=revert_transaction,
+            package=package if package != skill else None,
         )
         line = json.dumps(_line(revision, texts), ensure_ascii=False, separators=(",", ":"))
         data = (line + "\n").encode("utf-8")
@@ -737,14 +755,15 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
     log.revisions.append(revision)
     log.by_id[revision.id] = revision
     log.spans[revision.id] = span
-    lineage = log.lineages.get(revision.skill)
+    package_name = revision.package_name
+    lineage = log.lineages.get(package_name)
     if revision.kind in ("baseline", "create") or lineage is None:
         lineage = _Lineage(
             live=revision.live is not False,
             origin=revision.origin or "human",
             created_at=revision.created_at or revision.at,
         )
-        log.lineages[revision.skill] = lineage
+        log.lineages[package_name] = lineage
     for record in revision.files:
         if record.after is None:
             lineage.files.pop(record.path, None)
@@ -776,6 +795,7 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
                 origin=lineage.origin,
                 created_at=lineage.created_at,
                 pinned=lineage.pinned,
+                package_name=package_name,
             )
         lineage.live = False
         lineage.files = {}
@@ -816,6 +836,7 @@ def _line(revision: SkillRevision, texts: Mapping[str, str]) -> dict[str, Any]:
         "reason",
         "absorbed_into",
         "archive_id",
+        "package",
     ):
         value = getattr(revision, key)
         if value is not None:
@@ -859,6 +880,7 @@ def _parse_revision(line: bytes) -> SkillRevision | None:
             archive_id=_optional_text(data.get("archive_id")),
             reverts=tuple(_integer(item) for item in _array(data.get("reverts", []))),
             followed=tuple(_parse_reference(item) for item in _array(data.get("followed", []))),
+            package=_optional_text(data.get("package")),
         )
     # ValueError includes undecodable bytes and invalid JSON; RecursionError is
     # deeply nested JSON.
