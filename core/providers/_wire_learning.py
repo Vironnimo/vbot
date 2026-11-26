@@ -545,6 +545,10 @@ async def stream_learning_from_rejections(
             combined = _failed_attempt_usage(failure_usage)
             profile = wire.profile(model_id)
             off_watch = _OffWatch() if _requests_off(request.payload, profile) else None
+            if combined:
+                # Reset the new attempt's measurement before reading any of
+                # its frames, including Usage that arrives before Model output.
+                yield {**combined, "last_request_usage": {}}
             try:
                 async with aclosing(open_stream(request)) as stream:
                     async for delta in stream:
@@ -562,8 +566,6 @@ async def stream_learning_from_rejections(
                         if not accepted and kind not in {"heartbeat", "usage"}:
                             # A Tool fragment is already irreversible, even before it is complete.
                             accepted = True
-                            if combined:
-                                yield {**combined, "last_request_usage": {}}
                             if (
                                 (kind in {"content_delta", "reasoning_delta"} and delta.get("text"))
                                 or kind
