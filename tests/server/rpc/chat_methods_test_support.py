@@ -128,6 +128,7 @@ class _RecordingLoop:
     async def update_accessor_queued(
         self, address: SessionAddress, item_id: str, content: Any, **kwargs: Any
     ) -> bool:
+        kwargs.pop("file_reads", None)
         items = getattr(self.manager, "items", None)
         if items is None:
             items = self.manager.list_queued(

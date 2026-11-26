@@ -272,8 +272,8 @@ async def _expand_content_file_mentions(
     content: str | list[ContentBlock],
     file_mentions: list[str],
     *,
+    file_reads: list[FileRead],
     new_session_project: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
-    file_reads: list[FileRead] | None = None,
 ) -> str | list[ContentBlock]:
     """Snapshot ``@``-mentioned files into the outgoing content, if any.
 
@@ -302,18 +302,14 @@ async def _expand_content_file_mentions(
                 RPC_ERROR_INVALID_REQUEST,
                 "This Session has no Workspace for file mentions. Attach the file to the message.",
             )
-        generation_id = None
-        if file_reads is None:
-            session = await runtime.chat_sessions.get_async(address)
-            generation_id = session.generation_id
         return await _CHAT_RPC_WORKERS.run(
             expand_file_mentions,
             content,
             file_mentions,
             root=root,
-            generation_id=generation_id,
+            generation_id=None,
             file_state=runtime.file_read_state,
-            on_read=file_reads.append if file_reads is not None else None,
+            on_read=file_reads.append,
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc

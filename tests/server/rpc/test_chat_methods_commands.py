@@ -384,6 +384,45 @@ async def test_side_question_reuses_its_fork_and_accepted_run_across_restarts(
 
 
 @pytest.mark.asyncio
+async def test_retry_keeps_plain_input_after_its_text_becomes_an_extension_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    state = make_state(tmp_path, StubAdapter())
+    sessions = state.runtime.chat_sessions
+    session = sessions.create("coder", session_id="main")
+    params = {
+        "agent_id": "coder",
+        "session_id": session.id,
+        "content": "/workflow report",
+        "input_id": "original-input",
+    }
+    calls: list[str | None] = []
+
+    def workflow(context: ExtensionCommandContext, argument: str | None) -> CommandOutcome:
+        calls.append(argument)
+        return CommandOutcome(command="workflow")
+
+    try:
+        first = await call(state, "chat.send", **params)
+        assert first["ok"]
+        state.command_dispatcher.register_extension_command(
+            "fixture", name="workflow", description="Start the workflow.", handler=workflow
+        )
+
+        replay = await call(state, "chat.stream", **params)
+        assert replay["ok"] and "command_handled" not in replay["result"]
+        assert replay["result"]["run_id"] == first["result"]["run_id"]
+        assert calls == []
+        fresh = await call(state, "chat.stream", **{**params, "input_id": "new-input"})
+        assert fresh["ok"] and fresh["result"]["command_handled"]
+        assert calls == ["report"]
+    finally:
+        await state.chat_runs.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
 async def test_new_command_creates_no_session_and_clears_the_current_one(tmp_path: Path) -> None:
     state = make_state(tmp_path, StubAdapter())
     state.runtime.chat_sessions.create("coder", session_id="session-one")

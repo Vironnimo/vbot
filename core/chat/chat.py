@@ -274,10 +274,16 @@ class ChatLoop:
         *,
         input_origin: InputOrigin | None = None,
         reply_surface: ReplySurface | None = None,
+        file_reads: Sequence[FileRead] = (),
     ) -> bool:
         """Persist edited captured input before replacing its queued executor."""
         return await self._accessor_inputs.update(
-            address, item_id, content, input_origin=input_origin, reply_surface=reply_surface
+            address,
+            item_id,
+            content,
+            input_origin=input_origin,
+            reply_surface=reply_surface,
+            file_reads=file_reads,
         )
 
     def run_executor(
