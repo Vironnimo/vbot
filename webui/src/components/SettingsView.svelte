@@ -121,7 +121,7 @@
   let providerRefreshGeneration = 0;
   let providerRefreshPending = false;
   let providersPanel = $state(null);
-  let lastModelsRefreshToken = null;
+  let lastModelsRefreshToken = untrack(() => modelsRefreshToken);
   let visitedPages = $state({});
   let searchLoading = $state(false);
   let searchLoadError = $state(false);
@@ -245,7 +245,7 @@
   $effect(() => {
     const token = modelsRefreshToken;
     if (loading) return;
-    if (lastModelsRefreshToken !== null && token !== lastModelsRefreshToken) {
+    if (token !== lastModelsRefreshToken) {
       if (!providersPanel)
         void refreshProviderSettings().catch(reportSettingsLoadError);
     }
@@ -373,9 +373,16 @@
     // The loaded content shows the current place afresh, also after a retry.
     pageNavigation.appliedPlaceKey = null;
 
+    const requestedModelsToken = modelsRefreshToken;
     try {
       const nextSettings = await getSettings();
-      if (!disposed) applySettings(nextSettings);
+      if (disposed) return;
+      applySettings(nextSettings);
+      lastModelsRefreshToken = modelsRefreshToken;
+      // A Provider panel mounted on this first snapshot has not seen the
+      // token change. Start the refresh here before handing off to its watcher.
+      if (requestedModelsToken !== lastModelsRefreshToken)
+        void refreshProviderSettings().catch(reportSettingsLoadError);
     } catch (error) {
       if (!disposed) loadError = `${t('settings.loadError')} ${error.message}`;
     } finally {

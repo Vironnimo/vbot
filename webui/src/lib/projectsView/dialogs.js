@@ -26,8 +26,10 @@ export function createProjectDialogs({
   loadProjects,
 }) {
   let detectTimer = null;
+  let detectGeneration = 0;
 
   function clearDetect() {
+    detectGeneration += 1;
     if (detectTimer !== null) {
       clearTimeout(detectTimer);
       detectTimer = null;
@@ -36,6 +38,7 @@ export function createProjectDialogs({
 
   function scheduleDetect(cwd, onResult) {
     clearDetect();
+    const generation = detectGeneration;
     const path = typeof cwd === 'string' ? cwd.trim() : '';
     if (!path) {
       onResult(null, path);
@@ -45,11 +48,11 @@ export function createProjectDialogs({
       detectTimer = null;
       try {
         const result = await operations.detectProject(path);
-        if (isActive()) {
+        if (isActive() && generation === detectGeneration) {
           onResult(normalizeDetectResult(result), path);
         }
       } catch {
-        if (isActive()) {
+        if (isActive() && generation === detectGeneration) {
           onResult(null, path);
         }
       }
@@ -57,6 +60,7 @@ export function createProjectDialogs({
   }
 
   function openAdd() {
+    clearDetect();
     state.addForm = createProjectAddForm();
     state.addError = '';
     state.addDetect = null;
@@ -79,6 +83,7 @@ export function createProjectDialogs({
     if (field !== 'cwd') {
       return;
     }
+    state.addDetect = null;
     scheduleDetect(value, (result, detectedCwd) => {
       if (!state.isAddOpen || state.addForm.cwd.trim() !== detectedCwd) {
         return;
@@ -107,6 +112,7 @@ export function createProjectDialogs({
       const project = normalizeProject(result?.project);
       state.statusMessage = t('projects.add.success');
       state.isAddOpen = false;
+      clearDetect();
       state.addForm = createProjectAddForm();
       state.addDetect = null;
       await loadProjects();
