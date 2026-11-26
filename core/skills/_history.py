@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -35,9 +36,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from core.skills._packages import excluded, is_redirect
+from core.skills._packages import excluded
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
 from core.skills.skill_validator import parse_skill_front_matter, split_skill_document
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
@@ -626,6 +628,17 @@ class SkillHistory:
         return None
 
 
+def existing_package(package: Path) -> Path | None:
+    """Identify an ordinary Skill package. An unavailable entry fails the check."""
+    status = stat_or_none(package, follow_symlinks=False)
+    if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+        return None
+    document = stat_or_none(package / SKILL_DOCUMENT, follow_symlinks=False)
+    if document is None or is_link_status(document) or not stat.S_ISREG(document.st_mode):
+        return None
+    return package
+
+
 def package_files(package: Path) -> dict[str, Path]:
     """Return a package's regular files by POSIX path relative to it.
 
@@ -633,19 +646,19 @@ def package_files(package: Path) -> dict[str, Path]:
     generated and VCS directories and the install receipt are skipped.
     """
     files: dict[str, Path] = {}
-    for base, directories, names in package.walk():
-        directories[:] = sorted(
-            name
-            for name in directories
-            if not _redirect(base / name)
-            and not excluded((base / name).relative_to(package).as_posix())
-        )
-        for name in sorted(names):
-            path = base / name
+    pending = [package]
+    while pending:
+        for path in pending.pop().iterdir():
             relative = path.relative_to(package).as_posix()
-            if excluded(relative) or _redirect(path) or not path.is_file():
+            if excluded(relative):
                 continue
-            files[relative] = path
+            status = stat_or_none(path, follow_symlinks=False)
+            if status is None or is_link_status(status):
+                continue
+            if stat.S_ISDIR(status.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(status.st_mode):
+                files[relative] = path
     return files
 
 
@@ -653,11 +666,8 @@ def package_state(package: Path) -> dict[str, FileState]:
     """Return the digest, and the text when storable, of every package file."""
     state: dict[str, FileState] = {}
     for relative, path in package_files(package).items():
-        try:
-            data = path.read_bytes()
-        except OSError:
-            continue
-        state[relative] = FileState(_digest(data), _storable_text(data))
+        if (file := file_state(path)) is not None:
+            state[relative] = file
     return state
 
 
@@ -932,13 +942,6 @@ def _storable_text(data: bytes) -> str | None:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-
-
-def _redirect(path: Path) -> bool:
-    try:
-        return is_redirect(path)
-    except OSError:
-        return True
 
 
 def _signature(path: Path) -> tuple[int, int, int, int] | None:

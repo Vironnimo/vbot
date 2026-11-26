@@ -23,9 +23,9 @@ from core.skills.skill_validator import (
     MAX_SKILL_NAME_LENGTH,
     SKILL_NAME_TRIGGER_PATTERN,
 )
-from core.skills.skills import RESOURCE_DIRECTORIES, SKILL_FILENAME
+from core.skills.skills import RESOURCE_DIRECTORIES, SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import atomic_write_bytes
-from core.utils.file_status import is_link_status
+from core.utils.file_status import exists_strict, is_link_status
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.line_endings import dominant_line_ending
 
@@ -68,6 +68,14 @@ def _declared_name(package: Path) -> str:
     if not isinstance(name, str) or not name.strip():
         raise SkillAuthoringError("The archived package declares no Skill name.")
     return name.strip()
+
+
+def _occupied_skill_name(destination: Path) -> bool:
+    """Check both the destination folder and existing packages declaring its name."""
+    return exists_strict(destination, follow_symlinks=False) or any(
+        skill.name == destination.name
+        for skill in SkillRegistry.load(destination.parent).list_all()
+    )
 
 
 def _reject_redirect(path: Path) -> None:
@@ -161,7 +169,9 @@ def _read_text_file(path: Path, relative_path: str) -> str:
         raise SkillAuthoringError(f"Skill file is not UTF-8 text: {relative_path}") from error
 
 
-def _atomic_write_styled(target_path: Path, text: str, file_ending: str) -> None:
+def _atomic_write_styled(
+    target_path: Path, text: str, file_ending: str, *, replace_existing: bool = True
+) -> None:
     """Write ``text`` to ``target_path`` preserving ``file_ending``.
 
     Goes through bytes so the text-mode newline translation of
@@ -169,7 +179,7 @@ def _atomic_write_styled(target_path: Path, text: str, file_ending: str) -> None
     explicit CRLF text into CRCRLF).
     """
     styled = _to_line_ending(_normalize_newlines(text), file_ending)
-    atomic_write_bytes(target_path, styled.encode("utf-8"))
+    atomic_write_bytes(target_path, styled.encode("utf-8"), replace_existing=replace_existing)
 
 
 def _remove_empty_resource_parents(parent: Path, skill_dir: Path) -> None:

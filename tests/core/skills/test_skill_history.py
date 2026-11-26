@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,31 @@ def test_changes_outside_vbot_are_recorded_before_the_next_write(
     removed = service.history(root, "demo")[0].to_dict()
     assert (removed["kind"], removed["actor"], removed["live"]) == ("external", "external", False)
     assert {item["change"] for item in removed["files"]} == {"deleted"}
+
+
+@pytest.mark.parametrize("denied_entry", ["SKILL.md", "references", "references/guide.md"])
+def test_history_and_revert_do_not_treat_unreadable_files_as_deleted(
+    service: SkillAuthoringService,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    denied_entry: str,
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    changed = service.write_file(root, "demo", "references/guide.md", "Guide.", writer=AGENT)
+    before = service.recorded_revisions(root)
+    assert changed.revision is not None
+    deny_access(root / "demo" / denied_entry)
+
+    with pytest.raises(SkillAuthoringError):
+        service.history(root)
+    with pytest.raises(SkillAuthoringError):
+        service.check_revert(root, [changed.revision], writer=HUMAN_WRITER)
+    assert service.recorded_revisions(root) == before
+
+    monkeypatch.undo()
+    assert service.history(root) == list(reversed(before))
+    assert changed.path.read_text(encoding="utf-8") == "Guide."
 
 
 @pytest.mark.parametrize(
@@ -453,6 +479,7 @@ def test_restore_retry_keeps_provenance_and_pin_without_recording_twice(
     reopened = SkillAuthoringService()
     assert [entry.archive_id for entry in reopened.archived(root)] == [archive_id]
     assert all(revision.kind != "restore" for revision in reopened.history(root, "demo"))
+    assert all(revision.kind != "restore" for revision in reopened.recorded_revisions(root))
     with pytest.raises(SkillAuthoringError, match="Retry restoring archive"):
         reopened.purge(root, archive_id)
     if failure == "after-move":
@@ -465,6 +492,7 @@ def test_restore_retry_keeps_provenance_and_pin_without_recording_twice(
 
     restored = reopened.restore(root, archive_id, writer=HUMAN_WRITER)
     [revision] = [r for r in reopened.history(root, "demo") if r.kind == "restore"]
+    assert [r for r in reopened.recorded_revisions(root) if r.kind == "restore"] == [revision]
     assert revision.id == restored.revision
     assert (revision.actor, revision.run_id) == (AGENT.actor, AGENT.run_id)
     assert "restore_transaction" not in revision.to_dict()
@@ -531,6 +559,12 @@ def test_publish_moves_a_skill_into_another_home_with_its_provenance(
 
     with pytest.raises(SkillAuthoringError, match="already exists"):
         service.publish(source, target, "taken", writer=AGENT)
+    renamed_folder = (target / "taken").rename(target / "renamed-taken")
+    with pytest.raises(SkillAuthoringError, match="already exists"):
+        service.publish(source, target, "taken", writer=AGENT)
+    assert (source / "taken" / "SKILL.md").is_file()
+    assert (renamed_folder / "SKILL.md").is_file()
+    assert not (target / "taken").exists()
 
     rename = Path.rename
     remove_tree = shutil.rmtree

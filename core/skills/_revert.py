@@ -19,12 +19,12 @@ from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 from core.skills._history import (
-    SKILL_DOCUMENT,
     FileState,
     SkillHistory,
     SkillRevision,
     declared_origin,
     diff_states,
+    existing_package,
     file_state,
     package_state,
 )
@@ -217,16 +217,7 @@ def _plan(
 
 def live_package(root: Path, skill: str) -> Path | None:
     """Return the live package directory of *skill* in *root*, if any."""
-    package = root / skill
-    try:
-        if is_redirect(package) or not package.is_dir():
-            return None
-        document = package / SKILL_DOCUMENT
-        if is_redirect(document) or not document.is_file():
-            return None
-    except OSError:
-        return None
-    return package
+    return existing_package(root / skill)
 
 
 def _live_after(step: _Step) -> bool | None:

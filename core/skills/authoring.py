@@ -30,6 +30,7 @@ from core.skills._authoring_documents import (
     _is_within,
     _normalize_newlines,
     _normalized_support_path,
+    _occupied_skill_name,
     _publication_fingerprint,
     _read_raw_text,
     _read_text_file,
@@ -128,7 +129,7 @@ class SkillAuthoringService:
             if is_reserved_name(skill_name):
                 raise SkillAuthoringError(reserved_name_message("Skill name", skill_name))
             skill_dir = self._skill_dir(target_root, skill_name)
-            if skill_dir.exists():
+            if _occupied_skill_name(skill_dir):
                 raise SkillAuthoringError(f"Skill '{skill_name}' already exists.")
             skill_file = skill_dir / SKILL_FILENAME
             document, validation = self._prepare_document(
@@ -142,7 +143,9 @@ class SkillAuthoringService:
             self._revisions._observe(history, skill_name, None, writer)
             skill_dir.mkdir(parents=True, exist_ok=False)
             try:
-                _atomic_write_styled(skill_file, document, "\n")
+                _atomic_write_styled(skill_file, document, "\n", replace_existing=False)
+            except FileExistsError as error:
+                raise SkillAuthoringError(f"Skill '{skill_name}' already exists.") from error
             except OSError:
                 # The failed atomic write cleans up its own temporary file.
                 # Never remove files an outside writer added after our mkdir.
@@ -374,7 +377,7 @@ class SkillAuthoringService:
             require_revert_idle(source_dir.parent)
             require_idle(source_dir.parent, skill_name, source_dir.name)
             destination = self._skill_dir(target_root, skill_name)
-            if destination.exists():
+            if _occupied_skill_name(destination):
                 raise SkillAuthoringError(f"Skill '{skill_name}' already exists.")
             record = self.record(source_dir.parent, skill_name)
             history = SkillHistory(destination.parent)
