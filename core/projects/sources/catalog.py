@@ -169,13 +169,20 @@ def detect_sources(
     detected: list[DetectedSource] = []
     for definition in definitions:
         paths: list[str] = []
+        skill_paths: list[str] = []
         peers = active_folders if definition.id in active_ids else skill_folders
         try:
             for relative in definition.paths:
                 path = root / relative
-                if definition.kind == "skills" and _links_to_other(root, relative, peers):
-                    continue
-                if is_dir_strict(path) or (definition.kind == "agents" and is_file_strict(path)):
+                if definition.kind == "skills":
+                    linked = _links_to_other(root, relative, peers)
+                    if linked and definition.ecosystem != "folder":
+                        continue
+                    if is_dir_strict(path):
+                        paths.append(relative)
+                        if not linked:
+                            skill_paths.append(relative)
+                elif is_dir_strict(path) or is_file_strict(path):
                     paths.append(relative)
             if not paths:
                 continue
@@ -186,7 +193,7 @@ def detect_sources(
             elif definition.kind == "skills":
                 skill_names = frozenset(
                     name
-                    for relative in paths
+                    for relative in skill_paths
                     for name in scan_skill_names(root / relative, scan=skill_scan)
                 )
             detected.append(DetectedSource(definition, agents, skill_names, tuple(paths)))

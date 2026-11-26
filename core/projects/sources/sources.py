@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from core.projects.scan_report import FindingType, ScanFinding, ScanReport
+from core.projects.sources._reading import SourceError
 from core.projects.sources.catalog import (
     AgentAdapter,
     DetectedSource,
@@ -166,7 +167,14 @@ def read_profile(
         definition = source_definition(selection.id)
         if not selection.enabled or definition is None or definition.kind != "agents":
             continue
-        for agent in adapters[definition.ecosystem].scan(root):
+        try:
+            agents = adapters[definition.ecosystem].scan(root)
+        except OSError, SourceError:
+            # As in Team discovery, one unavailable Source cannot hide an
+            # otherwise readable definition from another Source. A failed
+            # direct read of the selected definition above still propagates.
+            continue
+        for agent in agents:
             if agent.agent_id == agent_id and selection.includes(root, agent.source_path):
                 return agent
     return None
