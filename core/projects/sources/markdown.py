@@ -125,9 +125,11 @@ class MarkdownAdapter:
     ) -> AgentProfile | None:
         name = path.stem.removesuffix(".agent")
         try:
-            if not reading.has_frontmatter(path) and not path.name.endswith(".agent.md"):
+            content = reading.read_text(path)
+            copilot_named_profile = self.source == "copilot" and path.name.endswith(".agent.md")
+            if not copilot_named_profile and not reading.has_frontmatter(content):
                 return None  # Agent definitions declare frontmatter; other files document.
-            fields, body = reading.markdown(path)
+            fields, body = reading.markdown(content)
             name = reading.string(fields, "name", name)
             if problem:
                 raise reading.SourceError(problem)

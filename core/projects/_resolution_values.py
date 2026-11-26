@@ -193,7 +193,7 @@ def _project_agent_tools(tool_access: ToolAccess, allowed_agents: list[str]) -> 
     """Project effective targets into the optional root Tool-settings block."""
     if (
         tool_access.mode == "none"
-        or "subagent" not in tool_access.allowed
+        or (tool_access.mode == "selected" and "subagent" not in tool_access.allowed)
         or "subagent" in tool_access.denied
     ):
         return {}
