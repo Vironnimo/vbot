@@ -156,6 +156,8 @@ async def test_operator_stream_publishes_final_snapshot_before_terminal_state(
     factory.adapters[0].emit("final screen")
     await eventually(lambda: screen_shows(manager, started.terminal_id, "final screen"))
     factory.adapters[0].finish(0)
+    # The socket can be busy sending its initial snapshot when the terminal ends.
+    await eventually(lambda: terminal_info(manager, started.terminal_id).finished)
     events: list[dict[str, Any]] = []
     while not any(
         event["type"] == "terminal_state" and event["terminal"]["state"] == "exited"
@@ -463,23 +465,22 @@ class ExitStatusFailsOnceAdapter(FakeTerminalAdapter):
 
 
 @pytest.mark.asyncio
-async def test_operator_kill_recovers_a_partially_recorded_finish(tmp_path: Path) -> None:
+async def test_operator_sees_a_confirmed_exit_when_its_status_cannot_be_read(
+    tmp_path: Path,
+) -> None:
     adapter = ExitStatusFailsOnceAdapter()
     manager = _manager(lambda *_args, **_kwargs: adapter)
     try:
         started = await spawn(manager, tmp_path)
         terminal_id = started.terminal_id
         adapter.finish(5)
-        # The end was noticed, but recording it failed: the terminal neither runs nor finished.
-        await eventually(lambda: terminal_info(manager, terminal_id).finished_at is not None)
-        assert terminal_info(manager, terminal_id).state == "ready"
+        await eventually(lambda: terminal_info(manager, terminal_id).finished)
+        result = manager.list_for_operator()[0]
+        assert (result["state"], result["exit_code"]) == ("exited", None)
+        assert adapter.closed
         with pytest.raises(TerminalClosedError):
             await manager.send_operator_input(terminal_id, "x")
-
-        result = await manager.kill_for_operator(terminal_id)
-
-        assert (result["state"], result["exit_code"]) == ("exited", 5)
-        assert manager.list_for_operator()[0]["state"] == "exited"
+        assert (await manager.kill_for_operator(terminal_id))["state"] == "exited"
     finally:
         await manager.aclose()
 

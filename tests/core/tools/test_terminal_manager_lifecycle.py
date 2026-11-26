@@ -551,6 +551,56 @@ async def test_kill_closes_reader_even_without_tree_eof(
         assert killed["state"] == "exited"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_concurrent_stops_share_a_confirmed_kill(
+    terminal_manager: tuple[TerminalManager, AdapterFactory],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_first: bool,
+) -> None:
+    manager, factory = terminal_manager
+    started = await spawn(manager, tmp_path)
+    adapter = factory.adapters[0]
+    loop = asyncio.get_running_loop()
+    kill_entered, second_requested = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    kills = 0
+
+    def terminate(target: FakeTerminalAdapter, **_kwargs: Any) -> None:
+        nonlocal kills
+        assert target is adapter
+        kills += 1
+        loop.call_soon_threadsafe(kill_entered.set)
+        assert release.wait(timeout=2)
+        target.terminate()
+
+    async def second_stop() -> dict[str, Any]:
+        second_requested.set()
+        return await manager.kill_for_operator(started.terminal_id)
+
+    monkeypatch.setattr(terminal_backend, "terminate_process_tree", terminate)
+    first = asyncio.create_task(manager.kill_for_operator(started.terminal_id))
+    second: asyncio.Task[dict[str, Any]] | None = None
+    try:
+        await kill_entered.wait()
+        second = asyncio.create_task(second_stop())
+        await second_requested.wait()
+        if cancel_first:
+            first.cancel()
+    finally:
+        release.set()
+        if second is not None:
+            outcome = await second
+        first_outcome = (await asyncio.gather(first, return_exceptions=True))[0]
+    assert outcome["state"] == "exited"
+    if cancel_first:
+        assert isinstance(first_outcome, asyncio.CancelledError)
+    else:
+        assert first_outcome == outcome
+    assert kills == 1 and adapter.closed
+
+
 class IdleTimeoutAdapter(FakeTerminalAdapter):
     """Reads like a real PTY adapter: an idle read times out instead of blocking."""
 

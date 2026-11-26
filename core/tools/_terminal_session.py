@@ -106,6 +106,7 @@ class TerminalSession:
         self._adapter = adapter
         self._services = services
         self._lock = asyncio.Lock()
+        self._termination_lock = asyncio.Lock()
         self._observer = observer
         self._activity = TerminalActivity(
             repaint_window=TERMINAL_REPAINT_WINDOW_SECONDS,
@@ -242,11 +243,16 @@ class TerminalSession:
 
     async def terminate(self, *, suppress_attention: bool) -> None:
         """Stop the process tree; a failure leaves the Session unfinished for a retry."""
-        if not self.finished:
-            self._stopped = True
         if suppress_attention:
             self._suppress_exit_attention = True
             self._notices.cancel()
+        async with self._termination_lock:
+            if self._termination_pending or not self.finished:
+                await settle_before_cancelling(self._terminate())
+
+    async def _terminate(self) -> None:
+        if not self.finished:
+            self._stopped = True
         self._cancel_task(self._settle_task)
         self._cancel_task(self._sample_task)
         if self._termination_pending or not self.finished:
@@ -614,8 +620,9 @@ class TerminalSession:
                 "terminal": self._services.operator_summary(self.info()),
                 "ansi": await self._output.screen.ansi_snapshot(),
             }
+            already_finished = self.finished
         yield ready
-        if self.finished:
+        if already_finished:
             return
         async with contextlib.aclosing(
             self._stream.subscribe(after_sequence=after_sequence)
@@ -915,7 +922,13 @@ class TerminalSession:
             if self.finished:
                 return
             self.finished_at = self.finished_at or _utc_now()
-            self.exit_code = await asyncio.to_thread(self._adapter.exit_code)
+            try:
+                self.exit_code = await asyncio.to_thread(self._adapter.exit_code)
+            except Exception:
+                # Failure to read the code cannot undo confirmation that the process ended.
+                _LOGGER.warning(
+                    "Could not read exit status of terminal=%s", self.terminal_id, exc_info=True
+                )
             # Release the terminal (on Windows also its console host and reader thread).
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(self._adapter.close)
