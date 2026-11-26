@@ -196,6 +196,7 @@ def test_each_load_failure_fails_only_its_extension(
     marker, imported = tmp_path / "marker.txt", tmp_path / "imported.txt"
     noop = "def register(api):\n    pass\n"
     write_package(root, "bad_json", noop, manifest="{ not valid json")
+    write_package(root, "bad_json_integer", noop, manifest='{"api_version":' + "9" * 5000 + "}")
     write_package(root, "bad_utf8", noop)
     (root / "bad_utf8" / "extension.json").write_bytes(b"\xff")
     write_package(root, "bad_version", noop, manifest={"version": 123})
@@ -240,6 +241,7 @@ def test_each_load_failure_fails_only_its_extension(
 
     expected = {
         "bad_json": "invalid JSON",
+        "bad_json_integer": "invalid JSON",
         "bad_utf8": "not valid UTF-8",
         "bad_version": "version must be a string",
         "bad_unicode": "valid Unicode text",
