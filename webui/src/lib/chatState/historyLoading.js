@@ -91,6 +91,7 @@ export function createChatHistory({
   const olderHistoryLoads = new Map();
   let displayedHistoryRequest = null;
   let preparedHistory = null;
+  let destroyed = false;
 
   // Unchanged immutable records survive page loads, so charge them at their
   // last measured size without serializing the entire transcript again.
@@ -138,7 +139,10 @@ export function createChatHistory({
     }
   }
   function syncDisplayedHistoryLoad() {
-    if (displayedHistoryRequest && !displayedHistoryRequest.isDisplayed()) {
+    if (
+      displayedHistoryRequest &&
+      !displayedHistoryRequest.request.isDisplayed()
+    ) {
       displayedHistoryRequest = null;
       chatState.loadingHistory = false;
       chatState.historyError = '';
@@ -271,6 +275,7 @@ export function createChatHistory({
   // shell resolves the selectable owner. Only the eventual navigation can
   // display the result, surface its errors, or attach a Run stream.
   function prepareLinkedHistory(link) {
+    if (destroyed) return;
     if (
       link &&
       preparedHistory?.sessionState.agentId === link.agentId &&
@@ -301,6 +306,7 @@ export function createChatHistory({
   }
 
   async function loadHistoryForSession(agentId, sessionId) {
+    if (destroyed) return false;
     const sessionState = ensureSessionState(chatState, agentId, sessionId);
     let read;
     if (preparedHistory?.sessionState === sessionState) {
@@ -315,15 +321,23 @@ export function createChatHistory({
     }
     read ??= startHistoryRead(sessionState);
     const { request, reflectionRequest } = read;
-    const isLatestRequest = request.isLatest;
     const isDisplayed = () => isDisplayedSession(agentId, sessionId);
     const startedDisplayed = isDisplayed();
     if (startedDisplayed) {
-      displayedHistoryRequest = request;
+      displayedHistoryRequest = read;
       chatState.loadingHistory = true;
       chatState.historyError = '';
       runStream.closeSubscriptionsExcept(sessionState.key);
     }
+    // Starting recovery must not leave a freshly opened Session empty if
+    // recovery is slow or fails. A newer applied read or edit still wins.
+    const canApply = () =>
+      sessionState.historySnapshotVersion === request.snapshotVersion &&
+      (request.isLatest() ||
+        (!sessionState.historyLoaded &&
+          displayedHistoryRequest === read &&
+          sessionState.agentId === agentId &&
+          isDisplayed()));
     // The Queue owns its freshness and errors. Reading it must not hold the composer.
     void syncSessionQueue(sessionState);
     try {
@@ -337,12 +351,7 @@ export function createChatHistory({
         }
         history = await result;
         result = null;
-        if (
-          !isLatestRequest() ||
-          sessionState.historySnapshotVersion !== request.snapshotVersion
-        ) {
-          return false;
-        }
+        if (!canApply()) return false;
         // Run admission can overtake a History response, including while the
         // composer is disabled. Read again rather than reattach the old Run
         // or install the lineage from before an accepted edit.
@@ -356,6 +365,7 @@ export function createChatHistory({
         history?.messages ?? [],
         request.loadOptions(history),
       );
+      read.applied = true;
       retainHistory(sessionState);
       reflectionRequest?.apply(history?.reflection_runs);
       sessionState.markReadFailedRunId = '';
@@ -377,13 +387,13 @@ export function createChatHistory({
       }
       return true;
     } catch (error) {
-      if (isLatestRequest() && isDisplayed()) {
-        displayedHistoryRequest = request;
+      if (canApply() && isDisplayed()) {
+        displayedHistoryRequest = read;
         chatState.historyError = errorMessage(error);
       }
       return false;
     } finally {
-      if (displayedHistoryRequest === request) {
+      if (displayedHistoryRequest === read) {
         chatState.loadingHistory = false;
         // A visible error belongs to this Session even after loading ends.
         if (!chatState.historyError) displayedHistoryRequest = null;
@@ -392,14 +402,25 @@ export function createChatHistory({
   }
 
   async function reconcileRunSession(sessionState, expectedRunId) {
-    if (!sessionState?.agentId || !sessionState?.sessionId || !expectedRunId) {
+    if (
+      destroyed ||
+      !sessionState?.agentId ||
+      !sessionState?.sessionId ||
+      !expectedRunId
+    ) {
       return false;
     }
 
+    const initialLoad =
+      !sessionState.historyLoaded &&
+      displayedHistoryRequest?.sessionState === sessionState
+        ? displayedHistoryRequest
+        : null;
     const request = beginHistoryRequest(sessionState);
     const reflectionRequest = sessionState.historyAfter
       ? null
-      : reflections.beginRequest(sessionState);
+      : (initialLoad?.reflectionRequest ??
+        reflections.beginRequest(sessionState));
     const isLatestRequest = request.isLatest;
     try {
       const history = await readCurrentHistory(sessionState);
@@ -409,6 +430,15 @@ export function createChatHistory({
         !isLatestRequest() ||
         sessionState.historySnapshotVersion !== request.snapshotVersion
       ) {
+        // The first visible read took effect while recovery was reading its
+        // older boundary. Continue recovery from the accepted cursor.
+        if (
+          isLatestRequest() &&
+          initialLoad?.applied &&
+          sessionState.historySnapshotVersion === request.snapshotVersion + 1
+        ) {
+          return reconcileRunSession(sessionState, expectedRunId);
+        }
         // Keeping the same Run id does not prove the newer read succeeded:
         // it may have failed while this recovery's stream was already closed.
         // The stream owner can independently recognize a restored subscription.
@@ -422,6 +452,11 @@ export function createChatHistory({
         ...request.loadOptions(history),
         ...(successor ? { activeRunId: currentRunId, reset: false } : {}),
       });
+      if (displayedHistoryRequest?.sessionState === sessionState) {
+        displayedHistoryRequest = null;
+        chatState.loadingHistory = false;
+        chatState.historyError = '';
+      }
       retainHistory(sessionState);
       reflectionRequest?.apply(history?.reflection_runs);
       sessionState.markReadFailedRunId = '';
@@ -452,7 +487,7 @@ export function createChatHistory({
   }
 
   function loadOlderHistory(sessionState, limit = HISTORY_OLDER_LIMIT) {
-    if (!sessionState) return Promise.resolve(false);
+    if (destroyed || !sessionState) return Promise.resolve(false);
     if (!olderHistoryLoads.has(sessionState.key)) {
       const key = sessionState.key;
       olderHistoryLoads.set(
@@ -487,6 +522,8 @@ export function createChatHistory({
     sessionState.loadingOlderHistory = true;
     sessionState.olderHistoryError = '';
     const editVersion = sessionState.historyEditVersion;
+    const isCurrentRead = () =>
+      !destroyed && sessionState.historyEditVersion === editVersion;
     try {
       while (sessionState.hasOlderHistory && pageBefore()) {
         const before = pageBefore();
@@ -504,12 +541,12 @@ export function createChatHistory({
             before,
           });
         } catch (error) {
-          if (sessionState.historyEditVersion !== editVersion) return false;
+          if (!isCurrentRead()) return false;
           if (!isCurrentBoundary()) continue;
           sessionState.olderHistoryError = `${t('chat.historyOlderLoadError')} ${errorMessage(error)}`;
           return false;
         }
-        if (sessionState.historyEditVersion !== editVersion) return false;
+        if (!isCurrentRead()) return false;
         // Appends leave this boundary valid. A replacement that moved it
         // needs a fresh page, without waiting for another scroll gesture.
         if (!isCurrentBoundary()) continue;
@@ -532,7 +569,7 @@ export function createChatHistory({
   // Loads the steps before one Run's history gap. Concurrent requests for the
   // same gap share one read; different Runs load independently.
   function loadRunHistory(sessionState, gap) {
-    if (!sessionState) return Promise.resolve(false);
+    if (destroyed || !sessionState) return Promise.resolve(false);
     const key = `${sessionState.key}\n${gap.run_id}\n${gap.before}`;
     if (!runHistoryLoads.has(key)) {
       runHistoryLoads.set(
@@ -556,13 +593,14 @@ export function createChatHistory({
         history_generation: generation,
         limit: 100,
       });
+      if (destroyed) return false;
       // Newer snapshots may have arrived meanwhile; the page still applies
       // while the Run shows the same gap.
       const merged = mergeRunChildPage(sessionState, page);
       if (merged) retainHistory(sessionState);
       return merged;
     } catch (error) {
-      if (sessionState.historyGeneration === generation)
+      if (!destroyed && sessionState.historyGeneration === generation)
         sessionState.actionError = errorMessage(error);
       return false;
     }
@@ -580,8 +618,12 @@ export function createChatHistory({
       supersedeRenamedSessionKey(historyLoadVersions, oldKey, newKey);
     },
     destroy() {
+      destroyed = true;
       preparedHistory = null;
       historyLoadVersions.clear();
+      olderHistoryLoads.clear();
+      runHistoryLoads.clear();
+      historyCache.clear();
       displayedHistoryRequest = null;
       chatState.loadingHistory = false;
     },

@@ -1378,6 +1378,7 @@
         {#if !boundSession}
           <ChatActivityPanel
             bind:open={activityPanelOpen}
+            keyboardActive={active && interactive}
             onRunningCountChange={(count) => (activityRunningCount = count)}
             id={`${componentId}-info`}
             toggleId={`${componentId}-info-toggle`}

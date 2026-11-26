@@ -458,6 +458,23 @@ describe('ChatActivityPanel', () => {
     expect(document.activeElement).toBe(toggle);
   });
 
+  it.each(['handled', 'composing', 'inactive'])(
+    'keeps the Activity panel open on %s Escape',
+    (state) => {
+      openPanel({ keyboardActive: state !== 'inactive' });
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        isComposing: state === 'composing',
+      });
+      if (state === 'handled') escape.preventDefault();
+      panel().dispatchEvent(escape);
+      flushSync();
+      expect(panel()).not.toBeNull();
+    },
+  );
+
   it('cancels only active work and navigates only from Sub-Agent links', async () => {
     const { tasks, props } = sessionTasks();
     const onNavigateToSubAgent = vi.fn();

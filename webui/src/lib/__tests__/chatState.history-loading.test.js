@@ -148,6 +148,56 @@ describe('History reads', () => {
     ]);
   });
 
+  it.each(['Session', 'Run'])(
+    'ignores an older %s page after the Chat controller is destroyed',
+    async (kind) => {
+      const pending = deferred();
+      const gap = { id: 'gap', type: 'history_gap', before: 'fresh' };
+      const initial = { id: 'initial', role: 'user', content: 'Initial' };
+      const { chatState, controller } = setupController({
+        operationOverrides: {
+          loadTimelineChildren: vi.fn().mockReturnValue(pending.promise),
+          loadChatHistory: vi
+            .fn()
+            .mockResolvedValueOnce({
+              messages: [initial],
+              history_generation: 'generation',
+              has_more: true,
+              next_before: 'before',
+              items: [
+                assistantRun('one', [
+                  gap,
+                  outputItem('Fresh', { id: 'fresh', position: 5 }),
+                ]),
+              ],
+            })
+            .mockReturnValueOnce(pending.promise),
+        },
+      });
+      await controller.loadHistoryForSession('alpha', 'one');
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      const reading =
+        kind === 'Session'
+          ? controller.loadOlderHistory(session)
+          : controller.loadRunHistory(session, { ...gap, run_id: 'one' });
+      controller.destroy();
+      pending.resolve({
+        messages: [{ id: 'old', role: 'user', content: 'Old' }],
+        run_id: 'one',
+        history_generation: 'generation',
+        before: gap.before,
+        items: [outputItem('Old', { id: 'old', position: 4 })],
+      });
+
+      expect(await reading).toBe(false);
+      expect(session.messages).toEqual([initial]);
+      expect(session.timelineItems[0].items.map((item) => item.id)).toEqual([
+        'gap',
+        'fresh',
+      ]);
+    },
+  );
+
   it('evicts departed histories while retaining their Queue state', async () => {
     const { chatState, controller } = setupController({
       operationOverrides: {
@@ -992,6 +1042,85 @@ describe('older History pages', () => {
 });
 
 describe('Run recovery', () => {
+  it('keeps the first visible History load when a newer recovery fails', async () => {
+    const first = deferred();
+    const loadChatHistory = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error('recovery unavailable'));
+    const { chatState, controller } = setupController({
+      isDisplayedSession: () => true,
+      operationOverrides: { loadChatHistory },
+    });
+    const session = ensureSessionState(chatState, 'alpha', 'session-one');
+    startRun(session, { run_id: 'run-one' });
+    const loading = controller.loadHistoryForSession('alpha', 'session-one');
+    expect(await controller.reconcileRunSession(session, 'run-one')).toBe(
+      false,
+    );
+    const message = { id: 'saved', role: 'assistant', content: 'Saved' };
+    first.resolve({ messages: [message] });
+
+    expect(await loading).toBe(true);
+    expect(session.messages).toEqual([message]);
+    expect(chatState.loadingHistory).toBe(false);
+    expect(chatState.historyError).toBe('');
+  });
+
+  it('refreshes recovery against the first visible History if it loaded meanwhile', async () => {
+    const first = deferred();
+    const pendingRecovery = deferred();
+    const initial = { id: 'initial', role: 'user', content: 'Question' };
+    const final = { id: 'final', role: 'assistant', content: 'Final' };
+    const loadChatHistory = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(pendingRecovery.promise)
+      .mockResolvedValueOnce({ incremental: true, messages: [final] });
+    const { chatState, controller } = setupController({
+      isDisplayedSession: () => true,
+      operationOverrides: { loadChatHistory },
+    });
+    const session = ensureSessionState(chatState, 'alpha', 'session-one');
+    startRun(session, { run_id: 'run-one' });
+    const loading = controller.loadHistoryForSession('alpha', 'session-one');
+    const recovery = controller.reconcileRunSession(session, 'run-one');
+    first.resolve({
+      messages: [initial],
+      next_after: 'initial-cursor',
+      active_run: { run_id: 'run-one', status: 'running' },
+    });
+    expect(await loading).toBe(true);
+    pendingRecovery.resolve({ messages: [final] });
+
+    expect(await recovery).toBe(true);
+    expect(loadChatHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ after: 'initial-cursor' }),
+    );
+    expect(session.messages).toEqual([initial, final]);
+  });
+
+  it('shows recovered History while the first visible read is still pending', async () => {
+    const first = deferred();
+    const final = { id: 'final', role: 'assistant', content: 'Final' };
+    const loadChatHistory = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ messages: [final] });
+    const { chatState, controller } = setupController({
+      isDisplayedSession: () => true,
+      operationOverrides: { loadChatHistory },
+    });
+    const session = ensureSessionState(chatState, 'alpha', 'session-one');
+    startRun(session, { run_id: 'run-one' });
+    const loading = controller.loadHistoryForSession('alpha', 'session-one');
+    expect(await controller.reconcileRunSession(session, 'run-one')).toBe(true);
+    expect(chatState.loadingHistory).toBe(false);
+    first.resolve({ messages: [] });
+    expect(await loading).toBe(false);
+    expect(session.messages).toEqual([final]);
+  });
+
   it('keeps terminal live output when an in-flight History request returns a pre-completion snapshot', async () => {
     let resolveStaleHistory;
     const loadChatHistory = vi

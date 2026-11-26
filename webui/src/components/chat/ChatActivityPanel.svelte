@@ -8,6 +8,7 @@
     backgroundTasks,
   } from '$lib/chatTimelinePresentation.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
+  import { isImeComposing } from '$lib/keyboard.js';
   import {
     formatCost,
     formatPercent,
@@ -19,6 +20,7 @@
   import Button from '../ui/Button.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
+  import { hasOpenModal } from '../ui/modalFocus.js';
   import ChangeStats from './ChangeStats.svelte';
   import ActivityTaskRow from './ActivityTaskRow.svelte';
   import ActivityReflectionRow from './ActivityReflectionRow.svelte';
@@ -75,6 +77,7 @@
     // timeline while it is. The Chat header's toggle (`toggleId`) opens and
     // closes it; Escape closes it too.
     open = $bindable(false),
+    keyboardActive = true,
     id = undefined,
     toggleId = undefined,
     // Reports how much work runs, for the toggle's running marker.
@@ -187,7 +190,15 @@
   };
 
   const handleKeydown = (event) => {
-    if (open && event.key === 'Escape') {
+    if (
+      open &&
+      keyboardActive &&
+      event.key === 'Escape' &&
+      !event.defaultPrevented &&
+      !isImeComposing(event) &&
+      !hasOpenModal()
+    ) {
+      event.preventDefault();
       closePanel();
     }
   };
