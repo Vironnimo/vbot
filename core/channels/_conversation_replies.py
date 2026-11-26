@@ -562,7 +562,7 @@ class ChannelReplies:
                     await self._update_pending(self._pending_replies.settle_reply, reply_id)
             return
         while True:
-            transport = await self.ready_transport()
+            await self.ready_transport()
             try:
                 claimed = await self._claim(reply_ids)
             except Exception:
@@ -576,6 +576,13 @@ class ChannelReplies:
                 return
             if claimed is None:
                 return
+            # The adapter can disconnect or be replaced during the durable claim.
+            transport = self._transport
+            if transport is None or not self._is_connected(transport):
+                await settle_before_cancelling(self._release_claims(claimed))
+                if self._stopped:
+                    return
+                continue
             try:
                 send_kwargs: dict[str, Any] = {
                     "reply_to_message_id": reply_plan.reply_to_message_id,
@@ -628,9 +635,10 @@ class ChannelReplies:
                     attempt += 1
                     await _retry_sleep(delay)
                     continue
-                if unsent and not self._is_connected(transport) and not self._stopped:
-                    for reply_id in claimed:
-                        await self._update_pending(self._pending_replies.release_reply, reply_id)
+                if unsent and not self._is_connected(transport):
+                    await settle_before_cancelling(self._release_claims(claimed))
+                    if self._stopped:
+                        return
                     continue
                 _log_failed_reply(reply_plan, error)
             else:
@@ -641,6 +649,10 @@ class ChannelReplies:
             for reply_id in claimed:
                 await self._update_pending(self._pending_replies.settle_reply, reply_id)
             return
+
+    async def _release_claims(self, claimed: tuple[str, ...]) -> None:
+        for reply_id in claimed:
+            await self._update_pending(self._pending_replies.release_reply, reply_id)
 
     async def _retry_answer(
         self, claimed: tuple[str, ...], plan: ReplyPlanFacts, text: str, delay: float, attempt: int

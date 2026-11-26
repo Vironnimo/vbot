@@ -164,6 +164,57 @@ async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_co
     assert channel_state(tmp_path).take_pending_replies("tg-assistant", "next") == ([], 0)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect", [True, False], ids=["adapter-replacement", "engine-stop"])
+async def test_adapter_lost_during_send_claim_preserves_owed_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reconnect: bool
+) -> None:
+    runs = _Runs()
+    engine, sessions, _trigger, old_transport = make_engine(tmp_path, trigger_run=runs.trigger)
+    state = channel_state(tmp_path)
+    run_async = state.run_async
+    claim_settled, released = asyncio.Event(), asyncio.Event()
+    new_transport = FakeTransport()
+    stale_send = AsyncMock(side_effect=ChannelError("adapter closed", possibly_delivered=True))
+    monkeypatch.setattr(old_transport, "send_text", stale_send)
+
+    async def disconnect_after_claim(function: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await run_async(function, *args, **kwargs)
+        if function == state.claim_reply and not claim_settled.is_set():
+            engine.set_connected(False)
+            if reconnect:
+                connect(engine, new_transport)
+            claim_settled.set()
+        if function in (state.release_reply, state.settle_reply):
+            released.set()
+        return result
+
+    monkeypatch.setattr(state, "run_async", disconnect_after_claim)
+    try:
+        await engine.handle_inbound_text(make_conversation(), "hello")
+        await runs.started.wait()
+        run = runs.runs[0]
+        sessions.get(_ADDRESS).start_run(run.id)
+        _record_history(sessions, run.id, "answer", "completed")
+        _answer(run, "answer")
+        await released.wait()
+        if reconnect:
+            await drain(engine, 12345)
+    finally:
+        await engine.stop()
+
+    stale_send.assert_not_awaited()
+    if reconnect:
+        assert new_transport.sent == [("12345", "answer")]
+    else:
+        replacement, _, recovered = await _next_engine(tmp_path)
+        try:
+            assert recovered.sent == [("12345", "answer")]
+        finally:
+            await replacement.stop()
+    assert state.take_pending_replies("tg-assistant", "later") == ([], 0)
+
+
 def _record_history(
     sessions: ChatSessionManager, run_id: str, output: str | None, ending: str | None
 ) -> None:
