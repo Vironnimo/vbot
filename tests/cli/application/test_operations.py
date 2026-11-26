@@ -48,12 +48,17 @@ def test_wait_returns_the_saved_terminal_human_result(tmp_path: Path):
 
 
 @pytest.mark.parametrize("release_version", [None, "1.2.3"])
-@pytest.mark.parametrize("inspectable", [False, True])
+@pytest.mark.parametrize(
+    ("inspectable", "ending"),
+    [(False, "missing"), (True, "missing"), (True, "zombie")],
+    ids=["uninspectable", "running", "zombie-after-exit"],
+)
 def test_request_coalesces_a_live_operation_and_recovers_an_orphan(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     release_version: str | None,
     inspectable: bool,
+    ending: str,
 ):
     install = _install(tmp_path)
     pending = Operation(
@@ -72,7 +77,11 @@ def test_request_coalesces_a_live_operation_and_recovers_an_orphan(
     def process(_pid):
         if not inspectable:
             raise psutil.AccessDenied(_pid)
-        return SimpleNamespace(create_time=lambda: 456.0, is_running=lambda: True)
+        return SimpleNamespace(
+            create_time=lambda: 456.0,
+            is_running=lambda: True,
+            status=lambda: psutil.STATUS_RUNNING,
+        )
 
     monkeypatch.setattr(operations.psutil, "Process", process)
     selector = f"v{release_version}" if release_version else None
@@ -81,6 +90,12 @@ def test_request_coalesces_a_live_operation_and_recovers_an_orphan(
     assert spawned == []
 
     def gone(_pid):
+        if ending == "zombie":
+            return SimpleNamespace(
+                create_time=lambda: 456.0,
+                is_running=lambda: True,
+                status=lambda: psutil.STATUS_ZOMBIE,
+            )
         raise psutil.NoSuchProcess(_pid)
 
     monkeypatch.setattr(operations.psutil, "Process", gone)
@@ -555,14 +570,21 @@ def test_handoff_no_tray_takes_is_settled_by_the_requester(
     assert not (install.root / operations.DISPATCH_REQUEST).exists()
 
 
+@pytest.mark.parametrize("later_request", [False, True])
 def test_confined_requester_refuses_when_no_tray_can_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later_request: bool
 ) -> None:
     install = _install(tmp_path)
     monkeypatch.setattr(core_processes, "foreign_job", lambda: _CONFINED)
     monkeypatch.setattr(operations, "spawn_worker", lambda *_args: pytest.fail("must not spawn"))
+    dispatch = install.root / operations.DISPATCH_REQUEST
+    server_record = {"schema_version": 1, "server": "restart", "request": "1" * 32}
 
     def refuse(_install: Installation) -> None:
+        if later_request:
+            # A concurrent tray consumed the update handoff before the later
+            # server requester acquired the now-free dispatch slot.
+            dispatch.write_text(json.dumps(server_record), encoding="utf-8")
         raise OSError("Windows Management Instrumentation refused: access denied")
 
     monkeypatch.setattr(operations, "_start_host_outside_job", refuse)
@@ -570,7 +592,10 @@ def test_confined_requester_refuses_when_no_tray_can_start(
     with pytest.raises(ApplicationError, match="could not be started"):
         operations.request_update(install)
     assert cast(Operation, operations.status(install)).phase == "failed"
-    assert not (install.root / operations.DISPATCH_REQUEST).exists()
+    if later_request:
+        assert json.loads(dispatch.read_text(encoding="utf-8")) == server_record
+    else:
+        assert not dispatch.exists()
 
 
 @pytest.mark.parametrize(

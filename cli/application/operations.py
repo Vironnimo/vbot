@@ -101,6 +101,7 @@ def worker_alive(operation: Operation) -> bool:
         return bool(
             abs(process_started(process) - operation.worker_created) < 0.001
             and process.is_running()
+            and process.status() != psutil.STATUS_ZOMBIE
         )
     except psutil.NoSuchProcess:
         return False
@@ -440,7 +441,7 @@ def request_server(install: Installation, command: str) -> dict[str, Any] | None
                 with exclusive(install.root, "dispatch", timeout=5):
                     if result.exists():
                         break
-                    if _requested(request, request_id):
+                    if _dispatch_matches(request, "request", request_id):
                         request.unlink(missing_ok=True)
                     return None
             _sleep(_HOST_DISPATCH_POLL_SECONDS)
@@ -501,11 +502,11 @@ def _valid_request_id(value: object) -> bool:
     )
 
 
-def _requested(request: Path, request_id: str) -> bool:
-    """Whether the pending dispatch request is still this requester's own."""
+def _dispatch_matches(request: Path, field: str, identity: str) -> bool:
+    """Whether the dispatch slot still holds this requester's record."""
 
     try:
-        return read_json(request, limit=4096).get("request") == request_id
+        return read_json(request, limit=4096).get(field) == identity
     except ApplicationError:
         return False
 
@@ -594,7 +595,9 @@ def _settle(
         operation = load_operation(install, operation_id)
         if operation.terminal or operation.worker_pid is not None:
             return operation
-        contained(install.root, DISPATCH_REQUEST).unlink(missing_ok=True)
+        request = contained(install.root, DISPATCH_REQUEST)
+        if _dispatch_matches(request, "operation", operation_id):
+            request.unlink(missing_ok=True)
         if job is None:
             job = confining_job()
         if job is None:
