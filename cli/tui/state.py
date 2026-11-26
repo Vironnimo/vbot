@@ -115,6 +115,7 @@ class Conversation:
     completion_read_failed: str | None = None
     available: bool = True
     draft_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    generation_id: str | None = None
 
     @property
     def key(self) -> tuple[str, str | None, bool, str | None]:
@@ -139,6 +140,10 @@ class Conversation:
         """The `chat.stream` request; ``attachments=False`` leaves the uploads in the draft."""
         result = self.params()
         result["reply_surface"] = "tui"
+        if self.session is not None:
+            generation = self.generation_id or self.facts.get("history_generation")
+            if isinstance(generation, str) and generation:
+                result["expected_generation_id"] = generation
         if self.session is None:
             result["new_session"] = {}
             if self.pending_session_id:

@@ -50,6 +50,51 @@ async def test_agent_roster_hides_helpers_but_retains_explicit_conversation_targ
     assert controller.initial_agent == "helper"
 
 
+@pytest.mark.asyncio
+async def test_agent_roster_reconnect_retires_an_in_flight_catalog_read() -> None:
+    requested = asyncio.Event()
+    release = asyncio.Event()
+    reads = 0
+
+    async def rpc(method: str, _params: JsonObject | None = None) -> JsonObject:
+        nonlocal reads
+        if method == "agent.list":
+            reads += 1
+            if reads == 1:
+                requested.set()
+                await release.wait()
+                return {"agents": [{"id": "before-reconnect"}]}
+            return {"agents": [{"id": "after-reconnect"}]}
+        assert method == "project.list"
+        return {"projects": []}
+
+    async def events() -> AsyncIterator[JsonObject]:
+        yield {"type": "connection_ready"}
+        raise asyncio.CancelledError
+
+    app = SimpleNamespace(
+        client=SimpleNamespace(rpc=rpc, events=events),
+        suggestions=SimpleNamespace(invalidate=lambda: None),
+        set_timer=lambda *_: None,
+        _header=lambda: None,
+        _start=lambda *_, **__: None,
+        _load_requests=lambda: None,
+    )
+    controller = conversation_module.ConversationController(
+        cast(ConversationApp, app), agent=None, session=None, project=None
+    )
+    loading = asyncio.create_task(controller.load_roster())
+    try:
+        await requested.wait()
+        with pytest.raises(asyncio.CancelledError):
+            await controller.events()
+    finally:
+        release.set()
+        await loading
+    assert reads == 2
+    assert [address for _, address in controller.roster] == ["after-reconnect"]
+
+
 class Server(TerminalClient):
     """Only the transport is fake: the complete Textual App and input run normally."""
 
@@ -266,6 +311,7 @@ async def test_terminal_send_stream_navigation_and_detach() -> None:
             "session_id": "session-one",
             "reply_surface": "tui",
             "content": "A multiline\nmessage",
+            "expected_generation_id": "one",
             "input_id": ANY,
         }
     ]
@@ -952,6 +998,11 @@ async def test_catch_up_drains_all_pages_before_completion_is_acknowledged(
         await pilot.pause()
         assert not any(method == "session.mark_read" for method, _ in server.calls)
         modal.dismiss(None)
+        app.app_focus = False
+        view.completion_read_pending = "latest"
+        await app.navigation.mark_completion_read(view, "latest")
+        assert view.completion_read_pending is None
+        assert not any(method == "session.mark_read" for method, _ in server.calls)
         app.app_focus = True
         await pilot.pause()
         app.navigation.completion_if_visible()

@@ -19,7 +19,7 @@ from textual.worker import Worker
 from cli.tui import agent_secrets
 from cli.tui.activity import SessionActivity, session_mark
 from cli.tui.dialogs import Picker
-from cli.tui.drafts import kept_draft, readdress_saved_inputs
+from cli.tui.drafts import draft_record, kept_draft, readdress_saved_inputs
 from cli.tui.state import Conversation, JsonObject, TimelineGapError
 from cli.tui.transport import ClientError
 
@@ -55,6 +55,7 @@ class ConversationController:
         self.connected = False
         self.loading_views: set[int] = set()
         self.roster_loaded = False
+        self._roster_revision = 0
         self.history_cache: OrderedDict[int, Conversation] = OrderedDict()
         self.older_loading: set[int] = set()
         self.refresh_pending = False
@@ -86,12 +87,20 @@ class ConversationController:
         self.app.query_one("#composer", TextArea).focus()
 
     async def load_roster(self) -> None:
-        if self.roster_loaded:
-            return
-        agents, projects = await asyncio.gather(
-            self.app.client.rpc("agent.list"),
-            self.app.client.rpc("project.list", {"include_scan": True}),
-        )
+        while not self.roster_loaded:
+            revision = self._roster_revision
+            agents, projects = await asyncio.gather(
+                self.app.client.rpc("agent.list"),
+                self.app.client.rpc("project.list", {"include_scan": True}),
+            )
+            if revision == self._roster_revision and not self.roster_loaded:
+                self._replace_roster(agents, projects)
+
+    def invalidate_roster(self) -> None:
+        self._roster_revision += 1
+        self.roster_loaded = False
+
+    def _replace_roster(self, agents: JsonObject, projects: JsonObject) -> None:
         self.agents = agents.get("agents", [])
         self.projects = projects.get("projects", [])
         self.roster = [
@@ -194,6 +203,8 @@ class ConversationController:
     def move_view(self, view: Conversation, agent: str, session: str) -> None:
         self.views.pop(view.key, None)
         view.refresh_revision += 1
+        if view.session != session:
+            view.generation_id = None
         view.agent, view.session = agent, session
         if (
             (previous := self.views.get(view.key)) is not None
@@ -204,6 +215,27 @@ class ConversationController:
         self.views[view.key] = view
         view.available = True
         self.app.submissions.changed(view)
+
+    def _accept_generation(self, view: Conversation, candidate: Conversation) -> bool:
+        """Keep a draft bound to the Session first read at this address."""
+        generation = candidate.facts.get("history_generation")
+        if not isinstance(generation, str) or not generation:
+            return True
+        if view.generation_id is None:
+            view.generation_id = generation
+            self.app.submissions.changed(view)
+            return True
+        if view.generation_id == generation:
+            return True
+        view.refresh_revision += 1
+        view.available = False
+        view.facts.pop("active_run", None)
+        if self.app.conversation is view:
+            self.app.queue_items = []
+            self.app._notice(
+                "This conversation is no longer available. Choose a live Session first."
+            )
+        return False
 
     async def refresh(self, view: Conversation) -> None:
         if not view.available:
@@ -220,6 +252,11 @@ class ConversationController:
             self.app.client.rpc("chat.queue_list", view.params()),
         )
         if candidate is None or revision != view.refresh_revision or key != view.key:
+            return
+        if not self._accept_generation(view, candidate):
+            if self.app.conversation is view and self.stream:
+                self.stream.cancel()
+                self.stream, self.stream_path = None, None
             return
         response = candidate.facts
         response_sequence = candidate.sequence
@@ -311,6 +348,9 @@ class ConversationController:
                 return
             if candidate is None or revision != view.refresh_revision:
                 continue
+            if not self._accept_generation(view, candidate):
+                self.stream_path = None
+                return
             if (candidate.stream_run == view.stream_run and candidate.sequence < view.sequence) or (
                 candidate.stream_run is None
                 and captured_run == view.stream_run
@@ -350,12 +390,13 @@ class ConversationController:
                     if kind == "resource_changed":
                         resource = event.get("payload") or {}
                         if resource.get("kind") in {"agents", "projects"}:
-                            self.roster_loaded = False
+                            self.invalidate_roster()
                         await self.resource_changed(resource)
                     if (
                         kind in {"connection_ready", "connected", "connection", "state", "snapshot"}
                         or "snapshot" in kind
                     ):
+                        self.invalidate_roster()
                         self.app.suggestions.invalidate()
                         self.schedule_refresh()
                         self.app._start(
@@ -530,10 +571,23 @@ class ConversationController:
 
     def completion_if_visible(self) -> None:
         view = self.app.conversation
+        if view is None or (completed := self._visible_completion(view)) is None:
+            return
+        if completed in {
+            view.completion_read,
+            view.completion_read_pending,
+            view.completion_read_failed,
+        }:
+            return
+        view.completion_read_pending = completed
+        self.app._start(lambda: self.mark_completion_read(view, completed), group="read-receipt")
+
+    def _visible_completion(self, view: Conversation) -> str | None:
+        """The completed Run at the focused, current rendered tail."""
         frame = getattr(self.app, "_rendered_frame", None)
         timeline = getattr(self.app, "transcript", None)
         if (
-            view is None
+            self.app.conversation is not view
             or not view.available
             or not view.session
             or not view.local_unread_count
@@ -546,7 +600,7 @@ class ConversationController:
             or frame[0] is not view
             or frame[1] is not view.items
         ):
-            return
+            return None
         completed_row = next(
             (
                 row
@@ -557,33 +611,17 @@ class ConversationController:
             None,
         )
         if view.facts.get("has_newer") or completed_row is None or timeline.view is not view:
-            return
+            return None
         completed = completed_row.get("runId", completed_row.get("run_id"))
-        if (
-            not isinstance(completed, str)
-            or not completed
-            or completed
-            in {
-                view.completion_read,
-                view.completion_read_pending,
-                view.completion_read_failed,
-            }
-        ):
-            return
         children = completed_row.get("items") or []
         if children and not timeline.displays(str(children[-1]["id"])):
-            return
-        view.completion_read_pending = completed
-        self.app._start(lambda: self.mark_completion_read(view, completed), group="read-receipt")
+            return None
+        return completed if isinstance(completed, str) and completed else None
 
     async def mark_completion_read(self, view: Conversation, run_id: str) -> None:
         key = view.key
         try:
-            if (
-                self.app.conversation is not view
-                or not self.app.screen_stack
-                or isinstance(self.app.screen, ModalScreen)
-            ):
+            if self._visible_completion(view) != run_id:
                 return
             await self.app.client.rpc("session.mark_read", {**view.params(), "through": run_id})
             if view.key == key:
@@ -644,8 +682,13 @@ class ConversationController:
                 view = Conversation(
                     row["agent_address"], session=row["id"], parent=row.get("subagent_parent")
                 )
-                if known := self.views.get(view.key):
-                    known.available = True
+                known = self.views.get(view.key)
+                if known is not None and not known.available:
+                    if self.app.conversation is known:
+                        self.save_view()
+                    if record := draft_record(known):
+                        self.app.submissions.recovered_drafts[known.draft_id] = record
+                    self.views.pop(view.key)
                 await self.open(view)
             return
 

@@ -255,6 +255,7 @@ class SubmissionController:
             "mentions": list(view.mentions),
             "agent": view.agent,
             "session": view.session,
+            "generation_id": view.generation_id,
             "project": view.project,
             "project_selected": view.project_selected,
             "draft_id": str(uuid.uuid4()),
@@ -523,6 +524,9 @@ class SubmissionController:
                 view.available = False
             self.changed(view)
             self.app._notice("Earlier message was accepted; its Session is no longer available.")
+            return
+        if not view.available:
+            self.changed(view)
             return
         if result.get("session_id") and view.session is None:
             self.app.navigation.move_view(
