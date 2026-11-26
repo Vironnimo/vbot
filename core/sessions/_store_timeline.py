@@ -265,6 +265,7 @@ def _page_runs(
     if not run_keys:
         return ()
     floor = min(int(row["seq"]) for row in batch.rows)
+    page_terminals = {int(row["seq"]) for row in batch.rows if row["role"] == "run_summary"}
     visible_terminal = " OR ".join(_store_lineage.range_predicate("t") for _ in ranges) or "0"
     terminal_params = [
         value for view_range in ranges for value in _store_lineage.range_params(view_range)
@@ -302,8 +303,7 @@ def _page_runs(
                     else {}
                 ),
                 **({"automation": automation} if automation is not None else {}),
-                "complete": terminal is not None
-                and terminal < through
+                "complete": terminal in page_terminals
                 and (
                     incremental
                     or int(run["start_seq"]) >= floor

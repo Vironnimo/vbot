@@ -13,7 +13,7 @@ from typing import Any
 
 from core.external_history.databases import list_database, read_database
 from core.external_history.errors import ExternalHistoryError
-from core.external_history.files import MAX_SOURCE_BYTES, read_session
+from core.external_history.files import read_session, read_source_bytes
 from core.external_history.records import SOURCES, ExternalSession
 from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 
@@ -41,42 +41,47 @@ def source_root(source: str, path: str | None) -> Path:
     return Path(os.environ.get(variable) or default).expanduser().absolute()
 
 
-def _walk(root: Path, suffixes: set[str]) -> list[Path]:
-    if is_file_strict(root):
-        return [root] if root.suffix.lower() in suffixes else []
-    if not is_dir_strict(root):
-        raise ExternalHistoryError(
-            f"Source not found: {root.as_posix()}. Set the source path to an existing data "
-            f"directory or exported transcript."
-        )
+def _walk(root: Path, suffixes: set[str], problems: list[str]) -> list[Path]:
+    def on_error(error: OSError) -> None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            path = Path(error.filename) if error.filename else root
+            problems.append(f"{path.as_posix()}: {error}")
+
     found = []
-    for current, directories, files in os.walk(root, onerror=_walk_error, followlinks=False):
+    for current, directories, files in os.walk(root, onerror=on_error, followlinks=False):
+        directory = Path(current)
         directories[:] = [
-            name for name in directories if stat.S_ISDIR(_entry_mode(Path(current) / name))
+            name for name in directories if stat.S_ISDIR(_entry_mode(directory / name, problems))
         ]
         for name in files:
-            path = Path(current) / name
-            if path.suffix.lower() in suffixes and stat.S_ISREG(_entry_mode(path)):
+            path = directory / name
+            if path.suffix.lower() in suffixes and stat.S_ISREG(_entry_mode(path, problems)):
                 found.append(path)
     return found
 
 
-def _walk_error(error: OSError) -> None:
-    if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
-        raise error
+def _entry_mode(path: Path, problems: list[str], *, follow_symlinks: bool = False) -> int:
+    try:
+        status = stat_or_none(path, follow_symlinks=follow_symlinks)
+    except OSError as exc:
+        problems.append(f"{path.as_posix()}: {exc}")
+        return 0
+    return (
+        status.st_mode
+        if status is not None and (follow_symlinks or not is_link_status(status))
+        else 0
+    )
 
 
-def _entry_mode(path: Path) -> int:
-    """Check an enumerated entry without following links or assuming it still exists."""
-    status = stat_or_none(path, follow_symlinks=False)
-    return status.st_mode if status is not None and not is_link_status(status) else 0
+def _existing_trees(root: Path, names: tuple[str, ...], problems: list[str]) -> list[Path]:
+    return [
+        root / name
+        for name in names
+        if stat.S_ISDIR(_entry_mode(root / name, problems, follow_symlinks=True))
+    ]
 
 
-def _existing_trees(root: Path, names: tuple[str, ...]) -> list[Path]:
-    return [root / name for name in names if is_dir_strict(root / name)]
-
-
-def _transcripts(source: str, root: Path) -> list[Path]:
+def _transcripts(source: str, root: Path, problems: list[str]) -> list[Path]:
     if is_file_strict(root):
         return [root]
     if not is_dir_strict(root):
@@ -92,8 +97,8 @@ def _transcripts(source: str, root: Path) -> list[Path]:
         "opencode": (),
     }[source]
     selected: list[Path] = []
-    for tree in _existing_trees(root, trees):
-        for file in _walk(tree, {".jsonl", ".sqlite"}):
+    for tree in _existing_trees(root, trees, problems):
+        for file in _walk(tree, {".jsonl", ".sqlite"}, problems):
             if (
                 source != "openclaw"
                 or file.name.lower() == _OPENCLAW_DATABASE
@@ -104,8 +109,6 @@ def _transcripts(source: str, root: Path) -> list[Path]:
     # App homes contain plugins, credentials and caches. Never recursively scan
     # them as an untyped export directory. Explicit nested export folders work.
     for item in root.iterdir():
-        if not stat.S_ISREG(_entry_mode(item)):
-            continue
         name = item.name.lower()
         if (
             source == "hermes"
@@ -126,7 +129,7 @@ def _transcripts(source: str, root: Path) -> list[Path]:
                 "package.json",
                 "package-lock.json",
             }
-        ):
+        ) and stat.S_ISREG(_entry_mode(item, problems)):
             selected.append(item)
     return sorted(set(selected))
 
@@ -134,7 +137,7 @@ def _transcripts(source: str, root: Path) -> list[Path]:
 def _scan_sessions(source: str, root: Path) -> tuple[list[dict[str, Any]], list[str]]:
     rows: list[dict[str, Any]] = []
     problems: list[str] = []
-    for candidate in _transcripts(source, root):
+    for candidate in _transcripts(source, root, problems):
         try:
             if candidate.suffix.lower() in _DATABASE_SUFFIXES:
                 rows.extend(list_database(source, candidate))
@@ -145,7 +148,7 @@ def _scan_sessions(source: str, root: Path) -> tuple[list[dict[str, Any]], list[
     return rows, problems
 
 
-def _memory_files(source: str, root: Path) -> list[Path]:
+def _memory_files(source: str, root: Path, problems: list[str]) -> list[Path]:
     if is_file_strict(root):
         if root.suffix.lower() != ".md":
             raise ExternalHistoryError("Choose a Markdown Memory file.")
@@ -156,24 +159,39 @@ def _memory_files(source: str, root: Path) -> list[Path]:
             f"file or directory."
         )
     names = ("memory", "memories", "memories_v2", "agent-memory", "agent-memory-local")
-    roots = _existing_trees(root, names)
+    roots = _existing_trees(root, names, problems)
+    files: list[Path] = []
+    root_entries = list(root.iterdir())
     if root.name in names:
         roots.append(root)
-    if source == "claude-code" and is_dir_strict(root / "projects"):
-        for project in (root / "projects").iterdir():
-            if stat.S_ISDIR(_entry_mode(project)):
-                roots.extend(_existing_trees(project, names))
+    if source == "claude-code":
+        projects = root / "projects"
+        if stat.S_ISDIR(_entry_mode(projects, problems, follow_symlinks=True)):
+            try:
+                project_entries = list(projects.iterdir())
+            except FileNotFoundError, NotADirectoryError:
+                project_entries = []
+            except OSError as exc:
+                problems.append(f"{projects.as_posix()}: {exc}")
+                project_entries = []
+            for project in project_entries:
+                if stat.S_ISDIR(_entry_mode(project, problems)):
+                    roots.extend(_existing_trees(project, names, problems))
     if source == "openclaw":
-        for workspace in root.glob("workspace*"):
-            if stat.S_ISDIR(_entry_mode(workspace)):
-                roots.extend(_existing_trees(workspace, names))
-                roots.extend(
-                    p for p in (workspace / "MEMORY.md", workspace / "USER.md") if is_file_strict(p)
+        for workspace in root_entries:
+            if workspace.match("workspace*") and stat.S_ISDIR(_entry_mode(workspace, problems)):
+                roots.extend(_existing_trees(workspace, names, problems))
+                files.extend(
+                    p
+                    for p in (workspace / "MEMORY.md", workspace / "USER.md")
+                    if stat.S_ISREG(_entry_mode(p, problems, follow_symlinks=True))
                 )
-    files = [p for tree in roots for p in _walk(tree, {".md"})]
+    files.extend(p for tree in roots for p in _walk(tree, {".md"}, problems))
     # A selected folder can contain Memory documents directly. No traversal of
     # unrelated Skills, plugins or repository documentation.
-    files.extend(p for p in root.glob("*.md") if stat.S_ISREG(_entry_mode(p)))
+    files.extend(
+        p for p in root_entries if p.match("*.md") and stat.S_ISREG(_entry_mode(p, problems))
+    )
     return sorted(set(files))
 
 
@@ -327,9 +345,9 @@ class ExternalHistory:
                 raise ExternalHistoryError(
                     "Choose one Markdown Memory file from external.memories."
                 )
-            if item.stat().st_size > MAX_SOURCE_BYTES:
-                raise ExternalHistoryError(f"Memory file exceeds 256 MiB: {item.as_posix()}.")
-            content = item.read_bytes().decode("utf-8")
+            content = read_source_bytes(
+                item, size_error=f"Memory file exceeds 256 MiB: {item.as_posix()}."
+            ).decode("utf-8")
             return {
                 "path": item.as_posix(),
                 "name": item.name,
@@ -354,8 +372,8 @@ class ExternalHistory:
         root = source_root(source, path)
         try:
             rows = []
-            problems = []
-            for item in _memory_files(source, root):
+            problems: list[str] = []
+            for item in _memory_files(source, root, problems):
                 try:
                     document = self.read_memory(source, item.as_posix())
                 except ExternalHistoryError as exc:

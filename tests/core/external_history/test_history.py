@@ -7,12 +7,14 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from core.chat.imported_history import import_transition_note
 from core.external_history import ExternalHistory, ExternalHistoryError
+from core.external_history import files as transcript_files
 from core.external_history.history import import_metadata
 
 
@@ -271,30 +273,91 @@ def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access) -> N
     (tmp_path / "sessions").mkdir()
     (tmp_path / "plugins").mkdir()
     deny_access(tmp_path / "plugins")
-    assert ExternalHistory().list("codex", path=str(tmp_path))["items"] == []
+    result = ExternalHistory().list("codex", path=str(tmp_path))
+    assert result["items"] == []
+    assert result["warnings"] == []
 
 
-def test_discovery_keeps_readable_peers_when_an_enumerated_file_disappears(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_directory_scan_keeps_sessions_after_a_subtree_cannot_be_listed(
+    tmp_path: Path, deny_access
+) -> None:
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    inaccessible = sessions / "unavailable"
+    inaccessible.mkdir()
+    deny_access(inaccessible)
+    (sessions / "readable.jsonl").write_text(
+        '{"type":"session_meta","payload":{"id":"wanted"}}\n'
+        '{"type":"response_item","payload":{"type":"message","role":"user","content":"ok"}}\n',
+        encoding="utf-8",
+    )
+    result = ExternalHistory().list("codex", path=str(tmp_path))
+    assert [item["id"] for item in result["items"]] == ["wanted"]
+    assert len(result["warnings"]) == 1
+    assert inaccessible.as_posix() in result["warnings"][0]
+
+
+@pytest.mark.parametrize("inaccessible", [False, True])
+def test_discovery_keeps_readable_peers_when_an_enumerated_file_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny_access, inaccessible: bool
 ) -> None:
     readable = tmp_path / "readable.json"
     readable.write_text(
         '{"info":{"id":"wanted"},"messages":[{"type":"user","text":"available"}]}',
         encoding="utf-8",
     )
-    vanished = tmp_path / "retired.json"
-    vanished.touch()
+    unavailable = tmp_path / "unavailable.json"
+    unavailable.touch()
     iterdir = Path.iterdir
 
     def list_with_removal(directory: Path):
         for entry in iterdir(directory):
-            if entry == vanished:
+            if entry == unavailable:
                 entry.unlink()
             yield entry
 
-    monkeypatch.setattr(Path, "iterdir", list_with_removal)
-    result = ExternalHistory().list("opencode", path=str(tmp_path))
+    if inaccessible:
+        deny_access(unavailable)
+    else:
+        monkeypatch.setattr(Path, "iterdir", list_with_removal)
+    reader = ExternalHistory()
+    result = reader.list("opencode", path=str(tmp_path))
     assert [item["id"] for item in result["items"]] == ["wanted"]
+    if inaccessible:
+        assert unavailable.as_posix() in result["warnings"][0]
+        assert reader.read("opencode", "wanted", path=str(tmp_path)).warnings == result["warnings"]
+    else:
+        assert not result["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("export.json", b'{"messages":[{"role":"user","content":"ok"}]}'),
+        ("export.jsonl", b'\xef\xbb\xbf{"role":"user","content":"ok"}\r\n'),
+        ("MEMORY.md", b"Last working directory."),
+    ],
+)
+def test_file_read_limit_counts_actual_bytes_after_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, content: bytes
+) -> None:
+    export = tmp_path / name
+    export.write_bytes(content)
+    monkeypatch.setattr(transcript_files, "MAX_SOURCE_BYTES", len(content))
+    monkeypatch.setattr(transcript_files.os, "fstat", lambda fd: SimpleNamespace(st_size=1))
+    reader = ExternalHistory()
+
+    def read() -> str:
+        if export.suffix == ".md":
+            result = reader.read_memory("hermes", str(export))["content"]
+            assert isinstance(result, str)
+            return result
+        return reader.read("hermes", export.stem, path=str(export)).entries[0].content
+
+    assert read() == (content.decode() if export.suffix == ".md" else "ok")
+    export.write_bytes(content + b" ")
+    with pytest.raises(ExternalHistoryError, match="exceeds 256 MiB"):
+        read()
 
 
 def test_import_fingerprints_an_escaped_lone_surrogate_in_source_provenance(
