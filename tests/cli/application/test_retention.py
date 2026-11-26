@@ -14,6 +14,7 @@ import pytest
 from cli.application import retention
 from cli.application.state import Installation, Operation
 from tests.core.conftest import deny_access as deny_access
+from tests.directory_links import link_directory
 
 
 def _install(root: Path, versions: list[str], *, active: str) -> Installation:
@@ -131,7 +132,7 @@ def test_cleanup_retires_only_versions_nothing_can_still_use(
     ]
     assert all(path.parent == root / "staging" for path in retired)
 
-    retention.remove_retired(retired)
+    retention.remove_retired(install, retired)
 
     assert not any(path.exists() for path in retired)
     assert _versions(install) == kept | {"rel_incomplete", "not a version"}
@@ -214,7 +215,7 @@ def test_an_incomplete_environment_inventory_keeps_every_runtime_in_place(
         )
 
     retired = retention.retire_unneeded(install)
-    retention.remove_retired(retired)
+    retention.remove_retired(install, retired)
     monkeypatch.undo()
 
     assert retired == []
@@ -246,7 +247,7 @@ def test_downloads_and_activation_archives_of_finished_operations_are_retired(
     _processes(monkeypatch)
 
     retired = retention.retire_unneeded(install)
-    retention.remove_retired(retired)
+    retention.remove_retired(install, retired)
 
     assert sorted(path.name for path in retired) == [
         "retired-downloads-upd_done",
@@ -289,9 +290,33 @@ def test_trees_left_by_an_interrupted_cleanup_are_removed_even_when_versions_are
     _processes(monkeypatch, _Process(30, None, name="vBot.exe"))
 
     retired = retention.retire_unneeded(install)
-    retention.remove_retired(retired)
+    retention.remove_retired(install, retired)
 
     assert retired == [leftover]
     assert not leftover.exists()
     assert unrelated.is_dir()
     assert _versions(install) == {"rel_active", "rel_unused"}
+
+
+def test_cleanup_preserves_data_when_the_staging_directory_was_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path / "install", ["rel_active"], active="rel_active")
+    staging = install.root / "staging"
+    leftover = staging / "retired-versions-rel_gone"
+    leftover.mkdir(parents=True)
+    _processes(monkeypatch)
+
+    retired = retention.retire_unneeded(install)
+    assert retired == [leftover]
+    original_staging = staging.rename(install.root / "preserved-staging")
+    separate = tmp_path / "separate"
+    unrelated = separate / leftover.name / "data"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_bytes(b"keep")
+    link_directory(staging, separate)
+
+    retention.remove_retired(install, retired)
+
+    assert unrelated.read_bytes() == b"keep"
+    assert (original_staging / leftover.name).is_dir()

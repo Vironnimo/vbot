@@ -454,6 +454,24 @@ def test_same_identity_is_idempotent_only_for_the_exact_same_payload(tmp_path: P
         stage_package(install, tmp_path, local=True)
 
 
+def test_staging_cleanup_failure_preserves_the_package_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path / "install")
+    first = _archive(tmp_path / "first.zip", marker=b"first")
+    changed = _archive(tmp_path / "changed.zip", marker=b"changed")
+    assert stage_package(install, first, local=True) == _VERSION
+
+    def cannot_remove(_path: Path) -> None:
+        raise PermissionError("staging directory is held open")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(packages.shutil, "rmtree", cannot_remove)
+        assert stage_package(install, first, local=True) == _VERSION
+        with pytest.raises(ApplicationError, match="different payload"):
+            stage_package(install, changed, local=True)
+
+
 @pytest.mark.parametrize("protocol", [None, True, 2, 1])
 @pytest.mark.parametrize("admission", ["staging", "activation"])
 def test_authenticated_installation_requires_a_compatible_package_before_admission(

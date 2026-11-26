@@ -817,7 +817,7 @@ def run(install: Installation, operation_id: str) -> None:
             "Update did not complete; inspect the saved error and preserved versions",
         )
     # Deleting takes a while and needs no lock: nothing can use a retired tree.
-    remove_retired(retired)
+    remove_retired(install, retired)
 
 
 def main(argv: list[str] | None = None) -> int:

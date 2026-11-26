@@ -651,6 +651,7 @@ def test_server_request_returns_the_trays_answer_or_none_when_no_tray_took_it(
         assert [request.command for request in taken] == ["restart"]
     if tray == "accepts-only":
         assert answer is not None and "no result within" in answer["message"]
+        operations.answer_server_request(install, taken[0], ok=True, message="started late")
     # Nothing is left for a later tray to run by surprise, and no result file lingers.
     assert not request_file.exists()
     assert list(install.root.glob("host-server-result-*")) == []
@@ -714,6 +715,16 @@ def test_observer_reports_the_newest_operation_and_rereads_only_changed_records(
     newer.transition(install, "completed", "Updated")
     latest = cast(Operation, observer.latest())
     assert (latest.phase, latest.message) == ("completed", "Updated")
+    assert loads == ["upd_newer"]
+
+    loads.clear()
+    record = install.root / "operations" / "upd_newer.json"
+    previous_stat = record.stat()
+    newer.message = "Checked"
+    newer.save(install)
+    os.utime(record, ns=(previous_stat.st_atime_ns, previous_stat.st_mtime_ns))
+    assert record.stat().st_size == previous_stat.st_size
+    assert cast(Operation, observer.latest()).message == "Checked"
     assert loads == ["upd_newer"]
 
     (install.root / "operations" / "upd_broken.json").write_text("{bad", encoding="utf-8")

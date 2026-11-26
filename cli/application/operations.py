@@ -464,7 +464,9 @@ def request_server(install: Installation, command: str) -> dict[str, Any] | None
                 }
             _sleep(_HOST_DISPATCH_POLL_SECONDS)
     finally:
-        result.unlink(missing_ok=True)
+        if result.exists():
+            with exclusive(install.root, "dispatch", timeout=5):
+                result.unlink(missing_ok=True)
 
 
 def answer_server_request(
@@ -477,17 +479,23 @@ def answer_server_request(
 ) -> None:
     """Report the outcome of a server request to its waiting requester."""
 
-    write_json(
-        _server_result(install, request.id),
-        {
-            "schema_version": 1,
-            "request": request.id,
-            "state": "done",
-            "ok": ok,
-            "message": message,
-            "process_id": process_id,
-        },
-    )
+    result = _server_result(install, request.id)
+    if not result.exists():
+        return
+    with exclusive(install.root, "dispatch", timeout=5):
+        if not _dispatch_matches(result, "request", request.id):
+            return
+        write_json(
+            result,
+            {
+                "schema_version": 1,
+                "request": request.id,
+                "state": "done",
+                "ok": ok,
+                "message": message,
+                "process_id": process_id,
+            },
+        )
 
 
 def _server_result(install: Installation, request_id: str) -> Path:
@@ -503,7 +511,7 @@ def _valid_request_id(value: object) -> bool:
 
 
 def _dispatch_matches(request: Path, field: str, identity: str) -> bool:
-    """Whether the dispatch slot still holds this requester's record."""
+    """Whether the dispatch slot or result still belongs to this requester."""
 
     try:
         return read_json(request, limit=4096).get(field) == identity
@@ -640,19 +648,22 @@ def status(install: Installation, operation_id: str | None = None) -> Operation 
     return records[0] if records else None
 
 
+type _OperationRecord = tuple[tuple[int, int, int, int], Operation | ApplicationError]
+
+
 class OperationObserver:
     """Report the newest operation, rereading only records whose file changed.
 
-    Each record is replaced atomically, so a changed modification time or size
-    identifies exactly the records to validate again; a long-running observer
-    stays as cheap as one directory listing.
+    Include the replacement file's identity or creation time in the directory
+    entry signature so an unchanged size and modification time can still reveal
+    a replacement. A long-running observer stays as cheap as one directory listing.
     """
 
     def __init__(self, install: Installation) -> None:
         self._install = install
         self._lock = threading.Lock()
         self._directory: Path | None = None
-        self._records: dict[str, tuple[tuple[int, int], Operation | ApplicationError]] = {}
+        self._records: dict[str, _OperationRecord] = {}
 
     def latest(self) -> Operation | None:
         """Return the newest operation, raising like :func:`status` for invalid records."""
@@ -671,11 +682,13 @@ class OperationObserver:
                 ]
             except FileNotFoundError:
                 entries = []
-            records: dict[str, tuple[tuple[int, int], Operation | ApplicationError]] = {}
+            records: dict[str, _OperationRecord] = {}
             for entry in entries:
                 identifier = entry.name.removesuffix(".json")
                 stat = entry.stat(follow_symlinks=False)
-                signature = (stat.st_mtime_ns, stat.st_size)
+                # Windows directory entries carry creation time but no inode.
+                identity_time = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)
+                signature = (stat.st_ino, identity_time, stat.st_mtime_ns, stat.st_size)
                 cached = self._records.get(identifier)
                 if cached is None or cached[0] != signature:
                     try:
