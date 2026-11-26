@@ -43,19 +43,21 @@ from core.sessions import (
     SUBAGENT_PARENT_META_KEY,
     SUBAGENT_SESSION_META_KEY,
     SessionAddress,
+    SessionTakeover,
 )
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
-from core.tools.terminal_manager import TerminalManager, TerminalOwner
 from core.utils.errors import VBotError
+from core.utils.ids import new_id
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.agents import AgentStore
     from core.automation import AutomationReference, AutomationReferences
+    from core.automation.goals import GoalService
+    from core.chat._takeover import TakeoverFollowUps
     from core.database import SnapshotBarrier
     from core.projects import AgentResolver, ProjectStore
     from core.sessions import ChatSessionManager
-    from core.tools.command_manager import CommandManager
 
 
 HANDOFF_FRAGMENT_NAME = "handoff.md"
@@ -413,10 +415,8 @@ async def _execute_agent(
     projects: ProjectStore | None,
     sessions: ChatSessionManager | None,
     snapshot_barrier: SnapshotBarrier,
-    terminal_manager: TerminalManager | None,
-    command_manager: CommandManager | None,
-    trigger_service: Any | None,
-    goals: Any | None = None,
+    takeovers: TakeoverFollowUps | None,
+    goals: GoalService | None = None,
 ) -> CommandOutcome:
     if argument is None:
         return CommandOutcome(
@@ -438,6 +438,7 @@ async def _execute_agent(
     sessions = _require_dependency(sessions, "ChatSessionManager")
     agents = _require_dependency(agents, "AgentStore")
     references = _require_dependency(automation_references, "AutomationReferences")
+    takeovers = _require_dependency(takeovers, "TakeoverFollowUps")
     parsed = parse_agent_argument(argument)
     source_display = format_agent_address(context.agent_id, context.project_id)
     try:
@@ -465,55 +466,47 @@ async def _execute_agent(
         project_id=target_project_id, agent_id=target_agent_id, session_id=context.session_id
     )
 
-    async def complete_takeover(guards: AsyncExitStack) -> CommandOutcome:
-        # The Session row and both current-Session pointers move as one unit.
+    async def complete_takeover(
+        guards: AsyncExitStack, source_incarnation: str | None
+    ) -> CommandOutcome:
+        target_selection = (
+            await sessions.run_async(agents.current_session_selection, target_agent_id)
+            if target_project_id is None
+            else None
+        )
+        takeover = SessionTakeover(
+            new_id("tko"),
+            source_address,
+            target_address,
+            source_incarnation,
+            target_selection,
+            parsed.task,
+            context.reply_surface.kind,
+        )
+        paused_goal = False
+
+        def finalize_metadata(metadata: dict[str, Any]) -> ChatMessage | None:
+            nonlocal paused_goal
+            assert goals is not None
+            note = goals.stage_takeover_pause(metadata)
+            paused_goal = note is not None
+            return note
+
         async with snapshot_barrier.compound_mutation_async():
-            await sessions.move(source_address, target_address)
-            async with sessions.write_lock(target_address):
-                destination = await _command_session_io(
-                    sessions,
-                    "get_async",
-                    "get",
-                    target_address,
-                )
-                await _command_session_io(
-                    destination,
-                    "append_async",
-                    "append",
+            moved = await sessions.move_for_takeover(
+                takeover,
+                (
                     ChatMessage.agent_takeover(
                         from_address=source_display, to_address=target_display
                     ),
-                )
-                await _command_session_io(
-                    destination,
-                    "add_note_async",
-                    "add_note",
-                    AGENT_TAKEOVER_NOTE.format(source=source_display),
-                )
-
-            if terminal_manager is not None:
-                await terminal_manager.transfer_scope(
-                    TerminalOwner(context.project_id, context.agent_id, context.session_id),
-                    TerminalOwner(target_project_id, target_agent_id, context.session_id),
-                )
-            if command_manager is not None:
-                await command_manager.transfer_scope(source_address, target_address)
-
-            if context.project_id is None:
-                await _COMMAND_WORKERS.run(
-                    agents.reset_current_after_session_removed,
-                    context.agent_id,
-                    context.session_id,
-                )
-            if target_project_id is None:
-                await _COMMAND_WORKERS.run(
-                    agents.update,
-                    target_agent_id,
-                    current_session_id=context.session_id,
-                )
+                    ChatMessage.note(AGENT_TAKEOVER_NOTE.format(source=source_display)),
+                ),
+                finalize_metadata=finalize_metadata if goals is not None else None,
+                expected_generation_id=context.expected_generation_id,
+            )
             if goals is not None:
-                # The next Run must see the previous Agent's goal paused.
-                await goals.pause_for_takeover(target_address)
+                goals.takeover_committed(source_address, target_address, paused=paused_goal)
+            owned = await takeovers.apply_ownership(takeover)
 
         # The follow-up must be able to start at the destination.
         await guards.aclose()
@@ -537,23 +530,17 @@ async def _execute_agent(
             target_display,
         )
 
-        runs: tuple[CommandRun, ...] = ()
+        assert moved.generation_id is not None
+        task_run, accepted = await takeovers.finish(takeover, moved.generation_id, owned=owned)
+        runs = (CommandRun(role="follow_up", run=task_run),) if task_run is not None else ()
+        reply = f"Session moved to {target_display}."
         if parsed.task is not None:
-            triggers = _require_dependency(trigger_service, "TriggerService")
-            task_run = await triggers.trigger_run(
-                target_agent_id,
-                parsed.task,
-                session_id=context.session_id,
-                project_id=target_project_id,
-                internal=False,
-                reply_surface=context.reply_surface,
-            )
-            runs = (CommandRun(role="follow_up", run=task_run),)
-        reply = (
-            f"Session moved to {target_display}; it is now running your task."
-            if runs
-            else f"Session moved to {target_display}; it is waiting."
-        )
+            if task_run is not None:
+                reply = f"{reply} It is now running your task."
+            elif accepted:
+                reply = f"{reply} Your task was accepted."
+            else:
+                reply = f"{reply} vBot will retry starting your task."
         return CommandOutcome(
             command="agent",
             feedback=CommandFeedback(kind="notice", text=reply),
@@ -568,9 +555,8 @@ async def _execute_agent(
             resource_changes=tuple(changes),
         )
 
-    async with AsyncExitStack() as guards:
+    async with references.lock, AsyncExitStack() as guards:
         # Agent lifecycle mutations and new automation references use this same lock.
-        await guards.enter_async_context(references.lock)
         try:
             await guards.enter_async_context(
                 chat_runs.session_admission_guard(source_address, target_address)
@@ -604,8 +590,13 @@ async def _execute_agent(
         if pinned:
             return _notice("agent", _pinned_session_refusal(pinned))
 
+        source_creation = (
+            (await sessions.run_async(agents.current_session_selection, context.agent_id))[0]
+            if source is not None
+            else None
+        )
         # Once the move starts, finish its history, ownership and follow-up transition.
-        return await settle_before_cancelling(complete_takeover(guards))
+        return await settle_before_cancelling(complete_takeover(guards, source_creation))
 
 
 def _pinned_session_refusal(references: Sequence[AutomationReference]) -> str:

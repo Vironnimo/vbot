@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from core.chat.errors import ChatMessageValidationError, ChatSessionError
-from core.sessions import _store_queries, _store_values
+from core.sessions import _store_queries, _store_values, _takeovers
 from core.sessions._types import AccessorInputRecord, JsonObject, SessionAddress
 from core.sessions.errors import (
     AccessorInputConflictError,
@@ -241,13 +241,26 @@ def update(
     return updated
 
 
-def remove(connection: sqlite3.Connection, address: SessionAddress, input_id: str) -> bool:
+def remove(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    input_id: str,
+    *,
+    admission_failed: bool = False,
+) -> bool:
     state = _store_values._require_live(connection, address)
     row = lookup(connection, input_id)
     if row is None or row["session_key"] != state["session_key"]:
         return False
     if row["input_state"] != "queued":
         return False
+    if admission_failed and _takeovers.owns_task(connection, int(state["session_key"]), input_id):
+        # The pending Takeover owns the request until queue acceptance. No Run
+        # claimed this receipt, so its stable input id can be tried again.
+        connection.execute(
+            "DELETE FROM session_accessor_inputs WHERE input_key = ?", (row["input_key"],)
+        )
+        return True
     connection.execute(
         "UPDATE session_accessor_inputs SET state = 'removed' WHERE input_key = ?",
         (row["input_key"],),

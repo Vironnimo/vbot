@@ -287,6 +287,13 @@ def _scope_predicate(scope: ArchiveScope) -> tuple[str, tuple[Any, ...]]:
 
 
 def _archive_members(connection: sqlite3.Connection, entry_key: int, now: str) -> None:
+    # An explicit archive retires an unfinished Takeover. Restoring the same
+    # generation must not unexpectedly resume its optional user task.
+    connection.execute(
+        "DELETE FROM session_takeovers WHERE session_key IN "
+        "(SELECT session_key FROM archive_entry_sessions WHERE entry_key = ?)",
+        (entry_key,),
+    )
     connection.execute(
         "UPDATE sessions SET state = 'archived', archived_at = ?, state_revision = state_revision + 1 "
         "WHERE state = 'live' AND session_key IN "

@@ -168,6 +168,10 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _DEFAULT_TEMPLATE_DIR = _PROJECT_ROOT / "resources" / "workspace-templates"
 
 
+def _current_selection(data: Mapping[str, Any]) -> tuple[str | None, str | None, str]:
+    return (data.get("created_at"), data.get("updated_at"), data.get("current_session_id") or "")
+
+
 class AgentStore:
     """CRUD store for persisted agent configs and workspaces."""
 
@@ -770,7 +774,9 @@ class AgentStore:
                 raise BuiltinAgentError(f"Built-in Agent {agent_id} has no editable SOUL.md")
             return write_soul(Path(agent.workspace), content, expected_revision=expected_revision)
 
-    def reset_current_after_session_removed(self, agent_id: str, removed_session_id: str) -> Agent:
+    def reset_current_after_session_removed(
+        self, agent_id: str, removed_session_id: str, *, expected_incarnation: str | None = None
+    ) -> Agent:
         """Re-point an identity agent's current session after one is gone.
 
         Invoked as the final step of removing a session from this home — a move
@@ -788,7 +794,10 @@ class AgentStore:
         with self._change():
             agent_path = self._require_agent_path(agent_id)
             agent = self._read_agent_config(agent_path)
-            if agent.current_session_id != removed_session_id:
+            persisted_creation = agent.created_at if agent.creation_time_persisted else None
+            if (
+                expected_incarnation is not None and persisted_creation != expected_incarnation
+            ) or agent.current_session_id != removed_session_id:
                 return _apply_defaults(agent, self._agent_defaults())
 
             landing_session_id = self._session_manager().newest_session_id(agent_id) or ""
@@ -797,6 +806,27 @@ class AgentStore:
             )
             self._write_agent(updated_agent)
             return _apply_defaults(updated_agent, self._agent_defaults())
+
+    def current_session_selection(self, agent_id: str) -> tuple[str | None, str | None, str]:
+        """Snapshot an Identity Agent's exact selection and persisted revision."""
+        with self._write_lock:
+            return _current_selection(_validated_agent_data(self._require_agent_path(agent_id)))
+
+    def select_session_after_takeover(
+        self, agent_id: str, session_id: str, expected_selection: tuple[str | None, str | None, str]
+    ) -> bool:
+        """Select a moved Session only if the recorded Agent revision still matches."""
+        with self._change():
+            agent_path = self._require_agent_path(agent_id)
+            data = _validated_agent_data(agent_path)
+            if _current_selection(data) != expected_selection:
+                return False
+            self._validate_current_session(agent_id, session_id)
+            agent = self._read_agent_config(agent_path)
+            self._write_agent(
+                replace(agent, current_session_id=session_id, updated_at=utc_now_timestamp())
+            )
+            return True
 
     @contextmanager
     def _change(self) -> Iterator[None]:

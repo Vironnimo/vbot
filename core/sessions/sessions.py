@@ -20,6 +20,7 @@ from core.sessions._metadata import (
 )
 from core.sessions._run_persistence import SessionRunPersistence
 from core.sessions._search_request import SessionSearchRequest
+from core.sessions._takeovers import PendingSessionTakeover, SessionTakeover
 from core.sessions._types import (
     AGENT_DEFAULT_PROJECT,
     AccessorInputRecord,
@@ -203,6 +204,33 @@ class ChatSessionManager:
 
     async def move(self, source: SessionAddress, target: SessionAddress) -> ChatSession:
         return await self._lifecycle.move(source, target)
+
+    async def move_for_takeover(
+        self,
+        takeover: SessionTakeover,
+        messages: Sequence[ChatMessage],
+        *,
+        finalize_metadata: Callable[[JsonObject], ChatMessage | None] | None = None,
+        expected_generation_id: str | None = None,
+    ) -> ChatSession:
+        """Commit the moved history and its unfinished follow-up work in one write."""
+        return await self._lifecycle.move(
+            takeover.source,
+            takeover.target,
+            takeover=takeover,
+            messages=messages,
+            finalize_metadata=finalize_metadata,
+            expected_generation_id=expected_generation_id,
+        )
+
+    async def pending_takeovers(self) -> tuple[PendingSessionTakeover, ...]:
+        return await self._store.run_async(self._store.pending_takeovers)
+
+    async def read_takeover_task(self, pending: PendingSessionTakeover) -> str | None:
+        return await self._store.run_async(self._store.read_takeover_task, pending)
+
+    async def complete_takeover(self, operation_id: str) -> None:
+        await self._store.run_async(self._store.complete_takeover, operation_id)
 
     async def latest_side_chat(self, source: SessionAddress) -> tuple[str, SessionAddress | None]:
         """Read the latest child and its generation, or the source generation for a draft."""
@@ -515,6 +543,14 @@ class ChatSessionManager:
         """Retire queued work while retaining its idempotency receipt."""
         return await self._store.run_async(
             self._store.execution.remove_accessor_input, address, input_id
+        )
+
+    async def withdraw_unadmitted_accessor_input(
+        self, address: SessionAddress, input_id: str
+    ) -> bool:
+        """Withdraw failed admission while preserving a pending Takeover's retry."""
+        return await self._store.run_async(
+            self._store.execution.remove_accessor_input, address, input_id, admission_failed=True
         )
 
     async def start_run(self, run: Run) -> None:

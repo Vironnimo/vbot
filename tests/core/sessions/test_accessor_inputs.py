@@ -8,7 +8,12 @@ from core.chat import ChatMessage
 from core.chat.content_blocks import FileBlock
 from core.chat.errors import ChatSessionError
 from core.runs import Run
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import (
+    TAKEOVER_TASK_INPUT_PREFIX,
+    ChatSessionManager,
+    SessionAddress,
+    SessionTakeover,
+)
 from core.sessions.errors import AccessorInputConflictError
 
 
@@ -108,6 +113,30 @@ async def test_run_admission_consumes_input_once_and_restart_never_requeues_it(m
     with pytest.raises(ChatSessionError):
         await manager.start_run(_run(session.address, "must-not-exist", "removed"))
     assert [stored.run_id for stored in session.run_records()] == ["admitted"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "admission_failed", [False, True], ids=["operator-removed", "store-failed"]
+)
+async def test_pending_takeover_retries_only_an_automatic_pre_admission_failure(
+    manager, admission_failed: bool
+) -> None:
+    session = manager.create("coder")
+    target = SessionAddress(None, "writer", session.id)
+    takeover = SessionTakeover("operation", session.address, target, None, None, "task", "webui")
+    await manager.move_for_takeover(takeover, ())
+    input_id = TAKEOVER_TASK_INPUT_PREFIX + takeover.operation_id
+    await _accept(manager, target, input_id)
+
+    if admission_failed:
+        assert await manager.withdraw_unadmitted_accessor_input(target, input_id)
+        assert await manager.lookup_accessor_input_async(input_id) is None
+    else:
+        assert await manager.remove_accessor_input_async(target, input_id)
+    record, created = await _accept(manager, target, input_id)
+    assert created is admission_failed
+    assert record.state == ("queued" if admission_failed else "removed")
 
 
 @pytest.mark.asyncio

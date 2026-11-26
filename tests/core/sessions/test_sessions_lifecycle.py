@@ -30,6 +30,7 @@ from core.sessions import (
     ArchiveScope,
     ChatSessionManager,
     SessionAddress,
+    SessionTakeover,
 )
 from tests.core.sessions.history_fixtures import admit_run, settle_run
 from tests.core.sessions.sessions_test_support import _address
@@ -46,6 +47,53 @@ def test_committed_message_survives_a_fresh_runtime_open(tmp_path) -> None:
     reopened = ChatSessionManager(tmp_path)
     try:
         assert [message.content for message in reopened.get(address).load()] == ["hello"]
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_takeover_journal_and_divider_commit_with_the_current_generation(tmp_path) -> None:
+    address = _address("coder", "takeover")
+    target = _address("writer", "takeover")
+    takeover = SessionTakeover("tko", address, target, None, (None, None, ""), "task", "webui")
+    sessions = ChatSessionManager(tmp_path)
+    source = sessions.create(address.agent_id, session_id=address.session_id)
+    generation = source.generation_id
+    divider = ChatMessage.agent_takeover(from_address="coder", to_address="writer")
+
+    def reject_commit(_: dict[str, Any]) -> ChatMessage | None:
+        raise OSError("injected history write failure")
+
+    try:
+        with pytest.raises(OSError):
+            await sessions.move_for_takeover(takeover, [divider], finalize_metadata=reject_commit)
+        assert sessions.exists(address)
+        assert not sessions.exists(target)
+        assert await sessions.pending_takeovers() == ()
+        moved = await sessions.move_for_takeover(takeover, [divider])
+        assert moved.generation_id == generation
+        with pytest.raises(ChatSessionError):
+            await sessions.move(target, address)
+        await sessions.run_async(sessions.retarget_identity_agent_sessions, "writer", "editor")
+    finally:
+        sessions.close()
+
+    renamed = _address("editor", "takeover")
+    reopened = ChatSessionManager(tmp_path)
+    try:
+        [pending] = await reopened.pending_takeovers()
+        assert pending.at_destination
+        assert pending.generation_id == generation
+        assert pending.takeover.target == renamed
+        assert pending.sealed_task is not None
+        assert pending.takeover.task is None
+        assert await reopened.read_takeover_task(pending) == "task"
+        assert (await reopened.get_async(renamed)).load() == [divider]
+        archive = await reopened.archive(renamed)
+        reopened.archive_ledger.begin_restore(archive.entry_id, {"target_id": None})
+        reopened.archive_ledger.commit_restore(archive.entry_key)
+        assert (await reopened.get_async(renamed)).generation_id == generation
+        assert await reopened.pending_takeovers() == ()
     finally:
         reopened.close()
 

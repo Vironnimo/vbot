@@ -392,6 +392,24 @@ class GoalService:
         """Pause the goal of a Session that just moved to another Agent."""
         return await self._pause(address, "takeover")
 
+    @staticmethod
+    def stage_takeover_pause(metadata: dict[str, Any]) -> ChatMessage | None:
+        """Stage a Goal pause and its history alongside the Session move."""
+        previous = _pause_goal_metadata(metadata, "takeover")
+        if previous is None:
+            return None
+        return ChatMessage.note(
+            _pause_note("takeover", previous) or "",
+            goal_event=_pause_event("takeover", previous),
+        )
+
+    def takeover_committed(
+        self, source: SessionAddress, target: SessionAddress, *, paused: bool
+    ) -> None:
+        self._cancel_deferred(source)
+        if paused:
+            self._paused(target, "takeover", recorded=True)
+
     async def _pause(self, address: SessionAddress, reason: PauseReason) -> bool:
         """Pause an open goal, write its note and announce the change."""
         async with self._lock(address):
@@ -447,24 +465,14 @@ class GoalService:
         self, address: SessionAddress, reason: PauseReason
     ) -> dict[str, Any] | None:
         """Pause an open goal in metadata; returns the goal before, or ``None``. Blocking."""
-        previous: dict[str, Any] = {}
-        # Blocked waits for the user anyway; only work in progress fails or runs out.
-        pausable = ("active",) if reason in ("run_failed", "limit") else ("active", "blocked")
+        previous: dict[str, Any] | None = None
 
         def mutate(metadata: dict[str, Any]) -> None:
-            goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
-            if goal is None or goal["status"] not in pausable:
-                return
-            previous.update(goal)
-            metadata[SESSION_GOAL_META_KEY] = {
-                **goal,
-                "status": "paused",
-                "pause_reason": reason,
-                "updated_at": _now(),
-            }
+            nonlocal previous
+            previous = _pause_goal_metadata(metadata, reason)
 
         self._sessions.mutate_metadata(address, mutate)
-        return previous or None
+        return previous
 
     def _paused(self, address: SessionAddress, reason: PauseReason, *, recorded: bool) -> None:
         self._cancel_deferred(address)
@@ -1002,6 +1010,21 @@ def _reactivates(run: Run, goal: dict[str, Any]) -> bool:
         and not run.internal
         and goal.get("status_run_id") != run.id
     )
+
+
+def _pause_goal_metadata(metadata: dict[str, Any], reason: PauseReason) -> dict[str, Any] | None:
+    # Blocked waits for the user anyway; only work in progress fails or runs out.
+    pausable = ("active",) if reason in ("run_failed", "limit") else ("active", "blocked")
+    goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
+    if goal is None or goal["status"] not in pausable:
+        return None
+    metadata[SESSION_GOAL_META_KEY] = {
+        **goal,
+        "status": "paused",
+        "pause_reason": reason,
+        "updated_at": _now(),
+    }
+    return goal
 
 
 def _pause_event(reason: PauseReason, goal: dict[str, Any]) -> GoalEvent:

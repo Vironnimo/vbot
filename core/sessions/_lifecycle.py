@@ -16,6 +16,7 @@ from core.sessions._metadata import (
     _validate_agent_id,
     _validate_session_id,
 )
+from core.sessions._takeovers import SessionTakeover
 from core.sessions._types import (
     AGENT_DEFAULT_PROJECT,
     SESSION_AUTO_TITLE_INITIALIZED_KEY,
@@ -153,7 +154,16 @@ class SessionLifecycle:
             new_working_project=lambda: self._new_working_project(address, AGENT_DEFAULT_PROJECT),
         )
 
-    async def move(self, source: SessionAddress, target: SessionAddress) -> ChatSession:
+    async def move(
+        self,
+        source: SessionAddress,
+        target: SessionAddress,
+        *,
+        takeover: SessionTakeover | None = None,
+        messages: Sequence[ChatMessage] = (),
+        finalize_metadata: Callable[[JsonObject], ChatMessage | None] | None = None,
+        expected_generation_id: str | None = None,
+    ) -> ChatSession:
         """Give a Session a new address; history, forks and relations stay attached.
 
         A move into another scope leaves the Agent-bound prompt state behind and
@@ -165,8 +175,16 @@ class SessionLifecycle:
         _validate_session_id(source.session_id)
         _validate_creatable_address(target)
         async with self.write_lock(source):
-            await self._store.run_async(self._store.move, source, target)
-        return ChatSession(self._store, target)
+            generation = await self._store.run_async(
+                self._store.move,
+                source,
+                target,
+                takeover=takeover,
+                messages=messages,
+                finalize_metadata=finalize_metadata,
+                expected_generation_id=expected_generation_id,
+            )
+        return ChatSession(self._store, target, generation_id=generation)
 
     async def fork(
         self,

@@ -113,6 +113,8 @@ def session_database_spec(
                 breaks_older=True,
                 apply=_adopt_extension_input_origins,
             ),
+            # Older runtimes would skip Takeover recovery and its lifecycle guards.
+            Migration("sessions.0015_agent_takeovers", breaks_older=True),
         ),
         after_open=_store_fts._ensure_fts_schema,
         snapshot_facts=_SNAPSHOT_FACTS,

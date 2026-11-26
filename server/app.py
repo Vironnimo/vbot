@@ -292,6 +292,11 @@ def create_app(
             if effective_safe_mode is None:
                 await app_runtime.chat_loop.restore_accessor_inputs()
                 await _fire_extension_startup(app_runtime)
+                app_runtime.command_dispatcher.start_takeover_recovery(
+                    lambda change: publish_resource_changed(
+                        app.state, change.kind, scope=dict(change.scope)
+                    )
+                )
                 _start_speech_preload(app_runtime)
                 # A missing or incompatible runtime Model DB is detected before the
                 # sweep below can publish a new one.

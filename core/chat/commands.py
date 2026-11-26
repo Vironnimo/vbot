@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from core.agents import AgentStore
     from core.automation import AutomationReferences
     from core.automation.goals import GoalService
+    from core.chat.chat import ChatLoop
     from core.models.models import ModelRegistry
     from core.projects import AgentResolver, ProjectStore, RuntimeAgent
     from core.providers.providers import ProviderRegistry
@@ -366,8 +367,10 @@ class CommandDispatcher:
         goals: GoalService | None = None,
         secrets: AgentSecrets | None = None,
         secret_requests: SecretRequests | None = None,
+        chat_loop: ChatLoop | None = None,
     ) -> None:
         from core.chat import _command_builtin, _command_secret, _command_status
+        from core.chat._takeover import TakeoverFollowUps
 
         self._chat_runs = chat_runs
         self._agent_resolver = agent_resolver
@@ -375,6 +378,18 @@ class CommandDispatcher:
         self._stop_all = stop_all
         self._trigger_service = trigger_service
         self._goals = goals
+        self._takeovers = (
+            TakeoverFollowUps(
+                sessions,
+                agents,
+                automation_references,
+                chat_loop=chat_loop,
+                terminal_manager=terminal_manager,
+                command_manager=command_manager,
+            )
+            if sessions is not None and agents is not None and automation_references is not None
+            else None
+        )
         self._execution_commands: dict[str, CommandExecutionHandler] = {
             "agent": partial(
                 _command_builtin._execute_agent,
@@ -387,9 +402,7 @@ class CommandDispatcher:
                 snapshot_barrier=(
                     snapshot_barrier if snapshot_barrier is not None else SnapshotBarrier()
                 ),
-                terminal_manager=terminal_manager,
-                command_manager=command_manager,
-                trigger_service=trigger_service,
+                takeovers=self._takeovers,
                 goals=goals,
             ),
             "btw": partial(_command_builtin._execute_btw, sessions=sessions),
@@ -564,6 +577,19 @@ class CommandDispatcher:
             text=command_text.strip(),
             secret_argument=spec.secret_argument,
         )
+
+    def start_takeover_recovery(self, on_change: CommandChangeObserver) -> None:
+        if self._takeovers is not None:
+            self._takeovers.start(on_change)
+
+    async def recover_takeovers(self, on_change: CommandChangeObserver | None = None) -> bool:
+        if self._takeovers is None:
+            return False
+        return await self._takeovers.recover(on_change)
+
+    async def close_takeover_recovery(self) -> None:
+        if self._takeovers is not None:
+            await self._takeovers.aclose()
 
     def unavailability(
         self, prepared: PreparedCommand, reply_surface: ReplySurface

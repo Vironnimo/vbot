@@ -26,7 +26,7 @@ from core.chat import (
 )
 from core.projects import AgentResolutionError, format_agent_address
 from core.runs import ChatRunManager, RunAdmissionBlockedError
-from core.sessions import SessionAddress
+from core.sessions import PendingSessionTakeover, SessionAddress, SessionTakeover
 from core.tools.terminal_manager import TerminalOwner
 from tests.core.chat.commands_test_support import _execute
 
@@ -35,6 +35,7 @@ pytestmark = pytest.mark.asyncio
 
 class _MovedSession:
     def __init__(self) -> None:
+        self.generation_id = "move-generation"
         self.appended: list[ChatMessage] = []
         self.notes: list[str] = []
 
@@ -70,8 +71,17 @@ class _MoveSessions:
         self.destination = _MovedSession()
         self.move_started: asyncio.Event | None = None
         self.move_release: asyncio.Event | None = None
+        self.pending: PendingSessionTakeover | None = None
 
-    async def move(self, source: SessionAddress, target: SessionAddress) -> _MovedSession:
+    async def move_for_takeover(
+        self,
+        takeover: SessionTakeover,
+        messages: tuple[ChatMessage, ...],
+        *,
+        finalize_metadata: Any = None,
+        expected_generation_id: str | None = None,
+    ) -> _MovedSession:
+        source, target = takeover.source, takeover.target
         self.move_calls.append(
             {
                 "source_agent_id": source.agent_id,
@@ -86,7 +96,31 @@ class _MoveSessions:
             self.move_started.set()
         if self.move_release is not None:
             await self.move_release.wait()
+        for message in messages:
+            if message.role == "note":
+                self.destination.add_note(str(message.content))
+            else:
+                self.destination.append(message)
+        if (
+            finalize_metadata is not None
+            and (extra := finalize_metadata(self._metadata)) is not None
+        ):
+            self.destination.add_note(str(extra.content))
+        self.pending = PendingSessionTakeover(takeover, self.destination.generation_id, True)
         return self.destination
+
+    async def run_async(self, run: Any, *args: Any, **kwargs: Any) -> Any:
+        return run(*args, **kwargs)
+
+    def exists(self, address: SessionAddress) -> bool:
+        return False
+
+    async def pending_takeovers(self) -> tuple[PendingSessionTakeover, ...]:
+        return (self.pending,) if self.pending is not None else ()
+
+    async def complete_takeover(self, operation_id: str) -> None:
+        assert self.pending is not None and self.pending.takeover.operation_id == operation_id
+        self.pending = None
 
     def get_metadata(self, address: SessionAddress) -> dict[str, Any]:
         return dict(self._metadata)
@@ -115,15 +149,29 @@ class _MoveAgents:
     def __init__(self) -> None:
         self.reset_calls: list[tuple[str, str]] = []
         self.update_calls: list[tuple[str, dict[str, Any]]] = []
+        self.fail_selection = False
+        self.target_selection: tuple[str | None, str | None, str] = (None, None, "")
 
     def find(self, agent_id: str) -> SimpleNamespace:
         return _identity(agent_id)
 
-    def reset_current_after_session_removed(self, agent_id: str, removed_session_id: str) -> None:
+    def reset_current_after_session_removed(
+        self, agent_id: str, removed_session_id: str, *, expected_incarnation: str | None
+    ) -> None:
         self.reset_calls.append((agent_id, removed_session_id))
 
-    def update(self, agent_id: str, **changes: Any) -> None:
-        self.update_calls.append((agent_id, changes))
+    def current_session_selection(self, agent_id: str) -> tuple[str | None, str | None, str]:
+        if agent_id == "builder":
+            return ("test-agent-incarnation", None, "s1")
+        return self.target_selection
+
+    def select_session_after_takeover(
+        self, agent_id: str, session_id: str, expected_selection: tuple[str | None, str | None, str]
+    ) -> None:
+        if self.fail_selection:
+            raise OSError("selection write unavailable")
+        if self.target_selection == expected_selection:
+            self.update_calls.append((agent_id, {"current_session_id": session_id}))
 
 
 class _MoveRuns:
@@ -200,23 +248,37 @@ class _MoveHarness:
         self.runs: Any = runs if runs is not None else _MoveRuns()
         self.resolver = _Resolver(resolver_error)
         self.trigger_calls: list[dict[str, Any]] = []
+        self.accepted_tasks: dict[str, Any] = {}
+        self.fail_task_admission = False
         self.terminal_transfers: list[tuple[TerminalOwner, TerminalOwner]] = []
         self.command_transfers: list[tuple[SessionAddress, SessionAddress]] = []
         self.changes: list[CommandResourceChange] = []
 
-    async def _trigger_run(self, agent_id: str, message: Any, **kwargs: Any) -> Any:
+    async def _submit_accessor_input(self, agent_id: str, message: Any, **kwargs: Any) -> Any:
+        input_id = kwargs["input_id"]
+        if input_id in self.accepted_tasks:
+            return self.accepted_tasks[input_id]
+        if self.fail_task_admission:
+            raise OSError("cannot admit task yet")
         self.trigger_calls.append({"agent_id": agent_id, "message": message, **kwargs})
-        return SimpleNamespace(id="task-run")
+        submission = SimpleNamespace(run=SimpleNamespace(id="task-run"))
+        self.accepted_tasks[input_id] = submission
+        return submission
 
     async def move(self, message: str, *, project_id: str | None = None) -> CommandOutcome:
-        dispatcher = CommandDispatcher(
+        self.dispatcher = CommandDispatcher(
             self.runs,
             agent_resolver=cast(Any, self.resolver),
             sessions=cast(Any, self.sessions),
             agents=cast(Any, self.agents),
             automation_references=cast(Any, self.references),
             goals=self.goals,
-            trigger_service=SimpleNamespace(trigger_run=self._trigger_run),
+            chat_loop=cast(
+                Any,
+                SimpleNamespace(
+                    submit_accessor_input=self._submit_accessor_input,
+                ),
+            ),
             terminal_manager=cast(
                 Any,
                 SimpleNamespace(
@@ -239,7 +301,7 @@ class _MoveHarness:
             ),
         )
         return await _execute(
-            dispatcher,
+            self.dispatcher,
             message,
             agent_id=self.source_agent,
             session_id="s1",
@@ -270,8 +332,7 @@ async def test_move_directions_relocate_and_re_home_pointers(
 
     outcome = await harness.move(f"/agent {target_address}", project_id=source_project)
 
-    # The Session keeps its id; the command passes only the two addresses because
-    # Sessions leaves the source Agent's prompt pins and seen Skills behind itself.
+    # The Session keeps its id and leaves Agent-bound prompt state behind.
     assert harness.sessions.move_calls == [
         {
             "source_agent_id": "builder",
@@ -501,17 +562,12 @@ async def test_move_with_task_starts_it_as_the_targets_first_visible_turn(
 
     outcome = await harness.move(message)
 
-    # Identity and project targets use the same trigger seam.
-    assert harness.trigger_calls == [
-        {
-            "agent_id": agent_id,
-            "message": task,
-            "session_id": "s1",
-            "project_id": project_id,
-            "internal": False,
-            "reply_surface": ReplySurface.webui(),
-        }
-    ]
+    [submission] = harness.trigger_calls
+    assert submission["agent_id"] == agent_id
+    assert submission["message"] == task
+    assert submission["session_id"] == "s1" and submission["project_id"] == project_id
+    assert submission["reply_surface"] == ReplySurface.webui()
+    assert submission["expected_generation_id"] == harness.sessions.destination.generation_id
     assert [(run.role, run.run.id) for run in outcome.runs] == [("follow_up", "task-run")]
     assert outcome.feedback is not None
 
@@ -520,17 +576,70 @@ async def test_takeover_pauses_the_goal_before_reopening_destination_admission()
     runs = ChatRunManager()
     observed: list[SessionAddress] = []
 
-    async def pause(address: SessionAddress) -> None:
-        observed.append(address)
-        with pytest.raises(RunAdmissionBlockedError):
-            await runs.start(address, lambda _run: asyncio.sleep(0))
+    def paused(source: SessionAddress, target: SessionAddress, *, paused: bool) -> None:
+        assert paused
+        observed.append(target)
 
-    harness = _MoveHarness(runs=runs, goals=SimpleNamespace(pause_for_takeover=pause))
+    harness = _MoveHarness(
+        runs=runs,
+        goals=SimpleNamespace(
+            stage_takeover_pause=lambda metadata: ChatMessage.note("pause"),
+            takeover_committed=paused,
+        ),
+    )
     try:
         await harness.move("/agent planner")
         assert observed == [SessionAddress(None, "planner", "s1")]
+        assert harness.sessions.destination.notes[-1] == "pause"
     finally:
         await runs.aclose()
+
+
+@pytest.mark.parametrize("later_selection", [False, True])
+async def test_a_moved_session_and_task_survive_a_pointer_write_failure(
+    later_selection: bool,
+) -> None:
+    harness = _MoveHarness()
+    harness.agents.fail_selection = True
+
+    outcome = await harness.move("/agent planner finish the work")
+
+    assert outcome.navigation is not None and outcome.navigation.agent_id == "planner"
+    assert any(change.scope.get("moved_to_agent_id") == "planner" for change in harness.changes)
+    assert [(run.role, run.run.id) for run in outcome.runs] == [("follow_up", "task-run")]
+    assert harness.sessions.pending is not None
+    assert len(harness.sessions.destination.appended) == 1
+    assert len(harness.trigger_calls) == 1
+
+    harness.agents.fail_selection = False
+    if later_selection:
+        harness.agents.target_selection = (None, "later-revision", "s2")
+    assert not await harness.dispatcher.recover_takeovers()
+    assert not await harness.dispatcher.recover_takeovers()
+    assert len(harness.trigger_calls) == 1
+    assert len(harness.sessions.destination.appended) == 1
+    assert harness.agents.update_calls == (
+        [] if later_selection else [("planner", {"current_session_id": "s1"})]
+    )
+
+
+async def test_a_moved_session_retries_task_admission_at_the_same_generation() -> None:
+    harness = _MoveHarness()
+    harness.fail_task_admission = True
+
+    outcome = await harness.move("/agent planner finish the work")
+
+    assert outcome.navigation is not None and outcome.navigation.agent_id == "planner"
+    assert outcome.runs == ()
+    assert harness.sessions.pending is not None
+    assert harness.trigger_calls == []
+
+    harness.fail_task_admission = False
+    assert not await harness.dispatcher.recover_takeovers()
+    assert not await harness.dispatcher.recover_takeovers()
+    [submission] = harness.trigger_calls
+    assert submission["expected_generation_id"] == harness.sessions.destination.generation_id
+    assert submission["message"] == "finish the work"
 
 
 async def test_move_divider_and_note_carry_both_addresses() -> None:
