@@ -2,7 +2,9 @@ import { t, tOr } from '$lib/i18n.js';
 import {
   getPendingAttachments,
   currentMediaGeneration,
+  detachedUploadKeys,
   parkDraftMedia,
+  trackDetachedUpload,
   takeDraftMedia,
   setPendingAttachments,
   subscribePendingAttachments,
@@ -34,6 +36,7 @@ export function createComposerMedia(context) {
   let fileInputElement = $state(null);
 
   let pendingAttachmentsByScope = $state({});
+  let detachedAttachmentScopes = $state.raw(detachedUploadKeys());
 
   let nextPendingAttachmentId = 0;
 
@@ -85,7 +88,8 @@ export function createComposerMedia(context) {
   let attachmentToastTimeoutId = null;
 
   let hasUploadingAttachments = $derived(
-    pendingAttachments.some((attachment) => !attachment.attachment_id),
+    pendingAttachments.some((attachment) => !attachment.attachment_id) ||
+      detachedAttachmentScopes.includes(context.draftKey),
   );
 
   let voiceBusy = $derived(
@@ -187,6 +191,9 @@ export function createComposerMedia(context) {
   };
 
   const unsubscribeAttachments = subscribePendingAttachments((change) => {
+    if (change?.detachedUploadsChanged || change?.fromAgent)
+      detachedAttachmentScopes = detachedUploadKeys();
+    if (change?.detachedUploadsChanged) return;
     if (change?.mediaKey) {
       if (!destroyed && change.mediaKey === context.draftKey)
         restoreMedia(change.mediaKey);
@@ -205,11 +212,18 @@ export function createComposerMedia(context) {
         ),
       );
     }
+    if (destroyed) return;
     for (const scope of Object.keys(pendingAttachmentsByScope)) {
       if (scope !== EPHEMERAL_ATTACHMENT_SCOPE)
         hydratePendingAttachments(scope);
     }
   });
+
+  // A retained upload can settle after unmount. Its old composer must still
+  // hear about renames until it has published the result or parked the retry.
+  function releaseAttachmentSubscriptionIfIdle() {
+    if (destroyed && uploads.size === 0) unsubscribeAttachments();
+  }
 
   // An attachment can move to another draft while it uploads (a first send
   // creates the Session its draft continues in); its upload follows it there.
@@ -402,6 +416,9 @@ export function createComposerMedia(context) {
       parkUpload(localId, upload);
     } finally {
       upload.busy = false;
+      upload.releaseDetached?.();
+      upload.releaseDetached = null;
+      releaseAttachmentSubscriptionIfIdle();
     }
   }
 
@@ -701,10 +718,12 @@ export function createComposerMedia(context) {
       clearTimeout(upload.timer);
       // A still-sending upload can publish its id into its keyed draft after
       // a component remount. An abandoned retry has no mounted owner.
+      const key = draftKeyHoldingAttachment(id, upload.key);
       if (!upload.busy) parkUpload(id, upload);
-      else if (!upload.key) removePendingAttachmentByLocalId('', id);
+      else if (!key) removePendingAttachmentByLocalId('', id);
+      else upload.releaseDetached = trackDetachedUpload(key, ownerGeneration);
     }
-    unsubscribeAttachments();
+    releaseAttachmentSubscriptionIfIdle();
     if (attachmentToastTimeoutId !== null) {
       clearTimeout(attachmentToastTimeoutId);
       attachmentToastTimeoutId = null;

@@ -159,6 +159,7 @@ describe('App controller', () => {
     expect(state.commandStatuses).toEqual({});
     expect(state.queueInvalidation).toEqual({
       agentId: 'alpha',
+      projectId: null,
       sessionId: 'session-one',
     });
     await controller.handleServerEvent(resourceChanged('statistics'));
@@ -839,6 +840,22 @@ describe('App controller', () => {
     expect(actions.onComputersChanged).toHaveBeenCalledTimes(
       kind === 'computers' ? 1 : 0,
     );
+  });
+
+  it('keeps the Project of each Queue invalidation', async () => {
+    const { controller, state } = setup();
+    await controller.handleServerEvent(
+      resourceChanged('queue', {
+        agent_id: 'builder',
+        project_id: 'working-project',
+        session_id: 'scope-one',
+      }),
+    );
+    expect(state.queueInvalidation).toEqual({
+      agentId: 'builder',
+      projectId: 'working-project',
+      sessionId: 'scope-one',
+    });
   });
 
   it('owns delayed offline and restored connection notices', async () => {

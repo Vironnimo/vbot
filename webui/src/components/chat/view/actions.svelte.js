@@ -491,7 +491,10 @@ export function createChatViewActions(context) {
 
   const handleRemoveQueuedMessage = async (queuedMessageId) => {
     const sessionState = context.target.activeSessionState;
-    await context.chatController.removeQueued(sessionState, queuedMessageId);
+    return await context.chatController.removeQueued(
+      sessionState,
+      queuedMessageId,
+    );
   };
 
   const handleEditQueuedMessage = async (queuedMessageId, newContent) => {

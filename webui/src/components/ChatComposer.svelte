@@ -240,6 +240,7 @@
   }
 
   onDestroy(() => {
+    submission.destroy();
     media.destroy();
     // Leaving the Chat tab tears this component down; make sure the latest
     // debounced draft reaches durable storage before it goes.

@@ -50,13 +50,31 @@ let attachments = readStore(ATTACHMENTS_STORAGE_KEY) ?? {};
 let pendingDraftEdits = new Map();
 let pendingDraftRenames = [];
 const draftListeners = new Set();
+const agentRenameListeners = new Set();
 const attachmentListeners = new Set();
 // Native File/Blob objects and their server tickets stay in this tab.
 const parkedMedia = new Map();
+// An already-running upload can settle after its composer unmounts.
+const detachedUploads = new Set();
 let mediaGeneration = 0;
 export function currentMediaGeneration() {
   return mediaGeneration;
 }
+export function detachedUploadKeys() {
+  return Array.from(detachedUploads, ({ key }) => key);
+}
+
+export function trackDetachedUpload(key, generation) {
+  if (!key || generation !== mediaGeneration) return null;
+  const entry = { key };
+  detachedUploads.add(entry);
+  notifyPendingAttachments({ detachedUploadsChanged: true });
+  return () => {
+    if (detachedUploads.delete(entry))
+      notifyPendingAttachments({ detachedUploadsChanged: true });
+  };
+}
+
 export function parkDraftMedia(key, entry, generation) {
   if (!key || generation !== mediaGeneration) {
     entry.transfer.cancel();
@@ -88,6 +106,10 @@ function forgetDraftMedia() {
   for (const entries of parkedMedia.values())
     for (const entry of entries) entry.transfer.cancel();
   parkedMedia.clear();
+  if (detachedUploads.size > 0) {
+    detachedUploads.clear();
+    notifyPendingAttachments({ detachedUploadsChanged: true });
+  }
 }
 onAccessLoss((reason) => {
   if (reason !== ACCESS_LOSS_DEVICES_UNAVAILABLE) forgetDraftMedia();
@@ -531,6 +553,11 @@ function withHistoryEntry(list, entry) {
   return next;
 }
 
+export function subscribeComposerAgentRenames(listener) {
+  agentRenameListeners.add(listener);
+  return () => agentRenameListeners.delete(listener);
+}
+
 // An Identity Agent was renamed: its Sessions' drafts and attachments
 // (`<old>::<session>`, also an unsaved draft's key) and its send history move
 // to the new id. Every open tab applies the rename it was told about; a key
@@ -563,6 +590,10 @@ export function renameComposerAgent(oldAgentId, newAgentId) {
       parkedMedia.delete(key);
     }
   }
+  for (const entry of detachedUploads) {
+    if (entry.key.startsWith(prefix))
+      entry.key = newAgentId + '::' + entry.key.slice(prefix.length);
+  }
   notifyDrafts();
   attachments = withRenamedSessionKeys(attachments, oldAgentId, newAgentId);
   pendingAttachmentChanges.push({
@@ -572,6 +603,7 @@ export function renameComposerAgent(oldAgentId, newAgentId) {
   notifyPendingAttachments({ fromAgent: oldAgentId, toAgent: newAgentId });
   histories = withRenamedHistory(histories, oldAgentId, newAgentId);
   pendingHistoryChanges.push({ from: oldAgentId, to: newAgentId });
+  for (const listener of agentRenameListeners) listener(oldAgentId, newAgentId);
   schedulePersist();
 }
 

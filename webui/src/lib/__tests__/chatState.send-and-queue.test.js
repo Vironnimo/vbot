@@ -925,7 +925,7 @@ describe('Queue', () => {
     expect(runStream.applyConnectionSnapshot).toHaveBeenCalledOnce();
   });
 
-  it('re-syncs only held sessions matching a scoped Queue invalidation', async () => {
+  it('re-syncs only the exact Project Agent matching a scoped Queue invalidation', async () => {
     const { chatState, controller, listQueue } = setupController({
       isDisplayedSession: (agentId, sessionId) =>
         agentId === 'builder@project-one' && sessionId === 'session-one',
@@ -937,11 +937,15 @@ describe('Queue', () => {
     );
     const other = ensureSessionState(
       chatState,
-      'reviewer@project-one',
-      'session-two',
+      'builder@project-two',
+      'session-one',
     );
     other.queue = [{ id: 'held', content: 'Held' }];
-    const scope = { agentId: 'builder', sessionId: 'session-one' };
+    const scope = {
+      agentId: 'builder',
+      projectId: 'project-one',
+      sessionId: 'session-one',
+    };
 
     expect(controller.applyQueueInvalidation(scope)).toBe(true);
     expect(controller.applyQueueInvalidation(scope)).toBe(false);

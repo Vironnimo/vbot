@@ -18,6 +18,7 @@
   } = $props();
 
   let steeringIds = $state([]);
+  let removingIds = $state([]);
   const steer = async (id) => {
     if (steeringIds.includes(id)) return;
     steeringIds = [...steeringIds, id];
@@ -79,7 +80,10 @@
   let editUnavailable = $derived(
     editDraft.id !== '' &&
       !queuedMessages.some(
-        (message) => message.id === editDraft.id && !message.steering,
+        (message) =>
+          message.id === editDraft.id &&
+          message.editable === true &&
+          !message.steering,
       ),
   );
   let displayedMessages = $derived(
@@ -134,7 +138,7 @@
       return;
     }
 
-    if (editDraft.saving) {
+    if (editDraft.saving || removingIds.includes(currentEditingId)) {
       return;
     }
 
@@ -157,6 +161,29 @@
     }
     if (draft.content.trim() === nextContent) {
       cancelEdit(draft);
+    } else {
+      draft.original = nextContent;
+    }
+  };
+
+  const remove = async (id) => {
+    const draft = editDraft.id === id ? editDraft : null;
+    const generation = draft?.generation;
+    const content = draft?.content;
+    if (draft?.saving || removingIds.includes(id)) return;
+    removingIds = [...removingIds, id];
+    try {
+      const removed = await onRemoveQueuedMessage?.(id);
+      if (
+        removed === true &&
+        draft?.id === id &&
+        draft.generation === generation &&
+        draft.content === content
+      ) {
+        cancelEdit(draft);
+      }
+    } finally {
+      removingIds = removingIds.filter((value) => value !== id);
     }
   };
 </script>
@@ -187,7 +214,8 @@
               {:else}
                 <Button
                   variant="tertiary"
-                  disabled={editDraft.saving}
+                  disabled={editDraft.saving ||
+                    removingIds.includes(message.id)}
                   ariaLabel={t('queue.saveEdit')}
                   onClick={saveEdit}
                 >
@@ -205,10 +233,9 @@
                 <Button
                   variant="tertiary"
                   ariaLabel={t('queue.removeMessage')}
-                  onClick={() => {
-                    onRemoveQueuedMessage?.(message.id);
-                    cancelEdit();
-                  }}
+                  disabled={editDraft.saving ||
+                    removingIds.includes(message.id)}
+                  onClick={() => remove(message.id)}
                 >
                   {t('common.remove')}
                 </Button>
@@ -297,7 +324,8 @@
                 variant="tertiary"
                 ariaLabel={t('queue.removeMessage')}
                 tooltip={t('queue.removeMessage')}
-                onClick={() => onRemoveQueuedMessage?.(message.id)}
+                disabled={removingIds.includes(message.id) || message.steering}
+                onClick={() => remove(message.id)}
               >
                 <svg
                   width="14"

@@ -71,7 +71,7 @@ export function createMediaTransfer(kind) {
         : 'media_transfer_failed';
       throw new ApiClientError(
         code,
-        typeof payload.detail === 'string'
+        typeof payload?.detail === 'string'
           ? payload.detail
           : 'Media transfer failed',
         { status: response.status, details: payload },

@@ -217,11 +217,8 @@ export function createChatViewLifecycle(context) {
   // Re-sync a held session's queue when another window mutates it. App forwards
   // the generic `resource_changed(kind:"queue")` signal as a scope object (a
   // fresh object per signal, so this re-fires even for a repeat scope). Only
-  // sessions we actually hold are synced — the queue RPC keys on the bare agent
-  // id, so match the scope's bare agent id + session id against each held
-  // session — and of those only where this Chat shows the Queue or still holds
-  // items; any other reads its Queue when opened. The viewed conversation is
-  // never switched.
+  // the exact addressed Session is synced, and only where this Chat shows
+  // its Queue or still holds items. Any other Session reads its Queue when opened.
   $effect(() => {
     chatController.applyQueueInvalidation(context.queueInvalidation);
   });
