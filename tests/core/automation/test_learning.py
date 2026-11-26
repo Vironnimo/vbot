@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-import core.memory._file_backend as memory_module
+import core.memory._files as memory_module
 import core.skills._revert as skill_revert_module
 from core.automation import (
     LearningChanges,
@@ -21,6 +21,7 @@ from core.automation import (
     LearningUndoFailedError,
 )
 from core.memory import MemoryError, MemoryScope, MemoryService, MemoryWriter
+from core.memory._history import MemoryHistory
 from core.skills import (
     HUMAN_WRITER,
     SkillAuthoringError,
@@ -685,6 +686,63 @@ def _fail_skill_writes(patch: pytest.MonkeyPatch, agent: _Agent) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
 
     patch.setattr(skill_revert_module, "atomic_write_bytes", atomic_write_bytes)
+
+
+def test_undo_resumes_a_project_revert_and_an_interrupted_earlier_compensation(
+    agent: _Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review(agent)
+    for project_id in ("first", "second"):
+        agent.memory.add_entry(
+            agent.project(project_id),
+            "project",
+            "Changes need user review.",
+            writer=MemoryWriter(agent_id=AGENT_ID, project_id=project_id, run_id=REVIEW),
+        )
+    record = MemoryHistory.record
+
+    def failing_record(history: MemoryHistory, owner_id: str, scope: MemoryScope, **options: Any):
+        if (
+            scope == "project"
+            and options["kind"] == "revert"
+            and (owner_id == "second" or options["run_id"] == REVIEW)
+        ):
+            raise MemoryError("history write failed")
+        return record(history, owner_id, scope, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MemoryHistory, "record", failing_record)
+        with pytest.raises(LearningUndoFailedError):
+            agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace, actor="rpc")
+
+    assert (agent.projects["first"] / "MEMORY.md").read_bytes()
+    assert (agent.projects["second"] / "MEMORY.md").read_bytes() == b""
+    memory = MemoryService(
+        history_root=agent.home.parent.parent, project_history_root=agent.project_root
+    )
+    learning = LearningChanges(
+        memory=memory,
+        skills=agent.skills,
+        skill_home=lambda _: agent.home,
+        run_active=agent.running.__contains__,
+        project_memories=lambda: agent.projects,
+    )
+    result = learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace, actor="extension")
+    assert result.changes.summary.undone and result.memory_changed and result.skills_changed
+    assert [memory.list_entries(path, "project") for path in agent.projects.values()] == [[], []]
+    assert not any((path / "memory-revert.json").exists() for path in agent.projects.values())
+    first_history = memory.recorded_revisions(project_id="first")
+    assert [(item.kind, item.reverts, item.actor) for item in first_history] == [
+        ("edit", (), "internal"),
+        ("revert", (1,), "rpc"),
+        ("revert", (2,), "rpc"),
+        ("revert", (1,), "extension"),
+    ]
+    second_history = memory.recorded_revisions(project_id="second")
+    assert [(item.kind, item.reverts, item.actor) for item in second_history] == [
+        ("edit", (), "internal"),
+        ("revert", (1,), "rpc"),
+    ]
 
 
 @pytest.mark.parametrize(

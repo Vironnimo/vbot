@@ -25,7 +25,8 @@ import json
 import os
 import threading
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
 _LOGGER = get_logger("memory.history")
 
 HISTORY_FILE_NAME = "memory-history.jsonl"
+_REVERT_FILE_NAME = "memory-revert.json"
 _FORMAT_VERSION = 1
 
 MemoryChangeOp = Literal["added", "removed", "replaced"]
@@ -95,6 +97,7 @@ class MemoryRevision:
     run_kind: str | None = None
     reverts: tuple[int, ...] = ()
     agent_id: str | None = None
+    revert_transaction: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -133,7 +136,7 @@ class _Log:
 class MemoryHistory:
     """The Memory histories of the Agents under one agents root."""
 
-    _locks: ClassVar[dict[str, threading.Lock]] = {}
+    _locks: ClassVar[dict[str, threading.RLock]] = {}
     _locks_guard: ClassVar[threading.Lock] = threading.Lock()
     _logs: ClassVar[dict[str, _Log]] = {}
 
@@ -198,6 +201,7 @@ class MemoryHistory:
         run_kind: str | None = None,
         agent_id: str | None = None,
         reverts: Sequence[int] = (),
+        revert_transaction: str | None = None,
     ) -> MemoryRevision | None:
         """Append one revision whose ``changes`` led to ``entries``."""
         path = self._path(owner_id)
@@ -205,6 +209,28 @@ class MemoryHistory:
             return None
         with self._lock(path):
             log = self._load(path)
+            if revert_transaction is not None:
+                for revision in reversed(log.revisions):
+                    if (
+                        revision.scope == scope
+                        and revision.revert_transaction == revert_transaction
+                    ):
+                        if (
+                            revision.kind != kind
+                            or revision.actor != actor
+                            or revision.changes != tuple(changes)
+                            or revision.reverts != tuple(reverts)
+                            or revision.state != _state_hash(entries)
+                        ):
+                            from core.memory.memory import MemoryError
+
+                            raise MemoryError(
+                                "The recorded Memory undo does not match its journal."
+                            )
+                        # An earlier append may have reached disk before its flush failed.
+                        # Confirm durability before returning it and retiring its journal.
+                        self._sync_existing(path)
+                        return revision
             return self._append(
                 path,
                 log,
@@ -219,6 +245,7 @@ class MemoryHistory:
                 run_kind=run_kind,
                 agent_id=agent_id,
                 reverts=list(reverts),
+                revert_transaction=revert_transaction,
             )
 
     def revisions(self, agent_id: str) -> list[MemoryRevision]:
@@ -229,22 +256,49 @@ class MemoryHistory:
         with self._lock(path):
             return list(self._load(path).revisions)
 
-    def _path(self, agent_id: str | None) -> Path | None:
+    def revert_journal(self, owner_id: str | None) -> Path | None:
+        """Return the intent beside the owner's history even if it cannot be stat'ed."""
+        path = self._owner_dir(owner_id)
+        return path / _REVERT_FILE_NAME if path is not None else None
+
+    @contextmanager
+    def owner_lock(self, owner_id: str) -> Iterator[None]:
+        """Serialize intent visibility and history mutations for an owner."""
+        path = self._owner_dir(owner_id)
+        with self._lock(path / HISTORY_FILE_NAME) if path is not None else nullcontext():
+            yield
+
+    def _owner_dir(self, agent_id: str | None) -> Path | None:
         if (
             not isinstance(agent_id, str)
             or not agent_id
             or agent_id in {".", ".."}
-            or any(separator in agent_id for separator in ("/", "\\", "\0"))
+            or any(separator in agent_id for separator in ("/", "\\", ":", "\0"))
         ):
             return None
-        agent_dir = self._agents_root / agent_id
-        return agent_dir / HISTORY_FILE_NAME if agent_dir.is_dir() else None
+        return self._agents_root / agent_id
+
+    def _path(self, agent_id: str | None) -> Path | None:
+        agent_dir = self._owner_dir(agent_id)
+        return (
+            agent_dir / HISTORY_FILE_NAME if agent_dir is not None and agent_dir.is_dir() else None
+        )
 
     @classmethod
-    def _lock(cls, path: Path) -> threading.Lock:
+    def _lock(cls, path: Path) -> threading.RLock:
         key = os.path.normcase(os.path.abspath(path))
         with cls._locks_guard:
-            return cls._locks.setdefault(key, threading.Lock())
+            return cls._locks.setdefault(key, threading.RLock())
+
+    @staticmethod
+    def _sync_existing(path: Path) -> None:
+        try:
+            with path.open("r+b") as handle:
+                os.fsync(handle.fileno())
+        except OSError as error:
+            from core.memory.memory import MemoryError
+
+            raise MemoryError(f"failed to sync Memory history {path}: {error}") from error
 
     @classmethod
     def _load(cls, path: Path) -> _Log:
@@ -294,6 +348,7 @@ class MemoryHistory:
         run_kind: str | None = None,
         agent_id: str | None = None,
         reverts: Sequence[int] = (),
+        revert_transaction: str | None = None,
     ) -> MemoryRevision:
         after = list(entries if entries is not None else state or ())
         revision = MemoryRevision(
@@ -310,9 +365,13 @@ class MemoryHistory:
             run_kind=run_kind,
             reverts=tuple(reverts),
             agent_id=agent_id,
+            revert_transaction=revert_transaction,
         )
+        payload = {"v": _FORMAT_VERSION, **revision.to_dict(), "state": revision.state}
+        if revert_transaction is not None:
+            payload["revert_transaction"] = revert_transaction
         line = json.dumps(
-            {"v": _FORMAT_VERSION, **revision.to_dict(), "state": revision.state},
+            payload,
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -853,6 +912,7 @@ def _parse_revision(line: bytes) -> MemoryRevision | None:
             run_kind=_optional_text(data.get("run_kind")),
             reverts=tuple(_integer(item) for item in _array(data.get("reverts", []))),
             agent_id=_optional_text(data.get("agent_id")),
+            revert_transaction=_optional_text(data.get("revert_transaction")),
         )
     # ValueError includes undecodable bytes and invalid JSON; RecursionError is
     # deeply nested JSON.

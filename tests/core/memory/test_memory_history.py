@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-import core.memory._file_backend as memory_module
+import core.memory._files as memory_module
 from core.memory import (
     MemoryError,
     MemoryRevertError,
@@ -711,23 +711,110 @@ def test_a_failing_history_never_fails_a_change(
     with monkeypatch.context() as patch, caplog.at_level(logging.WARNING, logger="vbot.memory"):
         patch.setattr(MemoryHistory, "record", failing_record)
         added = service.add_entry(workspace, "agent", "Deploys from main.", writer=_TOOL)
-        reverted = service.revert(workspace, [1, 2], writer=_RPC)
 
-    # The files changed although the history recorded nothing.
-    assert (added.revision, reverted.changed, reverted.revisions) == (
-        None,
-        ("user", "agent"),
-        (),
-    )
-    # Every change the history missed is noticed as an external one.
+    # Ordinary edits still succeed, and their missed writes are observed later.
+    assert added.revision is None
     assert [(r.id, r.scope, r.kind) for r in service.history(workspace, "coder")[2:]] == [
         (3, "agent", "external"),
-        (4, "user", "external"),
-        (5, "agent", "external"),
     ]
     assert service.entries_at(workspace, "coder", None) == {
-        "user": [],
-        "agent": ["Deploys from main."],
+        "user": ["Prefers German."],
+        "agent": ["Uses pytest.", "Deploys from main."],
     }
     logged = [r for r in caplog.records if r.name == "vbot.memory" and r.levelno >= logging.WARNING]
-    assert len(logged) == 3
+    assert len(logged) == 1
+
+
+@pytest.mark.parametrize("append_happened", [False, True], ids=["before-append", "after-append"])
+def test_revert_resumes_history_after_its_files_are_written(
+    service: MemoryService,
+    workspace: Path,
+    agents_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    append_happened: bool,
+) -> None:
+    service.add_entry(workspace, "user", "Prefers German.", writer=_TOOL)
+    service.add_entry(workspace, "agent", "Uses pytest.", writer=_TOOL)
+    record = MemoryHistory.record
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        if append_happened:
+            record(*args, **kwargs)
+        raise MemoryError("history write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MemoryHistory, "record", interrupted)
+        with pytest.raises(MemoryRevertIncompleteError) as failure:
+            service.revert(workspace, [1, 2], writer=_RPC)
+    assert failure.value.pending
+    assert (workspace / "USER.md").read_bytes() == b""
+    assert (workspace / "MEMORY.md").read_bytes() == b""
+    reopened = MemoryService(history_root=agents_root)
+    assert [r.kind for r in reopened.history(workspace, "coder")] == ["edit", "edit"]
+    with pytest.raises(MemoryError):
+        reopened.add_entry(workspace, "agent", "A new fact.", writer=_RPC)
+
+    (workspace / "MEMORY.md").write_bytes(b"- Later user edit.\n")
+    retry = reopened.revert(workspace, [2, 1], writer=MemoryWriter(agent_id="coder"))
+    assert [(r.id, r.scope, r.reverts, r.actor) for r in retry.revisions] == [
+        (3, "user", (1,), "rpc"),
+        (4, "agent", (2,), "rpc"),
+    ]
+    assert [(r.id, r.kind) for r in reopened.history(workspace, "coder")] == [
+        (1, "edit"),
+        (2, "edit"),
+        (3, "revert"),
+        (4, "revert"),
+        (5, "external"),
+    ]
+    assert (workspace / "MEMORY.md").read_bytes() == b"- Later user edit.\n"
+
+
+@pytest.mark.parametrize("replaced_file", [False, True], ids=["owner-renamed", "file-replaced"])
+def test_revert_witnesses_after_an_interrupted_file_write(
+    service: MemoryService,
+    workspace: Path,
+    agents_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced_file: bool,
+) -> None:
+    service.add_entry(workspace, "user", "Prefers German.", writer=_TOOL)
+    service.add_entry(workspace, "agent", "Uses pytest.", writer=_TOOL)
+    write = memory_module.atomic_write_bytes
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupted(path: Path, data: bytes) -> None:
+        if path.name == "MEMORY.md":
+            raise Interrupted
+        write(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_module, "atomic_write_bytes", interrupted)
+        with pytest.raises(Interrupted):
+            service.revert(workspace, [1, 2], writer=_RPC)
+    assert (workspace / "USER.md").read_bytes() == b""
+    original_agent = workspace / "MEMORY.md"
+    original_bytes = original_agent.read_bytes()
+    if replaced_file:
+        replacement = workspace / "replacement"
+        replacement.write_bytes(original_bytes)
+        replacement.replace(original_agent)
+        with pytest.raises(MemoryError):
+            service.revert(workspace, [1, 2], writer=_RPC)
+        assert original_agent.read_bytes() == original_bytes
+        assert (workspace / "USER.md").read_bytes() == b""
+        return
+
+    renamed_home = agents_root / "renamed"
+    workspace.parent.rename(renamed_home)
+    new_owner = MemoryWriter(agent_id="renamed", actor="rpc")
+    reopened = MemoryService(history_root=agents_root)
+    result = reopened.revert(renamed_home / "workspace", [1, 2], writer=new_owner)
+    assert result.changed == ("user", "agent")
+    assert [r.reverts for r in result.revisions] == [(1,), (2,)]
+    assert reopened.entries_at(renamed_home / "workspace", "renamed") == {
+        "user": [],
+        "agent": [],
+    }
