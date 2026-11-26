@@ -367,17 +367,29 @@ class ChatSessionManager:
         self._store.replace_metadata(address, data)
 
     def mutate_metadata(
-        self, address: SessionAddress, mutation: Callable[[JsonObject], None]
+        self,
+        address: SessionAddress,
+        mutation: Callable[[JsonObject], None],
+        *,
+        expected_generation_id: str | None = None,
     ) -> JsonObject:
         """Atomically mutate metadata without overwriting concurrent domain fields."""
-        _previous, updated = self.mutate_metadata_with_previous(address, mutation)
+        _previous, updated = self.mutate_metadata_with_previous(
+            address, mutation, expected_generation_id=expected_generation_id
+        )
         return updated
 
     def mutate_metadata_with_previous(
-        self, address: SessionAddress, mutation: Callable[[JsonObject], None]
+        self,
+        address: SessionAddress,
+        mutation: Callable[[JsonObject], None],
+        *,
+        expected_generation_id: str | None = None,
     ) -> tuple[JsonObject, JsonObject]:
         """Atomically mutate metadata and return exact before/after snapshots."""
-        return self._store.mutate_metadata(address, mutation)
+        return self._store.mutate_metadata(
+            address, mutation, expected_generation_id=expected_generation_id
+        )
 
     def working_project(self, address: SessionAddress) -> SessionWorkingProject:
         """Read the Working Project binding, including an archived original incarnation."""

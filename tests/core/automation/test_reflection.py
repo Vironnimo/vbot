@@ -64,6 +64,7 @@ class _FakeRun:
         cancel_reason: str | None = None,
         tool_call_names: set[str] | None = None,
         final_content: str = "Saved a memory about the user.",
+        expected_session_generation_id: str | None = None,
     ) -> None:
         self.id = "run_test"
         self.agent_id = agent_id
@@ -72,6 +73,7 @@ class _FakeRun:
         self.iteration_count = iteration_count
         self.cancel_reason = cancel_reason
         self.tool_call_names = set(tool_call_names or ())
+        self.expected_session_generation_id = expected_session_generation_id
         self._final_content = final_content
         self.wait_gate: asyncio.Event | None = None
 
@@ -94,13 +96,20 @@ class _FakeSessions:
     def get_metadata(self, address: SessionAddress) -> dict[str, Any]:
         return dict(self.metadata.get(address.session_id, {}))
 
+    async def get_async(self, address: SessionAddress) -> Any:
+        return SimpleNamespace(generation_id=f"generation-{address.session_id}")
+
     async def metadata_value_async(self, address: SessionAddress, key: str) -> Any:
         return self.get_metadata(address).get(key)
 
     def set_metadata(self, address: SessionAddress, data: dict[str, Any]) -> None:
         self.metadata[address.session_id] = dict(data)
 
-    def mutate_metadata(self, address: SessionAddress, mutation: Any) -> dict[str, Any]:
+    def mutate_metadata(
+        self, address: SessionAddress, mutation: Any, *, expected_generation_id: str | None = None
+    ) -> dict[str, Any]:
+        if expected_generation_id is not None:
+            assert expected_generation_id == f"generation-{address.session_id}"
         self.mutation_threads.append(threading.get_ident())
         metadata = self.get_metadata(address)
         mutation(metadata)
@@ -129,7 +138,7 @@ class _FakeSessions:
             self.titles.append((fork_id, title))
         if run_kind is not None:
             self.metadata.setdefault(fork_id, {})["run_kinds"] = [run_kind.value]
-        return SimpleNamespace(id=fork_id)
+        return SimpleNamespace(id=fork_id, generation_id=f"generation-{fork_id}")
 
 
 class _FakeLoop:
@@ -185,6 +194,7 @@ def _make_service(
         agent_resolver=SimpleNamespace(resolve_agent_async=resolve_agent_async),
         chat_sessions=sessions if chat_sessions is None else chat_sessions,
         chat_loop=loop,
+        chat_run_manager=ChatRunManager(),
         tools=SimpleNamespace(list_tools=lambda: list(_TOOLS)),
     )
     curated = librarian_running if librarian_running is not None else set()
@@ -795,6 +805,51 @@ async def test_review_fork_leaves_source_bindings_and_run_kinds_behind(tmp_path:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.parametrize("transition", ["before-accounting", "after-fork"])
+async def test_background_review_keeps_counters_in_its_original_session_generation(
+    tmp_path: Path, transition: str
+) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    service, _, loop = _make_service(chat_sessions=sessions, memory_turn_interval=1)
+    loop.wait_gate = asyncio.Event()
+    source = sessions.create("main", session_id="s1")
+    old_run = _FakeRun(expected_session_generation_id=source.generation_id)
+    replacement_counts = {
+        "turns_since_memory_review": 4,
+        "iterations_since_skill_review": 3,
+        COUNTER_GENERATION_KEY: 0,
+    }
+
+    async def replace() -> None:
+        await sessions.archive(source.address)
+        await sessions.create_async(
+            "main", session_id="s1", metadata={REFLECTION_COUNTERS_META_KEY: replacement_counts}
+        )
+
+    try:
+        if transition == "before-accounting":
+            await replace()
+        service.notify_run_end(
+            cast("Any", old_run), _identity_agent(), internal=False, outcome="success"
+        )
+        if transition == "after-fork":
+            await asyncio.wait_for(loop.run_started.wait(), timeout=5)
+            await replace()
+        loop.wait_gate.set()
+        await _drain(service)
+        assert len(loop.started) == int(transition == "after-fork")
+        assert (
+            await sessions.metadata_value_async(source.address, REFLECTION_COUNTERS_META_KEY)
+            == replacement_counts
+        )
+    finally:
+        loop.wait_gate.set()
+        await service.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
 async def test_in_flight_guard_skips_review_but_keeps_counters() -> None:
     service, sessions, loop = _make_service(memory_turn_interval=1)
     service._agents_in_review.add("main")
@@ -1077,6 +1132,8 @@ async def test_cancelled_review_drains_its_run_before_releasing_skill_ownership(
             return
         await admitted.wait()
         if phase == "shutdown":
+            # Runtime withdraws readiness before closing Reflection.
+            del cast(Any, service._runtime).chat_run_manager
             closing = asyncio.create_task(service.aclose())
         else:
             review.cancel()
