@@ -24,7 +24,7 @@ from core.automation.cron import (
     CronStorageError,
     CronWatch,
 )
-from core.runs import RunStatus
+from core.runs import RunStatus, WaitingWorkLimitError
 from core.secrets import WEBHOOK_SECRETS
 from tests.core.automation.cron_test_support import make_service, scripted_runs, secret_store
 
@@ -470,6 +470,62 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
         await restarted.aclose()
     first = _records(_webhook_note(restarted_trigger, 0))
     assert [record["body"] for record in first] == ["one"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_cap_applies_again_when_a_batch_returns_to_the_inbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, trigger = make_service(tmp_path, tz="UTC")
+    service.set_webhook_secrets(secret_store(tmp_path))
+    job_id, secret = await _webhook_job(service)
+    auth = _bearer(secret, **{"content-type": "text/plain"})
+    taken, refuse, backoff = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def reject_admission(*_args: Any, **_kwargs: Any) -> None:
+        taken.set()
+        await refuse.wait()
+        raise WaitingWorkLimitError("Queue is full")
+
+    async def wait_for_retry(_delay: float) -> None:
+        backoff.set()
+        await asyncio.Future()
+
+    trigger.trigger_run.side_effect = reject_admission
+    monkeypatch.setattr(cron_timing, "_sleep", wait_for_retry)
+    assert await service.receive_webhook(job_id, auth, b"oldest") == "accepted"
+    service.start()
+    try:
+        await asyncio.wait_for(taken.wait(), timeout=_TIMEOUT_SECONDS)
+        for number in range(10):
+            assert await service.receive_webhook(job_id, auth, str(number).encode()) == "accepted"
+        status = service.webhook_status(service.get_job(job_id))
+        assert status is not None and (status.waiting, status.dropped) == (10, 0)
+        path = state_path(service._cron_dir / WEBHOOK_STATE_DIR_NAME, job_id)
+        interrupted_state = path.read_bytes()
+        refuse.set()
+        await asyncio.wait_for(backoff.wait(), timeout=_TIMEOUT_SECONDS)
+        status = service.webhook_status(service.get_job(job_id))
+        assert status is not None and (status.waiting, status.dropped) == (10, 1)
+        saved = _state(service, job_id)
+        assert saved["dropped"] == 1
+        assert [item["body"] for item in saved["requests"]] == list(map(str, range(10)))
+    finally:
+        await service.aclose()
+
+    # Restart from a snapshot made while the first batch was still awaiting admission.
+    path.write_bytes(interrupted_state)
+    restarted, restarted_trigger = make_service(tmp_path, tz="UTC")
+    scripted_runs(restarted_trigger, (RunStatus.COMPLETED, "[SILENT]"))
+    restarted.start()
+    try:
+        status = restarted.webhook_status(restarted.get_job(job_id))
+        assert status is not None and (status.waiting, status.dropped) == (10, 1)
+        await _until(restarted, lambda: restarted.get_job(job_id).last_outcome == "success")
+        records = _records(_webhook_note(restarted_trigger))
+        assert [item["body"] for item in records] == list(map(str, range(10)))
+    finally:
+        await restarted.aclose()
 
 
 @pytest.mark.asyncio

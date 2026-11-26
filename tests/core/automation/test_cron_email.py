@@ -401,6 +401,48 @@ async def test_failed_email_channel_change_keeps_the_waiting_mail(
 
 
 @pytest.mark.asyncio
+async def test_old_batch_admission_leaves_the_replacement_inbox_drop_count(
+    tmp_path: Path,
+) -> None:
+    service, trigger = _service(tmp_path)
+    service.set_chat_delivery(FakeChats(owners={"mail-main": "agent-one", "mail-new": "agent-one"}))
+    job_id = await _email_job(service)
+    taken, allow_admission = asyncio.Event(), asyncio.Event()
+
+    async def admit(*_args: Any, **_kwargs: Any) -> Any:
+        taken.set()
+        await allow_admission.wait()
+
+        async def wait() -> Any:
+            return SimpleNamespace(content="[SILENT]")
+
+        return SimpleNamespace(id="old-run", session_id="old-session", wait=wait)
+
+    trigger.trigger_run.side_effect = admit
+    for number in range(11):
+        await service.accept_mail(_mail(number))
+
+    first = asyncio.create_task(
+        service._execution._trigger_job_run(service.get_job(job_id), inbox=True)
+    )
+    try:
+        await asyncio.wait_for(taken.wait(), timeout=_TIMEOUT_SECONDS)
+        await service.update_job(job_id, email=CronEmailTrigger.parse("mail-new"))
+        for number in range(11, 22):
+            await service.accept_mail(_mail(number, channel_id="mail-new"))
+        status = service.email_status(service.get_job(job_id))
+        assert status is not None and (status.waiting, status.dropped) == (10, 1)
+        allow_admission.set()
+        assert (await first).admitted
+        status = service.email_status(service.get_job(job_id))
+        assert status is not None and (status.waiting, status.dropped) == (10, 1)
+    finally:
+        allow_admission.set()
+        await first
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["success", "failed", "completed"])
 async def test_email_channel_edit_preserves_a_run_finishing_during_its_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
