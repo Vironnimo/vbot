@@ -260,13 +260,13 @@ async def test_validate_for_an_agent_previews_its_new_sessions(tmp_path: Path) -
         state,
         "permissions.validate",
         agent_id="coder",
-        permission_rules={"write": "work_area", "allow": ["Write({workdir}/docs/**)", "Read(~/x)"]},
+        permission_rules={"write": "anywhere", "allow": ["Write({workdir}/docs/**)", "Read(~/x)"]},
     )
 
     assert result["valid"] is True
     assert result["notes"] == ["Write({workdir}/docs/**) was saved as Edit({workdir}/docs/**)."]
     assert result["permission_rules"] == {
-        "write": "work_area",
+        "write": "anywhere",
         "allow": ["Edit({workdir}/docs/**)", "Read(~/x)"],
     }
     # The own rule set replaces the inherited parts it sets, part by part.
