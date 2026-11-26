@@ -52,15 +52,14 @@ class ServerReplayGapError(Exception):
 
 
 async def _contiguous_server_events(
-    stream: AsyncGenerator[JsonObject], *, after_sequence: int
+    event_bus: ServerEventBus, *, after_sequence: int
 ) -> AsyncGenerator[JsonObject]:
     """Reject a missing replay head before sending any partial replay."""
-    first = True
-    async for event in stream:
-        if first and event["sequence"] != after_sequence + 1:
-            raise ServerReplayGapError
-        first = False
-        yield event
+    if _server_replay_gap(event_bus, after_sequence):
+        raise ServerReplayGapError
+    async with aclosing(event_bus.subscribe(after_sequence=after_sequence)) as stream:
+        async for event in stream:
+            yield event
 
 
 SSE_HEARTBEAT_INTERVAL_SECONDS = 10.0
@@ -281,10 +280,16 @@ def _connection_replay_status(
 
     if client_after_sequence == last_sequence:
         return REPLAY_STATUS_RESUMED
-    oldest = event_bus.oldest_sequence
-    if oldest is None or client_after_sequence < oldest - 1:
+    if _server_replay_gap(event_bus, client_after_sequence):
         return REPLAY_STATUS_GAP
     return REPLAY_STATUS_RESUMED
+
+
+def _server_replay_gap(event_bus: ServerEventBus, after_sequence: int) -> bool:
+    if event_bus.last_sequence <= after_sequence:
+        return False
+    oldest = event_bus.oldest_sequence
+    return oldest is None or after_sequence < oldest - 1
 
 
 def _server_identity(runtime: Any) -> JsonObject:
