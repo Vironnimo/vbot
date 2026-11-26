@@ -192,18 +192,20 @@ class TestCreate:
         assert f'"{value}"' in message.split(" Send: ", 1)[0]
         assert corrected[field] == STAND_INS[field]
 
-    def test_invalid_rule_is_refused(self, tool: CalendarTool) -> None:
+    @pytest.mark.parametrize("rrule", ["FREQ=SOMETIMES", "FREQ=DAILY;BYMONTHDAY=0"])
+    def test_invalid_rule_is_refused(self, tool: CalendarTool, rrule: str) -> None:
         message = tool.refused(
             {
                 "action": "create",
                 "title": "X",
                 "start": "2030-01-07T09:00",
-                "rrule": "FREQ=SOMETIMES",
+                "rrule": rrule,
             }
         )
 
         assert message.startswith("calendar was not run: ")
         assert '"rrule":"<rule such as FREQ=WEEKLY;BYDAY=MO>"' in message
+        assert tool.service.list_events() == []
 
 
 class TestList:

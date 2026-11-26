@@ -66,10 +66,12 @@ def iter_occurrences(
     series = event_series(event, system_tz)
     if series.rule is None:
         single = _occurrence(series, series.start, None)
-        if single.end_utc > after:
+        if single.end_utc > max(after, single.start_utc):
             yield single
         return
-    moved = [item for item in _moved_occurrences(series) if item.end_utc > after]
+    moved = [
+        item for item in _moved_occurrences(series) if item.end_utc > max(after, item.start_utc)
+    ]
     yield from heapq.merge(
         _rule_occurrences(series, after),
         sorted(moved, key=lambda item: (item.start_utc, item.id)),
@@ -88,23 +90,30 @@ def occurrence_keys(event: CalendarEvent, keys: Iterable[str]) -> frozenset[str]
 
     Walks the rule once up to the last key, so checking many keys costs one expansion.
     """
-    series = event_series(event, ZoneInfo("UTC"))
-    candidates = set(keys)
-    if series.rule is None or not candidates:
+    return _produced_keys(event_series(event, ZoneInfo("UTC")), keys)
+
+
+def _produced_keys(series: _Series, keys: Iterable[str]) -> frozenset[str]:
+    if series.rule is None:
         return frozenset()
-    moments = []
-    for key in candidates:
+    candidates: dict[datetime, str] = {}
+    for key in keys:
         try:
-            moments.append(local_time(key))
+            moment = local_time(key)
         except ValueError:
             continue
-    if not moments:
+        if moment.tzinfo is None and occurrence_key(moment, all_day=series.zone is None) == key:
+            candidates[moment] = key
+    if not candidates:
         return frozenset()
-    produced = {
-        occurrence_key(moment, all_day=series.zone is None)
-        for moment in series.rule.between(min(moments), max(moments), inc=True)
-    }
-    return frozenset(candidates & produced)
+    produced = set()
+    last = max(candidates)
+    for moment in series.rule.xafter(min(candidates), inc=True):
+        if moment > last:
+            break
+        if moment in candidates:
+            produced.add(candidates[moment])
+    return frozenset(produced)
 
 
 def occurrence_at(event: CalendarEvent, key: str, system_tz: ZoneInfo) -> EventOccurrence | None:
@@ -112,7 +121,7 @@ def occurrence_at(event: CalendarEvent, key: str, system_tz: ZoneInfo) -> EventO
     series = event_series(event, system_tz)
     if series.rule is None or key in series.exdates or not has_key(series.rule, key, series.zone):
         return None
-    return _occurrence(series, local_time(key), event.overrides.get(key))
+    return _representable_occurrence(series, local_time(key), event.overrides.get(key))
 
 
 def has_key(rule: rrulebase, key: str, zone: ZoneInfo | None) -> bool:
@@ -136,7 +145,12 @@ def _rule_occurrences(series: _Series, after: datetime) -> Iterator[EventOccurre
     """
     assert series.rule is not None
     event = series.event
-    low = _local(series, after) - series.length - _MARGIN
+    try:
+        local_after = _local(series, after)
+    except OverflowError:
+        local_after = datetime.min if after.year == datetime.min.year else datetime.max
+    lookbehind = series.length + _MARGIN
+    low = local_after - min(lookbehind, local_after - datetime.min)
     pending: list[tuple[datetime, str, EventOccurrence]] = []
     for moment in series.rule.xafter(low, inc=True):
         earliest_following = moment.replace(tzinfo=UTC) - _MARGIN
@@ -146,21 +160,35 @@ def _rule_occurrences(series: _Series, after: datetime) -> Iterator[EventOccurre
         override = event.overrides.get(key)
         if key in series.exdates or (override is not None and "start" in override):
             continue
-        item = _occurrence(series, moment, override)
-        if item.end_utc > after:
+        item = _representable_occurrence(series, moment, override)
+        if item is not None and item.end_utc > max(after, item.start_utc):
             heapq.heappush(pending, (item.start_utc, item.id, item))
     while pending:
         yield heapq.heappop(pending)[2]
 
 
-def _moved_occurrences(series: _Series) -> list[EventOccurrence]:
+def _moved_occurrences(series: _Series) -> Iterator[EventOccurrence]:
     """The occurrences whose override gives them another start."""
     event = series.event
-    return [
-        _occurrence(series, local_time(key), override)
+    moved = {
+        key: override
         for key, override in event.overrides.items()
         if "start" in override and key not in series.exdates
-    ]
+    }
+    for key in _produced_keys(series, moved):
+        item = _representable_occurrence(series, local_time(key), moved[key])
+        if item is not None:
+            yield item
+
+
+def _representable_occurrence(
+    series: _Series, original: datetime, override: dict[str, Any] | None
+) -> EventOccurrence | None:
+    try:
+        return _occurrence(series, original, override)
+    except OverflowError:
+        # A recurrence can reach a span beyond the last representable year.
+        return None
 
 
 def _occurrence(

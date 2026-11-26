@@ -329,6 +329,7 @@ export function createCalendarViewState() {
     view: 'month',
     anchorKey: todayKey(),
     occurrences: [],
+    eventsIncomplete: false,
     events: [],
     // Schedule Runs of the window, without those of Agent jobs, which their
     // events show.
@@ -392,6 +393,7 @@ export function createCalendarController({ state }) {
         }
       }
       state.occurrences = result.occurrences ?? [];
+      state.eventsIncomplete = result.calendar_incomplete === true;
       state.events = result.events ?? [];
       state.cron = (result.cron ?? []).filter((item) => !item.event_id);
       state.cronIncomplete = result.cron_incomplete === true;
