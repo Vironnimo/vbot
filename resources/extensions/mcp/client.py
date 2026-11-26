@@ -771,8 +771,9 @@ class ConnectionRunner:
                         )
                     slots.release()
                     raise
-            if call.result.done() or self._closing or call.owner is not self._task:
+            if call.result.done() or not self._serving(call):
                 if not call.result.done():
+                    call.retry = not self._closing
                     call.result.set_exception(
                         InvocationNotSentError("MCP connection closed before the call was sent")
                     )
