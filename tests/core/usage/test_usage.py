@@ -59,6 +59,11 @@ async def test_cumulative_updates_retain_one_call_and_field_provenance(
     assert first["usage_call_id"] == identifier
     assert "output_tokens" not in records[0].usage
     assert records[0].usage["cost"] == provider_cost
+    estimate = {
+        "reported_cost_usd": 0.3,
+        "cost": {"amount_usd": 0.3, "source": "provider", "estimated": True},
+    }
+    assert (await recorder.update(identifier, estimate))["cost"] == provider_cost
     enriched = await recorder.update(identifier, {"input_tokens": 20, "output_tokens": 3})
     assert enriched["cost"] == provider_cost
     enriched = await recorder.update(
@@ -88,6 +93,17 @@ async def test_cumulative_updates_retain_one_call_and_field_provenance(
     assert changed[0].usage["output_tokens"] == 3
     assert changed[0].usage["cost"] == updated_cost
     assert read_ledger(recorder, newer) == (newer, ())
+
+    estimated_first = await recorder.start(model="p/model", kind="live_voice")
+    assert (await recorder.update(estimated_first, estimate))["cost"] == estimate["cost"]
+    # An actual charge for the same amount supersedes an explicitly marked estimate.
+    amount = estimate["reported_cost_usd"]
+    actual = {"amount_usd": amount, "source": "provider"}
+    upgraded = await recorder.finish(
+        estimated_first,
+        {next_field: amount if next_field == "reported_cost_usd" else actual},
+    )
+    assert upgraded["cost"] == actual
 
 
 @pytest.mark.asyncio
@@ -191,19 +207,23 @@ async def test_unknown_attempts_and_estimate_enrichment_are_not_zero_usage(recor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "temporarily_unpriced", [False, True], ids=["priced", "temporarily-unpriced"]
+    "unpriced",
+    [None, "after-reasoning", "before-output"],
+    ids=["priced", "temporarily-unpriced", "first-report-partial"],
 )
-async def test_token_enrichment_keeps_snapshot_pricing_after_catalog_refresh(
-    tmp_path, temporarily_unpriced
-):
+async def test_token_enrichment_keeps_snapshot_pricing_after_catalog_refresh(tmp_path, unpriced):
     write_bootstrap_marker(tmp_path)
     pricing = TokenPricing("original", TokenRates(input=2, output=4))
     owner = UsageRecorder(tmp_path / "model-usage.db", pricing_lookup=lambda _: pricing)
     try:
         identifier = await owner.start(model="p/m", kind="chat")
-        original = await owner.finish(identifier, {"input_tokens": 12, "output_tokens": 3})
+        usage = {"input_tokens": 12}
+        if unpriced != "before-output":
+            usage["output_tokens"] = 3
+        original = await owner.finish(identifier, usage)
+        assert original["cost"]["pricing"] == pricing.to_dict()
         pricing = TokenPricing("refreshed", TokenRates(input=20, output=40))
-        if temporarily_unpriced:
+        if unpriced == "after-reasoning":
             pending = await owner.update(identifier, {"reasoning_tokens": 4})
             assert pending["cost"]["amount_usd"] is None
             assert pending["cost"]["reason"] == "invalid_reasoning"
@@ -749,6 +769,12 @@ async def test_input_estimate_calibration_learns_per_model_and_survives_restart(
     reopened = UsageRecorder(path)
     try:
         assert reopened.input_estimate_factor(model) == learned
+        if with_call:
+            last = read_ledger(reopened)[1][-1]
+            await reopened.update(
+                last.id, {"input_tokens": 125_000}, input_estimate=(model, 100_000)
+            )
+            assert reopened.input_estimate_factor(model) == learned
     finally:
         reopened.close()
 
@@ -771,6 +797,9 @@ async def test_retry_usage_calibrates_from_only_the_final_attempt(recorder, fina
     assert updated["input_tokens"] == 200_000
     assert updated["last_request_usage"] == final
     assert (recorder.input_estimate_factor(model) > 1.0) is ("input_tokens" in final)
+    learned = recorder.input_estimate_factor(model)
+    await recorder.finish(call, finished, input_estimate=(model, 100_000))
+    assert recorder.input_estimate_factor(model) == learned
     [record] = read_ledger(recorder)[1]
     assert record.usage["input_tokens"] == 200_000
     assert "last_request_usage" not in record.usage

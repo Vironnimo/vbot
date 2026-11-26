@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import math
 import sqlite3
 import threading
 import time
@@ -33,7 +32,7 @@ from core.sessions import SessionAddress
 from core.usage import _execution_totals
 from core.usage._calibration import InputEstimateCalibration, LearnedSample
 from core.usage._failures import classify_failure
-from core.usage._request_usage import last_request_usage
+from core.usage._request_usage import bounded_usage_count, last_request_usage
 from core.usage._schema import usage_database_spec
 from core.utils.errors import FailureClass
 from core.utils.ids import new_id
@@ -170,7 +169,19 @@ def _keep_billing_evidence(usage: dict[str, Any], previous_cost: Any) -> None:
     if payer is not None and previous_payer is not None and payer != previous_payer:
         return
     for key, value in billing_details(previous_cost).items():
-        cost.setdefault(key, value)
+        if key != "estimated":
+            cost.setdefault(key, value)
+
+
+def _has_provider_charge(usage: Mapping[str, Any], cost: Mapping[str, Any] | None) -> bool:
+    """Identify a reported charge rather than a Provider's estimated cost."""
+    scalar = usage.get("reported_cost_usd")
+    if cost is not None and cost.get("source") == "provider":
+        if cost.get("estimated") is not True:
+            return True
+        # A Provider can send the same explicitly estimated amount in both fields.
+        return scalar is not None and scalar != cost.get("amount_usd")
+    return scalar is not None
 
 
 def _price_with_snapshot(usage: Mapping[str, Any], pricing: TokenPricing) -> dict[str, Any]:
@@ -185,12 +196,9 @@ def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
     """Only normalized accounting metadata crosses this persistence boundary."""
     source = value or {}
     result = {key: source[key] for key in (*_COUNTERS, *_FLAGS) if key in source}
-    # Canonical producers already validate these fields. Reject non-JSON numeric
-    # values before they can poison a durable source or a later report.
+    # Keep malformed counters out of SQLite projections and group totals.
     for key in _COUNTERS:
-        if key in result and (
-            isinstance(result[key], bool) or not isinstance(result[key], int) or result[key] < 0
-        ):
+        if key in result and bounded_usage_count(result[key]) is None:
             result.pop(key)
     for key in _FLAGS:
         if key in result and not isinstance(result[key], bool):
@@ -216,20 +224,12 @@ def _speed_fields(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         return {}
     speed: dict[str, Any] = {
-        key: value[key]
+        key: count
         for key in _SPEED_COUNTS
-        if isinstance(value.get(key), int)
-        and not isinstance(value.get(key), bool)
-        and value[key] >= 0
+        if (count := bounded_usage_count(value.get(key))) is not None
     }
-    rate = value.get("output_tokens_per_second")
-    if (
-        isinstance(rate, int | float)
-        and not isinstance(rate, bool)
-        and math.isfinite(rate)
-        and rate > 0
-    ):
-        speed["output_tokens_per_second"] = float(rate)
+    if rate := nonnegative_amount(value.get("output_tokens_per_second")):
+        speed["output_tokens_per_second"] = rate
     if value.get("basis") in _SPEED_BASES:
         speed["basis"] = value["basis"]
     if value.get("estimated") is True:
@@ -529,7 +529,8 @@ class UsageRecorder:
             connection: sqlite3.Connection,
         ) -> tuple[dict[str, Any], LearnedSample | None]:
             row = connection.execute(
-                "SELECT model,status,usage_json,duration_ms,failure_class,http_status "
+                "SELECT model,status,usage_json,duration_ms,failure_class,http_status,"
+                "input_calibrated "
                 "FROM usage_calls WHERE id=?",
                 (call_id,),
             ).fetchone()
@@ -537,24 +538,30 @@ class UsageRecorder:
                 raise ValueError(f"Unknown Usage call: {call_id}")
             merged: dict[str, Any] = json.loads(row["usage_json"])
             previous_cost = _cost_snapshot(merged.get("cost"))
+            observed = incoming
+            if _has_provider_charge(merged, previous_cost) and not _has_provider_charge(
+                incoming, incoming.get("cost")
+            ):
+                observed = {
+                    key: value
+                    for key, value in incoming.items()
+                    if key not in {"cost", "reported_cost_usd"}
+                }
             for counter in ("input_tokens", "output_tokens"):
-                if counter in incoming and f"{counter}_estimated" not in incoming:
+                if counter in observed and f"{counter}_estimated" not in observed:
                     merged.pop(f"{counter}_estimated", None)
-            merged.update(incoming)
+            merged.update(observed)
             merged["usage_call_id"] = call_id
             if any(merged.get(key) is True for key in _FLAGS[:2]):
                 merged["estimated"] = True
             else:
                 merged.pop("estimated", None)
-            provider_cost = provider_cost_evidence(incoming.get("cost"))
-            if (
-                "reported_cost_usd" in incoming
-                and "cost" not in incoming
-                and previous_cost
-                and previous_cost.get("amount_usd") != incoming["reported_cost_usd"]
-            ):
+            provider_cost = provider_cost_evidence(observed.get("cost"))
+            if "reported_cost_usd" in observed and "cost" not in observed:
+                # The charge is fresh evidence. Old billing details may still
+                # apply, but an old estimate cannot qualify this amount.
                 merged.pop("cost", None)
-            if provider_cost and "reported_cost_usd" not in incoming:
+            if provider_cost and "reported_cost_usd" not in observed:
                 # A fresh provider cost supersedes the previous scalar report.
                 merged.pop("reported_cost_usd", None)
             if "reported_cost_usd" in merged:
@@ -562,13 +569,17 @@ class UsageRecorder:
             elif not provider_cost:
                 if provider_cost_evidence(previous_cost):
                     merged["cost"] = previous_cost
-                elif incoming and (
+                elif observed and (
                     pricing := TokenPricing.from_dict((previous_cost or {}).get("pricing"))
                 ):
                     merged["cost"] = _price_with_snapshot(merged, pricing)
-                elif "cost" not in incoming and (incoming or "cost" not in merged):
+                elif "cost" not in observed and (observed or "cost" not in merged):
                     pricing = self._pricing_lookup(row["model"]) if self._pricing_lookup else None
-                    merged["cost"] = price_usage(merged, pricing)
+                    merged["cost"] = (
+                        _price_with_snapshot(merged, pricing)
+                        if pricing is not None
+                        else price_usage(merged, None)
+                    )
             _keep_billing_evidence(merged, previous_cost)
             encoded = json.dumps(merged, ensure_ascii=False, allow_nan=False)
             new_status = status or row["status"]
@@ -582,11 +593,38 @@ class UsageRecorder:
                     settlement.failure_class,
                     settlement.http_status,
                 )
-            if encoded != row["usage_json"] or new_status != row["status"] or outcome != stored:
+            learned = None
+            measured_usage = (
+                last_request_usage(usage)
+                if usage is not None and "last_request_usage" in usage
+                else merged
+            )
+            measured = bounded_usage_count(measured_usage.get("input_tokens"))
+            if (
+                not row["input_calibrated"]
+                and input_estimate is not None
+                and measured is not None
+                and measured_usage.get("input_tokens_estimated") is not True
+            ):
+                model, estimated = input_estimate
+                learned = self._calibration.write(connection, model, measured, estimated)
+            if (
+                encoded != row["usage_json"]
+                or new_status != row["status"]
+                or outcome != stored
+                or learned is not None
+            ):
                 connection.execute(
                     "UPDATE usage_calls SET revision=?,status=?,usage_json=?,"
-                    "duration_ms=?,failure_class=?,http_status=? WHERE id=?",
-                    (_revision(connection), new_status, encoded, *outcome, call_id),
+                    "duration_ms=?,failure_class=?,http_status=?,input_calibrated=? WHERE id=?",
+                    (
+                        _revision(connection),
+                        new_status,
+                        encoded,
+                        *outcome,
+                        int(learned is not None or row["input_calibrated"]),
+                        call_id,
+                    ),
                 )
             # The producer still owns its full Usage contract (for example
             # Chat's context_usage). Return its metadata unchanged without
@@ -597,21 +635,6 @@ class UsageRecorder:
                 if key
                 not in (*_COUNTERS, *_FLAGS, "cost", "reported_cost_usd", "speed", "usage_call_id")
             }
-            learned = None
-            measured_usage = (
-                last_request_usage(usage)
-                if usage is not None and "last_request_usage" in usage
-                else merged
-            )
-            measured = measured_usage.get("input_tokens")
-            if (
-                input_estimate is not None
-                and isinstance(measured, int)
-                and not isinstance(measured, bool)
-                and measured_usage.get("input_tokens_estimated") is not True
-            ):
-                model, estimated = input_estimate
-                learned = self._calibration.write(connection, model, measured, estimated)
             return {**result, **merged}, learned
 
         saved, learned = self.database.write(operation)
