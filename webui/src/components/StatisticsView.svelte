@@ -118,10 +118,17 @@
     ).map((id) => ({ id, label: statisticsTabLabel(id) })),
   );
 
-  // Reload the shared start after another device changes it or reconnect replay has a gap.
+  // A reconnect gap can change the reports while leaving the shared start
+  // alone. Revalidate the active queries even when their keys stay the same.
+  let lastRefreshToken = untrack(() => refreshToken);
   $effect(() => {
-    void refreshToken;
-    untrack(loadPeriod);
+    const token = refreshToken;
+    const invalidated = token !== lastRefreshToken;
+    lastRefreshToken = token;
+    untrack(() => {
+      loadPeriod();
+      if (invalidated) refreshReports();
+    });
   });
 
   $effect(() => {
@@ -168,13 +175,17 @@
 
   function refresh() {
     loadPeriod();
+    refreshReports();
+    if (activeTab === 'overview') loadProviderUsage();
+  }
+
+  function refreshReports() {
     if (query) requestStatisticsReport(query, { force: true });
     if (extensionsQuery && extensionsQuery.key !== query?.key)
       requestStatisticsReport(extensionsQuery, { force: true });
     if (activityQuery) {
       requestStatisticsReport(activityQuery, { force: true });
     }
-    if (activeTab === 'overview') loadProviderUsage();
   }
 
   function showTab(tab) {

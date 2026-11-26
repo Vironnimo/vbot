@@ -33,6 +33,8 @@ WebUI tabs: `StatisticsView.svelte` asks `statistics.report` per tab for only th
 
 ## Measurement period
 
+Invalidation revalidates the active Statistics queries and the Extension tab's availability even when the measurement start and cache keys stay the same. A superseded reply cannot replace the refreshed report.
+
 `statistics.period {}` returns `{started_at: canonical UTC timestamp | null}`; `.start {}` stores the server clock, and `.clear {}` removes only that start. These calls run on the Statistics worker pool. The RPC mutations serialize persistence and `resource_changed(kind="statistics")` publication, including caller cancellation; reads use the same mutation lock. The Generation 1 document is `statistics/period.json`; unknown fields survive writes and invalid/unreadable documents cannot be overwritten: every period call, and a report with `period`, then answers `domain_error` naming the document's problem. Missing or null means no active measurement period.
 
 `statistics.report {period: true}` selects the saved start at its exact microsecond and returns it in `measurement_period.started_at`. It cannot combine with `since` or `until`. Without a saved start it reads all time. It has no previous-period comparison. Requests and Runs retain their start-time attribution: a request begun before the start stays outside even if it settles later; new requests in an older Session still count. Session-specific usage and Provider limits are independent of this selection. Other report ranges retain their existing rounding and comparisons.
