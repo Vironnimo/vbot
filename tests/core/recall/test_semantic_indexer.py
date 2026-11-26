@@ -13,6 +13,7 @@ from typing import Any, override
 import pytest
 
 from core.chat import ChatMessage
+from core.database import DatabaseCorruptError
 from core.model_tasks import (
     EmbeddingConfigurationError,
     EmbeddingExecutionError,
@@ -171,6 +172,29 @@ def _conversation(sessions: ChatSessionManager, session_id: str, text: str, day:
 # ---------------------------------------------------------------------------
 # Passes
 # ---------------------------------------------------------------------------
+
+
+async def test_canonical_read_failure_preserves_the_embedding_projection(
+    index: PassageIndex, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _conversation(sessions, "stored", "banana fruit", 1)
+    embeddings = _Embeddings()
+    indexer = _indexer(index, sessions, embeddings)
+    await indexer.run_pass()
+    assert (await index.counts()).indexed == 1
+
+    def fail():
+        raise DatabaseCorruptError("Could not read the canonical Session database")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "list_all_history_revisions", fail)
+        await indexer.run_pass()
+        assert (await indexer.status()).state == "retrying"
+        assert (await index.counts()).indexed == 1
+
+    await indexer.run_pass()
+    assert (await indexer.status()).state == "idle"
+    assert embeddings.embed_calls == [["banana fruit"]]
 
 
 @pytest.mark.parametrize(
