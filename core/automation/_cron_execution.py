@@ -216,12 +216,20 @@ class CronExecution:
                 result: Any = None
                 firing_once_at = latest.run_at if latest.schedule_type == "once" else None
                 start_options: dict[str, Any] = {}
+                event_admission_reached = False
                 if latest.operator_approved:
                     start_options["cron_approval_scope"] = latest.operator_approval
                 if event_claim is not None and event_due is not None:
-                    start_options["context_note_factory"] = partial(
-                        self._event_context_at_start, *event_claim, event_due
-                    )
+                    before, claimed = event_claim
+                    due_at_admission = event_due
+
+                    def event_context() -> str:
+                        nonlocal event_admission_reached
+                        note = self._event_context_at_start(before, claimed, due_at_admission)
+                        event_admission_reached = True
+                        return note
+
+                    start_options["context_note_factory"] = event_context
                 try:
                     # Cron Runs never show as the Agent's running work; a job that
                     # delivers to vBot reports the finished Run there, decided by
@@ -272,6 +280,12 @@ class CronExecution:
                     if callable(wait_for_run):
                         result = await wait_for_run()
                 except asyncio.CancelledError:
+                    if event_claim is not None and not admitted and not event_admission_reached:
+                        # Clean shutdown cancelled the producer before admission. A
+                        # queued Run cannot install after its Future was cancelled.
+                        await settle_before_cancelling(
+                            self._owner._scheduler._withdraw_event_fire(*event_claim)
+                        )
                     raise
                 except _EventFireInvalidatedError:
                     assert event_claim is not None
