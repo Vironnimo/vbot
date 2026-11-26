@@ -94,11 +94,10 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
     async def list_channels_async() -> list[SimpleNamespace]:
         return channels
 
-    state.runtime.channel_service = SimpleNamespace(
-        list_channels=lambda: channels,
-        list_channels_async=list_channels_async,
-        retarget_agent_async=retarget_agent_async,
-    )
+    channel_service = state.runtime.channel_service
+    monkeypatch.setattr(channel_service, "list_channels", lambda: channels)
+    monkeypatch.setattr(channel_service, "list_channels_async", list_channels_async)
+    monkeypatch.setattr(channel_service, "retarget_agent_async", retarget_agent_async)
     # Completed history stays as it ran; a Project-qualified job targets that
     # Project's Team Agent, not the same-named Identity Agent.
     cron_jobs = [
@@ -192,8 +191,8 @@ def _open_subagent_relation(busy_agent_id: str) -> Callable[[Any], None]:
     return arrange
 
 
-def _references(service: str, *entries: JsonObject) -> Callable[[Any], None]:
-    """Install a Channel, cron or bootstrap service listing *entries*."""
+def _channel_references(*entries: JsonObject) -> Callable[[Any], None]:
+    """Make the Channel service list *entries*."""
 
     def arrange(state: Any) -> None:
         listed = [SimpleNamespace(**entry) for entry in entries]
@@ -201,12 +200,8 @@ def _references(service: str, *entries: JsonObject) -> Callable[[Any], None]:
         async def list_channels_async() -> list[SimpleNamespace]:
             return listed
 
-        fake = SimpleNamespace(
-            list_channels=lambda: listed,
-            list_channels_async=list_channels_async,
-            list_jobs=lambda: listed,
-        )
-        setattr(state.runtime, service, fake)
+        state.runtime.channel_service.list_channels = lambda: listed
+        state.runtime.channel_service.list_channels_async = list_channels_async
 
     return arrange
 
@@ -245,7 +240,7 @@ def _existing_destination(state: Any) -> None:
         pytest.param(_existing_destination, "domain_error", id="existing-destination"),
         # A reverted rename would take along a reference that already named the new id.
         pytest.param(
-            _references("channel_service", {"id": "tg-old", "agent_id": "researcher"}),
+            _channel_references({"id": "tg-old", "agent_id": "researcher"}),
             "agent_in_use",
             id="referenced-destination",
         ),
@@ -270,7 +265,7 @@ async def test_a_refused_agent_rename_leaves_every_agent_in_place(
     ("arrange", "code", "named"),
     [
         pytest.param(
-            _references("channel_service", {"id": "tg-coder", "agent_id": "coder"}),
+            _channel_references({"id": "tg-coder", "agent_id": "coder"}),
             "agent_in_use",
             "channel:tg-coder",
             id="channel",

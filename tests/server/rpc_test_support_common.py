@@ -296,14 +296,21 @@ class StubAgents:
         )
 
     def rename(
-        self, agent_id: str, new_agent_id: str, *, external_references: Iterable[str] = ()
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        *,
+        external_references: Iterable[str] = (),
+        channel_reply_keys: tuple[tuple[str, str], ...] = (),
     ) -> AgentRenameResult:
         if new_agent_id in self._agents:
             raise AgentAlreadyExistsError(f"Agent already exists: {new_agent_id}")
         self._get_raw(agent_id)
         if references := tuple(external_references):
             raise AgentReferencedError(new_agent_id, references)
-        rename = AgentRename(source_id=agent_id, target_id=new_agent_id)
+        rename = AgentRename(
+            source_id=agent_id, target_id=new_agent_id, channel_reply_keys=channel_reply_keys
+        )
         self._move(rename)
         return AgentRenameResult(rename=rename, agent=cast(Any, self.get(new_agent_id)))
 
