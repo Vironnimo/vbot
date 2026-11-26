@@ -522,7 +522,10 @@ def _dispatch_installed(
             args.data_dir = install.server_data_directory
         if getattr(args, "port", None) is None:
             args.port = install.server_port
-        if getattr(args, "host", None) in {None, "127.0.0.1"}:
+        if "host" not in getattr(args, "_target_arguments", {}) and getattr(args, "host", None) in {
+            None,
+            "127.0.0.1",
+        }:
             args.host = install.server_host
     return None
 

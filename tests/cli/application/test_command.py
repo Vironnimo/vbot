@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cli._server_target import resolve_instance
+from cli._server_target import ServerInstance, resolve_instance
 from cli.application import autostart, command, operations, processes
 from cli.application.state import ApplicationError, Installation, Operation, load_installation
 from cli.main import run
@@ -37,6 +37,34 @@ def test_bound_cli_uses_the_live_address_after_an_installation_bind_change(
     args = parse_args(["agent", "list"])
     assert command.dispatch(args, app_instance=target) is None
     assert args.host == target.host
+
+
+@pytest.mark.parametrize(
+    ("options", "host", "port"),
+    [
+        ([], "192.0.2.5", 8420),
+        (["--host", "127.0.0.1", "--port", "8999"], "127.0.0.1", 8999),
+    ],
+    ids=["recorded-default", "explicit-loopback"],
+)
+def test_packaged_rpc_uses_the_explicit_host_or_the_installation_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    host: str,
+    port: int,
+) -> None:
+    install = replace(_install(tmp_path), server_host="192.0.2.5")
+    monkeypatch.setattr(command, "discover", lambda: install)
+    monkeypatch.delenv("VBOT_SERVER_URL", raising=False)
+    reached: list[ServerInstance] = []
+
+    def list_agents(target: ServerInstance) -> CommandResult:
+        reached.append(target)
+        return CommandResult(ok=True, message="No Agents", instance=target)
+
+    assert run(["agent", "list", *options], list_agents=list_agents) == 0
+    assert [(target.host, target.port) for target in reached] == [(host, port)]
 
 
 @pytest.mark.parametrize("selector", [None, "1.2.2", "v1.2.2"])
