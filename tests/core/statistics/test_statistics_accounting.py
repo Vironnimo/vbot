@@ -76,9 +76,14 @@ async def test_standalone_task_and_auxiliary_calls_count_without_fake_sessions(a
         "session_title",
         "group_title",
         "extension_sampling",
+        "agent_description",
     ]
     for index, kind in enumerate(kinds):
-        call = await recorder.start(model="tasks/model::private-connection", kind=kind)
+        call = await recorder.start(
+            model="tasks/model::private-connection",
+            kind=kind,
+            agent_id="main" if kind == "agent_description" else None,
+        )
         await recorder.finish(
             call,
             {"input_tokens": 10, "output_tokens": 4, "reported_cost_usd": 0.25}
@@ -102,7 +107,10 @@ async def test_standalone_task_and_auxiliary_calls_count_without_fake_sessions(a
     assert usage["top_sessions"] == []
     assert {row["kind"] for row in usage["recent_calls"]} == set(kinds)
     assert {row["status"] for row in usage["recent_calls"]} == {"completed"}
-    assert all(row["session_id"] is None and row["agent_id"] == "" for row in usage["recent_calls"])
+    assert all(row["session_id"] is None for row in usage["recent_calls"])
+    assert {row["kind"]: row["agent_id"] for row in usage["recent_calls"]} == {
+        kind: "main" if kind == "agent_description" else "" for kind in kinds
+    }
 
 
 @pytest.mark.asyncio
