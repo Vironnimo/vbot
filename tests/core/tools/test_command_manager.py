@@ -10,6 +10,7 @@ pauses cost a tenth of their nominal length.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
 import re
@@ -216,6 +217,56 @@ async def test_invalid_utf8_can_use_windows_ansi_without_changing_utf_or_raw_log
         )
         assert recovered is not None and recovered.transcript == report.transcript
     finally:
+        host.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_log_recovery_closes_a_just_opened_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "command.log"
+    path.write_bytes(b"output\n")
+    descriptors: list[int] = []
+    opened = asyncio.Event()
+    resume = asyncio.Event()
+    original_open = os.open
+
+    def open_log(target: Path, flags: int, *args: Any, **kwargs: Any) -> int:
+        descriptor = original_open(target, flags, *args, **kwargs)
+        if target == path:
+            descriptors.append(descriptor)
+        return descriptor
+
+    async def run_blocking[Result](function: Callable[..., Result], *args: Any) -> Result:
+        result = function(*args)
+        if descriptors and not opened.is_set():
+            opened.set()
+            await resume.wait()
+        return result
+
+    monkeypatch.setattr(command_output_module.os, "open", open_log)
+    host = InterpreterHost.in_process()
+    reading = asyncio.create_task(
+        command_output_module.read_log(host, path, run_blocking=run_blocking)
+    )
+    try:
+        async with asyncio.timeout(2):
+            await opened.wait()
+        reading.cancel()
+        await asyncio.sleep(0)
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        [descriptor] = descriptors
+        with pytest.raises(OSError) as closed:
+            os.fstat(descriptor)
+        assert closed.value.errno == errno.EBADF
+    finally:
+        resume.set()
+        await asyncio.gather(reading, return_exceptions=True)
+        for descriptor in descriptors:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
         host.close()
 
 
