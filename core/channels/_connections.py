@@ -76,6 +76,7 @@ class ChannelConnections:
         self._adapter_stop_tasks: dict[str, asyncio.Task[None]] = {}
         self._adapter_restart_attempts: dict[str, int] = {}
         self._adapter_restart_tasks: dict[str, asyncio.Task[None]] = {}
+        self._draining_restarts: set[asyncio.Task[None]] = set()
         self._adapter_outages: dict[str, _AdapterOutage] = {}
         self._connected_channels: set[str] = set()
         self._pending_start_requests: dict[str, tuple[bool, ChannelConfig | None]] = {}
@@ -88,7 +89,11 @@ class ChannelConnections:
         return self._started
 
     def pending_tasks(self) -> list[asyncio.Task[None]]:
-        return [*self._adapter_stop_tasks.values(), *self._adapter_restart_tasks.values()]
+        return [
+            *self._adapter_stop_tasks.values(),
+            *self._adapter_restart_tasks.values(),
+            *self._draining_restarts,
+        ]
 
     def stopping(self, channel_id: str) -> asyncio.Task[None] | None:
         return self._adapter_stop_tasks.get(channel_id)
@@ -664,9 +669,12 @@ class ChannelConnections:
 
         self._adapter_restart_tasks.pop(channel_id, None)
         if not task.done():
+            # A config read already admitted to the worker pool must finish.
+            self._draining_restarts.add(task)
             task.cancel()
 
     def _on_restart_task_done(self, channel_id: str, task: asyncio.Task[None]) -> None:
+        self._draining_restarts.discard(task)
         owns_restart = self._adapter_restart_tasks.get(channel_id) is task
         if owns_restart:
             self._adapter_restart_tasks.pop(channel_id, None)
