@@ -419,6 +419,43 @@ async def test_unavailable_pending_work_keeps_the_goal_fallback(
     assert harness.goal()["status"] == "complete"
 
 
+async def test_shutdown_drains_a_goal_fallback_that_is_preparing_a_run(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.automation import goals as module
+
+    harness.work_pending = True
+    waiting, wake, preparing, admit = (asyncio.Event() for _ in range(4))
+    start_run = harness.loop.start_run
+
+    async def fallback(_delay: float) -> None:
+        waiting.set()
+        await wake.wait()
+
+    async def held_start(*args: Any, **kwargs: Any) -> Run:
+        if kwargs["run_kind"] is RunKind.SYSTEM:
+            preparing.set()
+            await admit.wait()
+        return await start_run(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_sleep", fallback)
+    monkeypatch.setattr(harness.loop, "start_run", held_start)
+    await harness.command("Finish the report")
+    await waiting.wait()
+    deferred = harness.goals._deferred[_ADDRESS]  # noqa: SLF001
+    try:
+        wake.set()
+        await preparing.wait()
+        await harness.goals.aclose()
+        assert deferred.done()
+    finally:
+        wake.set()
+        admit.set()
+        await asyncio.gather(deferred, return_exceptions=True)
+    assert [kind for _, kind in harness.loop.started] == [RunKind.USER]
+    assert harness.goal()["turns"] == 0
+
+
 async def test_goal_commands_pause_resume_and_clear(harness: _Harness) -> None:
     harness.loop.turns = [_marks(harness.goals, "blocked")]
     await harness.command("Write the migration")
