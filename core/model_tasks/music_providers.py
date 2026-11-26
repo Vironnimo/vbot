@@ -166,6 +166,8 @@ class ProviderMusicClient(ProviderTaskClient):
                 response = await client.send(request, stream=True)
                 if response.status_code >= 400:
                     await response.aread()
+                    if observer is not None:
+                        usage.update(await self._observe_response_usage(response) or {})
                     classify_task_response_for_retry_policy(
                         response,
                         retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
