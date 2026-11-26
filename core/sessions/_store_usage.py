@@ -31,12 +31,14 @@ def retained_usage_origins(
         for generation, run_id, run_kind, owner_name, subagent in connection.execute(
             """
             SELECT s.generation_id, json_extract(p.value, '$[1]'),
-                r.run_kind, b.owner_name, s.is_subagent
+                r.run_kind, COALESCE(o.owner_name, b.owner_name),
+                s.is_subagent OR s.subagent_parent_agent_id IS NOT NULL
             FROM json_each(?) p
             JOIN sessions s ON s.generation_id = json_extract(p.value, '$[0]')
             LEFT JOIN runs r ON r.session_key = s.session_key
                 AND r.run_id = json_extract(p.value, '$[1]') AND r.inherited = 0
             LEFT JOIN temporary_session_bindings b ON b.session_key = s.session_key
+            LEFT JOIN run_execution_owners o ON o.run_key = r.run_key
             """,
             (json.dumps(requests),),
         )
@@ -49,9 +51,12 @@ def usage_history(
     """Page billable own entries by immutable canonical entry key."""
     rows = connection.execute(
         "SELECT e.entry_key,e.entry_id AS message_id,e.created_at,e.model,e.role,r.run_id,"
+        "CASE WHEN r.inherited=0 THEN r.run_kind END AS run_kind,"
         "s.generation_id,s.agent_id,s.project_id,s.session_id,"
+        "(s.is_subagent OR s.subagent_parent_agent_id IS NOT NULL) AS is_subagent,"
         "COALESCE(s.title,s.auto_title,s.session_id) AS session_title,"
-        "b.owner_name,b.group_id,a.interrupted,a.usage_extra_json AS assistant_usage,"
+        "b.owner_name,b.group_id,o.owner_name AS run_owner_name,"
+        "a.interrupted,a.usage_extra_json AS assistant_usage,"
         "c.usage_extra_json AS checkpoint_usage,"
         + ",".join(f"a.{key}" for key in (*_COUNTERS, *_FLAGS))
         + " FROM entries AS e JOIN sessions AS s ON s.session_key=e.session_key "
@@ -59,6 +64,7 @@ def usage_history(
         "LEFT JOIN assistant_entries AS a ON a.entry_key=e.entry_key "
         "LEFT JOIN checkpoint_entries AS c ON c.entry_key=e.entry_key "
         "LEFT JOIN temporary_session_bindings AS b ON b.session_key=s.session_key "
+        "LEFT JOIN run_execution_owners AS o ON o.run_key=r.run_key AND r.inherited=0 "
         "WHERE e.entry_key>? AND e.seq>=COALESCE(s.fork_point_seq,0) "
         "AND (e.role='assistant' OR (e.role='compaction_checkpoint' "
         "AND json_type(c.usage_extra_json,'$.model_call.usage')='object')) "
@@ -94,11 +100,14 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
                         "session_id",
                         "session_title",
                         "run_id",
+                        "run_kind",
                         "owner_name",
+                        "run_owner_name",
                         "group_id",
                     )
                 },
                 "project_id": row["project_id"] or None,
+                "is_subagent": bool(row["is_subagent"]),
                 "timestamp": row["created_at"],
                 "model": model,
                 "kind": kind,

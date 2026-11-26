@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from core.chat._effort_epoch import EffortState
     from core.chat._stream_draft import StreamDraft
     from core.runs import Run
+    from core.usage import ChatOrigin
 
 
 _LOGGER = get_logger("chat")
@@ -186,6 +187,7 @@ class WireRequestRunner:
         on_tool_calls: ToolCallSink | None = None,
         effort: EffortState | None = None,
         session_generation_id: str | None = None,
+        chat_origin: ChatOrigin | None = None,
         before_request: Callable[[], Awaitable[None]] | None = None,
     ) -> _AssistantStep:
         """Send one Model step; its Assistant messages name ``public_model``.
@@ -201,7 +203,8 @@ class WireRequestRunner:
         thinking effort state; without it the request uses the Agent's effort.
         ``session_generation_id`` is the Session generation the Run works in, and
         ``connection_id`` (``provider:connection``) the Connection that serves the
-        request; both are recorded with each attempt's Usage. ``before_request``
+        request; both and the admitted Chat origin are recorded with each
+        attempt's Usage. ``before_request``
         admits each physical attempt after retry waiting, before accounting or
         sending it; its failure stops the step without another paid request. A usable
         response goes to ``finish_response`` once, outside the Provider retry budget.
@@ -316,6 +319,7 @@ class WireRequestRunner:
                                 on_tool_calls=on_tool_calls,
                                 session_generation_id=session_generation_id,
                                 connection_id=connection_id,
+                                chat_origin=chat_origin,
                             )
                         else:
                             deadline = budget.deadline(response_model)
@@ -344,6 +348,7 @@ class WireRequestRunner:
                                         message_id=message_id,
                                         session_generation_id=session_generation_id,
                                         connection_id=connection_id,
+                                        chat_origin=chat_origin,
                                     )
                             except TimeoutError as exc:
                                 raise ProviderTimeoutError(
@@ -429,12 +434,13 @@ class WireRequestRunner:
         message_id: str | None,
         session_generation_id: str | None = None,
         connection_id: str = "",
+        chat_origin: ChatOrigin | None = None,
     ) -> tuple[_AssistantStep, str | None]:
         """Ask for a completed response: only after the Provider refused to stream."""
         send_started = time.perf_counter()
         recorder = self._dependencies.usage_recorder
         call_id = await self._start_usage_call(
-            public_model, run, session_generation_id, connection_id
+            public_model, run, session_generation_id, connection_id, chat_origin
         )
         normalized: JsonObject | None = None
         try:
@@ -479,6 +485,7 @@ class WireRequestRunner:
         run: Run,
         session_generation_id: str | None,
         connection_id: str,
+        chat_origin: ChatOrigin | None,
     ) -> str | None:
         recorder = self._dependencies.usage_recorder
         if recorder is None:
@@ -494,6 +501,7 @@ class WireRequestRunner:
             group_id=run.execution_owner.group_id if run.execution_owner is not None else None,
             session_generation_id=session_generation_id,
             connection_id=connection_id or None,
+            chat_origin=chat_origin,
         )
 
     async def _consume_stream_attempt(
@@ -520,11 +528,12 @@ class WireRequestRunner:
         on_tool_calls: ToolCallSink | None = None,
         session_generation_id: str | None = None,
         connection_id: str = "",
+        chat_origin: ChatOrigin | None = None,
     ) -> tuple[_AssistantStep, str | None, bool]:
         accumulator = StreamingAccumulator()
         recorder = self._dependencies.usage_recorder
         call_id = await self._start_usage_call(
-            public_model, run, session_generation_id, connection_id
+            public_model, run, session_generation_id, connection_id, chat_origin
         )
         try:
             step = await consume_stream_response(

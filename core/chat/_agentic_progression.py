@@ -616,6 +616,7 @@ class AgenticProgression:
                             # Run Admission Guards keep the Session in this
                             # generation while the Run is active.
                             session_generation_id=context.session_snapshot.cursor.generation_id,
+                            chat_origin=context.chat_origin,
                             before_request=admit_model_request
                             if context.owner_binding is not None
                             else None,

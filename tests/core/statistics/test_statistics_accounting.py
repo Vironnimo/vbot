@@ -120,34 +120,51 @@ async def test_model_route_usage_counts_completed_chat_requests_of_own_conversat
     accounting, index: StatisticsIndex
 ):
     service, manager, recorder = accounting
-    own = manager.create("main", session_id="own").address
+    own = manager.create("main", session_id="own")
     helper = manager.create("main", session_id="helper").address
     system = manager.create("main", session_id="system")
     manager.set_metadata(helper, {"is_subagent_session": True})
-    _admit(manager, system.address, "system-run", "system")
-    complete_run(
-        system, _run_summary(status="completed", at=BASE, duration_ms=1, run_id="system-run")
-    )
+    for session, kind in ((own, "user"), (system, "system")):
+        run_id = f"{kind}-run"
+        _admit(manager, session.address, run_id, kind)
+        complete_run(
+            session, _run_summary(status="completed", at=BASE, duration_ms=1, run_id=run_id)
+        )
     model = "openai/gpt-5.2::api-key"
     for _ in range(2):
-        await _call(recorder, {}, model=model, address=own, connection_id="openai:api-key")
+        await _call(
+            recorder, {}, model=model, address=own.address, run_id="user-run",
+            connection_id="openai:api-key",
+        )  # fmt: skip
     # Chat before 2026-10-30 recorded no Connection.
-    await _call(recorder, {}, model="openai/gpt-5.2", address=own)
+    await _call(recorder, {}, model="openai/gpt-5.2", address=own.address, run_id="user-run")
     # Not counted: a failed request, a Sub-Agent's, a title and one before the window.
     await _call(
-        recorder, {}, model=model, address=own, connection_id="openai:api-key",
-        status="failed", failure="incomplete",
+        recorder, {}, model=model, address=own.address, run_id="user-run",
+        connection_id="openai:api-key", status="failed", failure="incomplete",
     )  # fmt: skip
     await _call(recorder, {}, model=model, address=helper, connection_id="openai:oauth")
     await _call(
         recorder, {}, model=model, address=system.address, run_id="system-run",
         connection_id="openai:oauth",
     )  # fmt: skip
-    await _call(recorder, {}, model=model, kind="session_title", address=own)
+    await _call(recorder, {}, model=model, kind="session_title", address=own.address)
     await _call(
-        recorder, {}, model=model, address=own, connection_id="openai:oauth",
-        at=BASE - timedelta(days=31),
+        recorder, {}, model=model, address=own.address, run_id="user-run",
+        connection_id="openai:oauth", at=BASE - timedelta(days=31),
     )  # fmt: skip
+    # A legacy row can have lost its defining Session before this update.
+    unknown = manager.create("main", session_id="reused")
+    unresolved = await _call(
+        recorder, {}, model=model, address=unknown.address, run_id="user-run",
+        connection_id="openai:oauth",
+    )  # fmt: skip
+    manager.delete(unknown.address)
+    replacement = manager.create("main", session_id=unknown.id)
+    _admit(manager, replacement.address, "user-run")
+    complete_run(
+        replacement, _run_summary(status="completed", at=BASE, duration_ms=1, run_id="user-run")
+    )
 
     expected = (
         ModelRouteUse("openai/gpt-5.2", "openai:api-key", 2),
@@ -155,15 +172,22 @@ async def test_model_route_usage_counts_completed_chat_requests_of_own_conversat
     )
     since = BASE - timedelta(days=30)
     assert service.model_route_usage(since=since) == expected
-    await manager.archive(helper)
-    await manager.archive(own)
-    await manager.archive(system.address)
+    entries = [await manager.archive(address) for address in (helper, own.address, system.address)]
     manager.create("main", session_id=helper.session_id)
     # Archiving does not turn a Sub-Agent request into human use. A new
     # Session at the old address cannot supply identity for that request.
     assert service.model_route_usage(since=since) == expected
+    totals = _usage(service, since=since)["totals"]
+    for archive in entries:
+        claimed = manager.archive_ledger.begin_purge(archive.entry_id)
+        while manager.archive_ledger.purge_next_session(claimed.entry_key):
+            pass
+        manager.archive_ledger.finish_purge(claimed.entry_key)
     index.discard()
     assert service.model_route_usage(since=since) == expected
+    assert _usage(service, since=since)["totals"] == totals
+    origin_by_id = {record.id: record.chat_origin for record in read_ledger(recorder)[1]}
+    assert origin_by_id[unresolved] is None
 
 
 @pytest.mark.asyncio

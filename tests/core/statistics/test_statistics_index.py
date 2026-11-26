@@ -149,7 +149,7 @@ def test_a_corrupt_kernel_projection_is_discarded_and_rebuilt_once(
     expected_identity = {
         "application_id": APPLICATION_IDS["statistics"],
         "database_name": "statistics",
-        "projection_version": "16",
+        "projection_version": "17",
     }
     assert _index_identity(tmp_path).items() >= expected_identity.items()
     # Corrupt at rest: under WAL an open connection keeps reading its own pages.
@@ -369,8 +369,13 @@ def test_restored_session_history_rebuilds_the_projection(
     manager.set_metadata(other.address, {"is_subagent_session": True})
 
     async def record_requests() -> None:
-        for scope in ({}, {"agent_id": "main", "session_id": other.id}):
-            identifier = await ledger.start(model="task/m", kind="decision", **scope)
+        for target in (None, other.address):
+            identifier = await ledger.start(
+                model="task/m",
+                kind="decision",
+                agent_id=target.agent_id if target else None,
+                session_id=target.session_id if target else None,
+            )
             await ledger.finish(identifier, {"input_tokens": 3})
 
     asyncio.run(record_requests())
@@ -672,7 +677,7 @@ def test_an_index_of_another_shape_is_discarded_and_rebuilt(
     report = statistics().report()
 
     assert _run_input_tokens(report) == 10
-    assert _index_identity(tmp_path)["projection_version"] == "16"
+    assert _index_identity(tmp_path)["projection_version"] == "17"
     with closing(sqlite3.connect(_index_path(tmp_path))) as connection:
         error_columns = {
             row[1]: row[3] for row in connection.execute("PRAGMA table_info(stat_errors)")

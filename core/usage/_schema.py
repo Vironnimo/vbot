@@ -41,7 +41,8 @@ CREATE TABLE usage_calls (
     duration_ms INTEGER,
     failure_class TEXT,
     http_status INTEGER,
-    input_calibrated INTEGER NOT NULL DEFAULT 0
+    input_calibrated INTEGER NOT NULL DEFAULT 0,
+    chat_origin TEXT
 ) STRICT;
 
 -- duration_ms: dispatch to settlement, measured by the recorder; NULL when
@@ -52,6 +53,8 @@ CREATE TABLE usage_calls (
 -- Statistics reconciles changed calls, including updates to cumulative Usage.
 CREATE UNIQUE INDEX usage_calls_by_revision ON usage_calls (revision);
 CREATE INDEX usage_calls_by_owner_group ON usage_calls (owner_name, group_id, run_id);
+CREATE INDEX usage_calls_without_chat_origin ON usage_calls (revision)
+    WHERE kind = 'chat' AND chat_origin IS NULL AND session_generation_id IS NOT NULL;
 
 -- Resumable, named Session-history import: insertion and cursor move are atomic.
 -- source_restore_id is the source database's latest restore when the cursor

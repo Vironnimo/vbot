@@ -71,6 +71,7 @@ from core.sessions import (
     SESSION_GOAL_OPEN_STATUSES,
     SUBAGENT_PARENT_META_KEY,
     SUBAGENT_REPLY_TARGET_META_KEY,
+    SUBAGENT_SESSION_META_KEY,
     ChatSession,
     PromptEpoch,
     SeenSkillsUpdate,
@@ -84,6 +85,7 @@ from core.sessions import (
 )
 from core.tools import ToolContract
 from core.tools.file_state import FileRead
+from core.usage import classify_chat_origin
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -107,7 +109,7 @@ if TYPE_CHECKING:
     from core.tools.file_state import FileReadState
     from core.tools.scratch_areas import ScratchAreas
     from core.tools.tools import ToolRegistry
-    from core.usage import UsageRecorder
+    from core.usage import ChatOrigin, UsageRecorder
 
 _LOGGER = get_logger("chat")
 
@@ -418,6 +420,7 @@ class _RunExecutionContext:
     execution: JsonObject = field(default_factory=lambda: normalize_execution(None))
     # The Session is linked to a Parent Agent (a Sub-Agent Session).
     subagent_session: bool = False
+    chat_origin: ChatOrigin | None = None
     # Real human input admitted in this Run, including later steering.
     direct_user_input: bool = False
     # The Session leaves ``subagent`` out of its Tool list for this Run (a
@@ -1213,6 +1216,11 @@ async def create_run_execution_context(
             prompt_cache_affinity_id=prompt_cache_affinity_id,
             session_snapshot=session_snapshot,
             subagent_session=subagent_session,
+            chat_origin=classify_chat_origin(
+                run.run_kind,
+                subagent=subagent_session or metadata.get(SUBAGENT_SESSION_META_KEY) is True,
+                owned=run.execution_owner is not None,
+            ),
             direct_user_input=(
                 not request.internal
                 and not request.parent_agent_input
