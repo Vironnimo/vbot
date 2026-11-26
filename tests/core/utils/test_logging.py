@@ -204,18 +204,48 @@ def _retention_lines(caplog: pytest.LogCaptureFixture) -> list[tuple[int, dict[s
     ]
 
 
-def test_daily_file_handler_rotates_when_date_changes(tmp_path: Path) -> None:
-    """Daily file handler switches files when the day rolls over."""
-    dates = DateSequence(date(2026, 5, 10), date(2026, 5, 10), date(2026, 5, 11))
+@pytest.mark.parametrize("failed_open", [None, "first", "rollover"])
+def test_daily_file_handler_rotates_when_date_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_open: str | None
+) -> None:
+    """Rollover and initial file opening recover after an isolated share lock."""
+    first, second = date(2026, 5, 10), date(2026, 5, 11)
+    open_days = [
+        *((first,) if failed_open == "first" else ()),
+        first,
+        *((second,) if failed_open == "rollover" else ()),
+        second,
+    ]
+    dates = DateSequence(first, *open_days)
+    handler = DailyFileHandler(tmp_path / "logs", current_date_provider=dates)
+    open_log = handler._open
+    errors: list[str] = []
+    blocked_day = {"first": first, "rollover": second}.get(failed_open or "")
 
-    _write_through(
-        DailyFileHandler(tmp_path / "logs", current_date_provider=dates), "first day", "second day"
-    )
+    def open_once_blocked() -> Any:
+        if (
+            blocked_day is not None
+            and not errors
+            and blocked_day.isoformat() in handler.baseFilename
+        ):
+            raise PermissionError("controlled share lock")
+        return open_log()
+
+    monkeypatch.setattr(handler, "_open", open_once_blocked)
+    monkeypatch.setattr(handler, "handleError", lambda record: errors.append(record.getMessage()))
+    messages = [
+        *(("unwritten",) if failed_open == "first" else ()),
+        "first day",
+        *(("unwritten",) if failed_open == "rollover" else ()),
+        "second day",
+    ]
+    _write_through(handler, *messages)
 
     assert (tmp_path / "logs" / "2026-05-10.log").read_text(encoding="utf-8").strip() == "first day"
     assert (tmp_path / "logs" / "2026-05-11.log").read_text(
         encoding="utf-8"
     ).strip() == "second day"
+    assert errors == (["unwritten"] if failed_open else [])
 
 
 def test_opening_a_day_deletes_only_daily_log_files_past_the_retention(

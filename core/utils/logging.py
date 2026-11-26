@@ -459,8 +459,11 @@ class DailyFileHandler(logging.FileHandler):
     def emit(self, record: logging.LogRecord) -> None:
         """Write *record*, reopening the file if the date rolled over."""
 
-        self._rotate_if_needed()
-        super().emit(record)
+        try:
+            self._rotate_if_needed()
+            super().emit(record)
+        except OSError:
+            self.handleError(record)
 
     @override
     def close(self) -> None:
@@ -507,11 +510,11 @@ class DailyFileHandler(logging.FileHandler):
         try:
             if current_date == self._active_date:
                 return
-            if self.stream is not None:
-                self.stream.close()
+            previous_stream, self.stream = self.stream, None
+            if previous_stream is not None:
+                previous_stream.close()
             self._active_date = current_date
-            self.baseFilename = os.fspath(self._build_path(current_date))
-            self.stream = self._open()
+            self.baseFilename = os.path.abspath(self._build_path(current_date))
         finally:
             self.release()
 
