@@ -136,6 +136,7 @@ def apply_edit(
         if run is None:
             raise ChatSessionError("Messages require an admitted, running Run in this Session")
         run_key = int(run[0])
+        connection.execute("UPDATE runs SET history_edit = 1 WHERE run_key = ?", (run_key,))
     marker_seq = int(state["next_seq"])
 
     # Forget every entry whose search membership the edit may end, then re-index

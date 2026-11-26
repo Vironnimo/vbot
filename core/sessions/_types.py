@@ -125,6 +125,7 @@ class SessionRunAdmission:
     schedule_id: str | None = None
     notification_policy: str = "all"
     notification_eligible: bool = False
+    history_edit: bool = False
 
 
 @dataclass(frozen=True)

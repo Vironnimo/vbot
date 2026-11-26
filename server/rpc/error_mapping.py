@@ -41,7 +41,7 @@ from core.projects import (
 )
 from core.runs import ActiveRunError, RunCancelledError, RunError, RunNotFoundError
 from core.sessions import SessionPageCursorError
-from core.sessions.errors import AccessorInputConflictError
+from core.sessions.errors import AccessorInputConflictError, HistoryEditForkBlockedError
 from core.storage import SettingsConflictError
 from core.tools.terminal_manager import (
     TerminalCapacityError,
@@ -165,7 +165,7 @@ def _map_expected_error(error: Exception) -> RpcError:
         if message.startswith("Channel already exists"):
             return RpcError(RPC_ERROR_CHANNEL_ALREADY_EXISTS, message)
         return RpcError(RPC_ERROR_CHANNEL_CONFIG, message)
-    if isinstance(error, ActiveRunError):
+    if isinstance(error, (ActiveRunError, HistoryEditForkBlockedError)):
         return RpcError(RPC_ERROR_ACTIVE_RUN, str(error))
     if isinstance(error, RunNotFoundError):
         return RpcError(RPC_ERROR_RUN_NOT_FOUND, str(error))

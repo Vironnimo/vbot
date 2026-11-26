@@ -21,7 +21,7 @@ from core.sessions import (
     SessionAddress,
     ToolResultFacts,
 )
-from core.sessions.errors import SessionNotFoundError
+from core.sessions.errors import HistoryEditForkBlockedError, SessionNotFoundError
 from tests.core.sessions.history_fixtures import admit_run, complete_run, history_revision
 
 
@@ -204,6 +204,31 @@ async def test_side_chat_keeps_session_settings_and_uses_its_first_own_input_for
         manager.set_metadata(side.address, {"side_chat": "invalid"})
     manager.set_metadata(side.address, {"title": "Named"})
     assert manager.get_metadata(side.address)["side_chat"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_direct_history_edit_blocks_ordinary_forks_but_allows_side_chats(
+    manager: ChatSessionManager,
+) -> None:
+    source = manager.create("coder", session_id="source")
+    original = ChatMessage.user("Original question")
+    source.append(original)
+    active = source.start_run("editing")
+
+    # A fork of an ordinary running Session succeeds while its history is still
+    # intact and stays readable when an edit later supersedes the source.
+    older = await manager.fork(source.address)
+    replacement = ChatMessage.user("Edited question")
+    active.apply_edit(original.id, [replacement])
+    assert [m.id for m in older.load_active()] == [original.id]
+    with pytest.raises(HistoryEditForkBlockedError):
+        await manager.fork(source.address)
+
+    side = await manager.fork(source.address, side_chat_note="Context")
+    assert [m.content for m in side.load_active()] == ["Edited question", "Context"]
+    complete_run(active, _summary("editing"))
+    forked = await manager.fork(source.address)
+    assert forked.load_active() == source.load_active()
 
 
 @pytest.mark.asyncio

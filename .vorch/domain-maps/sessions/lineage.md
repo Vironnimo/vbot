@@ -15,6 +15,8 @@ Task-gated detail for `sessions.md`: how forks share history, how a history edit
 
 An ordinary fork (`_store_mutations.fork`) creates a new generation under a fresh id in one write transaction and shares inherited entries. `target_project_id=None` places the fork outside any Project.
 
+An ordinary fork refuses from the admission of a History Edit Run in the source generation until that Run settles. The fork transaction checks the stored Run's edit flag, so it sees either a settled history or the temporary refusal. An edit linked to a Run through the Session storage API sets the same flag in its edit transaction. A side conversation can still freeze the currently committed view.
+
 - Fork point: `MIN(start_seq)` of the source's running non-inherited Runs, else the source's `next_seq`. An ordinary fork stops before any running Run.
 - `create_fork_lineage` clips the source's view to `[0, fork point)`: the source's own ranges become segments on the source with `as_of_seq` = the source's current `next_seq`; the source's own segments are copied with their `as_of_seq`. The result is flat, so a fork of a fork references the storing Session directly and no read follows lineage recursively.
 - The new row: fresh id and generation, `next_seq` and `fork_point_seq` = fork point, `last_entry_id` = the id at `fork point - 1`, `created_at` and `last_activity_at` copied from the source, `forked_at` = now, `fork_parent_key` = the source's key.

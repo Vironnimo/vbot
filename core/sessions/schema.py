@@ -263,6 +263,7 @@ CREATE TABLE runs (
   lines_removed INTEGER CHECK (lines_removed IS NULL OR lines_removed >= 0),
   timing_extra_json TEXT CHECK (timing_extra_json IS NULL OR (json_valid(timing_extra_json) AND json_type(timing_extra_json) = 'object')),
   change_stats_extra_json TEXT CHECK (change_stats_extra_json IS NULL OR (json_valid(change_stats_extra_json) AND json_type(change_stats_extra_json) = 'object')),
+  history_edit INTEGER NOT NULL DEFAULT 0,
   UNIQUE (session_key, run_id),
   CHECK ((status = 'running') = (completed_at IS NULL))
 ) STRICT;
@@ -820,7 +821,8 @@ CREATE TABLE session_video_jobs (
   original_root TEXT NOT NULL,
   delivered INTEGER NOT NULL DEFAULT 0 CHECK (delivered IN (0,1)),
   media_type TEXT,
-  digest TEXT
+  digest TEXT,
+  usage_call_id TEXT
 ) STRICT;
 
 CREATE TABLE extension_tool_receipts (

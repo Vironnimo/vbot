@@ -148,13 +148,21 @@ def test_session_writes_keep_owner_errors_and_classify_storage_failures(tmp_path
 def test_the_store_opens_after_an_additive_schema_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    old_schema = SCHEMA_SQL.replace("  thinking_effort TEXT,\n", "").replace(
+        "  history_edit INTEGER NOT NULL DEFAULT 0,\n", ""
+    )
     with monkeypatch.context() as older:
-        older.setattr(
-            _store_schema, "SCHEMA_SQL", SCHEMA_SQL.replace("  thinking_effort TEXT,\n", "")
-        )
-        store = SessionStore(tmp_path / "sessions.db")
-        store.ensure_live(_address("session"))
-        store.close()
+        older.setattr(_store_schema, "SCHEMA_SQL", old_schema)
+        with closing(SessionStore(tmp_path / "sessions.db")) as store:
+            store.ensure_live(_address("session"))
+            # A prior writer named every column it knew.
+            store._execute_write(
+                lambda connection: connection.execute(
+                    "INSERT INTO runs (session_key, run_id, run_kind, contributes_to_activity, "
+                    "status, started_at, start_seq) SELECT session_key, 'older-run', 'user', 1, "
+                    "'running', created_at, 0 FROM sessions WHERE session_id = 'session'"
+                )
+            )
     monkeypatch.setattr(
         _store_schema,
         "SCHEMA_SQL",
@@ -174,6 +182,14 @@ def test_the_store_opens_after_an_additive_schema_change(
             lambda connection: {
                 row["name"] for row in connection.execute("PRAGMA table_info(assistant_entries)")
             }
+        )
+        assert (
+            store._read(
+                lambda connection: connection.execute(
+                    "SELECT history_edit FROM runs WHERE run_id = 'older-run'"
+                ).fetchone()[0]
+            )
+            == 0
         )
     finally:
         store.close()

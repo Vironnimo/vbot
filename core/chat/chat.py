@@ -988,6 +988,7 @@ class ChatLoop:
                             or (continuation_source.generation_id if continuation_source else None)
                             or session.generation_id
                         ),
+                        history_edit=edit_message_id is not None,
                     ),
                 )
             except BaseException:
