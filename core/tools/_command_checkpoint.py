@@ -140,6 +140,7 @@ class CommandCheckpoints:
         # The stored ceiling of each command's Session boundary; None for full access.
         self._ceilings: dict[str, dict[str, object] | None] = {}
         self._loading: asyncio.Task[list[dict[str, Any]]] | None = None
+        self._startup_ids: set[str] = set()
         self._recovery_loaded = False
         self.pending_ids: set[str] = set()
         self._recovered: dict[str, _Recovered] = {}
@@ -149,10 +150,17 @@ class CommandCheckpoints:
 
     async def load(self) -> list[dict[str, Any]]:
         if self._loading is None:
-            self._loading = asyncio.create_task(
-                self.store.run_async(self.store.background_command_read), name="command-load"
-            )
+            self._loading = asyncio.create_task(self._read_startup(), name="command-load")
         return await asyncio.shield(self._loading)
+
+    async def _read_startup(self) -> list[dict[str, Any]]:
+        rows = await self.store.run_async(self.store.background_command_read)
+        self._startup_ids.update(row["command_id"] for row in rows)
+        return rows
+
+    def reserves(self, command_id: str) -> bool:
+        """Keep startup IDs reserved even before their recovered reports are published."""
+        return command_id in self._startup_ids
 
     async def capture_generation(self, owner: SessionAddress) -> str | None:
         versions = await self.store.run_async(self.store.list_history_versions, [owner])
@@ -303,11 +311,11 @@ class CommandCheckpoints:
         elif self._write_errors:
             raise next(iter(self._write_errors.values()))
 
-    def withdraw(self, matches: Callable[[SessionAddress], bool]) -> None:
-        self._withdraw(lambda entry: matches(entry.report.owner))
+    def withdraw(self, matches: Callable[[SessionAddress], bool]) -> set[str]:
+        return self._withdraw(lambda entry: matches(entry.report.owner))
 
-    def withdraw_execution(self, extension: str, group_id: str, epoch: str) -> None:
-        self._withdraw(
+    def withdraw_execution(self, extension: str, group_id: str, epoch: str) -> set[str]:
+        return self._withdraw(
             lambda entry: (
                 entry.execution_owner is not None
                 and (
@@ -323,12 +331,15 @@ class CommandCheckpoints:
         if (entry := self._recovered.get(command_id)) is not None:
             self._withdraw_entry(entry)
 
-    def _withdraw(self, matches: Callable[[_Recovered], bool]) -> None:
+    def _withdraw(self, matches: Callable[[_Recovered], bool]) -> set[str]:
         if not self._recovery_loaded:
             self._withdrawals.append(matches)
-        for entry in self._recovered.values():
+        affected: set[str] = set()
+        for command_id, entry in self._recovered.items():
             if matches(entry):
+                affected.add(command_id)
                 self._withdraw_entry(entry)
+        return affected
 
     def _withdraw_entry(self, entry: _Recovered) -> None:
         if entry.pending:
