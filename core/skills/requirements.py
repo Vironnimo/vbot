@@ -126,16 +126,21 @@ def parse_vbot_requirements(metadata: dict[str, Any]) -> SkillRequirements:
             f"metadata.vbot.requirements must define only one required root, got: {names}"
         )
 
-    required = None
-    if required_keys:
-        required_key = required_keys[0]
-        required = _parse_requirement_value(
-            required_key,
-            raw_requirements[required_key],
-            path=f"metadata.vbot.requirements.{required_key}",
-        )
+    try:
+        required = None
+        if required_keys:
+            required_key = required_keys[0]
+            required = _parse_requirement_value(
+                required_key,
+                raw_requirements[required_key],
+                path=f"metadata.vbot.requirements.{required_key}",
+            )
 
-    optional = _parse_optional_requirements(raw_requirements.get("optional"))
+        optional = _parse_optional_requirements(raw_requirements.get("optional"))
+    except RecursionError as error:
+        raise RequirementParseError(
+            "metadata.vbot.requirements contains recursive or excessively nested groups"
+        ) from error
     return SkillRequirements(required=required, optional=optional)
 
 

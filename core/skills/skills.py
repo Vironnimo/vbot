@@ -546,22 +546,22 @@ class SkillRegistry:
         skill: SkillMetadata,
         allowed_names: set[str],
         *,
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> tuple[str, ...]:
-        if skill.name in stack:
-            cycle = " -> ".join((*stack, skill.name))
+        if any(ancestor.path == skill.path for ancestor in stack):
+            cycle = " -> ".join(ancestor.name for ancestor in (*stack, skill))
             return (f"skill dependency cycle: {cycle}",)
         if skill.requirements.required is None:
             return ()
         return self._evaluate_requirement(
-            skill.requirements.required, allowed_names, (*stack, skill.name)
+            skill.requirements.required, allowed_names, (*stack, skill)
         ).missing
 
     def _evaluate_requirement(
         self,
         requirement: RequirementNode,
         allowed_names: set[str],
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> RequirementEvaluation:
         if isinstance(requirement, RequirementCheck):
             return self._evaluate_requirement_check(requirement, allowed_names, stack)
@@ -571,7 +571,7 @@ class SkillRegistry:
         self,
         requirement: RequirementCheck,
         allowed_names: set[str],
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> RequirementEvaluation:
         if requirement.kind == "binary":
             search_path = (self._environment_source or self)._environment.get(
@@ -611,7 +611,7 @@ class SkillRegistry:
         self,
         requirement: RequirementGroup,
         allowed_names: set[str],
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> RequirementEvaluation:
         evaluations = [
             self._evaluate_requirement(child, allowed_names, stack)
