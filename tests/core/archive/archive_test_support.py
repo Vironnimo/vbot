@@ -136,7 +136,9 @@ def agent_with_session(
     return world.agents.update(agent_id, current_session_id=session_id)
 
 
-def legacy_agent_entry(world: ArchiveWorld, folder: Path) -> str:
+def legacy_agent_entry(
+    world: ArchiveWorld, folder: Path, *, record_workspace_origin: bool = True
+) -> str:
     """An Agent an older vBot archived with its Workspace moved into ``archive/coder/``.
 
     ``folder``, the Workspace, held ``notes.md`` and is gone afterwards. Returns the entry id.
@@ -148,6 +150,10 @@ def legacy_agent_entry(world: ArchiveWorld, folder: Path) -> str:
     with world.agents.archive_files("coder", container / "agent"):
         pass
     os.replace(folder, container / "workspace")
+    facts: dict[str, Any] = {"name": "Coder", "payload_format": AGENT_FORMAT_VERSION}
+    if record_workspace_origin:
+        facts["workspace"] = {"path": str(folder), "external": True, "moved": True}
+        facts["user_folders"] = ["archive/coder/workspace"]
     return world.sessions.archive_ledger.adopt_payload(
         "arc_legacy",
         ARCHIVE_KIND_AGENT,
@@ -155,14 +161,13 @@ def legacy_agent_entry(world: ArchiveWorld, folder: Path) -> str:
         archived_at=utc_now_timestamp(),
         trees=(
             ArchiveTree("archive/coder/agent", ARCHIVE_TREE_AGENT, "agents/coder"),
-            ArchiveTree("archive/coder/workspace", ARCHIVE_TREE_WORKSPACE, str(folder)),
+            ArchiveTree(
+                "archive/coder/workspace",
+                ARCHIVE_TREE_WORKSPACE,
+                str(folder) if record_workspace_origin else None,
+            ),
         ),
-        facts={
-            "name": "Coder",
-            "payload_format": AGENT_FORMAT_VERSION,
-            "workspace": {"path": str(folder), "external": True, "moved": True},
-            "user_folders": ["archive/coder/workspace"],
-        },
+        facts=facts,
     ).entry_id
 
 

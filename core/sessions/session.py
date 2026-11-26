@@ -571,11 +571,13 @@ class ChatSession:
         work_id: str | None = None,
         require_latest: bool = False,
     ) -> SessionRunResult | None:
+        """Read a finished Run in this Session generation."""
         result = self._store.run_result(
             self.address,
             run_id=run_id,
             work_id=work_id,
             require_latest=require_latest,
+            expected_generation_id=self.generation_id,
         )
         if result is None:
             return None

@@ -50,10 +50,15 @@ RESULT_OF_TOOL = (
 
 
 def current_view(
-    connection: sqlite3.Connection, address: SessionAddress
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    expected_generation_id: str | None = None,
 ) -> tuple[sqlite3.Row, tuple[ViewRange, ...]]:
     """Return one live Session's row and its current view."""
     state = _store_values._require_live(connection, address)
+    if expected_generation_id is not None and str(state["generation_id"]) != expected_generation_id:
+        raise SessionNotFoundError(f"session generation changed: {address.session_id}")
     return state, _store_lineage.view_ranges(connection, int(state["session_key"]))
 
 
@@ -542,9 +547,7 @@ def run_messages(
     expected_generation_id: str | None = None,
 ) -> Callable[[], list[ChatMessage]]:
     """Load the current entries one Run wrote in the requested Session generation."""
-    state, ranges = current_view(connection, address)
-    if expected_generation_id is not None and str(state["generation_id"]) != expected_generation_id:
-        raise SessionNotFoundError(f"session generation changed: {address.session_id}")
+    state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
     run = find_run(connection, state, ranges, run_id=run_id)
     if run is None:
         return list
@@ -579,11 +582,12 @@ def run_result(
     run_id: str | None = None,
     work_id: str | None = None,
     require_latest: bool = False,
+    expected_generation_id: str | None = None,
 ) -> Callable[[], tuple[ChatMessage | None, ChatMessage, str | None] | None]:
     """Project one finished Run: its last text answer, summary and latest Tool."""
     if run_id is not None and work_id is not None:
         raise ChatSessionError("run_id and work_id cannot be combined")
-    state, ranges = current_view(connection, address)
+    state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
     if run_id is None and work_id is None:
         run = connection.execute(
             f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? "

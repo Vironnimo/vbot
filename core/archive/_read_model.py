@@ -79,8 +79,6 @@ def show(services: ArchiveServices, entry_id: str, session_limit: int) -> Archiv
             )
         except OSError:
             files = "unavailable"
-    marked = entry.facts.get("user_folders")
-    named = set(marked) if isinstance(marked, list) else set()
     workspace = entry.facts.get("workspace")
     external_workspace = (
         str(stored_path(services, workspace["path"]))
@@ -94,7 +92,7 @@ def show(services: ArchiveServices, entry_id: str, session_limit: int) -> Archiv
         sessions=ledger.members(entry.entry_key, limit=session_limit),
         files=files,
         restore=_restore.check(services, entry_id, None),
-        user_folders=tuple(tree for tree in entry.trees if tree.path in named),
+        user_folders=_retention.user_folder_trees(entry),
         external_workspace=external_workspace,
         restores_access=_restores_session_access(services, entry),
     )

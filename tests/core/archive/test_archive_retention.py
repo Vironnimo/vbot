@@ -149,7 +149,7 @@ async def test_a_sweep_purges_due_entries_oldest_first_and_keeps_every_other_ent
     fresh = await _archived_agent(world, "fresh", days=29)
     # Retention never deletes folders the user may own, other files, or a payload
     # found without its entry, whose age nothing records; only a manual purge does.
-    legacy = legacy_agent_entry(world, tmp_path / "notes")
+    legacy = legacy_agent_entry(world, tmp_path / "notes", record_workspace_origin=False)
     (world.data_dir / "archive" / "loose").mkdir(parents=True)
     files = world.sessions.archive_ledger.adopt_payload(
         "arc_files",
@@ -446,6 +446,7 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
         "normal": 30,
         "resumed": 30,
         "retained": 30,
+        "resumed_during_cleanup": 30,
     }
     addresses = {}
     for session_id, hours in idle_hours.items():
@@ -473,6 +474,17 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
         return selected
 
     monkeypatch.setattr(world.sessions, "expired_ephemeral_addresses", resume_after_selection)
+    roots_for_archive = world.scratch_areas.roots_for_archive
+
+    async def resume_during_cleanup(members):
+        address = addresses["resumed_during_cleanup"]
+        if address in members:
+            await world.sessions.get(address).append_many_async(
+                [ChatMessage.note("A delayed delivery arrived", timestamp=_NOW)]
+            )
+        return await roots_for_archive(members)
+
+    monkeypatch.setattr(world.scratch_areas, "roots_for_archive", resume_during_cleanup)
 
     # Without a retention period too: the lifetime is the Session's own.
     async with world.runs.session_admission_guard(addresses["busy"]):
@@ -480,7 +492,7 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
 
     assert {
         session_id for session_id, address in addresses.items() if world.sessions.exists(address)
-    } == {"fresh", "busy", "normal", "resumed", "retained"}
+    } == {"fresh", "busy", "normal", "resumed", "retained", "resumed_during_cleanup"}
     # Deleted permanently: no row and no archive entry is left.
     assert ("idle", "live") not in world.session_rows("coder")
     assert not world.sessions.archive_ledger.page(ArchiveEntryFilter()).entries

@@ -226,15 +226,21 @@ class SessionLifecycle:
         *,
         facts: Mapping[str, Any] | None = None,
         cleanup_pending: bool = False,
+        ephemeral_idle_before: str | None = None,
     ) -> ArchiveEntryRef:
         """Archive one live Session as its own ``session`` archive entry.
 
         Its live review forks join the entry, except one with a running Run.
         An owner-managed Session refuses with a ``ChatSessionError``.
+        An expiry keeps the Session if it became active or non-Ephemeral.
         """
         async with self.write_lock(address):
             entry = await self._store.run_async(
-                self._store.archive, address, facts=facts, cleanup_pending=cleanup_pending
+                self._store.archive,
+                address,
+                facts=facts,
+                cleanup_pending=cleanup_pending,
+                ephemeral_idle_before=ephemeral_idle_before,
             )
         self._notify_archive_changed()
         return entry

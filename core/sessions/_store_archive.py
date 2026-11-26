@@ -44,6 +44,7 @@ from core.sessions.errors import (
     ArchiveEntryBusyError,
     ArchiveEntryNotFoundError,
     ArchiveMembersManagedError,
+    EphemeralSessionNotExpiredError,
     SessionStoreCorruptError,
 )
 from core.utils.ids import new_id
@@ -398,6 +399,7 @@ def archive_session(
     facts: Mapping[str, Any] | None,
     *,
     cleanup_pending: bool = False,
+    ephemeral_idle_before: str | None = None,
 ) -> ArchiveEntryRef:
     """Archive one live Session generation as its own ``session`` entry.
 
@@ -406,6 +408,11 @@ def archive_session(
     """
     state = _store_values._require_live(connection, address)
     _store_values._reject_owner_managed_mutation(connection, state)
+    if ephemeral_idle_before is not None and (
+        not state["list_visibility_mask"] & _store_values._LIST_VISIBILITY_EPHEMERAL
+        or state["last_activity_at"] >= ephemeral_idle_before
+    ):
+        raise EphemeralSessionNotExpiredError
     now = utc_now_timestamp()
     project_id, agent_id, session_id = _store_values._scope(address)
     ref = insert_entry(

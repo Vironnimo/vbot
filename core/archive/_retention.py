@@ -4,7 +4,8 @@ An entry's ``purge_at`` is computed on read from its ``retention_start`` and the
 current period (``archive.retention_days``), so a changed period applies to
 existing entries at once. Retention never deletes ``files`` entries, entries
 whose ``user_folders`` fact names folders the user may own rather than copies
-vBot made, or ``recovered`` entries (a payload found without its entry, whose
+vBot made, entries with a moved Workspace of unknown origin, or
+``recovered`` entries (a payload found without its entry, whose
 age nothing records); only a purge that names them deletes those.
 
 The retention sweep deletes due entries in the background, on the ``archive``
@@ -41,7 +42,9 @@ from core.sessions import (
     ARCHIVE_ORIGIN_RECOVERED,
     ARCHIVE_STATE_ARCHIVED,
     ARCHIVE_STATE_PURGING,
+    ARCHIVE_TREE_WORKSPACE,
     ArchiveEntry,
+    ArchiveTree,
 )
 from core.settings.normalizers import ARCHIVE_SETTING_DEFAULTS
 from core.utils.log_conditions import LoggedConditions
@@ -82,11 +85,22 @@ def default_retention_days() -> int | None:
 def may_hold_user_folders(entry: ArchiveEntry) -> bool:
     """Whether ``entry`` may hold folders the user owns rather than copies vBot made.
 
-    True for ``files`` entries (older archived content) and for entries whose
-    ``user_folders`` fact names such folders. Neither retention nor a purge of
-    every matching entry deletes one; only a purge that names it does.
+    Retention and purges of every matching entry leave those entries alone.
     """
-    return entry.kind == ARCHIVE_KIND_FILES or bool(entry.facts.get("user_folders"))
+    return entry.kind == ARCHIVE_KIND_FILES or bool(user_folder_trees(entry))
+
+
+def user_folder_trees(entry: ArchiveEntry) -> tuple[ArchiveTree, ...]:
+    """Recorded user folders and moved Workspaces whose original path is unknown."""
+    marked = entry.facts.get("user_folders")
+    named = (
+        {path for path in marked if isinstance(path, str)} if isinstance(marked, list) else set()
+    )
+    return tuple(
+        tree
+        for tree in entry.trees
+        if tree.path in named or (tree.role == ARCHIVE_TREE_WORKSPACE and not tree.source_path)
+    )
 
 
 def _is_ephemeral_expiry(entry: ArchiveEntry) -> bool:
@@ -309,4 +323,5 @@ __all__ = [
     "default_retention_days",
     "may_hold_user_folders",
     "purge_at",
+    "user_folder_trees",
 ]

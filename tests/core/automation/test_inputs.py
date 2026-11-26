@@ -13,6 +13,7 @@ import pytest
 from core.automation.inputs import DirectInputError, DirectInputNotFoundError, DirectInputService
 from core.runs import ChatRunManager
 from core.secrets import SecretStoreError
+from core.sessions import ChatSession
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from tests.core.automation.cron_test_support import secret_store
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
@@ -161,7 +162,7 @@ async def test_wait_returns_the_durable_status_when_the_queue_entry_is_removed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["archived", "replaced"])
+@pytest.mark.parametrize("change", ["archived", "replaced", "replaced-during-read"])
 async def test_terminal_result_becomes_unavailable_if_its_session_is_gone(
     tmp_path, monkeypatch, change
 ):
@@ -176,7 +177,19 @@ async def test_terminal_result_becomes_unavailable_if_its_session_is_gone(
                 raise SessionNotFoundError("Archived while reading the receipt")
             return SimpleNamespace(generation_id="replacement")
 
-        monkeypatch.setattr(runtime.chat_sessions, "get_async", changed_session)
+        if change == "replaced-during-read":
+            load_result = ChatSession.load_run_result_async
+
+            async def replace_then_read(session: ChatSession, **kwargs: Any):
+                await runtime.chat_sessions.archive(session.address)
+                await runtime.chat_sessions.run_async(
+                    runtime.chat_sessions.create, "coder", accepted["session_id"]
+                )
+                return await load_result(session, **kwargs)
+
+            monkeypatch.setattr(ChatSession, "load_run_result_async", replace_then_read)
+        else:
+            monkeypatch.setattr(runtime.chat_sessions, "get_async", changed_session)
         result = await inputs.result(identity, "one")
 
         assert result["status"] == "unavailable"

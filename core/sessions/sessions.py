@@ -237,8 +237,14 @@ class ChatSessionManager:
         *,
         facts: Mapping[str, Any] | None = None,
         cleanup_pending: bool = False,
+        ephemeral_idle_before: str | None = None,
     ) -> ArchiveEntryRef:
-        return await self._lifecycle.archive(address, facts=facts, cleanup_pending=cleanup_pending)
+        return await self._lifecycle.archive(
+            address,
+            facts=facts,
+            cleanup_pending=cleanup_pending,
+            ephemeral_idle_before=ephemeral_idle_before,
+        )
 
     def set_title(self, address: SessionAddress, title: str) -> str | None:
         return self._lifecycle.set_title(address, title)
