@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from core.chat.messages import ChatMessage
 from core.utils.ids import new_id
+from core.utils.surrogates import replace_lone_surrogates
 from core.utils.timestamps import format_canonical_timestamp
 
 SOURCES = {
@@ -24,8 +25,8 @@ def text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
-    return json.dumps(value, ensure_ascii=False, indent=2)
+        return replace_lone_surrogates(value)
+    return replace_lone_surrogates(json.dumps(value, ensure_ascii=False, indent=2))
 
 
 def timestamp(value: Any, fallback: str) -> str:

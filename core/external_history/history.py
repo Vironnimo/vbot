@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from core.external_history.databases import list_database, read_database
 from core.external_history.errors import ExternalHistoryError
 from core.external_history.files import MAX_SOURCE_BYTES, read_session
 from core.external_history.records import SOURCES, ExternalSession
-from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status
+from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 
 _DATABASE_SUFFIXES = {".db", ".sqlite"}
 _SOURCE_READ_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError)
@@ -51,17 +52,24 @@ def _walk(root: Path, suffixes: set[str]) -> list[Path]:
     found = []
     for current, directories, files in os.walk(root, onerror=_walk_error, followlinks=False):
         directories[:] = [
-            name for name in directories if not is_link_status((Path(current) / name).lstat())
+            name for name in directories if stat.S_ISDIR(_entry_mode(Path(current) / name))
         ]
         for name in files:
             path = Path(current) / name
-            if path.suffix.lower() in suffixes and not is_link_status(path.lstat()):
+            if path.suffix.lower() in suffixes and stat.S_ISREG(_entry_mode(path)):
                 found.append(path)
     return found
 
 
 def _walk_error(error: OSError) -> None:
-    raise error
+    if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+        raise error
+
+
+def _entry_mode(path: Path) -> int:
+    """Check an enumerated entry without following links or assuming it still exists."""
+    status = stat_or_none(path, follow_symlinks=False)
+    return status.st_mode if status is not None and not is_link_status(status) else 0
 
 
 def _existing_trees(root: Path, names: tuple[str, ...]) -> list[Path]:
@@ -96,7 +104,7 @@ def _transcripts(source: str, root: Path) -> list[Path]:
     # App homes contain plugins, credentials and caches. Never recursively scan
     # them as an untyped export directory. Explicit nested export folders work.
     for item in root.iterdir():
-        if is_link_status(item.lstat()) or not is_file_strict(item):
+        if not stat.S_ISREG(_entry_mode(item)):
             continue
         name = item.name.lower()
         if (
@@ -153,11 +161,11 @@ def _memory_files(source: str, root: Path) -> list[Path]:
         roots.append(root)
     if source == "claude-code" and is_dir_strict(root / "projects"):
         for project in (root / "projects").iterdir():
-            if not is_link_status(project.lstat()) and is_dir_strict(project):
+            if stat.S_ISDIR(_entry_mode(project)):
                 roots.extend(_existing_trees(project, names))
     if source == "openclaw":
         for workspace in root.glob("workspace*"):
-            if not is_link_status(workspace.lstat()) and is_dir_strict(workspace):
+            if stat.S_ISDIR(_entry_mode(workspace)):
                 roots.extend(_existing_trees(workspace, names))
                 roots.extend(
                     p for p in (workspace / "MEMORY.md", workspace / "USER.md") if is_file_strict(p)
@@ -165,9 +173,7 @@ def _memory_files(source: str, root: Path) -> list[Path]:
     files = [p for tree in roots for p in _walk(tree, {".md"})]
     # A selected folder can contain Memory documents directly. No traversal of
     # unrelated Skills, plugins or repository documentation.
-    files.extend(
-        p for p in root.glob("*.md") if not is_link_status(p.lstat()) and is_file_strict(p)
-    )
+    files.extend(p for p in root.glob("*.md") if stat.S_ISREG(_entry_mode(p)))
     return sorted(set(files))
 
 
@@ -383,7 +389,7 @@ def import_metadata(session: ExternalSession) -> dict[str, Any]:
             ],
             sort_keys=True,
             ensure_ascii=False,
-        ).encode("utf-8")
+        ).encode("utf-8", errors="backslashreplace")
     ).hexdigest()
     return {
         "source": session.source,

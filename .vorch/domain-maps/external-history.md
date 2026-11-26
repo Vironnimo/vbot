@@ -34,6 +34,8 @@ Source-format evidence: [Claude Sessions](https://code.claude.com/docs/en/sessio
 
 SQLite projections name the columns discovered in the source snapshot, including unknown and generated visible columns, so raw provenance keeps source fields without depending on column positions.
 
+Discovery skips entries that disappear during traversal. Readable transcript text replaces lone surrogate escapes before display. The import digest encodes their escapes in raw provenance and keeps the same digest for ordinary Unicode.
+
 ## Agent-facing text
 
 This domain owns the bundled reading Skill, CLI import/lookup help and output, historical-entry labels and the import-transition System Reminder. Before changing these texts, read `external-history/agent-facing-text.md` and update the affected sentence reasons.
