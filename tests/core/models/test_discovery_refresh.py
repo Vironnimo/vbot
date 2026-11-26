@@ -305,6 +305,38 @@ async def test_failed_refresh_raises_and_writes_no_projection(
     assert not (resources_dir / "models" / "simple.json").exists()
 
 
+@pytest.mark.asyncio
+async def test_refresh_leaves_an_unreadable_catalog_intact(
+    tmp_path: Path, deny_access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary = api_key_connection("PRIMARY")
+    secondary = replace(primary, id="secondary")
+    config = simple_compatible_config(connections=[primary, secondary])
+    catalog = tmp_path / "models" / "simple.json"
+    catalog.parent.mkdir()
+    previous = json.dumps(
+        {
+            "provider_id": config.id,
+            "models": {"other": _existing_model("Other Connection", [secondary.id])},
+        }
+    )
+    catalog.write_text(previous, encoding="utf-8")
+    deny_access(catalog)
+
+    with pytest.raises(ModelDiscoveryError) as error:
+        await refresh_models(
+            config,
+            API_KEY,
+            tmp_path,
+            credential_connection=primary,
+            raw_models=[{"id": "fresh"}],
+        )
+
+    assert isinstance(error.value.__cause__, PermissionError)
+    monkeypatch.undo()
+    assert catalog.read_text(encoding="utf-8") == previous
+
+
 @respx.mock
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -335,6 +367,44 @@ async def test_transient_failure_is_retried_with_fresh_auth_headers(
 
 def _existing_model(name: str, connections: list[str]) -> dict[str, Any]:
     return model_data(name) | {"connections": connections}
+
+
+@pytest.mark.asyncio
+async def test_connection_refresh_preserves_other_memberships_of_unscoped_models(
+    tmp_path: Path,
+) -> None:
+    primary = api_key_connection("PRIMARY")
+    secondary = replace(primary, id="secondary")
+    config = simple_compatible_config(connections=[primary, secondary])
+    catalog = tmp_path / "models" / "simple.json"
+    catalog.parent.mkdir()
+    catalog.write_text(
+        json.dumps(
+            {
+                "provider_id": config.id,
+                "models": {
+                    "shared": model_data("Shared") | {"context_window": 10_000},
+                    "removed": _existing_model("Removed from primary", []),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    await refresh_models(
+        config,
+        API_KEY,
+        tmp_path,
+        credential_connection=primary,
+        raw_models=[{"id": "shared", "context_window": 8_000}],
+    )
+
+    registry = ModelRegistry.load(tmp_path)
+    shared = registry.get(config.id, "shared")
+    assert set(shared.connections) == {primary.id, secondary.id}
+    assert shared.context_window_for(primary.id) == 8_000
+    assert shared.context_window_for(secondary.id) == 10_000
+    assert registry.get(config.id, "removed").connections == (secondary.id,)
 
 
 @respx.mock

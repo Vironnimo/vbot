@@ -419,6 +419,7 @@ def _persist_projection(
         existing_models,
         tagged_fresh,
         connection_id,
+        provider_connection_ids=tuple(connection.id for connection in provider_config.connections),
         capability_defaults={
             model_id: _model_to_data(model)["capabilities"]
             for model_id, model in sparse_models.items()
