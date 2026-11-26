@@ -703,6 +703,30 @@ class TestParseWindow:
         with pytest.raises(CalendarValidationError, match="after"):
             service.parse_window("2026-09-04", "2026-09-03")
 
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            ("2026-09-03", "9999-12-31"),
+            ("0001-01-01T00:00:00+01:00", "2026-09-03"),
+        ],
+    )
+    def test_rejects_unrepresentable_bounds(
+        self, service: CalendarService, start: str, end: str
+    ) -> None:
+        with pytest.raises(CalendarValidationError):
+            service.parse_window(start, end)
+
+
+def test_skipped_local_day_does_not_split_free_time(tmp_path: Path) -> None:
+    service = CalendarService(tmp_path, tz="Pacific/Apia")
+    event = service.create_event(title="Skipped local day", start="2011-12-30")
+    start, end = service.parse_window("2011-12-29", "2011-12-31")
+
+    assert service.get_event(event.id).start == "2011-12-30"
+    assert service.occurrences_in_window(start, end) == []
+    (slot,) = service.find_free_slots(start, end, 36 * 60, now_utc=start)
+    assert (slot.start_utc, slot.end_utc) == (start, end)
+
 
 def _events_path(root: Path) -> Path:
     return root / "calendar" / "events.json"

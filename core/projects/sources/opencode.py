@@ -147,7 +147,7 @@ class OpenCodeAdapter:
             )
             for path in paths:
                 try:
-                    fields, body = reading.markdown(path)
+                    fields, body = reading.markdown(reading.read_text(path))
                     if problem:
                         raise reading.SourceError(problem)
                     markdown.append(self._convert(path, path.stem, fields, body, global_fields))

@@ -22,6 +22,10 @@ class SessionNotFoundError(ChatSessionError):
     """Raised when a requested live Session generation does not exist."""
 
 
+class EphemeralSessionNotExpiredError(ChatSessionError):
+    """An expiry candidate is still live and no longer eligible for deletion."""
+
+
 class SessionPageCursorError(ChatSessionError):
     """Raised when a bounded Session read references an invalid page anchor."""
 

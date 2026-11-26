@@ -219,15 +219,19 @@ def editor_bases(
         value = stored.get(part)
         return value if isinstance(value, str) and value in BASE_CHOICES[part] else None
 
-    read = cast(ReadBase, own_base("read") or fallback("read")[0])
+    own_read = own_base("read")
+    read = cast(ReadBase, own_read or fallback("read")[0])
     bases: dict[str, dict[str, object]] = {}
     for part, choices in BASE_CHOICES.items():
         inherit_value, inherit_source = fallback(part)
+        value = own_base(part)
         excluded: list[str] = []
         if part == "write":
             inherit_value = write_within_read(read, cast(WriteBase, inherit_value))
             excluded = [base for base in WRITE_BASES if write_within_read(read, base) != base]
-        value = own_base(part)
+            if value is not None and own_read is None:
+                # The stored write may be wider than this level's inherited read.
+                value = write_within_read(read, cast(WriteBase, value))
         entry: dict[str, object] = {
             "value": value if value is not None else inherit_value,
             "source": "own" if value is not None else inherit_source,

@@ -181,7 +181,9 @@ async def test_steer_keeps_same_run_and_follows_complete_tool_batch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("steering_transcription", ["success", "failure", "empty", "withdrawn"])
+@pytest.mark.parametrize(
+    "steering_transcription", ["success", "failure", "empty", "withdrawn", "abandoned"]
+)
 async def test_voice_input_persists_with_its_transcription(
     tmp_path: Path, steering_transcription: str
 ) -> None:
@@ -204,6 +206,8 @@ async def test_voice_input_persists_with_its_transcription(
                         )
                         == 1
                     )
+                if steering_transcription == "abandoned":
+                    item.future.cancel()
                 if steering_transcription == "failure":
                     raise SpeechError("transcription unavailable")
                 if steering_transcription == "empty":
@@ -233,9 +237,10 @@ async def test_voice_input_persists_with_its_transcription(
     session = runtime.chat_sessions.get(session_address("coder", "one"))
     users = [message for message in session.load() if message.role == "user"]
     assert users[0].content == [replace(blocks[0], transcription="words of a.ogg")]
-    if steering_transcription == "withdrawn":
+    if steering_transcription in {"withdrawn", "abandoned"}:
         assert len(users) == len(adapter.requests) == 1
         assert item.future.cancelled()
+        assert not runtime.chat_run_manager.list_queued("coder", "one", project_id=None)
         return
     assert len(users) == 2
     assert users[1].content == (

@@ -339,6 +339,10 @@ def test_imperfect_metadata_loads_with_fallbacks_and_warnings(
             "metadata.vbot.requirements.all[0] has unknown key(s): 42, unknown",
         ),
         ("{provider: openai}", "metadata.vbot.requirements has unknown key(s): provider"),
+        (
+            "&required {all: [*required]}",
+            "metadata.vbot.requirements contains recursive or excessively nested groups",
+        ),
     ],
 )
 def test_invalid_requirements_reject_only_their_package(
@@ -449,6 +453,30 @@ def test_skill_dependency_respects_agent_allowlist(tmp_path: Path) -> None:
     assert excluding.get("helper").name == "helper"
 
 
+def test_optional_skill_dependency_does_not_create_a_cycle(tmp_path: Path) -> None:
+    write_skill(
+        tmp_path, "compile", requirements_document("compile", "{optional: [{skill: helper}]}")
+    )
+    write_skill(tmp_path, "helper", requirements_document("helper", "{skill: compile}"))
+    registry = SkillRegistry.load(tmp_path)
+
+    assert registry.availability_for("helper").state == "available"
+    availability = registry.availability_for("compile")
+    assert availability.state == "available"
+    assert availability.optional_missing == ()
+
+
+def test_shadowed_skill_checks_dependencies_against_the_active_package(tmp_path: Path) -> None:
+    active, shadowed = tmp_path / "active", tmp_path / "shadowed"
+    write_skill(active, "compile")
+    write_skill(active, "helper", requirements_document("helper", "{skill: compile}"))
+    write_skill(shadowed, "compile", requirements_document("compile", "{skill: helper}"))
+    registry = SkillRegistry.load(active)
+    alternative = SkillRegistry.load(shadowed).get("compile")
+
+    assert registry.availability_for_package(alternative).state == "available"
+
+
 @pytest.mark.parametrize(
     ("ignore_case", "first", "first_state", "second", "second_state"),
     [
@@ -484,6 +512,23 @@ def test_env_requirement_name_case_follows_the_platform(
 
     registry.reload_environment(second)
     assert registry.availability_for("github-helper", ["*"]).state == second_state
+
+
+def test_binary_requirement_uses_the_path_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "vbot-skill-path-probe.exe"
+    binary.touch(mode=0o755)
+    write_skill(
+        tmp_path, "compiler", requirements_document("compiler", f"{{binary: {binary.name}}}")
+    )
+    registry = SkillRegistry.load(tmp_path, environment={})
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert registry.availability_for("compiler").state == "unavailable"
+
+    registry.reload_environment({"PATH": str(tmp_path)})
+    assert registry.availability_for("compiler").state == "available"
 
 
 def test_roots_without_skill_packages_load_empty(tmp_path: Path) -> None:

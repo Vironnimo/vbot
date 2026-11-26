@@ -469,6 +469,16 @@ def test_opencode_named_exceptions_keep_other_targets_and_skills_denied(
     assert resolved.tools["subagent"]["allowed_agents"] == ["builder"]
     assert resolved.allowed_skills == ["review"]
 
+    projects.set_override("repo", "reviewer", "tool_access", {"mode": "all"})
+    resolved = resolver.resolve_agent("repo", "reviewer")
+    assert resolved.tool_access.mode == "all"
+    assert resolved.tools["subagent"]["allowed_agents"] == ["builder"]
+
+    projects.set_override(
+        "repo", "reviewer", "tool_access", {"mode": "all", "denied": ["subagent"]}
+    )
+    assert resolver.resolve_agent("repo", "reviewer").tools == {}
+
 
 def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     write(repo, ".claude/agents/reviewer.md", "---\nname: reviewer\n---\nClaude.")
@@ -485,11 +495,14 @@ def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     ]
     write(repo, ".opencode/agents/reviewer.md", "OpenCode.")
     # Neither documentation nor settings for OpenCode's own Agents define Team members.
-    write(repo, ".claude/agents/README.md", "Our agents.")
+    write(repo, ".claude/agents/README.md", "---Team notes\nOur agents.")
+    write(repo, ".claude/agents/docs.agent.md", "Documentation without frontmatter.")
+    write(repo, ".github/agents/inspector.agent.md", "Inspect the code.")
+    sources.append(SourceSelection("copilot.agents"))
     write(repo, "opencode.json", '{"agent":{"plan":{"model":"anthropic/x"}}}')
     result = scan_project(repo, sources=sources)
-    assert [agent.agent_id for agent in result.team] == ["builder", "reviewer"]
-    assert result.team[1].source == "claude"
+    assert [agent.agent_id for agent in result.team] == ["builder", "inspector", "reviewer"]
+    assert result.team[2].source == "claude"
     assert result.shadowed[0].source == "opencode"
     assert result.report.findings_of(FindingType.SLUG_COLLISION)
     write(repo, ".cursor/agents/reviewer.md", "---\nname: reviewer\n---\nCursor.")
@@ -497,7 +510,7 @@ def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     assert next(item for item in refreshed if item.id == "cursor.agents").enabled is False
     reordered = scan_project(repo, sources=[sources[1], sources[0], sources[2]])
     assert reordered.team[1].source == "opencode"
-    selected = result.team[1]
+    selected = result.team[2]
     write(repo, ".claude/agents/reviewer.md", "---\nname: renamed\n---\nRenamed.")
     fallback = read_profile(repo, sources, "reviewer", selected=selected)
     assert fallback is not None and fallback.source == "opencode"
@@ -676,7 +689,11 @@ def test_legacy_anchor_preserves_unknown_fields_overrides_and_sessions(
     projects, repo, data_dir, ecosystem, legacy_team
 ):
     write(repo, f".{ecosystem}/agents/reviewer.md", "---\nname: reviewer\n---\nReview.")
-    write(repo, f".{ecosystem}/agents/nested/new.md", "---\nname: new\n---\nNew.")
+    write(
+        repo,
+        f".{ecosystem}/agents/nested/.{ecosystem}/agents/new.md",
+        "---\nname: new\n---\nNew.",
+    )
     write(repo, "opencode.json", '{"agent":{"json-only":{"prompt":"JSON definition."}}}')
     other = "opencode" if ecosystem == "claude" else "claude"
     write(repo, f".{other}/agents/builder.md", "Build.")
@@ -1033,3 +1050,9 @@ def test_skill_folder_sources_load_in_source_order_wherever_they_live(repo, tmp_
     assert [finding.detail for finding in result.report.findings] == [
         "Skill 'review' from shared.skills is shadowed by folder:.vbot/skills."
     ]
+
+    # An existing file cannot supply a folder source.
+    write(repo, "old-skills", "Formerly a directory.")
+    replaced = scan_project(repo, sources=[SourceSelection("folder:old-skills")])
+    assert replaced.sources[0]["detected"] is False
+    assert len(replaced.report.findings_of(FindingType.INVALID_SOURCE)) == 1

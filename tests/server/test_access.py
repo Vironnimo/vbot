@@ -707,7 +707,7 @@ def test_an_unavailable_device_store_answers_503_and_keeps_credentials(
     store = tmp_path / "data-0" / "access" / "devices.json"
     store.parent.mkdir(parents=True)
     store.write_text("{not json", encoding="utf-8")
-    _app, client = served(_authenticated())
+    app, client = served(_authenticated())
     token = "vbt_dev_aaaaaaaaaaaaaaaa_" + "x" * 43
     bearer = {**_INTERNET, "Authorization": f"Bearer {token}"}
     cookie = {**_INTERNET, "Cookie": f"__Host-vbot_device={token}"}
@@ -715,6 +715,12 @@ def test_an_unavailable_device_store_answers_503_and_keeps_credentials(
     protected = client.get(_PROTECTED, headers=bearer)
     status = client.get("/api/auth/status", headers=cookie)
     ticket = client.get("/auth/ticket/" + "t" * 43, headers=cookie, follow_redirects=False)
+    page = tmp_path / "preview.html"
+    page.write_text("<h1>Preview</h1>", encoding="utf-8")
+    delivery = app.state.file_delivery
+    preview = delivery.open_preview(str(page))
+    bound_preview = delivery.bind_payload({"url": preview["url"]}, "dev_aaaaaaaaaaaaaaaa")
+    capability = client.get(bound_preview["url"], headers=_INTERNET)
     with (
         pytest.raises(WebSocketDisconnect) as closed,
         client.websocket_connect("/ws", headers=bearer) as websocket,
@@ -731,6 +737,7 @@ def test_an_unavailable_device_store_answers_503_and_keeps_credentials(
     assert protected.json()["error"]["code"] == "devices_unavailable"
     assert status.status_code == 503 and "set-cookie" not in status.headers
     assert ticket.status_code == 503 and "set-cookie" not in ticket.headers
+    assert capability.status_code == 503 and capability.headers.get_list("retry-after") == ["30"]
     assert closed.value.code == 4503
     assert later.status_code == 503
     assert malformed.status_code == 401
@@ -846,12 +853,15 @@ def test_a_full_pairing_table_makes_room_at_the_expense_of_the_crowding_client(
             "local": [await status(started) for started in local],
             "local_replacement": await status(replacement),
         }
-        for started in (crowding[1], other, newcomer):
+        for started in (other, newcomer):
             service.decide_pairing(started["code"], Principal("host"), approved=True)
-        try:
+        denied = crowding[1]
+        service.decide_pairing(denied["code"], Principal("host"), approved=False)
+        outcome["first_denial"] = await status(denied)
+        with pytest.raises(AccessError) as exc:
             start("198.51.100.6")
-        except AccessError as exc:
-            outcome["approved_table"] = exc.status
+        outcome["decided_table"] = exc.value.status
+        outcome["retried_denial"] = await status(denied)
         await service.close()
         return outcome
 
@@ -862,8 +872,10 @@ def test_a_full_pairing_table_makes_room_at_the_expense_of_the_crowding_client(
         # This computer's requests are not counted and never make room.
         "local": ["expired", "pending", "pending"],
         "local_replacement": "pending",
-        # Approved requests wait for their device; nothing gives way.
-        "approved_table": 429,
+        # Approved requests and outcomes within their retry grace stay available.
+        "first_denial": "denied",
+        "decided_table": 429,
+        "retried_denial": "denied",
     }
 
 

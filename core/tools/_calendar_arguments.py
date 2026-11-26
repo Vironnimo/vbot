@@ -55,6 +55,7 @@ OMIT = object()
 
 WINDOW_ACTIONS = frozenset({"list", "find_free_time"})
 READ_ACTIONS = frozenset({"list", "get", "search", "find_free_time"})
+DEFAULT_FREE_TIME_MINUTES = 60
 CHANGE_FIELDS = ("title", "start", "end", "description", "location", "rrule", "timezone")
 STAND_INS = {
     "id": "<event id from list>",

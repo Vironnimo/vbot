@@ -245,6 +245,35 @@ async def test_remote_terminal_replays_disconnected_output_and_never_restarts_un
 
 
 @pytest.mark.asyncio
+async def test_remote_terminal_drains_output_after_process_exit(
+    remote: tuple[TerminalManager, Link, AdapterFactory],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, link, factory = remote
+    execute = link.native.execute
+
+    async def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if operation != "read":
+            return await execute(operation, params)
+        if params["offset"] == 0:
+            factory.adapters[0].finish(0)
+            # The two bytes of é arrived in separate responses after the exit.
+            return {"output": "ww==", "offset": 0, "next_offset": 1, "eof": False}
+        assert params["offset"] == 1
+        return {"output": "qQ==", "offset": 1, "next_offset": 2, "eof": True}
+
+    monkeypatch.setattr(link.native, "execute", run)
+    started = await call(
+        manager, _context(tmp_path, link), {"action": "start", "command": "editor"}
+    )
+    assert started["ok"], started
+    await eventually(lambda: manager.list_for_operator()[0]["finished_at"] is not None)
+    result = await manager.read_for_operator(started["data"]["terminal_id"])
+    assert "é" in result["screen"]
+
+
+@pytest.mark.asyncio
 async def test_remote_terminal_refuses_server_permission_rules_before_start(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     tmp_path: Path,

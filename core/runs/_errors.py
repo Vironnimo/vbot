@@ -20,12 +20,16 @@ def detached_error(error: BaseException) -> BaseException:
         return _unclonable_error(error)
 
 
-def _unclonable_error(error: BaseException) -> RuntimeError:
+def error_message(error: BaseException) -> str:
+    """Format an error without letting a broken exception strand settlement."""
     try:
-        message = str(error)
+        return str(error)
     except BaseException:
-        message = "exception details unavailable"
-    return RuntimeError(f"{type(error).__name__}: {message}")
+        return "exception details unavailable"
+
+
+def _unclonable_error(error: BaseException) -> RuntimeError:
+    return RuntimeError(f"{type(error).__name__}: {error_message(error)}")
 
 
 def _detached_error(error: BaseException) -> BaseException:

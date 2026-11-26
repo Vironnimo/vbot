@@ -11,7 +11,7 @@ from datetime import datetime
 from itertools import chain
 from typing import Any
 
-from core.tools._calendar_arguments import CalendarCallRefusedError
+from core.tools._calendar_arguments import DEFAULT_FREE_TIME_MINUTES, CalendarCallRefusedError
 
 PAGE_MAX_CHARACTERS = 30_000
 # Headers, the continuation token and its ready-to-send call are budgeted below.
@@ -86,11 +86,15 @@ class CalendarPage:
                 "calendar was not run: the calendar, its time zone or its bound jobs changed "
                 "since the previous page. Start the query again without cursor."
             )
-        extras = {
-            key: value for key, value in arguments.items() if key in {"id", "query", "duration"}
-        }
-        # Repeated identical filters are harmless; changed filters start a new query.
-        if any(request.get(key) != value for key, value in extras.items()):
+        if request["action"] == "find_free_time":
+            request.setdefault("duration", DEFAULT_FREE_TIME_MINUTES)
+        changed = any(
+            key in arguments and request.get(key) != arguments[key] for key in ("id", "duration")
+        )
+        query = arguments.get("query")
+        if changed or (
+            query is not None and query.casefold() != request.get("query", "").casefold()
+        ):
             raise CalendarCallRefusedError(
                 "calendar was not run: cursor already retains the query's window and filters. "
                 "Continue with only action and cursor, or start a new query without cursor."

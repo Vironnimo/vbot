@@ -450,16 +450,15 @@ def _enrich_provider_model(
 def _read_existing_provider_models(output_path: Path) -> dict[str, dict[str, Any]]:
     """Return the existing ``<provider>.json`` ``models`` mapping, or empty.
 
-    A missing file, an unreadable payload, or an entry that is not a mapping
-    is treated as "no existing models" so a single bad write never blocks a
-    future merge.
+    A missing file or a malformed catalog can be rebuilt. An access failure
+    prevents the merge because the other Connections' entries may still exist.
     """
 
-    if not output_path.exists():
-        return {}
     try:
         payload = json.loads(output_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as exc:
         _LOGGER.warning(
             "Could not read existing provider catalog %s for merge: %s",
             output_path,
@@ -481,6 +480,7 @@ def _merge_models_by_connection(
     fresh_models: Mapping[str, dict[str, Any]],
     connection_id: str | None,
     *,
+    provider_connection_ids: tuple[str, ...],
     capability_defaults: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Combine fresh discovery output with existing catalog models.
@@ -503,6 +503,9 @@ def _merge_models_by_connection(
 
     for model_id, model_data in existing_models.items():
         model_connections = model_data.get("connections")
+        if model_connections is None or model_connections == []:
+            # An unscoped Model served every Connection before this refresh.
+            model_connections = list(provider_connection_ids)
         if not isinstance(model_connections, list) or connection_id not in model_connections:
             merged[model_id] = dict(model_data)
             continue

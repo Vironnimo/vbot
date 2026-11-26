@@ -103,11 +103,8 @@ class FolderInstructions:
         root_key = _identity(self.root)
         depth = len(Path(os.path.normpath(self.root)).parts)
         found: list[Path] = []
-        known = (
-            set(self.loaded)
-            | {_identity(self.root / name) for name in MAIN_INSTRUCTION_FILES}
-            | {_identity(path) for path in (*seen, *paths)}
-        )
+        main_locations = {_identity(self.root / name) for name in MAIN_INSTRUCTION_FILES}
+        known = set(self.loaded) | {_identity(path) for path in (*seen, *paths)}
         checked: set[str] = set()
         for path in paths:
             folders: list[Path] = []
@@ -121,17 +118,18 @@ class FolderInstructions:
             for folder in reversed(folders):
                 if not _FOREIGN_FOLDERS.isdisjoint(folder.parts[depth:]):
                     break
-                file = _folder_file(folder)
+                file = _folder_file(folder, main_locations)
                 if file is not None and (file_key := _identity(file)) not in known:
                     known.add(file_key)
                     found.append(file)
         return found
 
 
-def _folder_file(folder: Path) -> Path | None:
+def _folder_file(folder: Path, main_locations: set[str]) -> Path | None:
     for name in FOLDER_INSTRUCTION_FILES:
-        if _file_present(folder / name):
-            return folder / name
+        path = folder / name
+        if _identity(path) not in main_locations and _file_present(path):
+            return path
     return None
 
 

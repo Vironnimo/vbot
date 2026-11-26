@@ -256,7 +256,9 @@ class ConversationController:
         self.app.render_dirty = True
         active = response.get("active_run") or {}
         path = active.get("timeline_url")
-        if path != self.stream_path:
+        if path != self.stream_path or (
+            path and self.stream is not None and self.stream.is_finished
+        ):
             if self.stream:
                 self.stream.cancel()
             self.stream_path = path
@@ -719,6 +721,8 @@ class ConversationController:
             else:
                 self.app.transcript.history_failed(gap)
         except ClientError as exc:
+            if self.app.conversation is view:
+                self.app.transcript.history_failed(gap)
             self.app._notice(str(exc), error=True)
         finally:
             self.older_loading.discard(id(view))

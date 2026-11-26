@@ -154,8 +154,13 @@ def test_an_open_during_unregister_waits_and_then_creates_a_new_database(
     asyncio.run(databases.release(owner))
     entered, proceed = threading.Event(), threading.Event()
     real_unregister = databases_module.unregister_database
+    attempts = 0
 
     def slow_unregister(data_dir: Path, name: str) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if entered.is_set():
+            raise DatabaseUnavailableError("the data-store operation lock is busy")
         entered.set()
         assert proceed.wait(5)
         return real_unregister(data_dir, name)
@@ -173,14 +178,20 @@ def test_an_open_during_unregister_waits_and_then_creates_a_new_database(
 
     unregistering = threading.Thread(target=unregister)
     unregistering.start()
-    assert entered.wait(5)
     opening = threading.Thread(target=reopen)
-    opening.start()
-    opening.join(0.3)
-    assert opening.is_alive()
-    proceed.set()
-    unregistering.join(5)
-    opening.join(5)
+    try:
+        assert entered.wait(5)
+        with pytest.raises(DatabaseUnavailableError):
+            asyncio.run(databases.unregister("ext.notes_ext.notes"))
+        assert attempts == 1
+        opening.start()
+        opening.join(0.3)
+        assert opening.is_alive()
+    finally:
+        proceed.set()
+        unregistering.join(5)
+        if opening.ident is not None:
+            opening.join(5)
 
     assert results["released"].quarantine is not None
     assert _bodies(results["reopened"]) == []

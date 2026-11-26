@@ -531,13 +531,15 @@ async def test_google_splits_batches_beyond_its_limit_and_keeps_input_order() ->
     ("options", "input_type"),
     [
         pytest.param({"extra_options": {"taskType": "CLUSTERING"}}, "search_query", id="override"),
+        pytest.param({"extra_options": {"taskType": "CLUSTERING"}}, None, id="inject-purpose"),
+        pytest.param({"extra_options": {"outputDimensionality": 512}}, None, id="inject-dimension"),
         pytest.param({}, "search_code", id="unknown-purpose"),
     ],
 )
 @respx.mock
 @pytest.mark.asyncio
 async def test_google_request_conflicts_fail_before_any_request(
-    options: dict[str, Any], input_type: str
+    options: dict[str, Any], input_type: str | None
 ) -> None:
     route = respx.post(GOOGLE_BATCH_URL).mock(
         return_value=httpx.Response(200, json=_google_vectors(1))

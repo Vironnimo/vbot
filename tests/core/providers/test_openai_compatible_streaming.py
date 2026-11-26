@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from core.chat.streaming import StreamingAccumulator
+from core.chat.streaming import StreamingAccumulator, stream_model_response
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -738,6 +738,65 @@ def test_repaired_stream_timing_only_delta_preserves_last_request_usage() -> Non
         "reported_output_duration_ms": 100.0,
         "last_request_usage": {"input_tokens": 110, "output_tokens": 50},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnects", [False, True], ids=["early-usage", "disconnect"])
+async def test_repaired_stream_accounts_for_usage_before_the_first_output(
+    disconnects: bool,
+) -> None:
+    rejected = sse_response(
+        sse(
+            {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1}},
+            {
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "Unsupported parameter: 'temperature'",
+                }
+            },
+        )
+    )
+    replacement = sse_response(
+        sse(done=False)
+        if disconnects
+        else sse(
+            {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 2}},
+            _delta_chunk(content="Hi"),
+            _finish_chunk("stop"),
+        )
+    )
+    reported: list[dict[str, Any]] = []
+    async with make_adapter() as adapter:
+        with respx.mock:
+            route = respx.post(OPENAI_URL).mock(side_effect=[rejected, replacement])
+            if disconnects:
+                with pytest.raises(NetworkError):
+                    await stream_model_response(
+                        adapter,
+                        SAMPLE_MESSAGES,
+                        model_id=MODEL_ID,
+                        temperature=0.5,
+                        on_usage=reported.append,
+                    )
+            else:
+                result = await stream_model_response(
+                    adapter,
+                    SAMPLE_MESSAGES,
+                    model_id=MODEL_ID,
+                    temperature=0.5,
+                    on_usage=reported.append,
+                )
+                assert result["usage"] == reported[-1]
+    assert route.call_count == 2
+    assert reported[-1] == (
+        {"input_tokens": 10, "output_tokens": 1, "last_request_usage": {}}
+        if disconnects
+        else {
+            "input_tokens": 30,
+            "output_tokens": 3,
+            "last_request_usage": {"input_tokens": 20, "output_tokens": 2},
+        }
+    )
 
 
 # ---------------------------------------------------------------------------

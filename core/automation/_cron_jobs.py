@@ -1325,7 +1325,10 @@ def _parse_duration_seconds(value: str) -> int:
         raise CronJobValidationError(
             "duration must be a positive whole number followed by m, h, or d"
         )
-    amount = int(match.group("amount"))
+    try:
+        amount = int(match.group("amount"))
+    except ValueError as error:
+        raise CronJobValidationError("duration is too large") from error
     return amount * _DURATION_UNIT_SECONDS[match.group("unit")]
 
 

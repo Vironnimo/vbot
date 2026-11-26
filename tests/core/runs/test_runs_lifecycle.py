@@ -472,23 +472,25 @@ class _RecordingCompletion:
         (False, "report", True, True),
         (True, "report", False, False),
         (False, "report", RuntimeError("decision failed"), False),
+        (False, "report", asyncio.CancelledError(), False),
         (False, " [SILENT]\n", True, False),
     ],
     ids=[
         "completed-counts",
         "failed-stays-quiet",
         "broken-decision-keeps-admission",
+        "cancelled-decision-keeps-admission",
         "silent-answer-never-counts",
     ],
 )
 async def test_completion_activity_decides_the_finished_runs_activity_before_it_is_recorded(
-    fails: bool, answer: str, decision: bool | Exception, contributes: bool
+    fails: bool, answer: str, decision: bool | BaseException, contributes: bool
 ) -> None:
     seen: list[tuple[RunStatus, Any]] = []
 
     def decide(status: RunStatus, result: Any) -> bool:
         seen.append((status, result))
-        if isinstance(decision, Exception):
+        if isinstance(decision, BaseException):
             raise decision
         return decision
 
@@ -511,7 +513,7 @@ async def test_completion_activity_decides_the_finished_runs_activity_before_it_
         ),
     )
     with pytest.raises(RuntimeError) if fails else nullcontext():
-        await run.wait()
+        await asyncio.wait_for(run.wait(), timeout=1)
 
     status = RunStatus.FAILED if fails else RunStatus.COMPLETED
     silent = answer.strip() == "[SILENT]"

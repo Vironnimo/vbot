@@ -516,7 +516,19 @@ class SkillRegistry:
         its own requirements must still determine its displayed availability.
         """
         allowed_names = self._allowed_names(allowed_skills)
-        return self._availability_for_skill(skill, allowed_names, stack=())
+        missing = self._missing_required(skill, allowed_names, stack=())
+        # Optional edges do not affect availability, even when a dependency
+        # in turn requires this Skill.
+        optional_missing = tuple(
+            reason
+            for optional in skill.requirements.optional
+            for reason in self._evaluate_requirement(optional, allowed_names, stack=()).missing
+        )
+        if missing:
+            return SkillAvailability("unavailable", missing, optional_missing)
+        if optional_missing:
+            return SkillAvailability("available", (), optional_missing)
+        return AVAILABLE
 
     def _allowed_names(self, allowed_skills: Sequence[str] | None) -> set[str]:
         if allowed_skills is None or WILDCARD_ALLOWLIST in allowed_skills:
@@ -529,45 +541,27 @@ class SkillRegistry:
             allowed &= self._selection_ceiling
         return allowed
 
-    def _availability_for_skill(
+    def _missing_required(
         self,
         skill: SkillMetadata,
         allowed_names: set[str],
         *,
-        stack: tuple[str, ...],
-    ) -> SkillAvailability:
-        if skill.name in stack:
-            cycle = " -> ".join((*stack, skill.name))
-            return SkillAvailability("unavailable", (f"skill dependency cycle: {cycle}",), ())
-
-        next_stack = (*stack, skill.name)
-        missing: tuple[str, ...] = ()
-        if skill.requirements.required is not None:
-            required = self._evaluate_requirement(
-                skill.requirements.required, allowed_names, next_stack
-            )
-            missing = required.missing
-
-        optional_missing = tuple(
-            missing_requirement
-            for optional in skill.requirements.optional
-            for missing_requirement in self._evaluate_requirement(
-                optional,
-                allowed_names,
-                next_stack,
-            ).missing
-        )
-        if missing:
-            return SkillAvailability("unavailable", missing, optional_missing)
-        if optional_missing:
-            return SkillAvailability("available", (), optional_missing)
-        return AVAILABLE
+        stack: tuple[SkillMetadata, ...],
+    ) -> tuple[str, ...]:
+        if any(ancestor.path == skill.path for ancestor in stack):
+            cycle = " -> ".join(ancestor.name for ancestor in (*stack, skill))
+            return (f"skill dependency cycle: {cycle}",)
+        if skill.requirements.required is None:
+            return ()
+        return self._evaluate_requirement(
+            skill.requirements.required, allowed_names, (*stack, skill)
+        ).missing
 
     def _evaluate_requirement(
         self,
         requirement: RequirementNode,
         allowed_names: set[str],
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> RequirementEvaluation:
         if isinstance(requirement, RequirementCheck):
             return self._evaluate_requirement_check(requirement, allowed_names, stack)
@@ -577,11 +571,11 @@ class SkillRegistry:
         self,
         requirement: RequirementCheck,
         allowed_names: set[str],
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> RequirementEvaluation:
         if requirement.kind == "binary":
             search_path = (self._environment_source or self)._environment.get(
-                _environment_key("PATH")
+                _environment_key("PATH"), os.defpath
             )
             if shutil.which(requirement.name, path=search_path) is not None:
                 return RequirementEvaluation(True)
@@ -605,10 +599,10 @@ class SkillRegistry:
                 False,
                 (f"skill '{requirement.name}' is not allowed for this agent",),
             )
-        availability = self._availability_for_skill(dependency, allowed_names, stack=stack)
-        if availability.state == "available":
+        missing = self._missing_required(dependency, allowed_names, stack=stack)
+        if not missing:
             return RequirementEvaluation(True)
-        details = "; ".join(availability.missing) or availability.state
+        details = "; ".join(missing)
         return RequirementEvaluation(
             False, (f"skill '{requirement.name}' is unavailable: {details}",)
         )
@@ -617,7 +611,7 @@ class SkillRegistry:
         self,
         requirement: RequirementGroup,
         allowed_names: set[str],
-        stack: tuple[str, ...],
+        stack: tuple[SkillMetadata, ...],
     ) -> RequirementEvaluation:
         evaluations = [
             self._evaluate_requirement(child, allowed_names, stack)

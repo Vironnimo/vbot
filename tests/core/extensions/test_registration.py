@@ -481,12 +481,13 @@ def register(api):
 """,
     )
     registry = ExtensionRegistry.load(root)
-    previous = {"nested": {"value": "before"}}
-    current = {"nested": {"value": "after"}}
+    previous = {"nested": {"value": 1}}
+    current = {"nested": {"value": True}}
     await registry.fire_config_change("observer", previous, current)
     events = sys.modules["vbot_ext.observer"].events
-    assert events == [("before", "after"), ("before", "after")]
-    assert previous == {"nested": {"value": "before"}}
+    assert events == [(1, True), (1, True)]
+    assert all(type(before) is int and after is True for before, after in events)
+    assert previous == {"nested": {"value": 1}}
     await registry.fire_config_change("observer", current, current)
     registry.retire_registration()
     await registry.fire_config_change("observer", previous, current)

@@ -229,3 +229,38 @@ async def test_queued_call_rechecks_access_before_remote_effect(
                 task.cancel()
         await asyncio.gather(first, *([second] if second else []), return_exceptions=True)
         await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_connection_loss_during_authorization_refuses_unsent_call(host, server, monkeypatch):
+    monkeypatch.setattr(mcp_client, "CONNECTION_CONCURRENCY", 1)
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    @server.tool()
+    def record() -> str:
+        calls.append("started")
+        return "done"
+
+    async def authorize(_context):
+        entered.set()
+        await release.wait()
+
+    runner = runner_for(host, server, monkeypatch)
+    runner._authorize = authorize
+    call = asyncio.create_task(
+        runner.invoke("tools/call", {"name": "record", "arguments": {}}, context(host))
+    )
+    try:
+        async with asyncio.timeout(1):
+            await entered.wait()
+            runner._lose("test transport loss")
+            release.set()
+            with pytest.raises(InvocationNotSentError):
+                await call
+        assert calls == []
+    finally:
+        release.set()
+        call.cancel()
+        await asyncio.gather(call, return_exceptions=True)
+        await runner.close()

@@ -378,10 +378,12 @@ class CronExecution:
                     succeeded=saved or not latest.notifications, admitted=admitted
                 )
         finally:
-            if queue is not None and batch is not None and not admitted:
-                queue.release(job.id, batch)
-            self._admitted_once_runs.pop(job.id, None)
-            self._owner._executing_jobs.discard(job.id)
+            try:
+                if queue is not None and batch is not None and not admitted:
+                    await settle_before_cancelling(queue.release(job.id, batch))
+            finally:
+                self._admitted_once_runs.pop(job.id, None)
+                self._owner._executing_jobs.discard(job.id)
 
     async def _fire_owned(
         self,

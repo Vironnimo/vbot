@@ -91,4 +91,4 @@ class SourceSelection:
         if self.agent_paths is None:
             return True
         relative = PurePosixPath(path.relative_to(root).as_posix())
-        return any(relative.match(pattern) for pattern in self.agent_paths)
+        return any(relative.full_match(pattern) for pattern in self.agent_paths)

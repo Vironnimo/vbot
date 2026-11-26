@@ -12,6 +12,7 @@ import stat
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -599,18 +600,23 @@ def test_a_retry_after_quarantine_rollback_records_the_actual_evidence(
 
 
 def test_operator_restore_replaces_only_the_selected_members(data_dir: Path) -> None:
-    notes = open_database(notes_spec(data_dir))
-    tasks = open_database(notes_spec(data_dir, name="tasks"))
-    try:
-        add_note(notes, "saved note")
-        add_note(tasks, "saved task")
-        snapshot = create_data_snapshot(data_dir, reason="test", databases=(notes, tasks))
-        assert snapshot is not None
-        add_note(notes, "later note")
-        add_note(tasks, "later task")
-    finally:
-        notes.close()
-        tasks.close()
+    with closing(open_database(notes_spec(data_dir, name="tasks"))) as tasks:
+        with closing(open_database(notes_spec(data_dir))) as notes:
+            add_note(notes, "saved note")
+            add_note(tasks, "saved task")
+            snapshot = create_data_snapshot(data_dir, reason="test", databases=(notes, tasks))
+            assert snapshot is not None
+            add_note(notes, "later note")
+            add_note(tasks, "later task")
+        assert restore_data_snapshot(data_dir, snapshot, check_only=True).databases == (
+            "notes",
+            "tasks",
+        )
+        with pytest.raises(DatabaseUnavailableError):
+            restore_data_snapshot(data_dir, snapshot)
+        assert read_incident(data_dir, "notes") is None
+        assert read_maintenance(data_dir) is None
+        assert stored_bodies(notes_spec(data_dir)) == ["saved note", "later note"]
 
     assert restore_data_snapshot(data_dir, snapshot, names=["notes"]).databases == ("notes",)
 

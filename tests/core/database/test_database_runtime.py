@@ -379,6 +379,11 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
         for _ in range(2):
             with database.read() as connection:
                 assert connection is database.writer
+        with pytest.raises(sqlite3.OperationalError) as refused, database.read() as connection:
+            connection.execute("INSERT INTO notes (body) VALUES ('accidental write')")
+        assert refused.value.sqlite_errorcode == sqlite3.SQLITE_READONLY
+        add_note(database, "real write")
+        assert note_bodies(database) == ["real write"]
         # The failed open released its permit and backs off before the next attempt.
         assert prepared == 2
         assert database.reader_stats()[0] == 0
@@ -400,6 +405,11 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
                 patched.setattr(sqlite3, "connect", refuse_readers)
                 with database.read() as connection:
                     assert connection is database.writer
+        # Backoff applies to opening another connection. The existing reader
+        # can serve a new transaction during the failed open's retry delay.
+        monkeypatch.setattr("core.database._runtime.READ_OPEN_RETRY_SECONDS", 60.0)
+        with database.read() as connection:
+            assert connection is pooled
         assert database.reader_stats()[0] == 1
     finally:
         database.close()

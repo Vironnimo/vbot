@@ -61,15 +61,14 @@ def _yaml_mapping(loader: _YamlLoader, node: yaml.MappingNode) -> dict[str, Any]
 _YamlLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _yaml_mapping)
 
 
-def has_frontmatter(path: Path) -> bool:
-    return read_text(path).lstrip("\ufeff").startswith("---")
+def has_frontmatter(content: str) -> bool:
+    return content.partition("\n")[0].strip() == "---"
 
 
-def markdown(path: Path) -> tuple[dict[str, Any], str]:
-    content = read_text(path)
-    lines = content.splitlines(keepends=True)
-    if not lines or lines[0].strip() != "---":
+def markdown(content: str) -> tuple[dict[str, Any], str]:
+    if not has_frontmatter(content):
         return {}, content
+    lines = content.splitlines(keepends=True)
     closing = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
     if closing is None:
         raise SourceError("Unterminated YAML frontmatter.")

@@ -88,6 +88,14 @@ def test_when_resolves_to_a_utc_window(
     [
         pytest.param("someday", "cannot parse when", id="unknown-expression"),
         pytest.param("2026-13", "cannot parse when", id="invalid-month"),
+        pytest.param("0000-01", "cannot parse when", id="invalid-year"),
+        pytest.param("9999-12", "cannot parse when", id="month-end-overflow"),
+        pytest.param("9999-12-31", "cannot parse when", id="day-end-overflow"),
+        pytest.param(
+            "0001-01-01T00:00:00+01:00..0001-01-02",
+            "cannot parse when",
+            id="utc-underflow",
+        ),
         pytest.param("  ", "must not be empty", id="empty"),
         pytest.param(123, "must not be empty", id="not-a-string"),
         pytest.param("2026-09-14..2026-09-10", "after its start", id="inverted-range"),
@@ -102,4 +110,10 @@ def test_invalid_when_is_rejected(value: Any, message: str) -> None:
         parse_when(value, now_utc=NOW, tz=BERLIN)
 
     # Every rejection teaches the grammar.
+    assert WHEN_GRAMMAR in str(error.value)
+
+
+def test_when_rejects_a_day_skipped_by_the_application_zone() -> None:
+    with pytest.raises(CalendarValidationError) as error:
+        parse_when("2011-12-30", now_utc=NOW, tz=ZoneInfo("Pacific/Apia"))
     assert WHEN_GRAMMAR in str(error.value)

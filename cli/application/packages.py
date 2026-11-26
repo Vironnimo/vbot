@@ -457,16 +457,11 @@ def download_release(
 
     directory = contained(install.root, f"downloads/{safe_id(operation_id)}")
     expected = package_name(install.install_shape)
-    selected_channel = "release" if release_version is not None else install.channel
-    selected_base = (
-        f"{RELEASE_TAG_DOWNLOADS}/v{release_version}"
-        if release_version is not None
-        else install.download_base
-    )
     with httpx.Client(timeout=60, follow_redirects=True, trust_env=False) as client:
-        identity = _channel_identity(client, selected_base, selected_channel)
         if release_version is not None:
-            _require_selected_release(identity, release_version)
+            base, identity = selected_published_release(client, release_version)
+        else:
+            identity = _channel_identity(client, install.download_base, install.channel)
         label = version_label(identity)
         if identity["version_id"] == install.version().name:
             if release_version is not None:
@@ -483,11 +478,8 @@ def download_release(
             raise ReleaseOfferChangedError(
                 "The offered release changed. Review the new notices and run the update again."
             )
-        base = (
-            selected_base
-            if release_version is not None
-            else install.asset_base(identity.get("version"))
-        )
+        if release_version is None:
+            base = install.asset_base(identity.get("version"))
         if progress:
             progress("Downloading the application package", label)
         directory.mkdir(parents=True, exist_ok=True)
@@ -503,19 +495,23 @@ def download_release(
     return directory / expected
 
 
-def newer_published_release(
-    install: Installation, client: httpx.Client, *, version: str | None = None
-) -> dict[str, Any] | None:
+def selected_published_release(client: httpx.Client, version: str) -> tuple[str, dict[str, Any]]:
+    """Read an exact release's identity and return it with the version-pinned asset base."""
+    version = normalize_release_version(version)
+    base = f"{RELEASE_TAG_DOWNLOADS}/v{version}"
+    identity = _channel_identity(client, base, "release")
+    _require_selected_release(identity, version)
+    return base, identity
+
+
+def newer_published_release(install: Installation, client: httpx.Client) -> dict[str, Any] | None:
     """The release identity the channel publishes when an update would install it.
 
     ``None`` when the channel publishes the active version or one that is not
     newer, exactly the cases in which ``download_release`` downloads nothing.
     Reads only the identity (at most ``MAX_IDENTITY_BYTES``).
     """
-    base = install.asset_base(version) if version else install.download_base
-    identity = _channel_identity(client, base, install.channel)
-    if version and identity.get("version") != version:
-        raise ApplicationError("Release identity names a different version")
+    identity = _channel_identity(client, install.download_base, install.channel)
     if identity["version_id"] == install.version().name:
         return None
     active = read_json(install.version() / "release.json", limit=32 * 1024**2)

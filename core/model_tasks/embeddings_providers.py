@@ -319,7 +319,7 @@ def _build_google_payload(
     """
 
     try:
-        validate_text_embedding_options(options)
+        validate_text_embedding_options(options, provider_id="google")
     except TaskModelOptionValidationError as error:
         raise ProviderError(str(error), retryable=False) from error
     task_type: str | None = None

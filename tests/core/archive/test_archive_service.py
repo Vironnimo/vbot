@@ -1282,13 +1282,16 @@ async def test_purge_at_ends_the_retention_period_of_entries_retention_deletes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("record_workspace_origin", [True, False])
 async def test_a_purge_of_every_matching_entry_keeps_entries_that_may_hold_user_folders(
-    world: ArchiveWorld, tmp_path: Path
+    world: ArchiveWorld, tmp_path: Path, record_workspace_origin: bool
 ) -> None:
     world.agents.create("manager")
     world.agents.create("writer")
     archived = await world.service.archive_agent("writer")
-    legacy = legacy_agent_entry(world, tmp_path / "notes")
+    legacy = legacy_agent_entry(
+        world, tmp_path / "notes", record_workspace_origin=record_workspace_origin
+    )
     older = world.data_dir / "archive" / "old-files"
     older.mkdir()
     (older / "notes.md").write_text("mine", encoding="utf-8")
@@ -1304,6 +1307,8 @@ async def test_a_purge_of_every_matching_entry_keeps_entries_that_may_hold_user_
 
     assert [item.entry_id for item in every.purged] == [archived.entry_id]
     assert set(every.kept) == {KeptEntry(legacy, "user_folders"), KeptEntry(files, "files")}
+    [workspace] = (await world.service.show(legacy)).user_folders
+    assert workspace.path == "archive/coder/workspace"
     assert (world.data_dir / "archive" / "coder" / "workspace" / "notes.md").is_file()
     assert (older / "notes.md").is_file()
     # Only naming an entry deletes it, folders included.

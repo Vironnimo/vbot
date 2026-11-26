@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
+from core.runs._errors import error_message
 from core.runs._timeline import is_silent_answer
 from core.runs.run import (
     DEFAULT_COMPLETED_RUN_RETENTION_LIMIT,
@@ -92,7 +93,7 @@ def _decide_completion_activity(run: Run, status: RunStatus, result: object) -> 
         return
     try:
         run.contributes_to_agent_activity = bool(decide(status, result))
-    except Exception:
+    except Exception, asyncio.CancelledError:
         _LOGGER.warning("Completion activity decision failed for Run %s", run.id, exc_info=True)
 
 
@@ -534,11 +535,11 @@ class ChatRunManager:
         if created_at is not None:
             item.created_at = created_at
 
-        def remove_abandoned_item(completed_future: asyncio.Future[Run]) -> None:
+        def remove_abandoned_item(_completed_future: asyncio.Future[Run]) -> None:
             # Awaiting a bare Future propagates task cancellation into that Future.
             # The Future has one owner, so cancellation means the accepted work was
             # abandoned and must not remain queued to execute without a consumer.
-            if completed_future.cancelled() and item.admission.accessor_input_id is None:
+            if item.abandoned:
                 self.remove_queued(
                     address.agent_id,
                     address.session_id,
@@ -849,7 +850,7 @@ class ChatRunManager:
             item
             for item in self.list_queued(run.agent_id, run.session_id, project_id=run.project_id)
             if item.steering
-            and (not item.future.cancelled() or item.admission.accessor_input_id is not None)
+            and not item.abandoned
             and item.admission.working_project_id == run.working_project_id
         ]
 
@@ -886,7 +887,7 @@ class ChatRunManager:
                 delivered = True
             finally:
                 item.steering_in_flight = False
-                if item.withdrawn:
+                if item.withdrawn or item.abandoned:
                     self._drop_withdrawn(run, item)
         return delivered
 
@@ -1175,7 +1176,7 @@ class ChatRunManager:
                 notification_errors = await run.finalize_completion(status)
             except BaseException as exc:
                 abort = exc
-                notification_errors = [str(exc) or type(exc).__name__]
+                notification_errors = [error_message(exc) or type(exc).__name__]
             payload = terminal_extras()
             usage = getattr(result, "usage", None)
             if usage:
@@ -1212,7 +1213,7 @@ class ChatRunManager:
                 # Even process-level observer aborts must release the Session.
                 # Preserve the already committed outcome before propagating.
                 abort = exc
-                notification_errors.append(str(exc) or type(exc).__name__)
+                notification_errors.append(error_message(exc) or type(exc).__name__)
             if notification_errors:
                 payload["completion_notification_errors"] = notification_errors
             if status == RunStatus.CANCELLED:

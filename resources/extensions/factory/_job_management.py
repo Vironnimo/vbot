@@ -194,17 +194,7 @@ class FactoryJobManagement:
             return {"run": run}
         if name == "job_run.cancel":
             run_id = _require_id(arguments, "run_id")
-            group_to_close: str | None = None
-            async with self.service.lock:
-                existing = await self.service.records().jobs.get_run(run_id)
-                if existing["state"] in {"running", "needs_attention"}:
-                    group_to_close = existing["group_id"]
-                run = await settle_before_cancelling(
-                    self._execution.cancel_run(run_id, close_inline=False)
-                )
-            if group_to_close is not None:
-                await self._execution.close_group_safe(group_to_close, reason="cancelled")
-            return {"run": run}
+            return {"run": await self._execution.cancel_requested_run(run_id)}
         async with self.service.lock:
             return await settle_before_cancelling(self._mutate_operation(name, arguments))
 

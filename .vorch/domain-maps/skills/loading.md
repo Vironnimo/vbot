@@ -73,9 +73,9 @@ metadata:
         - binary: jq
 ```
 
-- `all` requires every child; `any` at least one; `optional` failures report without changing `available`.
+- `all` requires every child; `any` at least one; `optional` failures report without changing `available`. Cycle detection follows required dependency edges and compares package paths, so an inventoried shadowed package does not get confused with its active namesake.
 - `env` checks a non-empty value in the snapshot environment (process env wins over the data-directory credential in the Secret Store). Names match case-insensitively on Windows (`os.name == "nt"`, where `os.environ` reports upper-cased names) and case-sensitively on POSIX (`core/skills/skills.py::_environment_key`, `test_skills.py`). Every declared `env` leaf doubles as an activation-time Bash grant surfaced via `environment_access` (Tool activations as sibling field, internal contexts wrapped before instructions), listing names and per-call `bash.env_keys` - permanent Agent grants are the separate `tools.bash.allowed_env` source (see `tools/shell.md`).
-- `binary` resolves via `shutil.which` against the snapshot PATH - lookup, never shell execution. `skill` checks dependency loadable+available+allowed, walking chains with a cycle guard (circular -> `unavailable` with a cycle reason). Malformed requirements make the Skill invalid/non-loadable.
+- `binary` resolves via `shutil.which` against the snapshot PATH (the platform default when absent) - lookup, never shell execution. `skill` checks dependency loadable+available+allowed, walking chains with a cycle guard (circular -> `unavailable` with a cycle reason). Malformed requirements, including recursive YAML requirement groups, make only that Skill invalid/non-loadable.
 
 ## Diagnostics
 

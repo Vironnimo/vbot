@@ -63,7 +63,7 @@ from core.sessions import (
     ArchiveScope,
     SessionAddress,
 )
-from core.sessions.errors import SessionNotFoundError
+from core.sessions.errors import EphemeralSessionNotExpiredError, SessionNotFoundError
 from core.tools.terminal_manager import TerminalOwner
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
@@ -88,10 +88,6 @@ _PURGE_PAGE = 200
 _EPHEMERAL_PAGE = 100
 # Actor and purge reason of an expired Ephemeral Session in the owner log lines.
 _EPHEMERAL_ACTOR = "ephemeral"
-
-
-class _EphemeralSessionKeptError(Exception):
-    """A selected expiry candidate no longer qualifies under its admission guard."""
 
 
 def _utc_now() -> datetime:
@@ -219,7 +215,7 @@ class ArchiveService:
                 ArchiveSubjectInUseError,
                 RunAdmissionBlockedError,
                 SessionNotFoundError,
-                _EphemeralSessionKeptError,
+                EphemeralSessionNotExpiredError,
             ) as exc:
                 _LOGGER.debug(
                     "Expired Ephemeral Session stays for a later sweep (agent=%s session=%s "
@@ -496,17 +492,20 @@ class ArchiveService:
                     [reference.to_dict() for reference in references],
                 )
             await sessions.get_async(address)
+            ephemeral_idle_before = None
             if ephemeral_expiry:
                 # The candidate list can predate a completed Run. Check again
                 # while admission is blocked, before closing any retained work.
                 summary = await sessions.run_async(sessions.summary, address)
-                before = format_canonical_timestamp(services.clock() - EPHEMERAL_SESSION_LIFETIME)
+                ephemeral_idle_before = format_canonical_timestamp(
+                    services.clock() - EPHEMERAL_SESSION_LIFETIME
+                )
                 if (
                     summary is None
-                    or summary["last_active_at"] >= before
+                    or summary["last_active_at"] >= ephemeral_idle_before
                     or not await sessions.metadata_value_async(address, SESSION_EPHEMERAL_META_KEY)
                 ):
-                    raise _EphemeralSessionKeptError
+                    raise EphemeralSessionNotExpiredError
 
             def current_members() -> dict[str, str]:
                 removed: dict[str, str] = {}
@@ -538,6 +537,7 @@ class ArchiveService:
                     address,
                     facts={"ephemeral_expiry": True} if ephemeral_expiry else None,
                     cleanup_pending=True,
+                    ephemeral_idle_before=ephemeral_idle_before,
                 )
                 archived_addresses = members
                 next_session_id = None
@@ -678,9 +678,8 @@ class ArchiveService:
         refuses the whole call with ``ArchiveEntryNotFoundError`` and an entry
         that is neither ``archived`` nor ``purging`` with ``ArchiveEntryBusyError``,
         before anything is deleted; ``all_matching`` skips such entries and keeps
-        ``archived`` entries that may hold the user's folders (``files`` entries and
-        entries naming ``user_folders``), reported as kept: only naming one deletes
-        it. Recorded
+        ``archived`` entries that may hold the user's folders, reported as kept:
+        only naming one deletes it. Recorded
         usage first reaches the usage ledger, so usage totals stay; when that
         fails, nothing is deleted or claimed: an ``archived`` entry is reported
         skipped and stays restorable. An entry whose deletion does not finish,

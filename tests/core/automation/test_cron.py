@@ -1197,8 +1197,14 @@ def test_parse_schedule_accepts_only_the_supported_forms(
 
 @pytest.mark.parametrize(
     "schedule",
-    ["2026-07-28", "every 5s", "* * * * * *", "30m"],
-    ids=["date-without-time", "seconds-interval", "six-field-cron", "duration-without-in"],
+    ["2026-07-28", "every 5s", "* * * * * *", "30m", f"every {'1' * 4_301}m"],
+    ids=[
+        "date-without-time",
+        "seconds-interval",
+        "six-field-cron",
+        "duration-without-in",
+        "too-many-duration-digits",
+    ],
 )
 def test_parse_schedule_rejects_ambiguous_or_unsupported_forms(
     tmp_path: Path,

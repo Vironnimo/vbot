@@ -396,6 +396,8 @@ def _load_manifest(directory: Path) -> ExtensionManifest | None:
         raise _ManifestError(f"{_MANIFEST_FILENAME} is not valid UTF-8: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise _ManifestError(f"invalid JSON in {_MANIFEST_FILENAME}: {exc.msg}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise _ManifestError(f"invalid JSON in {_MANIFEST_FILENAME}: {exc}") from exc
     except OSError as exc:
         raise _ManifestError(f"cannot read {_MANIFEST_FILENAME}: {exc}") from exc
 

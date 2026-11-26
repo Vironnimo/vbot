@@ -109,6 +109,8 @@ class _FakeTemporaryAgents:
 
 
 class _FakeService:
+    spawn = staticmethod(asyncio.create_task)
+
     def __init__(self, store: FactoryStore, host: Any, groups: _FakeTemporaryAgents) -> None:
         self.store = store
         self.host: Any = host
@@ -410,8 +412,12 @@ async def test_tool_access_overlap_and_reply_run_edge_cases(
     assert "start boom" in after_boom["reason"]
 
 
-async def test_cancel_via_management_does_not_deadlock_when_close_triggers_run_finished(
-    tmp_path: Path, factory_store: FactoryStore
+@pytest.mark.parametrize("caller_cancelled", [False, True])
+async def test_management_cancel_closes_group_outside_the_state_lock(
+    tmp_path: Path,
+    factory_store: FactoryStore,
+    caller_cancelled: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from resources.extensions.factory._job_management import FactoryJobManagement
 
@@ -429,19 +435,42 @@ async def test_cancel_via_management_does_not_deadlock_when_close_triggers_run_f
 
     # Simulate host close_group synchronously invoking run_finished (which acquires service.lock).
     original_close = groups.close_group
+    closed = asyncio.Event()
 
-    async def _draining_close(group_id: str, reason: str = "extension") -> Json:
+    async def draining_close(group_id: str, reason: str = "extension") -> Json:
         await engine.run_finished(_request_context(group_id, "run-1"), outcome="cancelled")
-        return await original_close(group_id, reason)
+        result = await original_close(group_id, reason)
+        closed.set()
+        return result
 
-    groups.close_group = _draining_close  # type: ignore[method-assign]
+    monkeypatch.setattr(groups, "close_group", draining_close)
+    committed, release = asyncio.Event(), asyncio.Event()
+    original_publish = engine.publish_run
 
-    result = await asyncio.wait_for(
-        management.operation("job_run.cancel", {"run_id": run["id"]}),
-        timeout=2.0,
-    )
-    assert result is not None
-    assert result["run"]["state"] == "cancelled"
+    async def wait_to_publish(updated: Json, *, notify_attention: bool = False) -> None:
+        committed.set()
+        await release.wait()
+        await original_publish(updated, notify_attention=notify_attention)
+
+    if caller_cancelled:
+        monkeypatch.setattr(engine, "publish_run", wait_to_publish)
+    operation = asyncio.create_task(management.operation("job_run.cancel", {"run_id": run["id"]}))
+    try:
+        async with asyncio.timeout(2):
+            if caller_cancelled:
+                await committed.wait()
+                operation.cancel()
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await operation
+            else:
+                result = await operation
+                assert result is not None and result["run"]["state"] == "cancelled"
+            await closed.wait()
+    finally:
+        release.set()
+        await asyncio.gather(operation, return_exceptions=True)
+    assert (await store.jobs.get_run(run["id"]))["state"] == "cancelled"
     assert (run["group_id"], "cancelled") in groups.closed
 
 

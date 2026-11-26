@@ -301,7 +301,9 @@ def test_workspace_copy_preserves_sources_and_requires_backups_to_restore(
         assert persisted(store, "coder")["workspace"] == str(destination.resolve())
 
 
-@pytest.mark.parametrize("failure", ["agent-write", "unreadable-destination"])
+@pytest.mark.parametrize(
+    "failure", ["agent-write", "unreadable-destination", "linked-file", "dangling-link"]
+)
 def test_workspace_copy_rolls_back_destination_when_the_move_fails(
     store: AgentStore,
     tmp_path: Path,
@@ -314,9 +316,19 @@ def test_workspace_copy_rolls_back_destination_when_the_move_fails(
     (source / "SOUL.md").write_text("source soul", encoding="utf-8")
     destination = tmp_path / "new-workspace"
     destination.mkdir()
-    (destination / "SOUL.md").write_text("destination soul", encoding="utf-8")
+    soul = destination / "SOUL.md"
+    link = failure in {"linked-file", "dangling-link"}
+    if link:
+        if failure == "linked-file":
+            (destination / "separate.md").write_text("destination soul", encoding="utf-8")
+        try:
+            soul.symlink_to("separate.md")
+        except OSError as error:
+            pytest.skip(f"symlinks unavailable: {error}")
+    else:
+        soul.write_text("destination soul", encoding="utf-8")
 
-    if failure == "agent-write":
+    if failure != "unreadable-destination":
         monkeypatch.setattr(
             store, "_write_agent", lambda _agent: (_ for _ in ()).throw(OSError("disk"))
         )
@@ -324,7 +336,7 @@ def test_workspace_copy_rolls_back_destination_when_the_move_fails(
         # Files that cannot be checked are not missing: none is replaced unsaved.
         deny_access(destination)
 
-    with pytest.raises(OSError, match="disk" if failure == "agent-write" else None):
+    with pytest.raises(OSError, match=None if failure == "unreadable-destination" else "disk"):
         store.update_with_metadata(
             "coder",
             workspace=destination,
@@ -332,8 +344,45 @@ def test_workspace_copy_rolls_back_destination_when_the_move_fails(
         )
 
     monkeypatch.undo()
-    assert (destination / "SOUL.md").read_text(encoding="utf-8") == "destination soul"
+    if link:
+        assert soul.readlink() == Path("separate.md")
+    if failure != "dangling-link":
+        assert soul.read_text(encoding="utf-8") == "destination soul"
     assert persisted(store, "coder")["workspace"] == "agents/coder/workspace"
+
+
+@pytest.mark.parametrize("race", [True, False], ids=["another-writer", "partial-seed"])
+def test_failed_workspace_seeding_rolls_back_only_its_own_file(
+    store: AgentStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: bool
+) -> None:
+    created = store.create("coder", "Coder Agent")
+    destination = tmp_path / "new-workspace"
+    soul = destination / "SOUL.md"
+    write_new_bytes = workspace_module.write_new_bytes
+
+    def create_before_exclusive_write(path: Path, data: bytes) -> None:
+        if path == soul:
+            write_new_bytes(path, b"user-owned soul")
+        write_new_bytes(path, data)
+
+    def fail_write(_agent: Any) -> None:
+        raise OSError("disk")
+
+    if race:
+        monkeypatch.setattr(workspace_module, "write_new_bytes", create_before_exclusive_write)
+        monkeypatch.setattr(store, "_write_agent", fail_write)
+    else:
+        # Trigger a failure after the seed file was opened and written.
+        monkeypatch.setattr("core.utils.atomic.os.fsync", fail_write)
+
+    with pytest.raises(OSError):
+        store.update("coder", workspace=destination)
+
+    if race:
+        assert soul.read_text(encoding="utf-8") == "user-owned soul"
+    else:
+        assert not soul.exists()
+    assert store.get("coder") == created
 
 
 @pytest.mark.parametrize(

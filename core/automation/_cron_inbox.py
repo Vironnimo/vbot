@@ -143,15 +143,24 @@ class InboxState[Item: InboxItem]:
         self.items.append(item)
         self.next_seq = max(self.next_seq, item.seq + 1)
         self.last_received_at = item.received_at
-        while True:
-            waiting = [entry for entry in self.items if entry.seq not in taken]
-            if len(waiting) <= 1 or (
-                len(waiting) <= INBOX_MAX_ITEMS
-                and sum(entry.size for entry in waiting) <= INBOX_MAX_CHARS
-            ):
-                return
-            self.items.remove(waiting[0])
-            self.dropped += 1
+        self.trim_waiting(taken=taken)
+
+    def trim_waiting(self, *, taken: frozenset[int] = frozenset()) -> bool:
+        """Keep the newest waiting arrivals within the caps, always keeping the latest."""
+        waiting = self.waiting(taken=taken)
+        size = sum(item.size for item in waiting)
+        dropped = 0
+        while len(waiting) - dropped > 1 and (
+            len(waiting) - dropped > INBOX_MAX_ITEMS or size > INBOX_MAX_CHARS
+        ):
+            size -= waiting[dropped].size
+            dropped += 1
+        if not dropped:
+            return False
+        discarded = {item.seq for item in waiting[:dropped]}
+        self.items = [item for item in self.items if item.seq not in discarded]
+        self.dropped += dropped
+        return True
 
     def waiting(self, *, taken: frozenset[int] = frozenset()) -> list[Item]:
         return [item for item in self.items if item.seq not in taken]
@@ -372,10 +381,24 @@ class CronInbox[Item: InboxItem]:
             self._taken[job_id] = batch
             return batch
 
-    def release(self, job_id: str, batch: InboxBatch[Item]) -> None:
-        """Give back the arrivals of a Run that was not admitted; they wait for the next one."""
-        if self._taken.get(job_id) is batch:
+    async def release(self, job_id: str, batch: InboxBatch[Item]) -> None:
+        """Return an unadmitted batch to the waiting arrivals under the same caps."""
+        async with self._lock(job_id):
+            if self._taken.get(job_id) is not batch:
+                return
             self._taken.pop(job_id, None)
+            state = self._states[job_id]
+            if state.trim_waiting():
+                try:
+                    await self._write(state)
+                except CronStorageError as error:
+                    _LOGGER.error(
+                        "Could not save Cron %s after Run admission failed (job=%s): %s",
+                        self._kind.label,
+                        job_id,
+                        error,
+                    )
+        self._owner._notify_changed()
 
     async def consume(self, job_id: str, batch: InboxBatch[Item]) -> None:
         """Forget the arrivals of an admitted Run. A failed write is logged.
@@ -384,12 +407,10 @@ class CronInbox[Item: InboxItem]:
         successful write, or run again after a restart.
         """
         async with self._lock(job_id):
-            if self._taken.get(job_id) is batch:
-                self._taken.pop(job_id, None)
-            state = self._states.get(job_id)
-            if state is None:
+            if self._taken.get(job_id) is not batch:
                 return
-            updated = state.copy()
+            self._taken.pop(job_id, None)
+            updated = self._states[job_id].copy()
             updated.consume(batch)
             self._states[job_id] = updated
             try:
@@ -543,7 +564,7 @@ def _parse_state[Item: InboxItem](
     assert isinstance(next_seq, int) and isinstance(dropped, int)
     if any(item.seq >= next_seq for item in parsed):
         raise ValueError("an item's seq is not below next_seq")
-    return InboxState(
+    state = InboxState(
         job_id,
         next_seq,
         last_received_at,
@@ -553,3 +574,7 @@ def _parse_state[Item: InboxItem](
         binding,
         latest_receipt,
     )
+    # Every retained arrival waits again after a restart, including a batch
+    # that had been taken before the process stopped.
+    state.trim_waiting()
+    return state

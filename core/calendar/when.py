@@ -28,9 +28,23 @@ def parse_when(value: str, *, now_utc: datetime, tz: ZoneInfo) -> tuple[datetime
     text = value.strip() if isinstance(value, str) else ""
     if not text:
         raise CalendarValidationError(f"when must not be empty; use one of: {WHEN_GRAMMAR}")
-    if _RANGE_SEPARATOR in text:
-        return _parse_range(text, tz=tz)
-    text = text.lower()
+    try:
+        start, end = _resolve_when(text, now_utc=now_utc, tz=tz)
+    except (OverflowError, ValueError) as error:
+        raise CalendarValidationError(
+            f"cannot parse when {value!r}; use one of: {WHEN_GRAMMAR}"
+        ) from error
+    if end <= start:
+        raise CalendarValidationError(
+            f"when range end must be after its start: {text!r}; use one of: {WHEN_GRAMMAR}"
+        )
+    return start, end
+
+
+def _resolve_when(value: str, *, now_utc: datetime, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    if _RANGE_SEPARATOR in value:
+        return _parse_range(value, tz=tz)
+    text = value.lower()
     today = now_utc.astimezone(tz).date()
     if text == "today":
         return _day_window(today, tz)
@@ -59,13 +73,10 @@ def looks_like_date(text: str) -> bool:
 def _parse_range(text: str, *, tz: ZoneInfo) -> tuple[datetime, datetime]:
     """Resolve ``start..end`` where each side is a date or an ISO datetime."""
     start_text, end_text = (part.strip() for part in text.split(_RANGE_SEPARATOR, 1))
-    window_start = _parse_range_bound(start_text, tz=tz, is_end=False).astimezone(UTC)
-    window_end = _parse_range_bound(end_text, tz=tz, is_end=True).astimezone(UTC)
-    if window_end <= window_start:
-        raise CalendarValidationError(
-            f"when range end must be after its start: {text!r}; use one of: {WHEN_GRAMMAR}"
-        )
-    return window_start, window_end
+    return (
+        _parse_range_bound(start_text, tz=tz, is_end=False).astimezone(UTC),
+        _parse_range_bound(end_text, tz=tz, is_end=True).astimezone(UTC),
+    )
 
 
 def _parse_range_bound(text: str, *, tz: ZoneInfo, is_end: bool) -> datetime:

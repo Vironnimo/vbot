@@ -737,6 +737,11 @@ def _restore_data_snapshot_locked(
         return SnapshotRestore(
             manifest.snapshot_id, selected, document_plan, retired, tuple(registered)
         )
+    # A restore plan can be checked before the server stops. Once executing,
+    # reject any still-open member before replacing an earlier one.
+    for name in selected:
+        if has_live_connection(canonical_database_path(data_dir, name)):
+            raise DatabaseUnavailableError(f"the {name} database is open; it cannot be restored")
     document_result: DocumentRestore | None = None
     with maintenance_locked(data_dir, RESTORE_OPERATION, resume=True, scope=scope) as guard:
         if before_restore is not None:

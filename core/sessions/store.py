@@ -350,11 +350,16 @@ class SessionStore:
         *,
         facts: Mapping[str, Any] | None = None,
         cleanup_pending: bool = False,
+        ephemeral_idle_before: str | None = None,
     ) -> ArchiveEntryRef:
         """Archive one live Session with its review forks as its own ``session`` archive entry."""
         return self._execute_write(
             lambda connection: _store_archive.archive_session(
-                connection, address, facts, cleanup_pending=cleanup_pending
+                connection,
+                address,
+                facts,
+                cleanup_pending=cleanup_pending,
+                ephemeral_idle_before=ephemeral_idle_before,
             )
         )
 
@@ -909,10 +914,16 @@ class SessionStore:
         run_id: str | None = None,
         work_id: str | None = None,
         require_latest: bool = False,
+        expected_generation_id: str | None = None,
     ) -> tuple[ChatMessage | None, ChatMessage, str | None] | None:
         return self._read_decoded(
             lambda connection: _store_history.run_result(
-                connection, address, run_id=run_id, work_id=work_id, require_latest=require_latest
+                connection,
+                address,
+                run_id=run_id,
+                work_id=work_id,
+                require_latest=require_latest,
+                expected_generation_id=expected_generation_id,
             )
         )
 

@@ -357,7 +357,9 @@ class TaskModelService:
             raise TaskModelValidationError(f"{normalized_task_type} options must be an object")
         if normalized_task_type == TASK_TEXT_EMBEDDING:
             try:
-                validate_text_embedding_options(options)
+                validate_text_embedding_options(
+                    options, provider_id=parse_task_model_target_id(target).provider_id
+                )
             except TaskModelOptionValidationError as error:
                 raise TaskModelValidationError(str(error)) from error
 

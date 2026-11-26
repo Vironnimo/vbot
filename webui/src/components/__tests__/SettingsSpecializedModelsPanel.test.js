@@ -16,6 +16,7 @@ import {
   selectTarget,
   settle,
   targetsFor,
+  unmountPanel,
   waitForCondition,
 } from './SettingsSpecializedModelsPanel.support.js';
 
@@ -45,6 +46,95 @@ describe('SettingsSpecializedModelsPanel', () => {
 
   afterEach(async () => {
     await cleanupSpecializedModelsHarness();
+  });
+
+  it.each(['success', 'failure'])(
+    'ignores a target catalog %s after leaving the panel',
+    async (outcome) => {
+      const catalog = deferred();
+      api.listTaskModelTargets.mockReturnValueOnce(catalog.promise);
+      const onError = vi.fn();
+      mountPanel({
+        taskTypes: ['decision'],
+        settings: { model_tasks: { decision: { target: 'test/decision' } } },
+        onError,
+      });
+      expect(api.listTaskModelTargets).toHaveBeenCalledWith('decision');
+      await unmountPanel();
+      onError.mockClear();
+
+      catalog.resolve(
+        outcome === 'success'
+          ? { targets: [] }
+          : Promise.reject(new Error('catalog unavailable')),
+      );
+      await settle();
+
+      expect(api.getTaskModelOptions).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps incomplete JSON input across a target catalog refresh', async () => {
+    const target = 'test/image';
+    targetsFor('image_generation', [{ id: target, label: 'Image' }]);
+    api.getTaskModelOptions.mockResolvedValue({
+      fields: [{ name: 'layout', type: 'json' }],
+    });
+    const props = reactiveProps({
+      taskTypes: ['image_generation'],
+      settings: { model_tasks: { image_generation: { target } } },
+      modelsRefreshToken: 0,
+    });
+    mountPanel(props);
+    const field = () => document.querySelector('.text-area--code');
+    await waitForCondition(field);
+    field().value = '[{"text":';
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(field().getAttribute('aria-invalid')).toBe('true');
+
+    props.modelsRefreshToken += 1;
+    await waitForCondition(
+      () => api.getTaskModelOptions.mock.calls.length === 2,
+    );
+    await settle();
+    expect(field().value).toBe('[{"text":');
+    expect(field().getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('shows the saved JSON when a conflict replaces the binding', async () => {
+    const target = 'test/image';
+    const image = (text) => ({ target, options: { layout: [{ text }] } });
+    const settings = (text) => ({
+      model_tasks: { image_generation: image(text) },
+    });
+    targetsFor('image_generation', [{ id: target, label: 'Image' }]);
+    api.getTaskModelOptions.mockResolvedValue({
+      fields: [{ name: 'layout', type: 'json' }],
+    });
+    api.updateTaskModelSettings.mockRejectedValueOnce(
+      Object.assign(new Error('concurrent write'), {
+        code: 'settings_conflict',
+      }),
+    );
+    api.getSettings.mockResolvedValue(settings('saved elsewhere'));
+    const props = committingProps({
+      taskTypes: ['image_generation'],
+      settings: settings('initial'),
+    });
+    mountPanel(props);
+    const field = () => document.querySelector('.text-area--code');
+    await waitForCondition(field);
+    field().value = '[{"text":"draft"}]';
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    button('Save').click();
+    await waitForCondition(() => api.getSettings.mock.calls.length === 1);
+    await settle();
+
+    expect(props.settings).toEqual(settings('saved elsewhere'));
+    expect(JSON.parse(field().value)).toEqual([{ text: 'saved elsewhere' }]);
   });
 
   it('adds, edits, reorders and removes fallbacks while preserving each model options', async () => {

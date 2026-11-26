@@ -20,6 +20,7 @@ from core.projects import format_agent_address
 from core.tools._calendar_arguments import (
     ATTENDEES_FIELD,
     CHANGE_FIELDS,
+    DEFAULT_FREE_TIME_MINUTES,
     LONG_TEXT,
     OMIT,
     READ_ACTIONS,
@@ -148,7 +149,7 @@ CALENDAR_TOOL_PARAMETERS: JsonObject = {
         "duration": {
             "type": "integer",
             "minimum": 1,
-            "default": 60,
+            "default": DEFAULT_FREE_TIME_MINUTES,
             "description": "Minimum free time in minutes for find_free_time.",
         },
         "cursor": {

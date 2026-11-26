@@ -155,7 +155,9 @@ class FakeProcess:
 class Harness:
     """A restart wired to fakes: a controllable clock, window and relaunch."""
 
-    def __init__(self, tmp_path: Path, *, page: FakePage | None = None) -> None:
+    def __init__(
+        self, tmp_path: Path, *, page: FakePage | None = None, close_error: bool = False
+    ) -> None:
         self.tmp_path = tmp_path
         self.config = tmp_path / "config"
         self.contract = _contract(tmp_path)
@@ -164,7 +166,10 @@ class Harness:
         # Voice records or calibrates until then.
         self.busy_until = 0.0
         self.local_work = False
+        self.close_error = close_error
         self.closed = threading.Event()
+        self.launch_ready = threading.Event()
+        self.released_fence = threading.Event()
         self.spawned: list[tuple[str, ...]] = []
         self.process = FakeProcess()
         self.request_on_spawn: dict[str, Any] | None = None
@@ -176,9 +181,10 @@ class Harness:
             location=lambda: "#chat",
             placement=lambda: WindowPlacement("normal", 1200, 800, 10, 20),
             shell_busy=lambda: self.now < self.busy_until,
-            close_window=self.closed.set,
+            close_window=self._close_window,
             automatic_hold=lambda: self.local_work,
             prepare_restart=lambda: not self.local_work,
+            restart_failed=self.released_fence.set,
             spawn=self._spawn,
             clock=lambda: self.now,
             wall_clock=lambda: 5000.0,
@@ -187,9 +193,14 @@ class Harness:
     def _spawn(self, command: tuple[str, ...]) -> FakeProcess:
         path = self.config / restart.RESTART_REQUEST_FILE_NAME
         self.request_on_spawn = json.loads(path.read_text(encoding="utf-8"))
-        # Tests poll `spawned` from another thread, then read the request.
         self.spawned.append(command)
+        self.launch_ready.set()
         return self.process
+
+    def _close_window(self) -> None:
+        if self.close_error:
+            raise RuntimeError("window could not close")
+        self.closed.set()
 
     def activate(self, version: str) -> None:
         path = self.contract.version_file
@@ -253,10 +264,7 @@ def test_a_requested_restart_closes_the_window_only_after_the_successor_reports(
 
     harness.restart.restart()
     harness.wait_for_status(restarting=True)
-    for _ in range(400):
-        if harness.spawned:
-            break
-        threading.Event().wait(0.01)
+    assert harness.launch_ready.wait(2)
 
     assert harness.spawned == [COMMAND]
     request = harness.request_on_spawn
@@ -283,19 +291,29 @@ class ExpiringProcess(FakeProcess):
         return None
 
 
-@pytest.mark.parametrize("failure", ["exit-code", "timeout"])
+@pytest.mark.parametrize("failure", ["exit-code", "timeout", "close-window"])
 def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
     harnesses: Callable[..., Harness], failure: str
 ) -> None:
-    harness = harnesses()
+    harness = harnesses(close_error=failure == "close-window")
     harness.activate("v2")
     harness.restart.check()
-    harness.process = FakeProcess(1) if failure == "exit-code" else ExpiringProcess(harness)
+    if failure == "exit-code":
+        harness.process = FakeProcess(1)
+    elif failure == "timeout":
+        harness.process = ExpiringProcess(harness)
 
     for delay in (restart.FAILED_RETRY_SECONDS, 2 * restart.FAILED_RETRY_SECONDS):
+        harness.launch_ready.clear()
+        harness.released_fence.clear()
         harness.restart.restart()
+        if failure == "close-window":
+            assert harness.launch_ready.wait(2)
+            request = harness.request_on_spawn
+            assert request is not None and harness.restart.accept_handoff(request["nonce"])
         harness.wait_for_status(restarting=False, failed=True)
 
+        assert harness.released_fence.is_set()
         assert not harness.closed.is_set()
         assert not (harness.config / restart.RESTART_REQUEST_FILE_NAME).exists()
         assert harness.restart.status() == {"pending": True, "restarting": False, "failed": True}

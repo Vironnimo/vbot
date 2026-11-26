@@ -225,7 +225,10 @@ def _shift_cron(fields: list[str], shift: int) -> str | None:
     shift_hours, shift_minutes = divmod(shift, 60)
     carry = 0
     if minute.isdecimal():
-        carry, new_minute = divmod(int(minute) + shift_minutes, 60)
+        value = int(minute)
+        if value >= 60:
+            return None
+        carry, new_minute = divmod(value + shift_minutes, 60)
         minute = str(new_minute)
     elif shift_minutes:
         return None
@@ -237,17 +240,22 @@ def _shift_cron(fields: list[str], shift: int) -> str | None:
     parts: list[str] = []
     day_moves: set[int] = set()
     for part in hour.split(","):
-        start_text, _dash, end_text = part.partition("-")
-        if not start_text.isdecimal() or (end_text and not end_text.isdecimal()):
+        start_text, dash, end_text = part.partition("-")
+        if not start_text.isdecimal() or (dash and not end_text.isdecimal()):
             return None
-        start = int(start_text) + hours
-        end = int(end_text or start_text) + hours
-        if start // 24 == end // 24:
-            day_moves.add(start // 24)
-            parts.append(_hour_range(start % 24, end % 24))
-        else:
-            day_moves.update((start // 24, end // 24))
-            parts.extend((_hour_range(start % 24, 23), _hour_range(0, end % 24)))
+        first, last = int(start_text), int(end_text or start_text)
+        if first >= 24 or last >= 24:
+            return None
+        # A wrapped input range selects the early and late hours of each source day.
+        ranges = ((first, last),) if first <= last else ((first, 23), (0, last))
+        for first_hour, last_hour in ranges:
+            start, end = first_hour + hours, last_hour + hours
+            if start // 24 == end // 24:
+                day_moves.add(start // 24)
+                parts.append(_hour_range(start % 24, end % 24))
+            else:
+                day_moves.update((start // 24, end // 24))
+                parts.extend((_hour_range(start % 24, 23), _hour_range(0, end % 24)))
     if day_moves != {0} and restricted:
         # Every fire moves to the same other day: only a weekday can follow it exactly.
         if len(day_moves) != 1 or (day, month) != ("*", "*"):

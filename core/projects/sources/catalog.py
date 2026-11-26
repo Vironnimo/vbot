@@ -175,7 +175,7 @@ def detect_sources(
                 path = root / relative
                 if definition.kind == "skills" and _links_to_other(root, relative, peers):
                     continue
-                if is_dir_strict(path) or is_file_strict(path):
+                if is_dir_strict(path) or (definition.kind == "agents" and is_file_strict(path)):
                     paths.append(relative)
             if not paths:
                 continue

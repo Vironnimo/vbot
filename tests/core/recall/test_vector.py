@@ -422,6 +422,42 @@ async def test_embedding_space_change_invalidates_continuations_and_requeues_eve
     ]
 
 
+async def test_query_cannot_replace_space_pinned_while_embedding(
+    sessions: ChatSessionManager, vector_backend: VectorBackendFactory, monkeypatch
+) -> None:
+    sessions.create("coder", session_id="one").append(
+        ChatMessage.user("banana fruit one", timestamp=timestamp(1))
+    )
+    embeddings = StubEmbeddings()
+    recall = vector_backend(embeddings=embeddings)
+    embed = embeddings.embed
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def pause_query(texts: list[str], *, purpose: str | None = None) -> EmbeddingResult:
+        result = await embed(texts, purpose=purpose)
+        if purpose == "query":
+            started.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(embeddings, "embed", pause_query)
+    search = asyncio.create_task(recall.search_page(request("fruit")))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        embeddings.space_fingerprint = "replacement-space"
+        await embed_documents(recall.index, sessions, embeddings)
+        current = await recall.index.read_header()
+
+        release.set()
+        page = await asyncio.wait_for(search, timeout=3)
+        assert page.degraded
+        assert (await recall.index.read_header()) == current
+        assert (await recall.index.counts()).indexed == 1
+    finally:
+        release.set()
+        await asyncio.gather(search, return_exceptions=True)
+
+
 async def test_embedding_outage_keeps_vectors_and_keyword_continuations(
     sessions, vector_backend, monkeypatch
 ):

@@ -237,7 +237,7 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
         query_vector, header = await self._embed_query(binding, request.query, usage)
         snapshot_id = self._vector_snapshot(scope, header)
         self._check_snapshot(request, snapshot_id, base_only=True)
-        if stored != header and await self.index.use_space(header):
+        if stored != header and await self.index.use_observed_space(header, stored):
             self._log_space_change(stored, header)
         if refresh:
             await self.index.refresh(self.sessions, request.agent_id, request.project_id, scope)

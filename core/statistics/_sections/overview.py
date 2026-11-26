@@ -171,7 +171,7 @@ def _active_agents(context: ReportContext) -> int:
                 UNION
                 SELECT u.actor FROM {context.aggregate("agg_usage")} a
                 JOIN {context.units_table} u ON u.unit_key = a.unit_key
-                WHERE {context.hour_condition("a")}
+                WHERE {context.hour_condition("a")} AND u.address IS NOT NULL
             ) WHERE actor <> '' AND actor NOT LIKE ?
             """,
             (EXTENSION_ACTOR_PREFIX + "%",),

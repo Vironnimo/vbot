@@ -31,6 +31,7 @@
 
   import { computePanelPosition, portal } from '$lib/dropdownPanel.js';
   import { t } from '$lib/i18n.js';
+  import { isImeComposing } from '$lib/keyboard.js';
   import {
     browseStartPaths,
     completeTypedPath,
@@ -351,7 +352,7 @@
 
   // Returns true when the key completed, moved or closed the suggestions.
   function handlePickerKey(event) {
-    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
+    if (event.altKey || event.ctrlKey || event.metaKey) {
       return false;
     }
     switch (event.key) {
@@ -401,6 +402,7 @@
   }
 
   function handleKeydown(event) {
+    if (isImeComposing(event)) return;
     if (handlePickerKey(event)) {
       // Also tells an enclosing Modal that Escape closed only the list.
       event.preventDefault();

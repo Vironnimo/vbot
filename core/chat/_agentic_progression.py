@@ -206,7 +206,7 @@ class AgenticProgression:
                     self._dependencies.sessions.write_lock(session_address),
                     item.steering_commit,
                 ):
-                    if item.withdrawn:
+                    if item.withdrawn or item.abandoned:
                         return False
                     await _finish_visible_boundary(
                         persist_steering_input(context, item, self._dependencies, content),

@@ -678,7 +678,7 @@ def _decode_entries(path: Path, content: bytes | None) -> list[str]:
     if content is None:
         return []
     try:
-        text = content.decode("utf-8")
+        text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise MemoryError(f"failed to read memory file {model_path(path)}: {exc}") from exc
     return _parse_entries(text)

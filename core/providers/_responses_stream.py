@@ -133,24 +133,22 @@ async def stream_responses_sse(
     """Decode an established Responses SSE stream and close it on every exit."""
 
     event_lines: list[str] = []
-    seen_finish_delta = False
     try:
         async for line in iter_stream_lines(response):
             if line:
                 event_lines.append(line)
                 continue
             for delta in iter_responses_sse_deltas_with_state(event_lines, state):
-                if delta.get("type") == "finish":
-                    seen_finish_delta = True
                 yield delta
+                if delta.get("type") == "finish":
+                    return
             event_lines = []
         if event_lines:
             for delta in iter_responses_sse_deltas_with_state(event_lines, state):
-                if delta.get("type") == "finish":
-                    seen_finish_delta = True
                 yield delta
-        if not seen_finish_delta:
-            raise NetworkError("Stream ended without response completion event")
+                if delta.get("type") == "finish":
+                    return
+        raise NetworkError("Stream ended without response completion event")
     except httpx.TimeoutException as exc:
         raise wrap_network_error(exc) from exc
     except httpx.TransportError as exc:

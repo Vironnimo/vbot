@@ -21,6 +21,7 @@ from core.calendar import (
 from core.calendar.recurrence import resolve_local_span
 from core.providers.adapter import tool_result_text
 from core.tools._calendar_arguments import (
+    DEFAULT_FREE_TIME_MINUTES,
     STAND_INS,
     WHEN_FIELD,
     CalendarCallRefusedError,
@@ -141,7 +142,7 @@ class _CalendarRead:
     def _find_free_time(self, arguments: JsonObject) -> JsonObject:
         page, start, end = self._page(arguments, days=7)
         assert start is not None and end is not None
-        duration = page.arguments.get("duration", 60)
+        duration = page.arguments.setdefault("duration", DEFAULT_FREE_TIME_MINUTES)
 
         def records() -> Iterator[Record]:
             lower = datetime.fromisoformat(page.position[0]) if page.position else start

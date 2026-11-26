@@ -963,7 +963,9 @@ class ExtensionRegistry:
         self, name: str, previous: dict[str, Any], current: dict[str, Any]
     ) -> None:
         """Deliver live values only to this exact, still-installed owner."""
-        if previous == current:
+        from core.settings import settings_values_equal
+
+        if settings_values_equal(previous, current):
             return
         if not self.is_registration_current(ExtensionRegistrationIdentity(name, self._epoch)):
             return

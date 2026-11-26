@@ -814,6 +814,35 @@ async def test_timeline_access_refusals_stop_or_delay_recovery(
         assert waits == ([] if stage == "stream" else [0.5])
 
 
+@pytest.mark.asyncio
+async def test_refresh_follows_the_same_run_after_a_timeline_access_refusal() -> None:
+    class RefusingServer(Server):
+        attempts = 0
+
+        @override
+        async def timeline(self, path: str) -> AsyncIterator[JsonObject]:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise ClientError("Access refusal", code="auth_required")
+            async for frame in super().timeline(path):
+                yield frame
+
+    server = RefusingServer()
+    server.active = True
+    app = ConversationApp(server, agent_id="main", session_id="session-one")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        timeline = app.navigation.stream
+        assert timeline is not None
+        await timeline.wait()
+        assert server.attempts == 1
+
+        await app.action_refresh().wait()
+        await pilot.pause()
+
+        assert server.attempts == 2
+
+
 def test_tool_details_preserve_diffs_and_offer_media_downloads() -> None:
     item = {
         "id": "tool",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -511,7 +512,7 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
 
 @pytest.mark.asyncio
 async def test_restart_delivers_a_committed_answer_once_without_restarting_its_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     adapter = StubAdapter([{"content": "Recovered answer"}])
     runtime: Any = StubRuntime(
@@ -541,6 +542,8 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
         )
         await run.wait()
         assert [item.run_id for item in sessions.pending_subagent_answers()] == [run.id]
+        caplog.set_level(logging.INFO, logger="vbot.runs")
+        caplog.clear()
         submitted = asyncio.Queue[asyncio.Future[None]]()
         submit = service.submit_completion
 
@@ -566,6 +569,10 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
         assert len(notes) == 1 and "Recovered answer" in str(notes[0].content)
         assert sessions.pending_subagent_answers() == []
         assert len(adapter.requests) == 1
+        assert not any(
+            record.name == "vbot.runs" and run.id in record.getMessage()
+            for record in caplog.records
+        )
     finally:
         await manager.aclose()
         await service.aclose()

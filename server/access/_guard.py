@@ -347,10 +347,10 @@ async def _refuse(
     ]
     if status == 401:
         headers.append((b"www-authenticate", b"Bearer"))
-    if status == 503:
-        headers.append((b"retry-after", b"30"))
     if retry_after is not None:
         headers.append((b"retry-after", str(max(1, round(retry_after))).encode("ascii")))
+    elif status == 503:
+        headers.append((b"retry-after", b"30"))
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": body})
 

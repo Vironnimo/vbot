@@ -157,31 +157,31 @@ class FactoryJobTools:
                     job_execution.reply_run(run_id, reply, authorize=authorize)
                 )
                 return tool_success({"text": f"Job run {resumed['id']} resumed.", "run": resumed})
-            group_to_close: str | None = None
-            async with self.service.lock:
-                factory, _leader = await self._authenticate_leader(context)
-                if action == "cancel":
-                    run_id = optional_string(arguments.get("run_id"), field_name="run_id")
-                    if not run_id:
-                        raise FactoryError("invalid_arguments", "run_id is required for cancel.")
-                    existing = await self.service.records().jobs.get_run(run_id)
+            if action == "cancel":
+                run_id = optional_string(arguments.get("run_id"), field_name="run_id")
+                if not run_id:
+                    raise FactoryError("invalid_arguments", "run_id is required for cancel.")
+
+                async def read_authorized(identifier: str) -> Json:
+                    factory, _leader = await self._authenticate_leader(context)
+                    existing = await self.service.records().jobs.get_run(identifier)
                     if existing["factory_id"] != factory["id"]:
                         raise FactoryError(
                             "not_found", f"Job run {run_id!r} does not belong to this Factory."
                         )
-                    if existing["state"] in {"running", "needs_attention"}:
-                        group_to_close = existing["group_id"]
-                    cancelled = await job_execution.cancel_run(run_id, close_inline=False)
-                    result = tool_success(
-                        {"text": f"Job run {cancelled['id']} cancelled.", "run": cancelled}
-                    )
-                else:
-                    result = await settle_before_cancelling(
-                        self._dispatch_leader_action(factory, action, arguments)
-                    )
-            if group_to_close is not None:
-                await job_execution.close_group_safe(group_to_close, reason="cancelled")
-            return result
+                    return existing
+
+                cancelled = await job_execution.cancel_requested_run(
+                    run_id, read_authorized=read_authorized
+                )
+                return tool_success(
+                    {"text": f"Job run {cancelled['id']} cancelled.", "run": cancelled}
+                )
+            async with self.service.lock:
+                factory, _leader = await self._authenticate_leader(context)
+                return await settle_before_cancelling(
+                    self._dispatch_leader_action(factory, action, arguments)
+                )
         except ToolContractError as error:
             return tool_failure("invalid_arguments", f"Nothing was changed. {error}")
         except FactoryError as error:

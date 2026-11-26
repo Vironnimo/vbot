@@ -12,6 +12,7 @@ from textual.widgets import TextArea
 
 from cli.tui.app import ConversationApp
 from cli.tui.state import Conversation
+from cli.tui.transport import ClientError
 from tests.cli.test_tui import Server
 
 
@@ -240,7 +241,10 @@ def test_windowed_history_pages_and_reconnect_keep_the_loaded_prefix() -> None:
 
 
 @pytest.mark.asyncio
-async def test_earlier_run_steps_load_once_their_gap_comes_into_view() -> None:
+@pytest.mark.parametrize("initial_failure", [False, True])
+async def test_earlier_run_steps_load_when_their_gap_comes_into_view(
+    initial_failure: bool,
+) -> None:
     def step(position: int) -> dict[str, Any]:
         return {
             "id": f"step-{position}",
@@ -260,10 +264,15 @@ async def test_earlier_run_steps_load_once_their_gap_comes_into_view() -> None:
         }
 
     class WindowedServer(Server):
+        page_attempts = 0
+
         @override
         async def rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
             if method == "chat.timeline_children":
                 self.calls.append((method, dict(params or {})))
+                self.page_attempts += 1
+                if initial_failure and self.page_attempts == 1:
+                    raise ClientError("Temporary history failure")
                 return {
                     "run_id": "run",
                     "before": (params or {})["before"],
@@ -280,17 +289,24 @@ async def test_earlier_run_steps_load_once_their_gap_comes_into_view() -> None:
             "run_id": "run",
             "status": "completed",
             "window_start": 2,
-            "items": [gap(2), step(2), step(3)],
+            "items": [gap(2), *(step(position) for position in range(2, 100))],
         }
     ]
     app = ConversationApp(server, agent_id="main", session_id="session-one")
     async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        app.transcript.scroll_home(animate=False, immediate=True)
+        await pilot.pause()
+        if initial_failure:
+            assert server.page_attempts >= 1
+            app.transcript.scroll_end(animate=False, immediate=True)
+            app.transcript.scroll_home(animate=False, immediate=True)
         for _ in range(10):
             await pilot.pause()
             if app.transcript.displays("step-0"):
                 break
         pages = [params for method, params in server.calls if method == "chat.timeline_children"]
-        assert [page["before"] for page in pages] == ["step-2"]
+        assert [page["before"] for page in pages] == ["step-2"] * (2 if initial_failure else 1)
         assert app.transcript.displays("step-0")
         assert not app.transcript.displays("run-gap")
 

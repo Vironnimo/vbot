@@ -83,11 +83,16 @@ async def invoke_extension_handler(
         if inspect.iscoroutinefunction(handler):
             result = handler(*arguments, **keyword_arguments)
         else:
+
+            async def require_owner_available() -> None:
+                _check_owner_available(state)
+
             # One owner cannot occupy the whole shared pool. Keep its permit
             # until an admitted worker really settles, including cancellation.
             async with state.workers:
                 _check_owner_available(state)
-                result = await _EXTENSION_WORKERS.run(
+                result = await _EXTENSION_WORKERS.run_guarded(
+                    require_owner_available,
                     handler,
                     *arguments,
                     **keyword_arguments,
