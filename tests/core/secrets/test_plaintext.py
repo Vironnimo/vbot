@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -25,6 +26,7 @@ from core.secrets import (
     secret_store_health,
     settle_plaintext_credentials,
 )
+from core.secrets.store import SecretTransaction
 from tests.core.secrets.secrets_test_support import TOKEN_TEXT, data_directory, open_store
 from tests.directory_links import link_directory
 
@@ -376,6 +378,51 @@ def test_a_partial_or_interrupted_retire_retries_without_losing_credentials(
             assert (tmp_path / "shared" / token.name).read_text(encoding="utf-8") == TOKEN_TEXT
     else:
         assert not token.exists()
+
+
+@pytest.mark.parametrize(
+    "change_during_journal", ["source edited", "directory linked", "value rotated"]
+)
+def test_retire_checks_the_source_and_store_after_persisting_the_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_during_journal: str
+) -> None:
+    data_dir = _data_dir(tmp_path)
+    token = _write(data_dir, TOKEN, TOKEN_TEXT)
+    store = open_store(tmp_path)
+    import_plaintext_credentials(store)
+    expected_file = TOKEN_TEXT
+    expected_value = TOKEN_TEXT
+    update = store.update
+    changed = False
+
+    def commit_and_change[Result](change: Callable[[SecretTransaction], Result]) -> Result:
+        nonlocal changed, expected_file, expected_value
+        result = update(change)
+        if changed:
+            return result
+        changed = True
+        record = store.import_record()
+        assert record is not None and TOKEN in record["retiring_sources"]
+        if change_during_journal == "source edited":
+            expected_file = TOKEN_TEXT.replace("token-value", "edited")
+            token.write_text(expected_file, encoding="utf-8")
+        elif change_during_journal == "directory linked":
+            shared = tmp_path / "shared"
+            token.parent.replace(shared)
+            link_directory(token.parent, shared)
+        else:
+            expected_value = TOKEN_TEXT.replace("token-value", "rotated")
+            open_store(tmp_path).set_entry(OAUTH_TOKENS, "github-copilot-oauth", expected_value)
+        return result
+
+    monkeypatch.setattr(store, "update", commit_and_change)
+    result = retire_plaintext_credentials(store)
+
+    assert result is not None and result.deleted == () and TOKEN in result.kept
+    assert token.read_text(encoding="utf-8") == expected_file
+    assert store.entries(OAUTH_TOKENS) == {"github-copilot-oauth": expected_value}
+    assert store.import_record() is None
+    assert ignored_plaintext_files(store) == (TOKEN,)
 
 
 def test_a_linked_plaintext_file_is_imported_but_never_deleted(tmp_path: Path) -> None:

@@ -163,7 +163,7 @@ def _remedy(store: SecretStore, source: _Source) -> str:
     details: list[str] = []
     if source.problems:
         details.append(_describe_problems(source))
-    differing = _differing(store, source)
+    differing = _differing(store, source) if store.status().state == "available" else []
     if differing:
         details.append(
             "differs from the Secret Store, which keeps its values: " + ", ".join(differing)
@@ -205,18 +205,13 @@ def _problem_order(item: str) -> tuple[int, str]:
 
 
 def _differing(store: SecretStore, source: _Source) -> list[str]:
-    """The entries of ``source`` the available store holds with another value, or not at all."""
-    if store.status().state != "available":
-        return []
-    differing: list[str] = []
-    for name, value in sorted(source.entries.items()):
-        try:
-            stored = store.entry(source.section, name)
-        except SecretStoreError:
-            stored = None
-        if stored != value:
-            differing.append(_label(source.section, name))
-    return differing
+    """Source entries missing or different in a single read of the store."""
+    stored = store.entries(source.section)
+    return [
+        _label(source.section, name)
+        for name, value in sorted(source.entries.items())
+        if stored.get(name) != value
+    ]
 
 
 def _held_problem(store: SecretStore, source: _Source) -> str | None:

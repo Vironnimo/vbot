@@ -137,6 +137,8 @@ def test_a_store_is_created_only_by_a_valid_write_into_its_data_directory(
     assert store.remove_entry(CREDENTIALS, "OPENAI_API_KEY") is False
     with pytest.raises(SecretStoreError, match="invalid Secret Store entry name"):
         store.set_entry(CREDENTIALS, "NOT A NAME", "value")
+    with pytest.raises(SecretStoreError, match="valid UTF-8"):
+        store.set_entry(CREDENTIALS, "OPENAI_API_KEY", "\ud800")
 
     assert store.entries(CREDENTIALS) == {}
     assert not store.path.exists()
@@ -256,7 +258,10 @@ def test_a_store_that_cannot_be_opened_is_never_written(
         assert store.entry(CREDENTIALS, "OPENAI_API_KEY") == "sk-openai"
 
 
-def test_a_reset_quarantines_the_store_which_its_key_still_opens(tmp_path: Path) -> None:
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_a_reset_quarantines_the_store_which_its_key_still_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_fails: bool
+) -> None:
     data_dir = data_directory(tmp_path)
     store = open_store(tmp_path)
     store.set_entry(CREDENTIALS, "OPENAI_API_KEY", "sk-openai")
@@ -270,6 +275,21 @@ def test_a_reset_quarantines_the_store_which_its_key_still_opens(tmp_path: Path)
     hidden = key_file.rename(tmp_path / "hidden.key")
     unavailable = open_store(tmp_path)
     assert unavailable.status().state == "unavailable"
+
+    if write_fails:
+
+        def fail_write(*args: object, **kwargs: object) -> None:
+            raise PermissionError("test blocked the write")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store_module, "write_json_document", fail_write)
+            with pytest.raises(SecretStoreError, match="could not be written"):
+                unavailable.reset()
+
+        assert unavailable.path.read_bytes() == original
+        hidden.rename(key_file)
+        assert unavailable.entry(CREDENTIALS, "OPENAI_API_KEY") == "sk-openai"
+        return
 
     reset = unavailable.reset()
 

@@ -115,6 +115,7 @@ from core.secrets._keys import (
     KeyUnavailableError,
     default_key_protections,
 )
+from core.utils.atomic import atomic_write_bytes
 from core.utils.errors import StorageError
 from core.utils.file_lock import acquire_file_lock, release_file_lock
 from core.utils.file_status import stat_or_none
@@ -303,8 +304,12 @@ class SecretTransaction:
         entries = self._entries(section)
         if name in entries and self._values.get(section, {}).get(name) == value:
             return False
+        try:
+            encoded = value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise SecretStoreError("a Secret value must be valid UTF-8") from None
         key = self._require_key()
-        entries[name] = seal(key, value.encode("utf-8"), self._aad(section, name))
+        entries[name] = seal(key, encoded, self._aad(section, name))
         self._values.setdefault(section, {})[name] = value
         self.changed = True
         return True
@@ -585,10 +590,10 @@ class SecretStore:
             return result
 
     def reset(self) -> SecretStoreReset:
-        """Move the current document to quarantine and start a new empty store.
+        """Quarantine the current document and atomically publish a new empty store.
 
-        The explicit operator command for a store whose key is lost: nothing is
-        deleted, and the old store opens again once moved back with its key.
+        The old store opens again with its key. Keep it at the original path
+        until its quarantine copy is written and the new store is ready.
         Refuses, under the write lock, a store that this process opens and one
         that cannot be read right now (an I/O error is no lost key).
         """
@@ -617,18 +622,28 @@ class SecretStore:
                     / f"{stamp}-{uuid.uuid4().hex[:8]}"
                 )
                 try:
-                    quarantine.mkdir(parents=True)
-                    os.replace(self.path, quarantine / SECRET_STORE_FILE_NAME)
+                    atomic_write_bytes(
+                        quarantine / SECRET_STORE_FILE_NAME,
+                        self.path.read_bytes(),
+                        data_dir=self.data_dir,
+                        owner_only=True,
+                    )
                 except OSError as exc:
                     raise SecretStoreError(
-                        f"the Secret Store could not be moved to quarantine: {exc}"
+                        f"the Secret Store could not be copied to quarantine: {exc}"
                     ) from exc
+            transaction = SecretTransaction(
+                {CREDENTIALS: {}, OAUTH_TOKENS: {}}, None, {}, create=self._create_key
+            )
+            transaction.ensure_created()
+            if quarantine is None:
+                self._require_absent()
+            self._write(transaction.document, reset=quarantine is not None)
+            if quarantine is not None:
                 _LOGGER.warning(
-                    "Secret Store moved to quarantine by an explicit reset (quarantine=%s)",
+                    "Previous Secret Store kept in quarantine after reset (quarantine=%s)",
                     quarantine,
                 )
-            self._view = None
-            self.update(lambda transaction: transaction.ensure_created())
             status = self.status()
             _LOGGER.info(
                 "Secret Store created by an explicit reset (store=%s protection=%s)",
@@ -829,7 +844,7 @@ class SecretStore:
             self._write_lock_depth = 0
             _release_write_lock(handle)
 
-    def _write(self, document: Mapping[str, Any]) -> None:
+    def _write(self, document: Mapping[str, Any], *, reset: bool = False) -> None:
         try:
             self._require_data_dir()
             write_json_document(
@@ -837,6 +852,7 @@ class SecretStore:
                 document,
                 SECRET_STORE_FORMAT,
                 data_dir=self.data_dir,
+                reset=reset,
                 mode=0o600,
                 owner_only=True,
             )

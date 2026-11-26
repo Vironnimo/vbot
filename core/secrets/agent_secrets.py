@@ -450,7 +450,7 @@ class AgentSecrets:
             secret = replace(
                 secret, id=new_id(SECRET_ID_PREFIX, claim=lambda item: item not in self._records)
             )
-            self._write_many([*superseded, secret])
+            self._write_changes({item.id: item for item in (*superseded, secret)})
         for updated in superseded:
             self._notify(SecretChange("changed", updated, actor))
         _LOGGER.info(
@@ -762,28 +762,30 @@ class AgentSecrets:
                     session_grants=(*secret.session_grants, grant),
                 )
                 changed.append(updated)
-            self._write_many(changed)
+            self._write_changes({secret.id: secret for secret in changed})
         for secret in changed:
             self._notify(SecretChange("changed", secret, f"session:{address.session_id}"))
         return granted
 
     def remove_session(self, address: SessionAddress) -> None:
         """Withdraw the Session's own and derived grants, without touching namesakes."""
-        changes = []
+        changes: list[SecretChange] = []
         with self._lock:
-            for secret in list(self._records.values()):
+            updated: dict[str, AgentSecret | None] = {}
+            for secret in self._records.values():
                 if (
                     secret.session_id == address.session_id
                     and agent_address(address) in secret.agents
                     and secret.lifetime in ("session", "once")
                 ):
-                    self._remove(secret)
+                    updated[secret.id] = None
                     changes.append(SecretChange("deleted", secret, "session removed"))
                     continue
                 kept = secret.without_grants_through(address)
                 if kept != secret:
-                    self._write(kept)
+                    updated[secret.id] = kept
                     changes.append(SecretChange("changed", kept, "session removed"))
+            self._write_changes(updated)
         for change in changes:
             self._notify(change)
 
@@ -836,21 +838,7 @@ class AgentSecrets:
                 )
                 updated[secret.id] = kept
                 changes.append(SecretChange("changed", kept, "agent purged"))
-            if updated:
-                texts = {
-                    key: None if secret is None else encode_record(secret)
-                    for key, secret in updated.items()
-                }
-
-                def write(change: SecretTransaction) -> None:
-                    for key, text in texts.items():
-                        if text is None:
-                            change.remove(AGENT_SECRETS, key)
-                        else:
-                            change.set(AGENT_SECRETS, key, text)
-
-                self._store.update(write)
-                self._commit(updated)
+            self._write_changes(updated)
         for change in changes:
             self._notify(change)
         return len(changes)
@@ -886,7 +874,7 @@ class AgentSecrets:
                 )
                 if agents != secret.agents or grants != secret.session_grants:
                     changed.append(replace(secret, agents=agents, session_grants=grants))
-            self._write_many(changed)
+            self._write_changes({secret.id: secret for secret in changed})
         for secret in changed:
             self._notify(SecretChange("changed", secret, "agent renamed"))
         return len(changed)
@@ -1386,18 +1374,24 @@ class AgentSecrets:
                     "That Secret name is unavailable here. Choose another name."
                 )
 
-    def _write_many(self, changed: Sequence[AgentSecret]) -> None:
-        """Commit records as a unit before publishing the new grants."""
-        if not changed:
+    def _write_changes(self, changes: Mapping[str, AgentSecret | None]) -> None:
+        """Persist updates and removals as a unit before publishing the new grants."""
+        if not changes:
             return
-        texts = {secret.id: encode_record(secret) for secret in changed}
+        texts = {
+            key: None if secret is None else encode_record(secret)
+            for key, secret in changes.items()
+        }
 
         def write(change: SecretTransaction) -> None:
             for key, text in texts.items():
-                change.set(AGENT_SECRETS, key, text)
+                if text is None:
+                    change.remove(AGENT_SECRETS, key)
+                else:
+                    change.set(AGENT_SECRETS, key, text)
 
         self._store.update(write)
-        self._commit({secret.id: secret for secret in changed})
+        self._commit(changes)
 
     def _write(self, secret: AgentSecret) -> None:
         text = encode_record(secret)

@@ -64,6 +64,7 @@ from core.secrets._plaintext_files import (
     _pending_sources,
     _recorded_sources,
     _section_of,
+    _Source,
 )
 from core.secrets._plaintext_files import (
     plaintext_credential_files as plaintext_credential_files,
@@ -304,13 +305,7 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
             continue
         if source is None:
             continue
-        if source.link is not None:
-            kept[path] = f"{source.link}; vBot never deletes it or the file it points to"
-            continue
-        if source.content is None or store.fingerprint(source.content) != recorded["fingerprint"]:
-            kept[path] = "changed after the import"
-            continue
-        problem = _held_problem(store, source)
+        problem = _retirement_problem(store, source, recorded["fingerprint"])
         if problem is not None:
             kept[path] = problem
             continue
@@ -322,7 +317,22 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
             _narrowed_record(record, stay, {**retry_retiring, **deletable}, backups_pending=True)
         )
     )
+    current = _find_plaintext(data_dir) if deletable else {}
     for path, recorded in deletable.items():
+        if path not in current:
+            continue
+        try:
+            source = _inspect(data_dir, path, current[path])
+        except OSError as exc:
+            kept[path] = f"cannot be read: {exc}"
+            retry_retiring[path] = recorded
+            continue
+        if source is None:
+            continue
+        problem = _retirement_problem(store, source, recorded["fingerprint"])
+        if problem is not None:
+            kept[path] = problem
+            continue
         try:
             data_dir.joinpath(*path.split("/")).unlink()
         except FileNotFoundError:
@@ -365,6 +375,14 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
             ",".join(f"{path} ({reason})" for path, reason in sorted(kept.items())),
         )
     return result
+
+
+def _retirement_problem(store: SecretStore, source: _Source, fingerprint: str) -> str | None:
+    if source.link is not None:
+        return f"{source.link}; vBot never deletes it or the file it points to"
+    if source.content is None or store.fingerprint(source.content) != fingerprint:
+        return "changed after the import"
+    return _held_problem(store, source)
 
 
 def settle_plaintext_credentials(
