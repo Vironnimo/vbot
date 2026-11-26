@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from core.statistics._measurements import UNKNOWN_MODEL_KEY, _provider_of
-from core.statistics._projection import MICROSECONDS_PER_HOUR
+from core.statistics._projection import hour_sql
 from core.statistics._rollups import ORIGINS
 from core.statistics._sections.common import (
     RUN_COST_ORDER,
@@ -188,7 +188,7 @@ def _errors(context: ReportContext) -> JsonObject:
     hourly: Counter[int] = Counter()
     for hour, kind, actor, model, count in context.query(
         f"""
-        SELECT e.instant / {MICROSECONDS_PER_HOUR} AS hour, e.kind, s.actor, (
+        SELECT {hour_sql("e.instant")} AS hour, e.kind, s.actor, (
                 SELECT c.model_key FROM stat_calls c
                 WHERE c.session_key = e.session_key AND c.seq < e.seq AND c.kind = 0
                 ORDER BY c.seq DESC LIMIT 1

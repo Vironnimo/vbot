@@ -287,6 +287,12 @@ _INVERTED = {"since": "2026-06-10T00:00:00Z", "until": "2026-06-01T00:00:00Z"}
         pytest.param("statistics.report", {"since": "not-a-date"}, "since", id="malformed"),
         pytest.param(
             "statistics.report",
+            {"until": "9999-12-31T23:59:00Z"},
+            "until",
+            id="until-cannot-be-rounded",
+        ),
+        pytest.param(
+            "statistics.report",
             {"since": "2026-06-01T12:00:00", "timezone": "Europe/Berlin"},
             "explicit offset",
             id="report-offset-required",

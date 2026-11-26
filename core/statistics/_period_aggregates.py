@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from core.statistics._projection import MICROSECONDS_PER_HOUR
+from core.statistics._projection import MICROSECONDS_PER_HOUR, hour_sql
 from core.statistics._rollups import (
     _FIRST_TOKEN_COLUMNS,
     _USAGE_COLUMNS,
@@ -46,7 +46,7 @@ def period_aggregate(connection: sqlite3.Connection, table: str, since: int) -> 
 
 def _edge_select(table: str, since: int, end: int) -> str:
     where = f"r.instant >= {since} AND r.instant < {end}"
-    hour = f"r.instant / {MICROSECONDS_PER_HOUR}"
+    hour = hour_sql("r.instant")
     if table in {"agg_usage", "agg_first_token"}:
         return _usage_select("stat_usage_records r", where, first_token=table == "agg_first_token")
     if table in {"agg_tools", "agg_tool_latency"}:
@@ -107,7 +107,7 @@ def _cache_select(since: int, end: int) -> str:
             AND role IN ('assistant', 'compaction_checkpoint', 'agent_takeover')
             GROUP BY session_key
         )
-        SELECT t.instant / {MICROSECONDS_PER_HOUR} AS hour, t.unit, COUNT(*),
+        SELECT {hour_sql("t.instant")} AS hour, t.unit, COUNT(*),
             SUM(t.input_tokens), SUM(t.cache_read_tokens), SUM(t.cache_write_tokens),
             SUM(t.evaluated), SUM(t.incident), MAX(t.instant)
         FROM ({judged}) t WHERE t.instant >= {since} AND t.instant < {end}

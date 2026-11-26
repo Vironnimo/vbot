@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from core.statistics._projection import MICROSECONDS_PER_HOUR, UNKNOWN_COST
+from core.statistics._projection import UNKNOWN_COST, hour_sql
 from core.statistics._rollups import USAGE_ORIGIN_SQL
 from core.statistics._sections.common import (
     RUN_COST_ORDER,
@@ -169,7 +169,7 @@ def _series(context: ReportContext) -> list[JsonObject]:
     hourly = grouped_totals(context, "a.hour")
     run_hours: dict[int, int] = dict(
         context.query(
-            f"SELECT r.start_instant / {MICROSECONDS_PER_HOUR} AS hour, COUNT(*) FROM agg_runs r "
+            f"SELECT {hour_sql('r.start_instant')} AS hour, COUNT(*) FROM agg_runs r "
             f"WHERE {context.instant_condition('r.start_instant')} GROUP BY hour"
         )
     )

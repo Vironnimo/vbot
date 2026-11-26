@@ -330,27 +330,33 @@ async def test_day_series_group_hours_into_local_calendar_days(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hour", [BASE, datetime(1969, 12, 31, 23, tzinfo=UTC)], ids=["after-epoch", "before-epoch"]
+)
 async def test_a_window_of_at_most_two_days_has_hour_buckets_in_every_series(
-    manager: ChatSessionManager, statistics: StatisticsFactory, ledger: UsageRecorder
+    manager: ChatSessionManager,
+    statistics: StatisticsFactory,
+    ledger: UsageRecorder,
+    hour: datetime,
 ) -> None:
-    # A failed Run with one Model call and an error at 12:00 (BASE).
+    # Non-boundary instants belong to the containing hour on both sides of 1970.
+    instant = hour + timedelta(minutes=15)
     address = manager.create("main").address
-    _admit(manager, address, "r1")
+    _admit(manager, address, "r1", at=instant)
     seed_history(
         manager.get(address),
         [
-            ChatMessage.error("timeout", "slow", timestamp=BASE + timedelta(seconds=2)),
-            _summary("r1", status="failed", duration_ms=5000),
+            ChatMessage.error("timeout", "slow", timestamp=instant + timedelta(seconds=2)),
+            _summary("r1", status="failed", start=instant, duration_ms=5000),
         ],
     )
-    await _call(ledger, {"reported_cost_usd": 0.5}, address=address, run_id="r1", at=BASE)
+    await _call(ledger, {"reported_cost_usd": 0.5}, address=address, run_id="r1", at=instant)
     service = statistics(usage_recorder=ledger, clock=_clock)
-    until = BASE + timedelta(minutes=30)
+    until = hour + timedelta(minutes=30)
 
-    report = service.report(since=BASE - timedelta(hours=2), until=until)
+    report = service.report(since=hour - timedelta(hours=2), until=until)
 
-    # [10:00, 13:00): one point per UTC hour, empty hours filled with zeros.
-    hours = [f"2026-06-01T{hour}:00:00.000000Z" for hour in ("10", "11", "12")]
+    hours = [format_canonical_timestamp(hour - timedelta(hours=offset)) for offset in (2, 1, 0)]
     assert report["window"]["bucket"] == "hour"
     overview, usage = report["overview"]["series"], report["usage"]["series"]
     runs = report["runs"]
@@ -376,14 +382,12 @@ async def test_a_window_of_at_most_two_days_has_hour_buckets_in_every_series(
     assert not any("date" in point for point in [*overview, *usage, *runs["daily"]])
     # 48 hours still count by the hour, 49 by the local day; an open end runs
     # to the current hour.
-    two_days = service.report(since=BASE - timedelta(hours=47), until=until, sections=["usage"])
+    two_days = service.report(since=hour - timedelta(hours=47), until=until, sections=["usage"])
     assert (two_days["window"]["bucket"], len(two_days["usage"]["series"])) == ("hour", 48)
-    longer = service.report(since=BASE - timedelta(hours=48), until=until, sections=["usage"])
+    longer = service.report(since=hour - timedelta(hours=48), until=until, sections=["usage"])
     assert longer["window"]["bucket"] == "day"
     assert [p["date"] for p in longer["usage"]["series"]] == [
-        "2026-05-30",
-        "2026-05-31",
-        "2026-06-01",
+        (hour.date() - timedelta(days=offset)).isoformat() for offset in (2, 1, 0)
     ]
     open_end = service.report(since=NOW - timedelta(hours=24), sections=["usage"])["usage"]
     assert open_end["series"][-1]["hour_start"] == "2026-06-02T00:00:00.000000Z"

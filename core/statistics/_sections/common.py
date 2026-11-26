@@ -20,7 +20,7 @@ from core.sessions import SessionAddress
 from core.statistics._extensions import ExtensionSliceKey, extension_actor_key
 from core.statistics._measurements import SPEED_BASES, _nearest_rank_index
 from core.statistics._period_aggregates import period_aggregate
-from core.statistics._projection import MICROSECONDS_PER_HOUR
+from core.statistics._projection import MICROSECONDS_PER_HOUR, hour_sql
 from core.statistics._rollups import USAGE_MEASURES
 from core.statistics._sections.window import (
     LocalCalendar,
@@ -503,7 +503,7 @@ def load_runs(context: ReportContext, window: ReportWindow | None = None) -> lis
         RunFact(*row)
         for row in context.query(
             f"""
-            SELECT r.session_key, r.origin, r.status, r.start_instant / {MICROSECONDS_PER_HOUR},
+            SELECT r.session_key, r.origin, r.status, {hour_sql("r.start_instant")},
                 r.duration_ms, r.first_visible_ms, r.reported_nusd + r.estimated_nusd, r.calls,
                 r.unpriced_calls, r.iterations, r.model_steps, r.tool_calls, r.tool_ms,
                 r.changed_files, r.lines_added, r.lines_removed
