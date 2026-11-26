@@ -367,6 +367,56 @@ async def test_requested_recording_stop_settles_on_cancellation_and_shutdown(
 
 
 @pytest.mark.asyncio
+async def test_recording_publications_cannot_overlap_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path, retained_recordings=1)
+    older = service.start_recording()["recording_id"]
+    first_writing, second_finishing = asyncio.Event(), asyncio.Event()
+    release_first = threading.Event()
+    loop = asyncio.get_running_loop()
+    write_recording = performance_module.write_recording
+    finish = service._finish
+    run = service._workers.run
+    write_order: list[str] = []
+
+    def hold_first(recording: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if recording.recording_id == older:
+            loop.call_soon_threadsafe(first_writing.set)
+            assert release_first.wait(5)
+        return write_recording(recording, *args, **kwargs)
+
+    async def observe_finish(recording: Any) -> dict[str, Any]:
+        if recording.recording_id != older:
+            second_finishing.set()
+        return await finish(recording)
+
+    async def observe_write(function: Any, *args: Any, **kwargs: Any) -> Any:
+        if function is hold_first:
+            write_order.append(args[0].recording_id)
+        return await run(function, *args, **kwargs)
+
+    monkeypatch.setattr(performance_module, "write_recording", hold_first)
+    monkeypatch.setattr(service, "_finish", observe_finish)
+    monkeypatch.setattr(service._workers, "run", observe_write)
+    stopping = [asyncio.create_task(service.stop_recording())]
+    try:
+        await first_writing.wait()
+        newer = service.start_recording()["recording_id"]
+        stopping.append(asyncio.create_task(service.stop_recording()))
+        await second_finishing.wait()
+        assert write_order == [older]
+        release_first.set()
+        await asyncio.gather(*stopping)
+        assert write_order == [older, newer]
+        assert [record["recording_id"] for record in await service.list_recordings()] == [newer]
+    finally:
+        release_first.set()
+        await asyncio.gather(*stopping, return_exceptions=True)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_truncated_recordings_stop_buffering_at_the_event_limit(tmp_path: Path) -> None:
     service = _service(tmp_path, max_recording_events=4)
     service.start_recording()
@@ -424,6 +474,7 @@ async def test_heap_census_counts_types_by_generation_and_reports_growth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = _service(tmp_path)
+    monkeypatch.setattr(CensusProbe, "__module__", "census_probe.sample.fixture")
     probe = f"{CensusProbe.__module__}.CensusProbe"
     list_objects = gc.get_objects
 
@@ -457,5 +508,5 @@ async def test_heap_census_counts_types_by_generation_and_reports_growth(
     assert grown[probe]["count"] == 60_000 and grown[probe]["change"] == 30_000
     # Modules group types by their first two package segments.
     modules = {row["name"]: row for row in second["modules"]}
-    assert modules["tests.core"]["change"] >= 30_000
+    assert modules["census_probe.sample"]["change"] == 30_000
     assert len(kept) == 60_000

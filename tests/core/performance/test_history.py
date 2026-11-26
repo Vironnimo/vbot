@@ -48,7 +48,7 @@ def _append(directory: Path, window: dict[str, Any], **limits: int) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("write_failure", [None, "before", "after"])
+@pytest.mark.parametrize("write_failure", [None, "before", "after", "missing-newline"])
 async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_failure: str | None
 ) -> None:
@@ -75,8 +75,13 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
         if write_failure is not None:
 
             def failed_append(*args: Any, **kwargs: Any) -> None:
-                if write_failure == "after":
+                if write_failure in {"after", "missing-newline"}:
                     append_window(*args, **kwargs)
+                    if write_failure == "missing-newline":
+                        (path,) = args[0].glob("*.jsonl")
+                        with path.open("r+b") as handle:
+                            handle.seek(-1, 2)
+                            handle.truncate()
                 raise OSError("controlled history write failure")
 
             patch.setattr(performance_module, "append_window", failed_append)

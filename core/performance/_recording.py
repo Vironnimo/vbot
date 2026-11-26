@@ -22,6 +22,7 @@ from core.performance._metrics import HistogramData, MetricRegistry
 from core.utils.atomic import atomic_write_stream, atomic_write_text
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
+from core.utils.surrogates import replace_lone_surrogates
 
 _LOGGER = get_logger("performance")
 
@@ -440,7 +441,7 @@ def _write_trace(handle: BinaryIO, events: list[_Event]) -> None:
         encoded = json.dumps(chunk, separators=(",", ":"), ensure_ascii=False, default=str)
         if start:
             handle.write(b",")
-        handle.write(encoded[1:-1].encode("utf-8"))
+        handle.write(replace_lone_surrogates(encoded[1:-1]).encode("utf-8"))
     handle.write(b'],"displayTimeUnit":"ms"}\n')
 
 
