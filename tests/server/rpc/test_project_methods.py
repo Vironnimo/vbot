@@ -313,16 +313,39 @@ async def test_a_refused_project_request_leaves_the_projects_unchanged(
     ],
 )
 async def test_set_changes_project_fields(
-    tmp_path: Path, changes: JsonObject, expected: JsonObject
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: JsonObject, expected: JsonObject
 ) -> None:
     state, _repo = await _vbot_state(tmp_path, default_thinking_effort="high")
 
     updated = await rpc_result(state, "project.set", project_id="vbot", **changes)
     shown = await rpc_result(state, "project.show", project_id="vbot")
+    monkeypatch.setattr("core.projects.store.utc_now_timestamp", lambda: "2040-01-01T00:00:00Z")
+    retried = await rpc_result(state, "project.set", project_id="vbot", **changes)
 
     for field, value in expected.items():
         assert updated["project"][field] == value
         assert shown["project"][field] == value
+    assert retried["project"]["updated_at"] == updated["project"]["updated_at"]
+
+
+@pytest.mark.asyncio
+async def test_project_set_reports_a_committed_update_when_the_preview_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, _repo = await _vbot_state(tmp_path, "builder.md")
+    state.event_bus = ServerEventBus()
+
+    def unavailable(_project: Any) -> None:
+        raise OSError("repository was unavailable while scanning")
+
+    monkeypatch.setattr(state.runtime.agent_resolver, "scan_project_report", unavailable)
+
+    result = await rpc_result(state, "project.set", project_id="vbot", display_name="Renamed")
+
+    assert result["project"]["display_name"] == state.runtime.projects.get("vbot").display_name
+    assert result["project"]["display_name"] == "Renamed"
+    assert result["scan"] is None
+    assert [change["kind"] for change in resource_changes(state)] == ["projects", "skills"]
 
 
 @pytest.mark.asyncio

@@ -497,8 +497,11 @@ class ProjectStore:
                 # unrelated edit never drops an override.
                 overrides=_copy_overrides(project.overrides),
                 created_at=project.created_at,
+                updated_at=project.updated_at,
             )
 
+            if rebuilt == project:
+                return project
             if "cwd" in changes and rebuilt.cwd != project.cwd:
                 self._reject_duplicate_cwd(rebuilt.cwd, exclude_project_id=project_id)
 
@@ -595,7 +598,10 @@ class ProjectStore:
             skills_project_disabled=list(project.skills_project_disabled),
             overrides=overrides,
             created_at=project.created_at,
+            updated_at=project.updated_at,
         )
+        if rebuilt == project:
+            return project
         updated = replace(rebuilt, updated_at=utc_now_timestamp())
         self._write_project(updated)
         return self._read_project(self._config_path(project.project_id))

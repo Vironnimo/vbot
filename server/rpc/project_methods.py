@@ -155,7 +155,7 @@ async def _add_project(state: Any, params: JsonObject) -> JsonObject:
 # preview's Team, never a hard add-time requirement, so add only validates that
 # the folder exists and is not already claimed. Sources are detected from the
 # repository unless an explicit ordered selection is supplied.
-def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonObject]:
+def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonObject | None]:
     """Validate, create and scan one Project on a worker thread."""
     _reject_unsupported(params, rpc_request_fields("project.add"), "project.add")
 
@@ -229,7 +229,7 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return project, _scan_preview(state, project)
+    return project, _scan_saved_project(state, project)
 
 
 async def _list_projects(state: Any, params: JsonObject) -> JsonObject:
@@ -357,7 +357,7 @@ async def _set_project(state: Any, params: JsonObject) -> JsonObject:
     # of which Project fields the discovery and Skill owners currently capture.
     if changed_fields:
         _invalidate_project_caches(state, project_id)
-    scan = await _PROJECT_WORKERS.run(_scan_preview, state, project)
+    scan = await _PROJECT_WORKERS.run(_scan_saved_project, state, project)
     publish_resource_changed(state, RESOURCE_KIND_PROJECTS)
     if _SKILL_INVENTORY_FIELDS.intersection(changed_fields):
         publish_resource_changed(state, RESOURCE_KIND_SKILLS)
@@ -450,7 +450,7 @@ def _set_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, bo
                 RPC_ERROR_INVALID_REQUEST,
                 f"agent '{agent_id}' is not on project '{project_id}' team",
             )
-        if field in {"model", "thinking_effort"}:
+        if field in {"model", "thinking_effort"} and previous_value != value:
             _agent_resolver(state).preserve_agent_sessions(project_id, agent_id)
         if "expected_profile_rules" in params:
             _check_reviewed_override(
@@ -462,7 +462,7 @@ def _set_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, bo
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
-    changed = previous_value is _MISSING or previous_value != value
+    changed = project.overrides != current_project.overrides
     if changed:
         _LOGGER.info(
             "Project Agent override set (project=%s agent=%s field=%s)",
@@ -528,7 +528,7 @@ def _clear_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, 
             _check_reviewed_override(
                 state, params, current_project, member, field, None, clear=True
             )
-        if field in {"model", "thinking_effort"}:
+        if had_override and field in {"model", "thinking_effort"}:
             _agent_resolver(state).preserve_agent_sessions(project_id, agent_id)
         project = _projects(state).clear_override(project_id, agent_id, field)
     except Exception as exc:
@@ -557,7 +557,7 @@ def _publish_override_change(state: Any) -> None:
 
 def _override_result(state: Any, project: Project) -> JsonObject:
     """Return the standard override RPC result (refreshed project + live scan)."""
-    scan = _scan_preview(state, project)
+    scan = _scan_saved_project(state, project)
     return {"project": _project_response(project), "scan": scan}
 
 
@@ -702,6 +702,19 @@ def _scan_preview(state: Any, project: Project) -> JsonObject:
     response = _scan_response(resolver, result, project)
     response["skills"] = _project_skill_pool(state, project.project_id)
     return response
+
+
+def _scan_saved_project(state: Any, project: Project) -> JsonObject | None:
+    """A transient repository read cannot undo a committed configuration write."""
+    try:
+        return _scan_preview(state, project)
+    except OSError as error:
+        _LOGGER.warning(
+            "Could not scan saved Project (project=%s error=%s)",
+            project.project_id,
+            type(error).__name__,
+        )
+        return None
 
 
 def _project_skill_pool(state: Any, project_id: str) -> JsonObject:
