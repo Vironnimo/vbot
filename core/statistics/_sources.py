@@ -77,6 +77,10 @@ class SessionSource(Protocol):
         self, after_entry_key: int = 0, *, limit: int = 1000
     ) -> tuple[JsonObject, ...]: ...
 
+    def retained_usage_origins(
+        self, requests: Sequence[tuple[str, str | None]]
+    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]: ...
+
     def list_summaries(
         self,
         agent_id: str,

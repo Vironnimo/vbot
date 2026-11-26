@@ -136,6 +136,12 @@ class ChatSessionManager:
         """Accounting-only own audit across live and archived Session generations."""
         return self._store.usage_history(after_entry_key, limit=limit)
 
+    def retained_usage_origins(
+        self, requests: Sequence[tuple[str, str | None]]
+    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
+        """Return generation, Run id/kind, owner and Sub-Agent flag for retained requests."""
+        return self._store.retained_usage_origins(requests)
+
     async def run_async[Result](
         self, function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any
     ) -> Result:

@@ -22,6 +22,27 @@ _COUNTERS = (
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated")
 
 
+def retained_usage_origins(
+    connection: sqlite3.Connection, requests: Sequence[tuple[str, str | None]]
+) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
+    """Read exact generation and Run provenance, including archived Sessions."""
+    return tuple(
+        (generation, run_id, run_kind, owner_name, bool(subagent))
+        for generation, run_id, run_kind, owner_name, subagent in connection.execute(
+            """
+            SELECT s.generation_id, json_extract(p.value, '$[1]'),
+                r.run_kind, b.owner_name, s.is_subagent
+            FROM json_each(?) p
+            JOIN sessions s ON s.generation_id = json_extract(p.value, '$[0]')
+            LEFT JOIN runs r ON r.session_key = s.session_key
+                AND r.run_id = json_extract(p.value, '$[1]') AND r.inherited = 0
+            LEFT JOIN temporary_session_bindings b ON b.session_key = s.session_key
+            """,
+            (json.dumps(requests),),
+        )
+    )
+
+
 def usage_history(
     connection: sqlite3.Connection, after_entry_key: int, *, limit: int
 ) -> Callable[[], tuple[dict[str, Any], ...]]:

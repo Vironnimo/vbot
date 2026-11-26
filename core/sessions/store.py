@@ -214,6 +214,13 @@ class SessionStore:
             lambda connection: _store_usage.usage_history(connection, after_entry_key, limit=limit)
         )
 
+    def retained_usage_origins(
+        self, requests: Sequence[tuple[str, str | None]]
+    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
+        return self._read(
+            lambda connection: _store_usage.retained_usage_origins(connection, requests)
+        )
+
     # -- Session lifecycle -------------------------------------------------------
 
     def create(
