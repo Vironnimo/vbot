@@ -503,7 +503,12 @@ class AgentStore:
         return self._mutations.restore_update(previous_agent, result)
 
     def rename(
-        self, agent_id: str, new_agent_id: str, *, external_references: Iterable[str] = ()
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        *,
+        external_references: Iterable[str] = (),
+        channel_reply_keys: tuple[tuple[str, str], ...] = (),
     ) -> AgentRenameResult:
         """Start renaming one Identity Agent and apply the Agent-owned half.
 
@@ -537,7 +542,12 @@ class AgentStore:
         Agent-owned half and removes the record. While a rename is pending, no
         other rename starts and neither id can be created.
         """
-        return self._renames.rename(agent_id, new_agent_id, external_references=external_references)
+        return self._renames.rename(
+            agent_id,
+            new_agent_id,
+            external_references=external_references,
+            channel_reply_keys=channel_reply_keys,
+        )
 
     def revert_rename(self, rename: AgentRename) -> AgentRename:
         """Reverse the pending ``rename`` and apply its Agent-owned half back.

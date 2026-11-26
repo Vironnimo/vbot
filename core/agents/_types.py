@@ -335,6 +335,7 @@ class AgentRename:
     target_id: str
     staging_name: str | None = None
     rollback: bool = False
+    channel_reply_keys: tuple[tuple[str, str], ...] = ()
 
     @property
     def old_id(self) -> str:
@@ -353,6 +354,7 @@ class AgentRename:
             target_id=self.source_id,
             staging_name=self.staging_name,
             rollback=not self.rollback,
+            channel_reply_keys=self.channel_reply_keys,
         )
 
 

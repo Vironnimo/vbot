@@ -200,12 +200,22 @@ async def _rename_and_retarget(
     services: AgentRenameServices, agent_id: str, new_agent_id: str
 ) -> AgentRenameOutcome:
     external_references = await identity_agent_references(services, new_agent_id)
-    result = await services.sessions.run_async(
-        services.agents.rename,
-        agent_id,
-        new_agent_id,
-        external_references=external_references,
-    )
+    async with services.channels.owed_reply_route_lock:
+        reply_keys = await services.channels.owed_reply_keys_moving_with_agent(agent_id)
+        result = await services.sessions.run_async(
+            services.agents.rename,
+            agent_id,
+            new_agent_id,
+            external_references=external_references,
+            channel_reply_keys=reply_keys,
+        )
+        try:
+            await _retarget_owed_replies(services, result.rename)
+        except Exception as error:
+            reverse = await _revert_session_scope(services, result.rename, error)
+            if reverse is not None:
+                await services.sessions.run_async(_finish, services, reverse)
+            raise
     try:
         references = await _retarget_on_loop(services, result.rename)
     except Exception as error:
@@ -243,20 +253,46 @@ async def _rename_and_retarget(
 
 async def _revert(services: AgentRenameServices, rename: AgentRename, error: Exception) -> None:
     """Revert a live rename whose references failed; the next start finishes a failed revert."""
+    async with services.channels.owed_reply_route_lock:
+        reverse = await _revert_session_scope(services, rename, error)
+    if reverse is None:
+        return
     try:
-        reverse = await services.sessions.run_async(services.agents.revert_rename, rename)
         await _retarget_on_loop(services, reverse)
     except Exception as revert_error:
-        _LOGGER.error(
-            "Agent rename rollback incomplete; the next start finishes it "
-            "(agent=%s new_agent=%s error=%s)",
-            rename.old_id,
-            rename.new_id,
-            error,
-            exc_info=(type(revert_error), revert_error, revert_error.__traceback__),
-        )
+        _log_rollback_failure(rename, error, revert_error)
         return
     await services.sessions.run_async(_finish, services, reverse)
+
+
+async def _revert_session_scope(
+    services: AgentRenameServices, rename: AgentRename, error: Exception
+) -> AgentRename | None:
+    """Move the Sessions and their owed reply routes back under the same lease."""
+    try:
+        reverse = await services.sessions.run_async(services.agents.revert_rename, rename)
+        await _retarget_owed_replies(services, reverse)
+    except Exception as revert_error:
+        _log_rollback_failure(rename, error, revert_error)
+        return None
+    return reverse
+
+
+def _log_rollback_failure(rename: AgentRename, error: Exception, revert_error: Exception) -> None:
+    _LOGGER.error(
+        "Agent rename rollback incomplete; the next start finishes it "
+        "(agent=%s new_agent=%s error=%s)",
+        rename.old_id,
+        rename.new_id,
+        error,
+        exc_info=(type(revert_error), revert_error, revert_error.__traceback__),
+    )
+
+
+async def _retarget_owed_replies(services: AgentRenameServices, rename: AgentRename) -> None:
+    await services.channels.retarget_owed_run_replies_async(
+        rename.source_id, rename.target_id, rename.channel_reply_keys
+    )
 
 
 def _finish(services: AgentRenameServices, rename: AgentRename) -> bool:
@@ -286,6 +322,7 @@ def _retarget_references(services: AgentRenameServices, rename: AgentRename) -> 
     stored references directly. Blocking.
     """
     source, target = rename.source_id, rename.target_id
+    services.channels.retarget_owed_run_replies(source, target, rename.channel_reply_keys)
     channel_ids = services.channels.retarget_agent(source, target)
     cron_job_ids = _identity_job_ids(services.cron, source, TERMINAL_CRON_JOB_STATUSES)
     for job_id in cron_job_ids:

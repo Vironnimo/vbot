@@ -1210,6 +1210,14 @@ class ChatSessionManager:
         _validate_session_id(address.session_id)
         return self._store.review_forks(address, recursive=recursive)
 
+    async def runs_moving_with_identity_agent(
+        self, agent_id: str, session_runs: Sequence[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Which exact Session/Run pairs belong to the Identity Agent's rename."""
+        return await self._store.run_async(
+            self._store.runs_moving_with_identity_agent, agent_id, session_runs
+        )
+
     def retarget_identity_agent_sessions(self, old_agent_id: str, new_agent_id: str) -> None:
         """Move every global Session of an Identity Agent to its new id, live and archived.
 

@@ -186,7 +186,9 @@ _BASH_TOOL_SETTING_FIELDS = frozenset({BASH_ALLOWED_ENV_KEY})
 
 _AGENT_ORDER_FIELDS = frozenset({"agent_ids", "revision"})
 
-_AGENT_RENAME_FIELDS = frozenset({"source_id", "target_id", "staging_name", "rollback"})
+_AGENT_RENAME_FIELDS = frozenset(
+    {"source_id", "target_id", "staging_name", "rollback", "channel_reply_keys"}
+)
 
 # The sibling directory a case-only rename passes through: ``.<id>.rename-<hex>.tmp``.
 _RENAME_STAGING_NAME = re.compile(r"\.[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.rename-[0-9a-f]{32}\.tmp")
@@ -270,6 +272,16 @@ def validate_agent_rename_data(data: Any) -> list[JsonDiagnostic]:
         add_error(diagnostics, "$.staging_name", "must be null or a rename staging directory name")
     if "rollback" in data and not isinstance(data["rollback"], bool):
         add_error(diagnostics, "$.rollback", "must be a boolean")
+    keys = data.get("channel_reply_keys", [])
+    if not isinstance(keys, list) or any(
+        not isinstance(key, list)
+        or len(key) != 2
+        or not all(isinstance(part, str) and part for part in key)
+        for key in keys
+    ):
+        add_error(
+            diagnostics, "$.channel_reply_keys", "must be an array of Channel and reply id pairs"
+        )
     return diagnostics
 
 
@@ -939,6 +951,7 @@ def _agent_rename_document(rename: AgentRename) -> JsonObject:
         "target_id": rename.target_id,
         "staging_name": rename.staging_name,
         "rollback": rename.rollback,
+        "channel_reply_keys": [list(key) for key in rename.channel_reply_keys],
     }
 
 
@@ -949,6 +962,9 @@ def _agent_rename_from_data(data: Mapping[str, Any]) -> AgentRename:
         target_id=data["target_id"],
         staging_name=data.get("staging_name"),
         rollback=bool(data.get("rollback", False)),
+        channel_reply_keys=tuple(
+            (channel_id, reply_id) for channel_id, reply_id in data.get("channel_reply_keys", [])
+        ),
     )
 
 
