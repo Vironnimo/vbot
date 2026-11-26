@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import AsyncExitStack
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -457,23 +458,6 @@ async def _execute_agent(
         return _notice("agent", "This session can be moved once its current run finishes.")
     if chat_runs.list_queued(context.agent_id, context.session_id, project_id=context.project_id):
         return _notice("agent", "This session can be moved once its queued run finishes.")
-    try:
-        target = await _COMMAND_WORKERS.run(
-            resolver.resolve_agent,
-            target_project_id,
-            target_agent_id,
-        )
-    except AgentResolutionError:
-        return _notice("agent", f"Cannot move to unknown agent: {target_display}")
-    source = (
-        await _COMMAND_WORKERS.run(agents.find, context.agent_id)
-        if context.project_id is None
-        else None
-    )
-    for agent in (target, source):
-        if agent is not None and is_builtin_agent(agent):
-            return _notice("agent", BUILTIN_MOVE_REFUSAL.format(name=agent.name))
-
     source_address = SessionAddress(
         project_id=context.project_id, agent_id=context.agent_id, session_id=context.session_id
     )
@@ -481,91 +465,58 @@ async def _execute_agent(
         project_id=target_project_id, agent_id=target_agent_id, session_id=context.session_id
     )
 
-    async def complete_takeover() -> CommandOutcome:
-        try:
-            # The reference lock keeps an automation from selecting this Session
-            # between the check below and the move.
-            async with (
-                references.lock,
-                chat_runs.session_admission_guard(source_address, target_address),
-            ):
-                await _verify_command_session(context, sessions)
-                metadata = await _command_session_io(
+    async def complete_takeover(guards: AsyncExitStack) -> CommandOutcome:
+        # The Session row and both current-Session pointers move as one unit.
+        async with snapshot_barrier.compound_mutation_async():
+            await sessions.move(source_address, target_address)
+            async with sessions.write_lock(target_address):
+                destination = await _command_session_io(
                     sessions,
-                    "get_metadata_async",
-                    "get_metadata",
-                    source_address,
+                    "get_async",
+                    "get",
+                    target_address,
                 )
-                refusal = _session_move_block_reason(metadata)
-                if refusal is not None:
-                    return _notice("agent", refusal)
-                # An automation addresses its Session by Agent and id: moving the
-                # Session would leave it pointing at nothing.
-                pinned = references.session_references(source_address)
-                if pinned:
-                    return _notice("agent", _pinned_session_refusal(pinned))
+                await _command_session_io(
+                    destination,
+                    "append_async",
+                    "append",
+                    ChatMessage.agent_takeover(
+                        from_address=source_display, to_address=target_display
+                    ),
+                )
+                await _command_session_io(
+                    destination,
+                    "add_note_async",
+                    "add_note",
+                    AGENT_TAKEOVER_NOTE.format(source=source_display),
+                )
 
-                # The Session row and both current-Session pointers move as one unit.
-                async with snapshot_barrier.compound_mutation_async():
-                    await sessions.move(source_address, target_address)
-                    async with sessions.write_lock(target_address):
-                        destination = await _command_session_io(
-                            sessions,
-                            "get_async",
-                            "get",
-                            target_address,
-                        )
-                        await _command_session_io(
-                            destination,
-                            "append_async",
-                            "append",
-                            ChatMessage.agent_takeover(
-                                from_address=source_display, to_address=target_display
-                            ),
-                        )
-                        await _command_session_io(
-                            destination,
-                            "add_note_async",
-                            "add_note",
-                            AGENT_TAKEOVER_NOTE.format(source=source_display),
-                        )
+            if terminal_manager is not None:
+                await terminal_manager.transfer_scope(
+                    TerminalOwner(context.project_id, context.agent_id, context.session_id),
+                    TerminalOwner(target_project_id, target_agent_id, context.session_id),
+                )
+            if command_manager is not None:
+                await command_manager.transfer_scope(source_address, target_address)
 
-                    if terminal_manager is not None:
-                        await terminal_manager.transfer_scope(
-                            TerminalOwner(
-                                context.project_id,
-                                context.agent_id,
-                                context.session_id,
-                            ),
-                            TerminalOwner(
-                                target_project_id,
-                                target_agent_id,
-                                context.session_id,
-                            ),
-                        )
-                    if command_manager is not None:
-                        await command_manager.transfer_scope(source_address, target_address)
+            if context.project_id is None:
+                await _COMMAND_WORKERS.run(
+                    agents.reset_current_after_session_removed,
+                    context.agent_id,
+                    context.session_id,
+                )
+            if target_project_id is None:
+                await _COMMAND_WORKERS.run(
+                    agents.update,
+                    target_agent_id,
+                    current_session_id=context.session_id,
+                )
+            if goals is not None:
+                # The next Run must see the previous Agent's goal paused.
+                await goals.pause_for_takeover(target_address)
 
-                    if context.project_id is None:
-                        await _COMMAND_WORKERS.run(
-                            agents.reset_current_after_session_removed,
-                            context.agent_id,
-                            context.session_id,
-                        )
-                    if target_project_id is None:
-                        await _COMMAND_WORKERS.run(
-                            agents.update,
-                            target_agent_id,
-                            current_session_id=context.session_id,
-                        )
-        except RunAdmissionBlockedError:
-            return _notice(
-                "agent", "This session can be moved once its source and destination are idle."
-            )
-
-        if goals is not None:
-            # The goal was the source Agent's work; the target resumes it only on request.
-            await goals.pause_for_takeover(target_address)
+        # The follow-up must be able to start at the destination.
+        await guards.aclose()
         source_change = _session_change(context.project_id, context.agent_id, context.session_id)
         changes = [
             CommandResourceChange(
@@ -617,10 +568,44 @@ async def _execute_agent(
             resource_changes=tuple(changes),
         )
 
-    # Once the move starts, finish its history, ownership and follow-up transition
-    # before reporting cancellation to the accessor. Individual worker writes
-    # settle themselves, but cannot finish the remaining command on their own.
-    return await settle_before_cancelling(complete_takeover())
+    async with AsyncExitStack() as guards:
+        # Agent lifecycle mutations and new automation references use this same lock.
+        await guards.enter_async_context(references.lock)
+        try:
+            await guards.enter_async_context(
+                chat_runs.session_admission_guard(source_address, target_address)
+            )
+        except RunAdmissionBlockedError:
+            return _notice(
+                "agent", "This session can be moved once its source and destination are idle."
+            )
+        try:
+            target = await _COMMAND_WORKERS.run(
+                resolver.resolve_agent, target_project_id, target_agent_id
+            )
+        except AgentResolutionError:
+            return _notice("agent", f"Cannot move to unknown agent: {target_display}")
+        source = (
+            await _COMMAND_WORKERS.run(agents.find, context.agent_id)
+            if context.project_id is None
+            else None
+        )
+        for agent in (target, source):
+            if agent is not None and is_builtin_agent(agent):
+                return _notice("agent", BUILTIN_MOVE_REFUSAL.format(name=agent.name))
+        await _verify_command_session(context, sessions)
+        metadata = await _command_session_io(
+            sessions, "get_metadata_async", "get_metadata", source_address
+        )
+        refusal = _session_move_block_reason(metadata)
+        if refusal is not None:
+            return _notice("agent", refusal)
+        pinned = references.session_references(source_address)
+        if pinned:
+            return _notice("agent", _pinned_session_refusal(pinned))
+
+        # Once the move starts, finish its history, ownership and follow-up transition.
+        return await settle_before_cancelling(complete_takeover(guards))
 
 
 def _pinned_session_refusal(references: Sequence[AutomationReference]) -> str:
