@@ -632,7 +632,13 @@ async def test_an_interrupted_restore_finishes_from_live_files_and_never_moves_t
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stop",
-    ["commit-fails", "crash-in-its-folder", "crash-in-the-archive", "crash-after-agent-move"],
+    [
+        "commit-fails",
+        "workspace-rollback-fails",
+        "crash-in-its-folder",
+        "crash-in-the-archive",
+        "crash-after-agent-move",
+    ],
 )
 async def test_a_moved_legacy_workspace_survives_a_failed_or_interrupted_restore(
     world: ArchiveWorld, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
@@ -641,6 +647,37 @@ async def test_a_moved_legacy_workspace_survives_a_failed_or_interrupted_restore
     entry_id = legacy_agent_entry(world, folder)
     container = world.data_dir / "archive" / "coder"
     moved = container / "workspace"
+    if stop == "workspace-rollback-fails":
+        from core.archive import _restore
+
+        folder.mkdir()
+        (folder / "occupied.txt").write_text("keep", encoding="utf-8")
+        move = _restore.move_tree
+
+        def refuse_workspace_rollback(source: Path, destination: Path) -> None:
+            if destination == moved:
+                _fail()
+            move(source, destination)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(world.sessions.archive_ledger, "commit_restore", _fail)
+            patched.setattr(_restore, "move_tree", refuse_workspace_rollback)
+            with pytest.raises(OSError):
+                await world.service.restore(entry_id)
+
+        entry = world.entry(entry_id)
+        assert entry.state == "restoring"
+        planned = container / "agent" / "workspace"
+        assert entry.facts["restore_plan"]["workspace_destination"] == str(planned)
+        assert (planned / "notes.md").is_file()
+        world.service.recover()
+        assert world.entry(entry_id).state == "archived"
+        assert (moved / "notes.md").is_file()
+        await world.service.restore(entry_id)
+        workspace = Path(world.agents.get("coder").workspace)
+        assert (workspace / "notes.md").read_text(encoding="utf-8") == "mine"
+        assert (folder / "occupied.txt").read_text(encoding="utf-8") == "keep"
+        return
     if stop == "crash-after-agent-move":
         from core.agents import _archive
 

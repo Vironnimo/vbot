@@ -32,6 +32,8 @@ A Project Anchor that moved live before its older configuration was rewritten ta
 
 Agent restore plans also persist the selected `workspace` and `root_project_id`. If the tree is already live, recovery replays that configuration through `AgentStore.complete_restore_files` before the Session commit, using the normal restore rewrite without repairing an archived current-Session pointer. This includes the default Workspace chosen when a moved legacy Workspace's original folder is occupied (`test_archive_recovery.py`).
 
+A restore that fails and cannot return its moved legacy Workspace to the payload stays `restoring` with its Workspace destination recorded. Startup recovery can use that location even when the Agent and Private Agent trees have already moved back.
+
 ## Provenance limits
 
 - Project archives record each unrooted Agent's immutable creation timestamp (`agent_created_at`) beside its id. Restoration and interrupted-archive compensation re-root only that incarnation. For records without the stamp, an Agent created after the Project archive is excluded; an unreadable timestamp cannot establish identity. A reused id therefore keeps its own default Project and Workspace (`test_archive_service.py`).
