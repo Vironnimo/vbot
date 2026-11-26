@@ -18,6 +18,8 @@ from core.archive import (
     ArchiveEntryDetail,
     ArchiveEntryNotFoundError,
     ArchiveListing,
+    ArchivePurgeConfirmationExpiredError,
+    ArchivePurgeConfirmationLimitError,
     PurgeOutcome,
     RestoreCheck,
     RestoreOutcome,
@@ -59,6 +61,7 @@ _LOGGER = get_logger("server.rpc.archive")
 _LIST_LIMIT_MAX = 200
 _SHOW_SESSION_LIMIT_MAX = 500
 _PURGE_IDS_MAX = 100
+_ARCHIVE_FILTER_FIELDS = frozenset({"kind", "agent_id", "project_id"})
 
 
 async def _list_entries(state: Any, params: JsonObject) -> JsonObject:
@@ -107,20 +110,47 @@ async def _restore_entry(state: Any, params: JsonObject) -> JsonObject:
     return _restore_payload(outcome)
 
 
+async def _preview_purge(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, _ARCHIVE_FILTER_FIELDS, "archive.purge_preview")
+    filters = _entry_filter(params)
+    try:
+        preview = await state.runtime.archive.preview_purge(filters)
+    except ArchivePurgeConfirmationLimitError as exc:
+        raise RpcError("archive_purge_confirmation_limit", str(exc)) from exc
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    return {
+        "confirmation_token": preview.confirmation_token,
+        "count": preview.count,
+        "kept": preview.kept,
+    }
+
+
 async def _purge_entries(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("archive.purge"), "archive.purge")
+    if "confirmation_token" in params:
+        _reject_unsupported(params, {"confirmation_token"}, "archive.purge")
+        token = _required_string(params, "confirmation_token")
+        try:
+            outcome = await state.runtime.archive.purge_confirmed(token)
+        except ArchivePurgeConfirmationExpiredError as exc:
+            raise RpcError("archive_purge_confirmation_expired", str(exc)) from exc
+        except Exception as exc:
+            raise _map_expected_error(exc) from exc
+        return _purge_payload(outcome)
     purge_all = _optional_bool(params, "all", default=False)
     if purge_all == ("entry_ids" in params):
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
-            "archive.purge needs either params.entry_ids or params.all = true, not both",
+            "archive.purge needs exactly one of params.entry_ids, params.all = true, "
+            "or params.confirmation_token",
         )
     entry_ids: list[str] = []
     filters: ArchiveEntryFilter | None = None
     if purge_all:
         filters = _entry_filter(params)
     else:
-        filter_fields = sorted({"kind", "agent_id", "project_id"} & set(params))
+        filter_fields = sorted(_ARCHIVE_FILTER_FIELDS & params.keys())
         if filter_fields:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
@@ -406,5 +436,6 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "archive.list": _list_entries,
         "archive.show": _show_entry,
         "archive.restore": _restore_entry,
+        "archive.purge_preview": _preview_purge,
         "archive.purge": _purge_entries,
     }

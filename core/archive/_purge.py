@@ -26,14 +26,18 @@ from core.archive._operations import (
     prune_empty_parents,
     stored_path,
 )
-from core.archive._types import PendingPurge, PurgedEntry, PurgeOutcome, SkippedPurge
+from core.archive._types import KeptEntry, PendingPurge, PurgedEntry, PurgeOutcome, SkippedPurge
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
+    ARCHIVE_KIND_FILES,
     ARCHIVE_ROOT,
+    ARCHIVE_STATE_ARCHIVED,
     ARCHIVE_STATE_PURGING,
+    ARCHIVE_TREE_WORKSPACE,
     ArchiveEntry,
     ArchiveEntryBusyError,
     ArchiveEntryNotFoundError,
+    ArchiveTree,
 )
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -62,6 +66,43 @@ class _StoppedError(Exception):
     """A stop request ended a purge between two steps."""
 
 
+class _ProtectedEntryError(Exception):
+    def __init__(self, kept: KeptEntry) -> None:
+        self.kept = kept
+
+
+def user_folder_trees(entry: ArchiveEntry) -> tuple[ArchiveTree, ...]:
+    """Recorded user folders and moved Workspaces whose original path is unknown."""
+    marked = entry.facts.get("user_folders")
+    named = (
+        {path for path in marked if isinstance(path, str)} if isinstance(marked, list) else set()
+    )
+    return tuple(
+        tree
+        for tree in entry.trees
+        if tree.path in named or (tree.role == ARCHIVE_TREE_WORKSPACE and not tree.source_path)
+    )
+
+
+def may_hold_user_folders(entry: ArchiveEntry) -> bool:
+    """Whether the entry may hold folders the user owns rather than copies vBot made."""
+    return entry.kind == ARCHIVE_KIND_FILES or bool(user_folder_trees(entry))
+
+
+def kept_for_bulk(entry: ArchiveEntry) -> KeptEntry | None:
+    """Describe a protected entry that bulk deletion must leave alone."""
+    if entry.state == ARCHIVE_STATE_ARCHIVED and may_hold_user_folders(entry):
+        return KeptEntry(
+            entry.entry_id, "files" if entry.kind == ARCHIVE_KIND_FILES else "user_folders"
+        )
+    return None
+
+
+def _check_bulk_claim(entry: ArchiveEntry) -> None:
+    if kept := kept_for_bulk(entry):
+        raise _ProtectedEntryError(kept)
+
+
 def purge_entries(
     services: ArchiveServices,
     entries: Sequence[ArchiveEntry],
@@ -70,6 +111,7 @@ def purge_entries(
     actor: str,
     stopping: threading.Event | None = None,
     should_claim: Callable[[ArchiveEntry], bool] | None = None,
+    bulk: bool = False,
 ) -> PurgeOutcome:
     """Purge ``entries`` one after another; one that does not finish is reported pending.
 
@@ -80,7 +122,8 @@ def purge_entries(
     holds is skipped unchanged, and one that is no longer in the archive is
     reported gone. When ``stopping`` is set, the purge ends before the next
     Session or file it would delete. ``should_claim`` can recheck eligibility
-    just before the claim, after importing Usage.
+    just before the claim, after importing Usage. A bulk purge keeps entries
+    that may hold the user's own folders, checked inside the claim transaction.
     """
     ledger = services.sessions.archive_ledger
     usage_import = ("usage_import", services.data_dir)
@@ -111,11 +154,17 @@ def purge_entries(
     pending: list[PendingPurge] = []
     skipped: list[SkippedPurge] = []
     gone: list[str] = []
+    kept: list[KeptEntry] = []
     for entry in entries:
         try:
             if should_claim is not None and not should_claim(entry):
                 continue
-            claimed.append(ledger.begin_purge(entry.entry_id))
+            if bulk:
+                claimed.append(ledger.begin_purge(entry.entry_id, check=_check_bulk_claim))
+            else:
+                claimed.append(ledger.begin_purge(entry.entry_id))
+        except _ProtectedEntryError as error:
+            kept.append(error.kept)
         except ArchiveEntryNotFoundError:
             # Another operation deleted or restored it first: an expected outcome.
             _LOGGER.debug("Archive entry gone before its purge (entry=%s)", entry.entry_id)
@@ -141,7 +190,7 @@ def purge_entries(
             purged.append(result)
         else:
             pending.append(result)
-    return PurgeOutcome(tuple(purged), tuple(pending), tuple(skipped), tuple(gone))
+    return PurgeOutcome(tuple(purged), tuple(pending), tuple(skipped), tuple(gone), tuple(kept))
 
 
 def _purge_claimed(

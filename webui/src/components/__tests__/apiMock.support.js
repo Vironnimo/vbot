@@ -475,6 +475,7 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
         entry_id: entryId,
         ...(targetId ? { target_id: targetId } : {}),
       }),
+    previewArchivePurge: (params = {}) => call('archive.purge_preview', params),
     purgeArchiveEntries: (params = {}) => call('archive.purge', params),
     // Access: a local server, where nobody signs in, without paired Devices.
     accessLossFromClose,

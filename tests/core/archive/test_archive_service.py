@@ -1283,8 +1283,9 @@ async def test_purge_at_ends_the_retention_period_of_entries_retention_deletes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("record_workspace_origin", [True, False])
+@pytest.mark.parametrize("confirmation", [False, True], ids=["live-filter", "confirmed"])
 async def test_a_purge_of_every_matching_entry_keeps_entries_that_may_hold_user_folders(
-    world: ArchiveWorld, tmp_path: Path, record_workspace_origin: bool
+    world: ArchiveWorld, tmp_path: Path, record_workspace_origin: bool, confirmation: bool
 ) -> None:
     world.agents.create("manager")
     world.agents.create("writer")
@@ -1303,7 +1304,13 @@ async def test_a_purge_of_every_matching_entry_keeps_entries_that_may_hold_user_
         trees=(ArchiveTree("archive/old-files", ARCHIVE_TREE_FILES, None),),
     ).entry_id
 
-    every = await world.service.purge(all_matching=ArchiveEntryFilter())
+    if confirmation:
+        preview = await world.service.preview_purge(ArchiveEntryFilter())
+        assert (preview.count, preview.kept) == (1, 2)
+        assert preview.confirmation_token
+        every = await world.service.purge_confirmed(preview.confirmation_token)
+    else:
+        every = await world.service.purge(all_matching=ArchiveEntryFilter())
 
     assert [item.entry_id for item in every.purged] == [archived.entry_id]
     assert set(every.kept) == {KeptEntry(legacy, "user_folders"), KeptEntry(files, "files")}
@@ -1317,3 +1324,26 @@ async def test_a_purge_of_every_matching_entry_keeps_entries_that_may_hold_user_
     assert named.kept == ()
     assert not (world.data_dir / "archive" / "coder").exists()
     assert not older.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_bulk_purge_rechecks_user_folders_at_claim(world: ArchiveWorld) -> None:
+    world.agents.create("manager")
+    archived = await world.service.archive_agent("manager")
+    entry = world.entry(archived.entry_id)
+    [tree] = entry.trees
+
+    def import_usage() -> None:
+        world.sessions.archive_ledger.update_facts(entry.entry_key, {"user_folders": [tree.path]})
+
+    service = ArchiveService(replace(world.services, import_usage=import_usage))
+    preview = await service.preview_purge(ArchiveEntryFilter())
+    assert (preview.count, preview.kept) == (1, 0)
+    assert preview.confirmation_token
+
+    result = await service.purge_confirmed(preview.confirmation_token)
+
+    assert result.kept == (KeptEntry(entry.entry_id, "user_folders"),)
+    assert not result.purged and not result.skipped
+    assert world.entry(entry.entry_id).state == "archived"
+    assert (world.data_dir / tree.path).is_dir()

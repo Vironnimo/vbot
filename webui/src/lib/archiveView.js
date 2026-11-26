@@ -482,6 +482,10 @@ export function archiveErrorText(error) {
       return t('archive.error.notFound');
     case 'archive_entry_busy':
       return entryBusyText(data);
+    case 'archive_purge_confirmation_expired':
+      return t('archive.purgeAll.confirmationExpired');
+    case 'archive_purge_confirmation_limit':
+      return t('archive.purgeAll.confirmationLimit');
     case 'archive_not_restorable': {
       const blockers = Array.isArray(data.blockers) ? data.blockers : [];
       const texts = blockers

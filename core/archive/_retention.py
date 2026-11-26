@@ -37,14 +37,11 @@ from typing import TYPE_CHECKING
 from core.archive import _purge
 from core.archive.errors import ArchiveRetentionUnknownError
 from core.sessions import (
-    ARCHIVE_KIND_FILES,
     ARCHIVE_KIND_SESSION,
     ARCHIVE_ORIGIN_RECOVERED,
     ARCHIVE_STATE_ARCHIVED,
     ARCHIVE_STATE_PURGING,
-    ARCHIVE_TREE_WORKSPACE,
     ArchiveEntry,
-    ArchiveTree,
 )
 from core.settings.normalizers import ARCHIVE_SETTING_DEFAULTS
 from core.utils.log_conditions import LoggedConditions
@@ -82,27 +79,6 @@ def default_retention_days() -> int | None:
     return days
 
 
-def may_hold_user_folders(entry: ArchiveEntry) -> bool:
-    """Whether ``entry`` may hold folders the user owns rather than copies vBot made.
-
-    Retention and purges of every matching entry leave those entries alone.
-    """
-    return entry.kind == ARCHIVE_KIND_FILES or bool(user_folder_trees(entry))
-
-
-def user_folder_trees(entry: ArchiveEntry) -> tuple[ArchiveTree, ...]:
-    """Recorded user folders and moved Workspaces whose original path is unknown."""
-    marked = entry.facts.get("user_folders")
-    named = (
-        {path for path in marked if isinstance(path, str)} if isinstance(marked, list) else set()
-    )
-    return tuple(
-        tree
-        for tree in entry.trees
-        if tree.path in named or (tree.role == ARCHIVE_TREE_WORKSPACE and not tree.source_path)
-    )
-
-
 def _is_ephemeral_expiry(entry: ArchiveEntry) -> bool:
     return (
         entry.state == ARCHIVE_STATE_ARCHIVED
@@ -121,7 +97,7 @@ def purge_at(entry: ArchiveEntry, retention_days: int | None) -> str | None:
     """
     if retention_days is None or entry.state != ARCHIVE_STATE_ARCHIVED:
         return None
-    if may_hold_user_folders(entry) or entry.origin == ARCHIVE_ORIGIN_RECOVERED:
+    if _purge.may_hold_user_folders(entry) or entry.origin == ARCHIVE_ORIGIN_RECOVERED:
         return None
     try:
         start = parse_canonical_timestamp(entry.retention_start)
@@ -321,7 +297,5 @@ __all__ = [
     "SWEEP_INTERVAL_SECONDS",
     "RetentionSweeper",
     "default_retention_days",
-    "may_hold_user_folders",
     "purge_at",
-    "user_folder_trees",
 ]

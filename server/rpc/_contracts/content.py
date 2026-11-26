@@ -772,9 +772,14 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     ),
 )
 
-RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {}
+RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
+    "archive.purge": {
+        "confirmation_token": "Confirms the matching set shown in the operator's archive dialog.",
+    },
+}
 
 SERVICE_EXCLUSIONS = {
+    "archive.purge_preview": "Issues a one-use confirmation for the operator's archive dialog.",
     "cron.webhook_secret": (
         "Reveals a bearer credential; Extensions use owned triggers or application services."
     ),

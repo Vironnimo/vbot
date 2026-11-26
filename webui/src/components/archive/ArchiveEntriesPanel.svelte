@@ -20,6 +20,7 @@
   import EmptyState from '../ui/EmptyState.svelte';
   import {
     listArchiveEntries,
+    previewArchivePurge,
     purgeArchiveEntries,
     restoreArchiveEntry,
     showArchiveEntry,
@@ -90,7 +91,7 @@
   let busy = $state(false);
   let countingAll = $state(false);
   // The deletion awaiting confirmation: { mode: 'one' | 'selected' | 'all',
-  // entryIds, filters, count, name, holdsOwnFolders, kept }.
+  // entryIds, confirmationToken, filters, count, name, holdsOwnFolders, kept }.
   let purgeConfirm = $state(null);
   // The open "Restore as" dialog: { entry, conflictText, error }.
   let restoreAs = $state(null);
@@ -99,6 +100,7 @@
   let moreRequest = null;
   let detailRequest = 0;
   let detailVisit = 0;
+  let bulkPreviewVisit = 0;
   let disposed = false;
   let lastArchiveToken = null;
   let lastScopeTokens = null;
@@ -202,6 +204,11 @@
     });
   });
 
+  $effect(() => {
+    if (active && !shownEntryId) return;
+    untrack(retirePurgePreview);
+  });
+
   function errorText(error) {
     return typeof error?.message === 'string' ? error.message.trim() : '';
   }
@@ -295,6 +302,7 @@
 
   function setFilter(field, value) {
     if (filters[field] === value) return;
+    retirePurgePreview();
     filters = { ...filters, [field]: value };
     selectedIds.clear();
     entries = [];
@@ -485,50 +493,35 @@
     };
   }
 
-  // Every matching entry that can be deleted now, counted across all pages
-  // so the confirmation names the real number.
+  function retirePurgePreview() {
+    bulkPreviewVisit += 1;
+    countingAll = false;
+    if (purgeConfirm?.mode === 'all') purgeConfirm = null;
+  }
+
+  // The server records the exact entries behind the count shown in the dialog.
   async function requestPurgeAll() {
     if (busy || countingAll) return;
     const originalFilters = filters;
     const filterSnapshot = { ...originalFilters };
-    const visit = detailVisit;
+    const visit = ++bulkPreviewVisit;
     const isCurrentList = () =>
       !disposed &&
       active &&
       !shownEntryId &&
-      detailVisit === visit &&
+      bulkPreviewVisit === visit &&
       filters === originalFilters &&
       !busy &&
       !purgeConfirm &&
       selectedIds.size === 0;
     countingAll = true;
     try {
-      let matching = entries;
-      if (nextCursor) {
-        matching = [];
-        let cursor = null;
-        do {
-          const page = await listArchiveEntries({
-            ...archiveFilters(filterSnapshot),
-            cursor,
-            limit: LIST_LIMIT_MAX,
-          });
-          if (!isCurrentList()) return;
-          matching.push(...(page?.entries ?? []));
-          cursor = page?.next_cursor ?? null;
-        } while (cursor);
-      }
+      const preview = await previewArchivePurge(archiveFilters(filterSnapshot));
       if (!isCurrentList()) return;
-      // Deleting every matching entry keeps those that may hold the user's
-      // own folders; only deleting one by itself removes it.
-      const purgeable = matching.filter(isPurgeable);
-      const kept = purgeable.filter(
-        (entry) => entry.state === 'archived' && mayHoldUserFolders(entry),
-      );
-      const count = purgeable.length - kept.length;
+      const { count, kept, confirmation_token: confirmationToken } = preview;
       if (count === 0) {
         onToast({
-          title: kept.length
+          title: kept
             ? t('archive.purgeAll.onlyOwnFolders')
             : t('archive.purgeAll.nothing'),
           variant: 'info',
@@ -537,20 +530,21 @@
       }
       purgeConfirm = {
         mode: 'all',
+        confirmationToken,
         filters: filterSnapshot,
         count,
         holdsOwnFolders: false,
-        kept: kept.length,
+        kept,
       };
     } catch (error) {
       if (!isCurrentList()) return;
       onToast({
         title: t('archive.loadError'),
-        message: errorText(error),
+        message: archiveErrorText(error),
         variant: 'error',
       });
     } finally {
-      countingAll = false;
+      if (bulkPreviewVisit === visit) countingAll = false;
     }
   }
 
@@ -571,13 +565,13 @@
     const confirm = purgeConfirm;
     purgeConfirm = null;
     if (!confirm || busy) return;
+    if (confirm.mode === 'all' && (!active || shownEntryId)) return;
     busy = true;
     try {
       const result =
         confirm.mode === 'all'
           ? await purgeArchiveEntries({
-              all: true,
-              ...archiveFilters(confirm.filters),
+              confirmationToken: confirm.confirmationToken,
             })
           : await purgeInBatches(confirm.entryIds);
       onToast(
@@ -687,7 +681,7 @@
           {:else}
             <Button
               variant="danger"
-              disabled={busy || purgeableIds.length === 0}
+              disabled={busy || (!nextCursor && purgeableIds.length === 0)}
               loading={countingAll}
               onClick={requestPurgeAll}
               >{filtered

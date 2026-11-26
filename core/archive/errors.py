@@ -17,6 +17,14 @@ class ArchiveRetentionUnknownError(Exception):
     """
 
 
+class ArchivePurgeConfirmationExpiredError(ArchiveEntryError):
+    """The bulk delete confirmation is no longer available."""
+
+
+class ArchivePurgeConfirmationLimitError(ArchiveEntryError):
+    """A bulk delete preview is too large to retain."""
+
+
 class ArchiveAgentBusyError(RunAdmissionBlockedError):
     """The named member prevents archiving its whole Agent group."""
 
@@ -82,6 +90,8 @@ __all__ = [
     "ArchiveEntryError",
     "ArchiveEntryNotFoundError",
     "ArchiveNotRestorableError",
+    "ArchivePurgeConfirmationExpiredError",
+    "ArchivePurgeConfirmationLimitError",
     "ArchiveRestoreConflictError",
     "ArchiveSubjectInUseError",
 ]

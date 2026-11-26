@@ -581,6 +581,16 @@ describe('RPC wrappers', () => {
       { entry_id: 'arc_1', target_id: 'coder-2' },
     ],
     [
+      'archive.purge_preview',
+      (o) => api.previewArchivePurge({ kind: 'session', agentId: 'coder' }, o),
+      { kind: 'session', agent_id: 'coder' },
+    ],
+    [
+      'archive.purge (confirmation)',
+      (o) => api.purgeArchiveEntries({ confirmationToken: 'purge-token' }, o),
+      { confirmation_token: 'purge-token' },
+    ],
+    [
       'archive.purge (entries)',
       (o) => api.purgeArchiveEntries({ entryIds: ['arc_1', 'arc_2'] }, o),
       { entry_ids: ['arc_1', 'arc_2'] },
@@ -1009,6 +1019,15 @@ describe('RPC wrappers', () => {
     [
       'an archive purge naming entries and all',
       () => api.purgeArchiveEntries({ entryIds: ['arc_1'], all: true }),
+      'archive.purge',
+    ],
+    [
+      'an archive purge mixing a confirmation with filters',
+      () =>
+        api.purgeArchiveEntries({
+          confirmationToken: 'purge-token',
+          kind: 'agent',
+        }),
       'archive.purge',
     ],
     [

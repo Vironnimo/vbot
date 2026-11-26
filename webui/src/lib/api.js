@@ -222,6 +222,7 @@ export {
   listArchiveEntries,
   showArchiveEntry,
   restoreArchiveEntry,
+  previewArchivePurge,
   purgeArchiveEntries,
 } from './api/management.js';
 export {

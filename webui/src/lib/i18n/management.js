@@ -1404,6 +1404,10 @@ export default Object.freeze({
     'Delete {count} matching items permanently?',
   'archive.purgeAll.matching': 'Delete all matching…',
   'archive.purgeAll.nothing': 'Nothing here can be deleted right now.',
+  'archive.purgeAll.confirmationExpired':
+    'This confirmation is no longer available. Open the bulk-delete dialog again.',
+  'archive.purgeAll.confirmationLimit':
+    'Too many items to confirm together. Select fewer items or narrow the filters.',
   'archive.purgeAll.onlyOwnFolders':
     'Deleting everything here skips items that may hold folders of your own. Delete each by itself to remove it.',
   'archive.purgeAll.keptOne':

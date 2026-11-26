@@ -10,6 +10,14 @@ A delete with `permanent: true` archives the same way, then purges exactly the e
 
 `purge(entry_ids, all_matching=, reason=, actor=)` returns `PurgeOutcome(purged, pending, skipped, gone, kept)`. An unknown id refuses the whole call with `ArchiveEntryNotFoundError` and a non-`archived`/`purging` entry with `ArchiveEntryBusyError` (with the same `reason` and `details` as the restore check, `_restore.busy_error`), before anything is deleted. `all_matching` skips entries in other states and keeps every `archived` entry that may hold the user's folders (see Due computation), reported in `kept` (`KeptEntry`, reason `files` or `user_folders`). A `purging` one is continued. A pending entry (`PendingPurge.reason`: `usage_import_failed` for an entry already `purging`, `stopped` or the failure's exception class) began its deletion and stays `purging`, and the call wakes the retention sweep. An entry another operation took between that check and the claim is `skipped` (`SkippedPurge`, reason `busy` with the state it holds; nothing deleted, never retried) or `gone` (its id: another operation deleted or restored it, which callers count as done); a failed usage import (`usage_import_failed`) or a claim that failed otherwise skips an `archived` entry unchanged with that reason.
 
+## Bulk delete confirmation
+
+`preview_purge(filters)` counts the purgeable matches and issues a one-use token for their exact entry IDs. Entries whose deletion is in progress can be resumed. Entries that may hold user folders stay outside the confirmed target set. The preview returns their count separately and omits the token when there is nothing to delete.
+
+`purge_confirmed(token)` reloads the recorded targets on submit. It reports disappeared entries as `gone`, busy ones as `skipped`, and newly protected ones as `kept`. Before claiming an entry, both confirmed and live-filter bulk purges check user-folder protection on the current row inside the ledger transaction. Named purges can still deliberately delete protected archives.
+
+Confirmations expire after five minutes or when the Archive service restarts. The service retains at most 32 confirmations and 100,000 total entry IDs, evicting the oldest confirmations as needed. A set above that size requires narrower filters or a selection.
+
 ## Purge order
 
 - Group entries release Agent Secret grants separately for the owner and each Private Agent, only while no live Agent or other standalone/group entry holds that id. Restoring under a new owner id moves only the owner's grants; private member ids stay unchanged.

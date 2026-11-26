@@ -149,7 +149,7 @@ class SkippedPurge:
 
 @dataclass(frozen=True)
 class KeptEntry:
-    """An entry a purge of every matching entry keeps: it may hold the user's folders.
+    """An entry a bulk purge keeps because it may hold the user's folders.
 
     ``reason`` is ``files`` (older archived content) or ``user_folders`` (the
     entry names folders the user may own). Only a purge that names the entry
@@ -161,12 +161,21 @@ class KeptEntry:
 
 
 @dataclass(frozen=True)
+class PurgePreview:
+    """A bulk deletion's fixed count and its short-lived confirmation token."""
+
+    confirmation_token: str | None
+    count: int
+    kept: int
+
+
+@dataclass(frozen=True)
 class PurgeOutcome:
     """What a purge did with each entry it was given.
 
     ``gone`` names the entries no longer in the archive when the purge reached
     them: another operation deleted or restored them in the meantime. ``kept``
-    lists the matching entries a purge of every matching entry left alone.
+    lists protected entries a bulk purge left alone.
     """
 
     purged: tuple[PurgedEntry, ...] = ()
@@ -244,6 +253,7 @@ __all__ = [
     "PendingPurge",
     "ProjectArchiveOutcome",
     "PurgeOutcome",
+    "PurgePreview",
     "PurgedEntry",
     "RestoreCheck",
     "RestoreOutcome",

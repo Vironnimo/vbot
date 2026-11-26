@@ -759,7 +759,12 @@ def finish_restore(connection: sqlite3.Connection, entry_key: int) -> None:
 # -- Purge -----------------------------------------------------------------------
 
 
-def begin_purge(connection: sqlite3.Connection, entry_id: str) -> ArchiveEntry:
+def begin_purge(
+    connection: sqlite3.Connection,
+    entry_id: str,
+    *,
+    check: Callable[[ArchiveEntry], None] | None = None,
+) -> ArchiveEntry:
     """Claim an ``archived`` entry for deletion; a ``purging`` one is resumed."""
     entry = entry_by_id(connection, entry_id)
     if entry is None:
@@ -767,6 +772,8 @@ def begin_purge(connection: sqlite3.Connection, entry_id: str) -> ArchiveEntry:
     if entry.state == ARCHIVE_STATE_PURGING:
         return entry
     _require_state(connection, entry.entry_key, ARCHIVE_STATE_ARCHIVED)
+    if check is not None:
+        check(entry)
     connection.execute(
         "UPDATE archive_entries SET state = ? WHERE entry_key = ?",
         (ARCHIVE_STATE_PURGING, entry.entry_key),
