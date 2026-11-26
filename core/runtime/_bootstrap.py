@@ -373,7 +373,11 @@ def bootstrap(runtime: Runtime) -> None:
         )
         from core.model_tasks.video_recovery import VideoRecovery
 
-        video_recovery = VideoRecovery(runtime, partial(authorize_recovered_video, runtime))
+        video_recovery = VideoRecovery(
+            runtime,
+            partial(authorize_recovered_video, runtime),
+            usage_recorder=runtime._usage_recorder,
+        )
         runtime._video = VideoService(
             runtime._model_tasks,
             runtime,

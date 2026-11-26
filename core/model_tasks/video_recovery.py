@@ -7,14 +7,15 @@ import errno
 import hashlib
 import sqlite3
 import stat
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.chat.wire_shaping import quote_external_value
-from core.database import DatabaseUnavailableError
+from core.database import DatabaseError, DatabaseUnavailableError
 from core.model_tasks.artifacts import (
     BeforeOutputWrite,
     GeneratedMediaArtifact,
@@ -23,6 +24,7 @@ from core.model_tasks.artifacts import (
     persist_guarded_artifact,
 )
 from core.model_tasks.model_tasks import TaskModelTargetRef, parse_task_model_target_id
+from core.model_tasks.task_execution import task_usage
 from core.model_tasks.video_providers import (
     ProviderVideoClient,
     VideoJobEndedError,
@@ -41,6 +43,7 @@ from core.utils.workers import cancel_and_wait, settle_before_cancelling
 if TYPE_CHECKING:
     from core.runtime.runtime import Runtime
     from core.sessions import SessionAddress
+    from core.usage import UsageRecorder
 
 _LOGGER = get_logger("video.recovery")
 
@@ -63,10 +66,15 @@ def video_extension(media_type: str) -> str:
 
 class VideoRecovery:
     def __init__(
-        self, runtime: Runtime, authorize: Callable[[VideoJob, Path], Awaitable[None]]
+        self,
+        runtime: Runtime,
+        authorize: Callable[[VideoJob, Path], Awaitable[None]],
+        *,
+        usage_recorder: UsageRecorder | None = None,
     ) -> None:
         self.runtime = runtime
         self._authorize = authorize
+        self._usage_recorder = usage_recorder
         self._worker: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._closing = False
@@ -105,6 +113,8 @@ class VideoRecovery:
         target: str,
         job_id: str,
         origin: str,
+        *,
+        usage_call_id: str | None = None,
     ) -> None:
         sessions = self.runtime.chat_sessions
         await settle_before_cancelling(
@@ -119,6 +129,7 @@ class VideoRecovery:
                 origin,
                 str(directory),
                 str(delivery.root),
+                usage_call_id,
             )
         )
         self.start()
@@ -238,7 +249,13 @@ class VideoRecovery:
             try:
                 async with self._slots:
                     await guard(path)
-                    result = await client.collect_existing(job.job_id, job.origin)
+                    result = await client.collect_existing(
+                        job.job_id,
+                        job.origin,
+                        on_usage=partial(self._enrich_usage, job)
+                        if job.usage_call_id and self._usage_recorder is not None
+                        else None,
+                    )
             except VideoJobUncollectableError:
                 await self._deliver(
                     job,
@@ -261,6 +278,20 @@ class VideoRecovery:
         await self._deliver(
             job, f"Video saved to {quote_external_value(path.as_posix())}", path=path
         )
+
+    async def _enrich_usage(self, job: VideoJob, report: Mapping[str, Any]) -> None:
+        assert self._usage_recorder is not None and job.usage_call_id is not None
+        usage = task_usage(report)
+        if not usage:
+            return
+        try:
+            await self._usage_recorder.update(job.usage_call_id, usage)
+        except (DatabaseError, OSError, sqlite3.Error, ValueError) as error:
+            _LOGGER.warning(
+                "Recovered video Usage could not be recorded (receipt=%s error=%s)",
+                job.id,
+                type(error).__name__,
+            )
 
     async def _check_origin(self, job: VideoJob) -> None:
         sessions = self.runtime.chat_sessions

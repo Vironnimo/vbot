@@ -270,15 +270,16 @@ class VideoService:
             try:
                 if self.recovery is not None and delivery is not None:
                     target_ref = await self.recovery.pin(target_ref)
+                usage = TaskUsage(
+                    self._usage_recorder,
+                    TASK_VIDEO_GENERATION,
+                    target_ref,
+                    context=usage_context,
+                )
                 client = await ProviderVideoClient.from_runtime_async(
                     self._runtime,
                     target_ref,
-                    usage_observer=TaskUsage(
-                        self._usage_recorder,
-                        TASK_VIDEO_GENERATION,
-                        target_ref,
-                        context=usage_context,
-                    ),
+                    usage_observer=usage,
                     debug_context=task_debug_context(usage_context, target_ref),
                 )
             except (ConfigError, KeyError) as exc:
@@ -299,7 +300,13 @@ class VideoService:
                 assert self.recovery is not None and delivery is not None
                 attempt.seal()
                 try:
-                    await self.recovery.accepted(*delivery, target_ref.target, job_id, origin)
+                    await self.recovery.accepted(
+                        *delivery,
+                        target_ref.target,
+                        job_id,
+                        origin,
+                        usage_call_id=usage.latest_call_id,
+                    )
                 except DatabaseUnavailableError, sqlite3.Error, OSError:
                     _LOGGER.exception(
                         "Video receipt unavailable, continuing foreground collection (job=%s)",

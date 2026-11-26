@@ -30,6 +30,8 @@ Shutdown cancels the owned status polls directly and drains their cost watchers,
 
 `VideoRecovery` records the accepted job on its original Run and Tool call before polling. Recovery retrieves that id on the original Provider endpoint and pinned account. A definitive failed job releases its receipt before an eligible configured fallback. A pending Tool result makes the job collectable during the same Run. After a shutdown or process restart ordinary Sessions resume collection. A cancelled Run, expired execution owner, replaced or archived Session cannot receive the result. The current Session permission boundary and original lexical and resolved directory are checked before collection, exclusive publication and delivery. Temporary per-call grants do not outlive the call.
 
+The receipt stores the Usage id of the exact accepted create attempt. A recovery status response can enrich that original call before download or terminal failure, with the normal Usage update semantics. A missing measurement, a receipt without a Usage id, or an unavailable ledger does not block collection. Recovery does not add a Model request for a status poll.
+
 The receipt records the digest and selected filename before publication. On another pass an already published matching file is reused. A normal Tool result confirms foreground delivery. A background result is acknowledged in the same transaction as the completion input, including grouped Extension continuations. A missing job, definitive refusal or changed destination produces a terminal notice. A response with no accepted job id never enters background collection.
 
 ## Agent-facing text

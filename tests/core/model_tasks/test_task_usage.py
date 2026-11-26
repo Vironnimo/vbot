@@ -6,16 +6,19 @@ import asyncio
 import base64
 import io
 import json
+import shutil
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import respx
 
-from core.database import write_bootstrap_marker
+from core.chat.messages import ChatMessage
+from core.database import DatabaseUnavailableError, write_bootstrap_marker
 from core.model_tasks.decision_pricing import price_decision_usage, pricing_for_decision
 from core.model_tasks.decision_profile import decision_profile
 from core.model_tasks.decisions import DecisionService
@@ -27,8 +30,9 @@ from core.model_tasks.model_tasks import TaskModelService, parse_task_model_targ
 from core.model_tasks.music import MusicService
 from core.model_tasks.speech import SpeechService
 from core.model_tasks.task_execution import TaskUsage, TaskUsageContext, task_usage
-from core.model_tasks.video import VideoService
+from core.model_tasks.video import VideoOutcomeUnknownError, VideoService
 from core.model_tasks.video_providers import ProviderVideoClient
+from core.model_tasks.video_recovery import VideoDelivery, VideoRecovery
 from core.models.models import ModelRegistry
 from core.models.pricing import TokenPricing, TokenRates
 from core.providers.errors import ProviderError
@@ -36,6 +40,7 @@ from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfi
 from core.providers.task_client import ProviderTaskClient
 from core.providers.token_getter import StaticTokenGetter
 from core.providers.wire_profile import DecisionWire
+from core.sessions import ChatSessionManager
 from core.usage import UsageRecorder
 from tests.core.model_tasks.model_tasks_test_support import (
     configured_task_target,
@@ -290,6 +295,93 @@ async def test_video_poll_updates_create_usage_before_download_failure(
     _, records = read_ledger(recorder)
     assert len(records) == 1
     assert records[0].usage["reported_cost_usd"] == 0.4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["delivered", "download-failed", "ledger-unavailable"])
+@respx.mock
+async def test_recovered_video_enriches_only_the_accepted_post_after_restart(
+    tmp_path: Path,
+    current_session_store_template: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    data = tmp_path / "data"
+    output = tmp_path / "output"
+    shutil.copytree(current_session_store_template, data)
+    monkeypatch.setattr("core.model_tasks.video_providers.VIDEO_POLL_INTERVAL_SECONDS", 0)
+    create = respx.post(BASE + "/videos").mock(
+        side_effect=[
+            httpx.Response(429, json={"usage": {"cost": 0.1}}),
+            httpx.Response(202, json={"id": "job", "status": "pending"}),
+        ]
+    )
+    status = respx.get(BASE + "/videos/job").respond(404)
+    content = respx.get(BASE + "/videos/job/content?index=0").respond(
+        503 if outcome == "download-failed" else 200, content=b"video"
+    )
+    runtime = _runtime()
+    runtime.provider_credentials = SimpleNamespace(resolve_account_id=lambda *_: "default")
+    runtime.trigger_service = SimpleNamespace(submit_completion=AsyncMock())
+    manager = runtime.chat_sessions = ChatSessionManager(data)
+    recorder = UsageRecorder(data / "model-usage.db", session_source=manager)
+    guard = AsyncMock()
+    recovery = VideoRecovery(runtime, guard, usage_recorder=recorder)
+    service = VideoService(_Bindings(), runtime, usage_recorder=recorder, recovery=recovery)
+    try:
+        session = manager.create("coder").start_run("original")
+        session.append(ChatMessage.user("Generate a video"))
+        await session.start_tool_invocation_async(
+            call_id="call", name="generate_video", started_at="2026-01-01T00:00:00Z"
+        )
+        assert session.generation_id is not None
+        with pytest.raises(VideoOutcomeUnknownError) as problem:
+            await service.generate_artifact(
+                "Generate a video",
+                output_dir=output,
+                before_output_write=guard,
+                delivery=VideoDelivery(session.generation_id, "original", "call", output),
+            )
+        assert problem.value.collection_pending
+        _, (rejected, accepted) = read_ledger(recorder)
+        assert (rejected.status, accepted.status) == ("failed", "completed")
+        assert rejected.usage["reported_cost_usd"] == 0.1
+        assert "reported_cost_usd" not in accepted.usage
+    finally:
+        await service.aclose()
+        await recorder.aclose()
+        manager.close()
+
+    status.respond(200, json={"status": "completed", "usage": {"cost": 0.4}})
+    manager = runtime.chat_sessions = ChatSessionManager(data)
+    recorder = UsageRecorder(data / "model-usage.db", session_source=manager)
+    try:
+        manager.recover_interrupted_runs()
+        (job,) = manager.video_jobs.pending()
+        assert job.usage_call_id == accepted.id
+        if outcome == "ledger-unavailable":
+            monkeypatch.setattr(
+                recorder, "update", AsyncMock(side_effect=DatabaseUnavailableError("busy"))
+            )
+        resumed = VideoRecovery(runtime, guard, usage_recorder=recorder)
+        await resumed._try_collect(job)
+        _, records = read_ledger(recorder)
+        assert len(records) == 2
+        by_id = {record.id: record for record in records}
+        assert by_id[rejected.id] == rejected
+        assert by_id[accepted.id].status == accepted.status
+        assert by_id[accepted.id].usage.get("reported_cost_usd") == (
+            None if outcome == "ledger-unavailable" else 0.4
+        )
+        assert create.call_count == 2 and content.called
+        if outcome == "download-failed":
+            runtime.trigger_service.submit_completion.assert_not_awaited()
+        else:
+            runtime.trigger_service.submit_completion.assert_awaited_once()
+            assert [path.read_bytes() for path in output.iterdir()] == [b"video"]
+    finally:
+        await recorder.aclose()
+        manager.close()
 
 
 @pytest.mark.asyncio

@@ -157,6 +157,11 @@ class TaskUsage:
         }
         self._latest_call_id = ""
 
+    @property
+    def latest_call_id(self) -> str | None:
+        """The last observed POST attempt's durable Usage id, if recorded."""
+        return self._latest_call_id or None
+
     async def start(self) -> str:
         if self._recorder is None:
             return ""

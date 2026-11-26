@@ -195,7 +195,13 @@ class ProviderVideoClient(ProviderTaskClient):
                 await ended_without_video()
             raise
 
-    async def collect_existing(self, job_id: str, origin: str) -> VideoGenerationResult | None:
+    async def collect_existing(
+        self,
+        job_id: str,
+        origin: str,
+        *,
+        on_usage: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
+    ) -> VideoGenerationResult | None:
         """Check one accepted job once, keeping credentials and the id on its original endpoint."""
         if origin != self._base_url:
             raise ConfigError("Video endpoint changed after submission")
@@ -205,6 +211,8 @@ class ProviderVideoClient(ProviderTaskClient):
             timeout=VIDEO_REQUEST_TIMEOUT_SECONDS,
             parse=job.parse,
         )
+        if on_usage is not None and (usage := self._video_usage(status)) is not None:
+            await on_usage(usage)
         if failure := job.failure(status):
             raise VideoJobEndedError(str(failure), retryable=False)
         if status.get("status") not in job.done:
@@ -255,13 +263,17 @@ class ProviderVideoClient(ProviderTaskClient):
 
     @override
     async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
-        if self._provider.adapter != "google":
-            return await super()._observe_response_usage(response)
         try:
             body = response.json()
         except ValueError, UnicodeError:
             return None
-        return _interactions_usage(body.get("usage") if isinstance(body, Mapping) else None)
+        return self._video_usage(body) if isinstance(body, Mapping) else None
+
+    def _video_usage(self, body: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        raw_usage = body.get("usage")
+        if self._provider.adapter == "google":
+            return _interactions_usage(raw_usage)
+        return raw_usage if isinstance(raw_usage, Mapping) else None
 
     async def _await_completion(
         self,
