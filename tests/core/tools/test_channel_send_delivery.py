@@ -151,6 +151,10 @@ def test_a_checklist_reaches_the_channel_as_its_keyboard(
             ChannelError("Telegram rejected the message"),
             "channel_error",
         ),
+        (
+            ChannelError("The Channel connection changed while preparing delivery"),
+            "channel_error",
+        ),
         # A visible part or an unanswered write: repeating the call can duplicate it.
         (
             ChannelError("Channel request could not be confirmed", possibly_delivered=True),
@@ -170,6 +174,7 @@ def test_a_checklist_reaches_the_channel_as_its_keyboard(
     ids=[
         "inactive-channel",
         "platform-rejection",
+        "connection-replaced-before-send",
         "possibly-delivered",
         "failure-while-sending",
         "timeout",
@@ -224,7 +229,13 @@ def test_the_chats_session_gets_a_note_of_what_was_sent(
     delivered(envelope)
     note = tool.note()
     tool.service.record_outbound_note.assert_awaited_once_with(
-        "tg-main", "111", note, thread_id=thread, skip_session_id="session-1"
+        "tg-main",
+        "111",
+        note,
+        thread_id=thread,
+        skip_session_id="session-1",
+        expected_agent_id="agent-1",
+        expected_platform="telegram",
     )
     assert json.loads(note.split("\n", 1)[1]) == {"sender_agent_id": "agent-1", **record}
     assert "</system-reminder>" not in note

@@ -385,6 +385,8 @@ async def _handle_channel_send_tool(
             "files": prepared.files or None,
             "thread_id": thread_id,
             "buttons": prepared.buttons,
+            "expected_agent_id": prepared.channel_config.agent_id,
+            "expected_platform": prepared.channel_config.platform,
         }
         # Channels route Identity Sessions. A Project Session keeps the legacy raw
         # callback instead of pretending its same-named Session lives in identity storage.
@@ -439,6 +441,7 @@ async def _handle_channel_send_tool(
             thread_id=thread_id,
             sender_session_id=context.session_id,
             sender_agent_id=context.agent_id,
+            expected_platform=prepared.channel_config.platform,
             message=prepared.message,
             files=prepared.files,
             checklist=prepared.checklist,
@@ -597,6 +600,7 @@ async def _record_outbound_message_note(
     thread_id: str | None,
     sender_session_id: str,
     sender_agent_id: str,
+    expected_platform: str,
     message: str | None,
     files: list[FileData],
     checklist: list[ChecklistItem] | None = None,
@@ -611,6 +615,8 @@ async def _record_outbound_message_note(
             note,
             thread_id=thread_id,
             skip_session_id=sender_session_id,
+            expected_agent_id=sender_agent_id,
+            expected_platform=expected_platform,
         )
     except Exception as error:
         # The outbound message already went out; failing to record context into the target
