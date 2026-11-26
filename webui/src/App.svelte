@@ -226,7 +226,8 @@
         return dateTimePrefs.timeZone;
       },
       subscribe: extensions.subscribeInvalidations,
-      onSettingsCommit: (settings) => (setup.settings = settings),
+      readSettings: setup.readSettings,
+      onSettingsCommit: setup.acceptEditorSettings,
       notifyError: (error) =>
         desktop.showToast({ title: error.message, variant: 'error' }),
       toast: (message, variant) =>
@@ -550,16 +551,18 @@
     }
   };
 
+  let webuiBuildCheckRevision = 0;
   // Every (re)connection may follow an update that replaced the served WebUI.
   const checkWebuiBuild = async () => {
+    const revision = ++webuiBuildCheckRevision;
+    const version = appControllerState.connectionSnapshot?.server?.version;
     appNotices.connectionOpened();
     try {
-      appControllerState.webuiOutdated =
-        await isWebuiOutdated(getServedWebuiBuild);
-      if (!appControllerState.webuiOutdated && !desktop.restartOffered) {
-        appNotices.sawVersion(
-          appControllerState.connectionSnapshot?.server?.version,
-        );
+      const outdated = await isWebuiOutdated(getServedWebuiBuild);
+      if (revision !== webuiBuildCheckRevision) return;
+      appControllerState.webuiOutdated = outdated;
+      if (!outdated && !desktop.restartOffered) {
+        appNotices.sawVersion(version);
       }
     } catch {
       // Keep the last answer when the served build cannot be read.
@@ -722,6 +725,7 @@
     void setup.loadAppSettings();
 
     return () => {
+      webuiBuildCheckRevision += 1;
       autosave.destroy();
       stopDesktopSessionRequests();
       stopDesktopRestartRequests();
@@ -1021,8 +1025,7 @@
               navigation={navigator.view('skills')}
               onToast={desktop.showToast}
               settings={setup.settings}
-              onSettingsCommit={(nextSettings) =>
-                (setup.settings = nextSettings)}
+              onSettingsCommit={setup.acceptEditorSettings}
               onOpenSession={chatNavigation.navigateToSession}
               {skillsRefreshToken}
               agentsRefreshToken={selection.agentsRefreshToken}

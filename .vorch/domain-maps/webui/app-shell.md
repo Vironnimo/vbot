@@ -78,6 +78,8 @@ The HTML preloads the same-origin access-status request after the built entry an
 
 ## Navigation
 
+When browser policy denies access to sessionStorage, the navigator starts and keeps its in-memory stack for the current document.
+
 `lib/navigation.svelte.js` is the one owner of Back/Forward. App creates its navigator (`createNavigator`) and provides it through Svelte context (`provideNavigation`, `useNavigation`); views never touch `window.history`. Coverage: `lib/__tests__/navigation.test.js`, `__tests__/App.navigation.test.js`.
 
 - **Location:** `{view, place, extra}`: the main view, a view-owned `place` (string segments naming the shown record or sub-page) and, for Chat only, structured `extra`. The URL hash spells view and place (`#skills/all/<skill>`; segments URL-encoded except `:` and `@`), so a copied URL or a reload opens the same place. Each entry's history state is `{marker: 'vbot.location', index, view, place, extra}`; the entry stack is mirrored in sessionStorage (`vbot.navigation.stack`, the last 200 entries) so a reload keeps what Back and Forward lead to and the place each view was last shown at (a new document starts a new stack). A typed or linked hash becomes a new entry after the current one.
@@ -110,6 +112,8 @@ Places per view (details with each view's map):
 | Extension page | the page's route segments (`/swarms/<id>/<tab>`) | the page's start (route `''`) |
 
 ## Server connection and events
+
+The latest hello owns the pending WebUI build check. A slower response for an earlier hello or a page already torn down cannot change the reload notice or the remembered running version. Startup and Contribution Settings reads share the App setup owner's freshness guard, and Settings, Skills and Contribution saves supersede outstanding reads.
 
 - `subscribeServerEvents()` opens the app-wide WebSocket. A `connection_ready` payload establishes the server epoch, replay position, and replay completeness; reconnect logic distinguishes a fresh connection, complete resume, replay gap, and server restart.
 - Reconnect uses bounded backoff and exposes connection state to the shell. A 4401/4403/4503 close is an access loss: no reconnect is scheduled and the access gate takes over (Access gate above). A short interruption is tolerated before the offline notice is shown so transient browser/network churn does not flash disruptive UI.
