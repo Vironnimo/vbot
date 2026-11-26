@@ -81,6 +81,8 @@ def test_folder_instructions_govern_paths_below_their_folder(tmp_path: Path) -> 
     assert finder.files_for([loaded.parent / "guide.md"]) == []
     # A main instruction file location is repository-wide, whichever main file loads.
     assert finder.files_for([repo / ".claude/skills/s/SKILL.md"]) == []
+    claude_folder = _write(repo, ".claude/GEMINI.md")
+    assert finder.files_for([repo / ".claude/skills/s/SKILL.md"]) == [claude_folder]
     # Package folders and paths outside the repository contribute nothing.
     assert finder.files_for([repo / "node_modules/pkg/index.js"]) == []
     assert finder.files_for([tmp_path / "elsewhere.py", repo / "README.md"]) == []
