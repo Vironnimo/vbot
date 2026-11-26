@@ -424,6 +424,10 @@ describe('Live voice relay media', () => {
     f.api.startLiveCall
       .mockResolvedValueOnce({ error: 'media_mismatch' })
       .mockResolvedValueOnce(RELAY_RESULT);
+    f.peer.close.mockImplementation(() => {
+      f.peer.connectionState = 'closed';
+      f.peer.emit('connectionstatechange');
+    });
 
     await f.controller.start();
 
@@ -948,7 +952,7 @@ describe('Live voice media and connection failures', () => {
     // A socket closed as ended is a call that ended.
     ['ended', { code: 'ended', severity: 'info' }, false],
     ['unknown_call', { code: 'connection_lost', severity: 'error' }, true],
-    ['replaced', { code: 'connection_lost', severity: 'error' }, true],
+    ['replaced', { code: 'replaced', severity: 'info' }, false],
     ['signed_out', { code: 'connection_lost', severity: 'error' }, true],
   ])(
     'ends the call without reattaching when the socket closes as %s',

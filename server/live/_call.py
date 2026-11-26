@@ -411,6 +411,7 @@ class LiveCallEntry:
         while self._buffer:
             owner.send(self._buffer.popleft())
         self._owner = owner
+        self._app_context = None
         self._owner_attached = True
         self._cancel_timer()
         if call is not None:
@@ -427,6 +428,7 @@ class LiveCallEntry:
         if self._owner is not owner:
             return
         self._owner = None
+        self._app_context = None
         self._requeue_owner(owner)
         if self.ended:
             self._on_finalized(self)
@@ -531,6 +533,7 @@ class LiveCallEntry:
     def _owner_lagged(self, owner: LiveOwnerStream) -> None:
         _LOGGER.warning("Live owner socket fell behind (call=%s)", self.log_id)
         self._owner = None
+        self._app_context = None
         owner.end(LIVE_SOCKET_CLOSE_LAGGED)
         self._requeue(owner.take_undelivered())
         if self.call is not None:
