@@ -12,7 +12,11 @@ import respx
 
 import core.providers._catalog_refresh as catalog_refresh
 from core.models.models import ModelRegistry
-from core.providers.account_catalogs import AccountCatalogs, account_model_routes
+from core.providers.account_catalogs import (
+    AccountCatalogs,
+    account_model_routes,
+    credential_fingerprint,
+)
 from core.providers.accounts import Account
 from core.providers.credentials import ProviderCredentialResolver
 from core.providers.providers import AuthConfig, ConnectionConfig, OAuthConfig, ProviderRegistry
@@ -169,3 +173,26 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
     assert all("business" not in path.read_text() for path in store.rglob("*.json"))
     await runtime.aclose_transports()
     runtime.close_wire_observations()
+
+
+def test_private_catalog_retries_unreadable_membership_without_logging_account(
+    tmp_path: Path,
+    deny_access,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    account = Account("opencode-zen", "api-key", "private_slot")
+    credential = credential_fingerprint("test-key")
+    model_ids = frozenset({"model"})
+    AccountCatalogs(tmp_path).replace(account, credential, model_ids)
+    catalog = AccountCatalogs(tmp_path)
+    deny_access(next(tmp_path.rglob("*.json")))
+
+    with caplog.at_level(logging.INFO, logger="vbot.providers.catalogs"):
+        assert catalog.get(account, credential) is None
+        assert catalog.get(account, credential) is None
+        monkeypatch.undo()
+        assert catalog.get(account, credential) == model_ids
+
+    assert [record.levelno for record in caplog.records] == [logging.WARNING, logging.INFO]
+    assert account.account_id not in caplog.text
