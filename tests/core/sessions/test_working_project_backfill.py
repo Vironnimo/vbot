@@ -7,10 +7,12 @@ import json
 import logging
 import shutil
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from core.database import DatabaseFormatError
 from core.runs import RunKind
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
@@ -135,3 +137,33 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
     _write(tmp_path / "agents/coder/agent.json", {"root_project_id": "beta"})
     _write(tmp_path / "projects/beta/project.json", {"cwd": str(tmp_path)})
     assert _rerun_migration(tmp_path) == stored
+
+
+@pytest.mark.parametrize("unavailable", ["agents/coder/agent.json", "projects/alpha/project.json"])
+def test_working_project_migration_retries_after_a_configuration_read_failure(
+    tmp_path: Path,
+    current_session_store_template: Path,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+    unavailable: str,
+) -> None:
+    for name in ("data-store.json", "sessions.db"):
+        shutil.copy2(current_session_store_template / name, tmp_path)
+    manager = ChatSessionManager(tmp_path)
+    address = manager.create("coder", session_id="existing", working_project_id=None).address
+    manager.close()
+    _write(tmp_path / "agents/coder/agent.json", {"root_project_id": "alpha"})
+    _write(tmp_path / "projects/alpha/project.json", {"cwd": str(tmp_path)})
+    with sqlite3.connect(tmp_path / "sessions.db") as connection:
+        connection.execute("DELETE FROM kernel_migrations WHERE name = ?", (_MIGRATION,))
+
+    deny_access(tmp_path / unavailable)
+    with pytest.raises(DatabaseFormatError):
+        ChatSessionManager(tmp_path).close()
+
+    monkeypatch.undo()
+    manager = ChatSessionManager(tmp_path)
+    try:
+        assert manager.working_project(address).project_id == "alpha"
+    finally:
+        manager.close()

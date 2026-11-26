@@ -132,19 +132,16 @@ def _root_project(document: dict[str, Any] | None) -> str | None:
 def _project_exists(data_dir: Path, project_id: str) -> bool:
     """Whether a Project is stored under exactly ``project_id``, as the Project store reads it."""
     projects_dir = data_dir / "projects"
-    try:
-        return has_id_entry(projects_dir, project_id) and is_file_strict(
-            projects_dir / project_id / "project.json"
-        )
-    except OSError:
-        return False
+    return has_id_entry(projects_dir, project_id) and is_file_strict(
+        projects_dir / project_id / "project.json"
+    )
 
 
 def _document(path: Path) -> dict[str, Any] | None:
     try:
         with path.open(encoding="utf-8") as stream:
             value = json.load(stream)
-    except OSError, ValueError:
+    except FileNotFoundError, ValueError:
         return None
     return value if isinstance(value, dict) else None
 
