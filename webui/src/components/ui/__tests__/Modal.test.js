@@ -158,8 +158,10 @@ describe('Modal', () => {
       });
     body.dispatchEvent(escape());
     expect(onClose).not.toHaveBeenCalled();
-    body.dispatchEvent(escape());
+    const unhandledEscape = escape();
+    body.dispatchEvent(unhandledEscape);
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(unhandledEscape.defaultPrevented).toBe(true);
   });
 
   it.each([
@@ -263,6 +265,32 @@ describe('Modal', () => {
     expect(document.activeElement).toBe(previous);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(outerClose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the background isolated when the underlying modal is removed', async () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    render({});
+    const inner = mount(MediaLightbox, {
+      target: document.body,
+      props: { items: [{ kind: 'image', src: '/image.png' }] },
+    });
+    flushSync();
+    try {
+      const close = document.querySelector('.image-lightbox__close');
+      expect(opener.inert).toBe(true);
+      expect(document.activeElement).toBe(close);
+
+      await unmount(mountedComponent);
+      mountedComponent = null;
+      expect(opener.inert).toBe(true);
+      expect(document.activeElement).toBe(close);
+    } finally {
+      await unmount(inner);
+    }
+    expect(opener.inert).toBe(false);
+    expect(document.activeElement).toBe(opener);
   });
 
   it('blocks every close path while closeDisabled', () => {

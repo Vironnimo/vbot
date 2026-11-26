@@ -154,6 +154,13 @@ describe('PathField', () => {
     expect(input.getAttribute('aria-activedescendant')).toBe(
       document.body.querySelector('.path-field__option').id,
     );
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      expect(press(input, 'Enter', composing).defaultPrevented).toBe(false);
+      expect(press(input, 'Escape', composing).defaultPrevented).toBe(false);
+      expect(props.value).toBe('C:\\Users\\');
+      expect(suggestions()).toEqual(['me/', 'Public/']);
+      expect(callerKeydown).toHaveBeenCalledTimes(1);
+    }
     expect(press(input, 'Enter').defaultPrevented).toBe(true);
     expect(props.value).toBe('C:\\Users\\me\\');
     expect(callerKeydown).toHaveBeenCalledTimes(1);

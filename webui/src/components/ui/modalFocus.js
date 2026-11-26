@@ -3,6 +3,7 @@
 import { isImeComposing } from '$lib/keyboard.js';
 
 const openModals = [];
+const isolatedElements = new Set();
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not([disabled])',
@@ -14,6 +15,27 @@ const FOCUSABLE_SELECTOR = [
 
 export const hasOpenModal = () => openModals.length > 0;
 
+function syncModalIsolation() {
+  const next = new Set();
+  let branch = openModals.at(-1)?.overlay;
+  while (branch?.parentElement) {
+    for (const sibling of branch.parentElement.children) {
+      if (sibling !== branch) next.add(sibling);
+    }
+    branch = branch.parentElement;
+  }
+  for (const element of isolatedElements) {
+    if (next.has(element)) continue;
+    element.inert = false;
+    isolatedElements.delete(element);
+  }
+  for (const element of next) {
+    if (element.inert) continue;
+    element.inert = true;
+    isolatedElements.add(element);
+  }
+}
+
 export function activateModalFocus({
   dialog,
   overlay = dialog,
@@ -21,19 +43,9 @@ export function activateModalFocus({
   onClose,
   navigation,
 }) {
-  const previous = document.activeElement;
-  const entry = {};
-  const restored = [];
+  const entry = { overlay, initialFocus, previous: document.activeElement };
   openModals.push(entry);
-  let branch = overlay;
-  while (branch?.parentElement) {
-    for (const sibling of branch.parentElement.children) {
-      if (sibling === branch || sibling.inert) continue;
-      sibling.inert = true;
-      restored.push(sibling);
-    }
-    branch = branch.parentElement;
-  }
+  syncModalIsolation();
   const releaseLayer = navigation?.registerLayer({ close: onClose });
   function handleKeydown(event) {
     if (openModals.at(-1) !== entry) return;
@@ -46,7 +58,10 @@ export function activateModalFocus({
 
     if (event.key === 'Escape') {
       // A nested picker consumes Escape when dismissing its own popup.
-      if (!event.defaultPrevented) onClose();
+      if (!event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
       return;
     }
 
@@ -90,11 +105,17 @@ export function activateModalFocus({
   return () => {
     document.removeEventListener('keydown', handleKeydown);
     const index = openModals.indexOf(entry);
-    if (index >= 0) openModals.splice(index, 1);
+    if (index < 0) return;
+    const above = openModals[index + 1];
+    if (above?.previous && overlay?.contains(above.previous))
+      above.previous = entry.previous;
+    openModals.splice(index, 1);
     releaseLayer?.();
-    for (const element of restored) element.inert = false;
-    if (previous?.isConnected && typeof previous.focus === 'function') {
-      previous.focus();
-    }
+    syncModalIsolation();
+    if (above) return;
+    const previous = entry.previous?.isConnected
+      ? entry.previous
+      : openModals.at(-1)?.initialFocus;
+    previous?.focus?.();
   };
 }
