@@ -23,6 +23,7 @@ from core.config_validation import (
     validate_optional_string,
     warn_unknown_keys,
 )
+from core.database import DatabaseError
 from core.json_documents import (
     JsonDocumentFormat,
     JsonDocumentWriteError,
@@ -34,6 +35,7 @@ from core.json_documents import (
 )
 from core.runs import RunKind, RunStatus
 from core.sessions import SessionAddress
+from core.sessions.errors import SessionNotFoundError
 from core.settings import is_valid_agent_id, is_valid_project_id
 from core.utils.errors import VBotError
 from core.utils.ids import new_id
@@ -546,8 +548,10 @@ class BootstrapService:
             await asyncio.shield(task)
 
     async def _activate_jobs(self) -> None:
-        self._reconcile_once_jobs()
-        eligible = [job for job in self._jobs.values() if self._eligible(job)]
+        held_jobs = self._reconcile_once_jobs()
+        eligible = [
+            job for job in self._jobs.values() if job.id not in held_jobs and self._eligible(job)
+        ]
         groups: dict[tuple[str, ...], list[str]] = {}
         for job in sorted(eligible, key=lambda item: item.created_at):
             key = (
@@ -671,9 +675,10 @@ class BootstrapService:
             job.status,
         )
 
-    def _reconcile_once_jobs(self) -> None:
+    def _reconcile_once_jobs(self) -> set[str]:
+        held_jobs: set[str] = set()
         if self._sessions is None:
-            return
+            return held_jobs
         changed = False
         for job in self._jobs.values():
             if job.mode != "once" or job.status != "active" or not job.last_run_id:
@@ -687,7 +692,17 @@ class BootstrapService:
                         project_id=job.project_id, agent_id=job.agent_id, session_id=session_id
                     )
                 ).find_run_summary(run_id=job.last_run_id)
-            except Exception:
+            except SessionNotFoundError:
+                continue
+            except DatabaseError as error:
+                # A failed read cannot tell us whether the earlier Run already
+                # finished. Leave the job armed for a readable reconciliation.
+                _LOGGER.warning(
+                    "Deferred Bootstrap job with unavailable Run history (job=%s error=%s)",
+                    job.id,
+                    type(error).__name__,
+                )
+                held_jobs.add(job.id)
                 continue
             if summary is None or summary.status not in {
                 "completed",
@@ -708,6 +723,7 @@ class BootstrapService:
             changed = True
         if changed:
             self._save()
+        return held_jobs
 
     def _replace_and_save(self, current: BootstrapJob, candidate: BootstrapJob) -> None:
         self._jobs[current.id] = candidate

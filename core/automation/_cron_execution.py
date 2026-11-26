@@ -125,6 +125,7 @@ class CronExecution:
         queue: CronInbox[Any] | None = self._owner._inbox_of(job) if inbox else None
         batch: InboxBatch[Any] | None = None
         event_claim: tuple[CronJob, CronJob] | None = None
+        scheduled_zone = self._owner._timezone
         self._owner._executing_jobs.add(job.id)
         try:
             async with self._owner._run_slots:
@@ -137,6 +138,15 @@ class CronExecution:
                 ):
                     return CronRunOutcome(succeeded=False, admitted=admitted)
 
+                if (
+                    owed is not None
+                    and latest.schedule_type == "cron"
+                    and change is None
+                    and self._owner._timezone != scheduled_zone
+                ):
+                    owed = _schedule.owed_fire(self._owner._timezone, _timing._utc_now(), latest)
+                    if owed is None:
+                        return CronRunOutcome(succeeded=False, admitted=admitted)
                 if event_due is not None:
                     before_claim = self._owner._clone_job(latest)
                     prepared = await self._owner._scheduler._prepare_event_fire(latest)

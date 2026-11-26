@@ -22,6 +22,46 @@ _ASYNC_COORDINATION_TIMEOUT_SECONDS = 5.0
 
 
 @pytest.mark.asyncio
+async def test_wall_clock_change_reprojects_a_fire_waiting_for_a_run_slot(tmp_path, monkeypatch):
+    now = datetime(2030, 1, 7, 8, 55, tzinfo=UTC)
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: now)
+    service, trigger = make_service(tmp_path, tz="UTC")
+    job = await service.create_job(
+        agent_id="agent", prompt="Morning work", schedule_type="cron", cron_expression="0 9 * * *"
+    )
+    waiting, release, projected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sleeps = []
+
+    class GatedSlot:
+        async def __aenter__(self):
+            waiting.set()
+            await release.wait()
+
+        async def __aexit__(self, *_exception):
+            pass
+
+    async def sleep_until(target, **_kwargs):
+        sleeps.append(target)
+        projected.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(service, "_run_slots", GatedSlot())
+    monkeypatch.setattr(cron_timing, "_sleep_until_utc", sleep_until)
+    now = datetime(2030, 1, 7, 9, tzinfo=UTC)
+    service.start()
+    try:
+        await asyncio.wait_for(waiting.wait(), _ASYNC_COORDINATION_TIMEOUT_SECONDS)
+        service.set_timezone("America/New_York")
+        release.set()
+        await asyncio.wait_for(projected.wait(), _ASYNC_COORDINATION_TIMEOUT_SECONDS)
+        assert sleeps == [datetime(2030, 1, 7, 14, tzinfo=UTC)]
+        assert service.get_job(job.id).last_attempt_at is None
+        trigger.trigger_run.assert_not_awaited()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("schedule_type", "phase", "outcome"),
     [

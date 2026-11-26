@@ -18,6 +18,7 @@ from core.automation.bootstrap import (
     validate_bootstrap_jobs_data,
 )
 from core.chat import ChatMessage
+from core.database import DatabaseUnavailableError
 from core.runs import RunStatus
 from core.sessions import ChatSession, ChatSessionManager
 from tests.core.sessions.history_fixtures import complete_run
@@ -390,6 +391,7 @@ async def test_restart_reconciles_terminal_run_before_retry(
 ) -> None:
     creator = make_service(StubTriggerService(), tmp_path, "creator")
     created = creator.create_job(agent_id="main", prompt="Verify", mode="once")
+    unrelated = creator.create_job(agent_id="main", prompt="Unrelated", mode="once")
     sessions = ChatSessionManager(tmp_path)
     session = sessions.create("main", session_id="bootstrap-session")
     session = session.start_run("run-before-crash")
@@ -426,10 +428,21 @@ async def test_restart_reconciles_terminal_run_before_retry(
         sessions=sessions,
     )
 
+    def unavailable_summary(self: ChatSession, **_keys: Any) -> ChatMessage | None:
+        raise DatabaseUnavailableError("temporary Session read failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ChatSession, "find_run_summary", unavailable_summary)
+        service.activate()
+        await service.wait_until_idle()
+    assert [call["prompt"] for call in trigger.calls] == ["Unrelated"]
+    assert service.get_job(created.id).status == "active"
+    assert service.get_job(unrelated.id).status == "completed"
+
     service.activate()
     await service.wait_until_idle()
 
-    assert trigger.calls == []
+    assert [call["prompt"] for call in trigger.calls] == ["Unrelated"]
     reconciled = service.get_job(created.id)
     assert reconciled.status == expected_job_status
     assert reconciled.last_outcome == expected_outcome

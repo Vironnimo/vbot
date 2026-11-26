@@ -12,6 +12,8 @@ Cron records optional `operator_approval`, a SHA-256 digest of the task configur
 
 New Cron and Bootstrap job ids use the prefixes `cron_` and `boot_` (format: PROJECT.md -> Object IDs). Synchronous creation checks the loaded job catalog and retries collisions before publication; persisted ids remain stable on load/update (`cron.py`, `bootstrap.py`, owning tests).
 
+Bootstrap defers a once job's activation when its recorded Run history is unavailable due to a database error. Other eligible jobs proceed, and the next activation reconciles the deferred job before any retry.
+
 ## Validation and schedules
 
 - Validation: both stores export strict validators consumed by diagnostics; whole-file failures raise `CronStorageError` on mutation, bad data raises `CronJobValidationError`. Bootstrap modes `once|always`, statuses `active|paused|completed|failed`; completed one-shots are immutable history, failed ones rearm. Rearming clears the old Run/Session reconciliation references so the previous terminal result cannot undo the new activation.
@@ -29,6 +31,8 @@ Preview work is bounded to 8,192 recurrence steps overall and 1,024 per job: one
 The Calendar RPC and visible warning carry this status to the user (`../calendar.md`). These are preview limits only; scheduler admission, catch-up and persisted budgets are unchanged. Contract coverage: `tests/core/automation/test_cron_projection.py`.
 
 ## Execution health
+
+A plain wall-clock Cron fire rechecks what is owed when it acquires a Run slot after an application timezone change. A withdrawn fire records no attempt.
 
 Chat masks Cron Run context for the receiving Session, including calendar context refreshed on admission. Cron masks shared results, notifications and persisted failure text without a Session grant before truncating them.
 
