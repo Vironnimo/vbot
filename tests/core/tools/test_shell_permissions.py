@@ -37,6 +37,7 @@ from tests.core.tools.shell_test_support import (
     launched,
     started_shell,
 )
+from tests.core.tools.tools_test_support import dispatch_as_executor
 from tests.directory_links import link_directory
 
 
@@ -366,6 +367,45 @@ async def test_a_restricted_shell_starts_only_in_its_area_without_vbot_control_o
     # The analysis expanded the call's own variables, in the same confined environment.
     assert analyzer.lines[-1][3]["MODE"] == "ci"
     assert not {"VBOT_DATA_DIR", "OPENAI_API_KEY"} & set(analyzer.lines[-1][3])
+
+
+@pytest.mark.asyncio
+async def test_shell_approval_names_the_server_with_a_desktop_default(tmp_path: Path) -> None:
+    boundary = restricted(tmp_path, commands="listed")
+    execution = {"computer_id": "pc_laptop", "allowed_computer_ids": ["pc_laptop"]}
+    computers: list[str] = []
+    approved = False
+
+    async def approve(_context, _reason, requirements, _arguments, _cwd):
+        computers.extend(requirement.computer_id for requirement in requirements)
+        return approved
+
+    async def refresh(_force):
+        return boundary, execution
+
+    async with started_shell(
+        tmp_path, permissions=boundary, analyzer=FakeAnalyzer(plan("echo safe"))
+    ) as shell:
+
+        def call():
+            context = replace(
+                shell.context(),
+                execution=execution,
+                approval_hook=approve,
+                approval_refresh_hook=refresh,
+            )
+            return asyncio.create_task(
+                dispatch_as_executor(shell.registry, context, {"command": "echo safe"})
+            )
+
+        refused = await call()
+        assert refused["error"]["code"] == "permission_denied"
+        assert not shell.launcher.processes
+        approved = True
+        accepted = call()
+        (await shell.started()).exit(0)
+        assert data(await shell.returned(accepted))["status"] == "exited"
+    assert computers == ["server", "server"]
 
 
 @pytest.mark.asyncio

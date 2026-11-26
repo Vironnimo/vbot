@@ -304,7 +304,9 @@
       {#if request.reason}<dt>{t('approvals.reason')}</dt>
         <dd>{request.reason}</dd>{/if}
       <dt>{t('approvals.computer')}</dt>
-      <dd>{request.execution?.computer_id ?? 'server'}</dd>
+      <dd>
+        {request.computer_id ?? request.execution?.computer_id ?? 'server'}
+      </dd>
       {#if request.cwd}<dt>{t('approvals.cwd')}</dt>
         <dd>{request.cwd}</dd>{/if}
     </dl>

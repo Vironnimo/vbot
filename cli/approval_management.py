@@ -229,8 +229,9 @@ def _row(request: Mapping[str, Any]) -> str:
 
 
 def _details(request: Mapping[str, Any]) -> str:
-    execution = request.get("execution")
-    computer = execution.get("computer_id") if isinstance(execution, dict) else None
+    computer = request.get("computer_id")
+    if computer is None and isinstance(execution := request.get("execution"), dict):
+        computer = execution.get("computer_id")
     lines = [
         f"Pending approval: {inline_text(request.get('id'))}",
         f"Agent: {inline_text(request.get('agent_id'))}",

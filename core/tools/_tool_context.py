@@ -450,9 +450,8 @@ class ToolContext:
         object.__setattr__(
             self,
             "permission_access",
-            PermissionGrant(
-                self.permissions, computer_id=str(self.execution.get("computer_id", "server"))
-            ),
+            # Permission Rules inspect the server's paths and command environment.
+            PermissionGrant(self.permissions),
         )
 
     async def request_approval(
@@ -505,7 +504,10 @@ class ToolContext:
             raise ToolApprovalCancelledError
         if not allowed and not self.is_cancelled() and not is_unattended_run_kind(self.run_kind):
             object.__setattr__(self, "approval_rejected", True)
-        if allowed is True:
+        if allowed is True and all(
+            requirement.computer_id == self.permission_access.computer_id
+            for requirement in requirements
+        ):
             self._approved_invocations.add(invocation)
         return bool(allowed) and not self.is_cancelled()
 
@@ -519,7 +521,7 @@ class ToolContext:
                 self.tool_name,
                 arguments,
                 str(cwd.resolve()) if cwd else None,
-                normalize_execution(self.execution),
+                self.permission_access.computer_id,
             ],
             ensure_ascii=False,
             sort_keys=True,

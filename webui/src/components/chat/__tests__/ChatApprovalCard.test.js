@@ -78,6 +78,7 @@ describe('ChatApprovalCard', () => {
       target: document.body,
       props: {
         request: approval({
+          computer_id: 'server',
           shell_credential_sources: {
             API_TOKEN: 'API_TOKEN',
             LOGIN: '{{secret:DB.username}}',
@@ -93,11 +94,12 @@ describe('ChatApprovalCard', () => {
     for (const value of [
       'git push origin main',
       '/outside/Notes/Today.md',
-      'computer',
+      'server',
       '/work',
       t('approvals.redacted'),
     ])
       expect(card.textContent).toContain(value);
+    expect(card.textContent).not.toContain('computer');
     button(t('approvals.allowOnce')).click();
     await vi.waitFor(() =>
       expect(resolve).toHaveBeenCalledWith('approval-one', 'allow', {}),

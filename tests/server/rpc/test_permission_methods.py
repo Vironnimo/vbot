@@ -657,7 +657,13 @@ async def test_the_user_remembers_an_approval_for_the_session(tmp_path: Path) ->
 
     class Approvals:
         def approvals_snapshot(self) -> JsonObject:
-            request = {"id": "approval-one", "project_id": None, "agent_id": "coder"}
+            request = {
+                "id": "approval-one",
+                "project_id": None,
+                "agent_id": "coder",
+                "computer_id": "server",
+                "execution": {"computer_id": "pc_laptop"},
+            }
             return {
                 "revision": 1,
                 "requests": [
@@ -672,6 +678,9 @@ async def test_the_user_remembers_an_approval_for_the_session(tmp_path: Path) ->
 
     state.chat_runs = Approvals()
     resolver = state.runtime.agent_resolver
+    resolver.change_session_permission_grants(
+        SessionAddress(None, "coder", "s1"), read_folder=folder, computer_id="pc_laptop"
+    )
     remember = {"id": "approval-one", "decision": "allow", "remember": ["Bash(git push:*)"]}
 
     # An Agent's own call cannot widen its Session.
@@ -702,7 +711,10 @@ async def test_the_user_remembers_an_approval_for_the_session(tmp_path: Path) ->
         removed = await rpc_result(
             state, "permissions.remove_session_grants", **params, rules=["Shell(git push *)"]
         )
-        assert removed == {"session_grants": []}
+        assert removed == {
+            "session_grants": [],
+            "session_read_folders": [{"computer_id": "pc_laptop", "folder": folder}],
+        }
         allow = resolver.resolve_agent(None, "coder", session_id="s1").permission_rules.allow
         assert [rule.text for rule in allow] == ["Shell(ls *)"]
         choose = {"id": "approval-one", "decision": "allow", "read_folder": folder}
@@ -714,12 +726,25 @@ async def test_the_user_remembers_an_approval_for_the_session(tmp_path: Path) ->
         assert await rpc_result(state, "permissions.resolve", **choose) == {"resolved": True}
         assert (await rpc_result(state, "permissions.session", **params))[
             "session_read_folders"
-        ] == [{"computer_id": "server", "folder": folder}]
+        ] == [
+            {"computer_id": "pc_laptop", "folder": folder},
+            {"computer_id": "server", "folder": folder},
+        ]
         assert resolver.session_overrides(SessionAddress(None, "coder", "s2")).read_folders == {}
+        assert await rpc_result(
+            state,
+            "permissions.remove_session_grants",
+            **params,
+            read_folder=folder,
+            computer_id="pc_laptop",
+        ) == {
+            "session_grants": [],
+            "session_read_folders": [{"computer_id": "server", "folder": folder}],
+        }
         assert await rpc_result(
             state, "permissions.remove_session_grants", **params, read_folder=folder
         ) == {"session_grants": []}
-    assert [payload["kind"] for _event, payload in state.events] == ["sessions"] * 4
+    assert [payload["kind"] for _event, payload in state.events] == ["sessions"] * 5
 
 
 @pytest.mark.asyncio

@@ -304,12 +304,15 @@ async def test_terminal_secret_is_consumed_only_after_approval_and_checks_actual
             )
         return decision
 
+    execution = {"computer_id": "pc_laptop", "allowed_computer_ids": ["pc_laptop", "server"]}
+
     async def refresh(_force: bool) -> tuple[PermissionBoundary, dict[str, Any]]:
-        return boundary, {"computer_id": "server", "allowed_computer_ids": ["server"]}
+        return boundary, execution
 
     def input_context() -> Any:
         return replace(
             make_context(work, permissions=boundary),
+            execution=execution,
             approval_hook=approve,
             approval_refresh_hook=refresh,
         )
@@ -320,6 +323,7 @@ async def test_terminal_secret_is_consumed_only_after_approval_and_checks_actual
     assert secrets.lookup(SessionAddress("project-a", "agent-a", "session-a"), "TOKEN") is not None
     assert analyzer.lines[-1][0] == "echo actual-secret"
     assert requests[0][1]["data"] == "{{secret:TOKEN}}\r"
+    assert {item.computer_id for item in requests[0][0]} == {"server"}
     decision = True
     accepted = await dispatch_as_executor(registry, input_context(), arguments)
     if competing:

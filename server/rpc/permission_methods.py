@@ -487,7 +487,7 @@ async def _resolve_approval(state: Any, params: JsonObject) -> JsonObject:
                     address,
                     add=rules,
                     read_folder=folder,
-                    computer_id=request.get("execution", {}).get("computer_id", "server"),
+                    computer_id=request["computer_id"],
                 )
             except Exception as exc:
                 raise _map_expected_error(exc) from exc

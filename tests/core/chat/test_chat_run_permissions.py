@@ -365,10 +365,11 @@ async def test_an_inherited_ceiling_bounds_an_agent_without_rules(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("computer", ["server", "laptop"])
+@pytest.mark.parametrize("computer", ["server", "pc_laptop"])
 async def test_one_folder_decision_resumes_parallel_library_reads(
     tmp_path: Path, computer: str
 ) -> None:
+    from core.tools.call_tool import register_call_tool
     from core.tools.file_state import FileReadState
     from core.tools.read import register_read_tool
     from tests.core.chat.chat_loop_tools_test_support import tool_results
@@ -385,7 +386,7 @@ async def test_one_folder_decision_resumes_parallel_library_reads(
         turns=[
             tool_turn(
                 ("auth", "read", {"path": str(auth)}),
-                ("read", "read", {"path": str(stdio)}),
+                ("read", "call_tool", {"name": "read", "arguments": {"path": str(stdio)}}),
             ),
             tool_turn(("list", "read", {"path": str(client)})),
             final("Done"),
@@ -400,6 +401,7 @@ async def test_one_folder_decision_resumes_parallel_library_reads(
         file_state=FileReadState(),
         speech_max_size_bytes=1024,
     )
+    register_call_tool(runtime.tools)
     creator = PermissionBoundary.build(
         normalize_permission_rules({"read": "work_area"}),
         BoundaryContext(workdir=tmp_path / "work", home=tmp_path, data_dir=tmp_path / "data"),
@@ -410,7 +412,9 @@ async def test_one_folder_decision_resumes_parallel_library_reads(
         address,
         lambda meta: meta.update(
             execution={"computer_id": computer},
-            **AgentOverrides(permission_ceiling=ceiling).session_metadata(),
+            **AgentOverrides(
+                permission_ceiling=ceiling, read_folders={"pc_laptop": (client.as_posix(),)}
+            ).session_metadata(),
         ),
     )
     waiting = asyncio.Event()
@@ -425,21 +429,32 @@ async def test_one_folder_decision_resumes_parallel_library_reads(
     async with asyncio.timeout(8):
         await waiting.wait()
         requests = runtime.chat_runs.approvals_snapshot()["requests"]
+        assert all(r["computer_id"] == "server" for r in requests)
+        assert all(
+            access["computer_id"] == "server" for r in requests for access in r["requirements"]
+        )
         request = next(
             r for r in requests if r["session_grant"]["folders"][0] == auth.parent.as_posix()
         )
         assert request["session_grant"]["folders"][1] == client.as_posix()
 
-        async def save(_request):
+        async def save(request):
             resolver = runtime.agent_resolver
+            previous = resolver.session_overrides(address)
             updated = replace(
-                resolver.session_overrides(address), read_folders={computer: (client.as_posix(),)}
+                previous,
+                read_folders={
+                    **previous.read_folders,
+                    request["computer_id"]: (client.as_posix(),),
+                },
             )
             resolver._session_overrides[address] = updated.session_metadata()["agent_overrides"]
 
         assert await runtime.chat_runs.remember_approval(request["id"], save, folder_read=True)
         await run.wait()
-    results = tool_results(history(runtime, "s1"))
+    results = tool_results(
+        [message for message in history(runtime, "s1") if not message.programmatic]
+    )
     assert len(results) == 3
     assert all(result["ok"] for result in results), results
     assert "library_marker" in str(results[0]["data"])
@@ -447,13 +462,13 @@ async def test_one_folder_decision_resumes_parallel_library_reads(
     assert "stdio" in str(results[2]["data"])
     assert runtime.chat_runs.approvals_snapshot()["requests"] == []
 
-    other_computer = "laptop" if computer == "server" else "server"
+    other_computer = "pc_laptop" if computer == "server" else "server"
     runtime.chat_sessions.mutate_metadata(
         address, lambda meta: meta.update(execution={"computer_id": other_computer})
     )
     await loop.send("coder", "Follow up", session_id="s1")
     [follow_up] = seen
-    assert follow_up.permissions.check_path(stdio, "read") is not None
+    assert follow_up.permissions.check_path(stdio, "read") is None
 
 
 def test_a_ceiling_only_session_boundary_keeps_the_agents_workspace_and_config(

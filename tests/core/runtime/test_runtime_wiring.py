@@ -293,10 +293,25 @@ async def test_scratch_retention_observes_each_live_resource_owner(
 @pytest.mark.asyncio
 async def test_terminal_notices_resolve_current_rules_with_the_live_scratch(
     runtime: Runtime,
+    tmp_path: Path,
 ) -> None:
     address = runtime.chat_sessions.create("main").address
     data_dir = Path(runtime.storage.data_dir)
     resolver = runtime.agent_resolver
+    folder = tmp_path.as_posix()
+    await runtime.chat_sessions.run_async(
+        resolver.change_session_permission_grants,
+        address,
+        read_folder=folder,
+        computer_id="server",
+    )
+    await runtime.chat_sessions.run_async(
+        runtime.chat_sessions.mutate_metadata,
+        address,
+        lambda metadata: metadata.update(
+            execution={"computer_id": "pc_laptop", "allowed_computer_ids": ["pc_laptop", "server"]}
+        ),
+    )
     await runtime.chat_sessions.run_async(
         resolver.set_session_permission_rules,
         address,
@@ -311,6 +326,7 @@ async def test_terminal_notices_resolve_current_rules_with_the_live_scratch(
         data_dir=data_dir,
         project_root=None,
         ceiling=None,
+        read_folders=(folder,),
     ).boundary(data_dir, owner=address, scratch_root=scratch.area)
     info = cast(
         TerminalInfo,

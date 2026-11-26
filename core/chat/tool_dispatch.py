@@ -125,7 +125,14 @@ class ToolRound:
         workspace = _agent_workspace(agent, context.data_root)
 
         async def request_approval(tool_context, reason, requirements, arguments, cwd):
-            suggestion = await _session_grant_suggestion(tool_context.permissions, requirements)
+            checked_computer = tool_context.permission_access.computer_id
+            computer = requirements[0].computer_id if requirements else checked_computer
+            uses_boundary = all(item.computer_id == checked_computer for item in requirements)
+            suggestion = (
+                await _session_grant_suggestion(tool_context.permissions, requirements)
+                if uses_boundary
+                else None
+            )
             ancestors = (
                 await context.approval_ancestors(session.address)
                 if context.approval_ancestors is not None
@@ -152,6 +159,7 @@ class ToolRound:
             if safe_payload["session_grant"] != payload["session_grant"]:
                 # A masked rule would grant something else than it shows.
                 safe_payload["session_grant"] = None
+            safe_payload["computer_id"] = computer
             # Navigation identities are system-owned, like the Run's address
             # added by the manager; masking prepared arguments must not change them.
             safe_payload["ancestors"] = [
@@ -177,11 +185,10 @@ class ToolRound:
                     lambda: permitted_folder_reads(boundary, requirements)
                 )
 
-            can_recheck = tool_context.approval_refresh_hook is not None and all(
-                item.kind == "path"
-                and item.access == "read"
-                and item.computer_id == tool_context.execution.get("computer_id", "server")
-                for item in requirements
+            can_recheck = (
+                tool_context.approval_refresh_hook is not None
+                and uses_boundary
+                and all(item.kind == "path" and item.access == "read" for item in requirements)
             )
             return await manager.request_approval(
                 run,

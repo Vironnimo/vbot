@@ -12,7 +12,6 @@ from core.agents.agents import AgentStore
 from core.archive import ArchiveRetentionUnknownError, ArchiveServices
 from core.automation import LibrarianService
 from core.chat import SessionPermissions, session_permissions
-from core.computers import normalize_execution
 from core.performance import PerformanceService
 from core.permissions import run_permission_decision
 from core.runs import ChatRunManager
@@ -312,16 +311,12 @@ def _session_output_permissions(runtime: Runtime, address: SessionAddress) -> Se
     )
     root = Path(projects.get(work_project).cwd) if work_project is not None else None
     overrides = resolver.session_overrides(address)
-    folders: tuple[str, ...] = ()
-    if overrides.read_folders:
-        execution = normalize_execution(sessions.metadata_value(address, "execution"))
-        folders = overrides.read_folders.get(execution["computer_id"], ())
     return session_permissions(
         agent,
         data_dir=data_dir,
         project_root=root,
         ceiling=overrides.ceiling(),
-        read_folders=folders,
+        read_folders=overrides.read_folders.get("server", ()),
     )
 
 
