@@ -102,7 +102,8 @@ CREATE TABLE pending_vectors (
 CREATE TABLE skipped_texts (
   text_hash TEXT PRIMARY KEY,
   reason TEXT NOT NULL,
-  skipped_at TEXT NOT NULL
+  skipped_at TEXT NOT NULL,
+  provisional_binding TEXT
 ) STRICT;
 
 CREATE TABLE indexer_state (
@@ -211,12 +212,10 @@ class VectorHeader:
 
     def same_space(self, other: VectorHeader) -> bool:
         """Same configured space and policy; dimension aside."""
-        return (
-            self.provider_id == other.provider_id
-            and self.model_id == other.model_id
-            and self.space_fingerprint == other.space_fingerprint
-            and self.index_policy == other.index_policy
-        )
+        return self._binding_fields() == other._binding_fields()
+
+    def _binding_fields(self) -> tuple[str, str, str, str]:
+        return self.provider_id, self.model_id, self.space_fingerprint, self.index_policy
 
 
 def space_change_reason(stored: VectorHeader | None, header: VectorHeader) -> str:
@@ -587,27 +586,56 @@ class PassageIndex(PassageCatalog):
 
         return await self.write(store)
 
+    async def clear_obsolete_provisional_skips(self, binding: VectorHeader) -> None:
+        """Retry unpinned rejections from a different or unknown binding."""
+        binding_key = json.dumps(binding._binding_fields())
+
+        def clear(connection: sqlite3.Connection) -> None:
+            if _read_header(connection) is None:
+                connection.execute(
+                    "DELETE FROM skipped_texts WHERE provisional_binding IS NOT ?", (binding_key,)
+                )
+
+        await self.write(clear)
+
     async def record_skipped(
-        self, header: VectorHeader | None, reasons: Mapping[str, str], *, at: datetime
+        self,
+        header: VectorHeader | None,
+        reasons: Mapping[str, str],
+        *,
+        at: datetime,
+        binding: VectorHeader | None = None,
     ) -> bool:
         """Exclude texts the provider permanently rejected in *header*'s space.
 
         *reasons* maps each text hash to a stable reason code. They stay
-        excluded until the space changes or the vectors are reset. ``None``
-        records them while no space is pinned; pinning the first space clears
-        them, so they are tried once more there. Returns ``False``, recording
-        nothing, when the index left *header*'s space.
+        excluded until the space changes or the vectors are reset. A missing
+        header requires the configured *binding* while no space is pinned.
+        Pinning the first space clears provisional skips. Returns ``False``,
+        recording nothing, when the index left *header*'s space.
         """
         skipped_at = format_canonical_timestamp(at)
+        if header is None and binding is None:
+            raise PassageIndexError("an unpinned rejection requires its configured binding")
+        binding_key = (
+            json.dumps(binding._binding_fields())
+            if header is None and binding is not None
+            else None
+        )
 
         def record(connection: sqlite3.Connection) -> bool:
             if _read_header(connection) != header:
                 return False
             connection.executemany(
-                "INSERT INTO skipped_texts (text_hash, reason, skipped_at) VALUES (?, ?, ?) "
+                "INSERT INTO skipped_texts (text_hash, reason, skipped_at, provisional_binding) "
+                "VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (text_hash) DO UPDATE SET reason = excluded.reason, "
-                "skipped_at = excluded.skipped_at",
-                [(text_hash, reason, skipped_at) for text_hash, reason in reasons.items()],
+                "skipped_at = excluded.skipped_at, "
+                "provisional_binding = excluded.provisional_binding",
+                [
+                    (text_hash, reason, skipped_at, binding_key)
+                    for text_hash, reason in reasons.items()
+                ],
             )
             return True
 
