@@ -586,7 +586,8 @@
     if (!sessionState) {
       return null;
     }
-    const expectedGenerationId = boundSession?.generationId;
+    const expectedGenerationId =
+      boundSession?.generationId ?? sessionState.historyGeneration;
     return async (content, options = {}) => {
       if (
         sessionSettings.hasPending(sessionState.key) &&
