@@ -19,6 +19,7 @@ from core.model_tasks import (
     TaskModelService,
 )
 from core.model_tasks.speech_setup import LocalSpeechSetup
+from core.runtime import SettingsChangeEffects
 from server.rpc.methods import dispatch_rpc
 from tests.core.model_tasks.model_tasks_test_support import (
     _Credentials,
@@ -35,7 +36,7 @@ def _settings_state(model_tasks: Any) -> SimpleNamespace:
         runtime=SimpleNamespace(
             model_tasks=model_tasks,
             storage=SimpleNamespace(load_settings=lambda: {"model_tasks": model_tasks.settings()}),
-            apply_settings_change=AsyncMock(return_value=False),
+            apply_settings_change=AsyncMock(return_value=SettingsChangeEffects()),
         )
     )
 
@@ -308,7 +309,7 @@ async def test_task_model_patch_options_returns_complete_saved_binding() -> None
     }
     # Live consumers, such as a local speech model preload, see the saved change.
     state.runtime.apply_settings_change.assert_awaited_once_with(
-        previous, {"model_tasks": result["result"]["model_tasks"]}
+        previous, {"model_tasks": result["result"]["model_tasks"]}, refresh_sections=()
     )
 
 

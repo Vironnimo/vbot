@@ -626,6 +626,10 @@ def test_a_settings_file_that_cannot_be_read_keeps_the_last_loaded_settings(
     monkeypatch.undo()
     assert storage.load_settings() == {"port": 8422}
 
+    storage.save_settings({"port": 8423})
+    monkeypatch.setattr(io, "open", held_by_another_program)
+    assert storage.load_settings() == {"port": 8423}
+
 
 def test_recently_written_settings_are_reread_even_with_an_identical_stamp(
     tmp_path: Path,

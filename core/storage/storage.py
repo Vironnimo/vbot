@@ -78,6 +78,7 @@ from core.settings.paths import (
 )
 from core.settings.settings import SETTINGS_UPDATE_SECTIONS
 from core.settings.setup_state import SetupStateStore
+from core.settings.validation import decode_runtime_settings_json
 from core.storage.errors import SettingsConflictError, StorageError
 from core.storage.layout import DataDirectoryLayout, initialize_data_directory
 from core.storage.prompt_blocks import PromptBlockStore
@@ -163,7 +164,7 @@ class StorageManager:
         self._settings_diagnostic_signature: tuple[str, ...] | None = None
         # Usable Settings of the last loaded file version as JSON, with its stat stamp.
         self._settings_cache: tuple[tuple[int, int, int], str] | None = None
-        # The last loaded Settings as JSON, served while the file cannot be read.
+        # The last read or committed Settings as JSON, served while the file cannot be read.
         self._settings_last_loaded: str | None = None
         self._settings_revision = 0
         self.setup = SetupStateStore(self.data_dir)
@@ -298,8 +299,8 @@ class StorageManager:
         An unchanged file version is served from memory: its stat stamp (taken
         before reading) matches and the file is older than the racy window.
         A file that cannot be read, such as one another program holds open, is
-        no file version: the last loaded Settings stay in use (defaults before
-        the first load) and the next call reads again. Every call returns an
+        no file version: the last loaded or committed Settings stay in use
+        and the next call reads again. Every call returns an
         independent copy.
         """
 
@@ -342,7 +343,7 @@ class StorageManager:
             if isinstance(exc.__cause__, OSError):
                 self._warn_settings_degradation(
                     (str(exc),),
-                    "Cannot read settings file %s; keeping the last loaded Settings: %s",
+                    "Cannot read settings file %s; keeping the last known Settings: %s",
                     exc,
                 )
                 return None
@@ -867,7 +868,7 @@ class StorageManager:
             self.ensure_directories()
             self._settings_cache = None
             try:
-                write_json_document(
+                committed = write_json_document(
                     self.settings_path, settings, SETTINGS_FORMAT, data_dir=self.data_dir
                 )
             except JsonDocumentWriteError as exc:
@@ -878,6 +879,17 @@ class StorageManager:
                 ) from exc
             except OSError as exc:
                 raise StorageError(f"Cannot write {self.settings_path}: {exc}") from exc
+            else:
+                # Keep the bytes the writer actually committed, including its
+                # pruning and unknown-field merge, while other processes can
+                # temporarily deny access to the file just replaced.
+                try:
+                    usable, _ignored = decode_runtime_settings_json(committed, self.settings_path)
+                except SettingsValidationError:
+                    # A subsequent readable load can report any degraded file.
+                    pass
+                else:
+                    self._settings_last_loaded = json.dumps(usable)
             finally:
                 self._settings_revision += 1
 

@@ -443,8 +443,8 @@ def write_json_document(
     reset: bool = False,
     mode: int | None = None,
     owner_only: bool = False,
-) -> None:
-    """Atomically write one document, preserving the unknown fields on disk.
+) -> str:
+    """Atomically write one document and return its serialized contents.
 
     ``body`` holds the owner's modeled fields; ``format_version`` is set here.
     Entries of ``drop_empty`` maps that are still empty objects after the merge
@@ -467,6 +467,7 @@ def write_json_document(
         text = render_json_document(payload, version=fmt.version, sort_keys=fmt.sort_keys)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(path, text, data_dir=data_dir, mode=mode, owner_only=owner_only)
+        return text
 
 
 # Changes of snapshot documents this process ended (:func:`documents_written`).
