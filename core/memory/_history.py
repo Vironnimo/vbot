@@ -543,6 +543,88 @@ def _replay_tracked_entries(
     return states, snapshots
 
 
+@dataclass
+class MemoryRunEdit:
+    """The resulting change to one Memory entry across consecutive edits of a Run."""
+
+    scope: MemoryScope
+    original: str | None
+    text: str | None
+    revisions: list[int]
+
+    @property
+    def kind(self) -> str:
+        if self.original == self.text:
+            return ""
+        if self.original is None:
+            return "added"
+        return "removed" if self.text is None else "replaced"
+
+    @property
+    def shown(self) -> str:
+        return self.text if self.text is not None else self.original or ""
+
+
+def memory_edits_by_run(
+    revisions: Sequence[MemoryRevision], wanted: Collection[str], *, agent_id: str | None = None
+) -> dict[str, list[MemoryRunEdit]]:
+    """Group recorded edits by Run and entry occurrence, in first-edit order.
+
+    Another writer touching the occurrence breaks the chain. A removal and a
+    re-addition with the same text can cancel within a Run when nothing else
+    touched that text in between.
+    """
+    runs = {
+        revision.id: revision.run_id
+        for revision in revisions
+        if revision.kind == "edit"
+        and revision.run_id is not None
+        and revision.run_id in wanted
+        and (agent_id is None or revision.agent_id == agent_id)
+    }
+    if not runs:
+        return {}
+    _, snapshots = _replay_tracked_entries(revisions)
+    edits: dict[str, list[MemoryRunEdit]] = {}
+    active: dict[object, tuple[str, MemoryRunEdit]] = {}
+    removed: dict[tuple[MemoryScope, str], list[tuple[str, MemoryRunEdit]]] = {}
+    for revision in revisions:
+        run_id = runs.get(revision.id)
+        scope = revision.scope
+        snapshot = snapshots[revision.id]
+        before = {entry.identity: entry.text for entry in snapshot.before}
+        after = {entry.identity: entry.text for entry in snapshot.after}
+        for identity in dict.fromkeys((*before, *after)):
+            previous, current = before.get(identity), after.get(identity)
+            if previous == current:
+                continue
+            continuation = active.pop(identity, None)
+            for text in (previous, current):
+                if text is not None:
+                    pending = removed.get((scope, text))
+                    if pending and pending[-1][0] != run_id:
+                        del removed[scope, text]
+            if run_id is None:
+                continue
+            if previous is None and current is not None:
+                matching = removed.get((scope, current))
+                if matching:
+                    continuation = matching.pop()
+            if continuation is not None and continuation[0] == run_id:
+                edit = continuation[1]
+                edit.text = current
+                if edit.revisions[-1] != revision.id:
+                    edit.revisions.append(revision.id)
+            else:
+                edit = MemoryRunEdit(scope, previous, current, [revision.id])
+                edits.setdefault(run_id, []).append(edit)
+            if current is not None:
+                active[identity] = (run_id, edit)
+            elif edit.original is not None:
+                removed.setdefault((scope, edit.original), []).append((run_id, edit))
+    return {run_id: [edit for edit in items if edit.kind] for run_id, items in edits.items()}
+
+
 def _revert_entries(
     entries: list[_TrackedEntry],
     target: MemoryRevision,
@@ -810,6 +892,8 @@ def _integer(value: Any) -> int:
 def _text(value: Any) -> str:
     if not isinstance(value, str):
         raise ValueError("expected text")
+    # JSON escapes can construct a surrogate that was never valid UTF-8.
+    value.encode("utf-8")
     return value
 
 

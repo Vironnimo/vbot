@@ -240,6 +240,35 @@ def test_the_changes_of_a_run_are_its_net_effect(agent: _Agent) -> None:
     assert agent.entries() == {"user": [], "agent": ["Uses pytest."]}
 
 
+@pytest.mark.parametrize("intervening_writer", [False, True])
+def test_learning_changes_respect_memory_occurrences_and_intervening_edits(
+    agent: _Agent, intervening_writer: bool
+) -> None:
+    memory, workspace = agent.memory, agent.workspace
+    memory.add_entry(workspace, "user", "alpha", writer=PERSON)
+    memory.add_entry(workspace, "user", "beta", writer=PERSON)
+    first = memory.replace_entry(workspace, "user", 1, "beta", writer=REVIEW_MEMORY)
+    if intervening_writer:
+        memory.replace_entry(workspace, "user", 1, "gamma", writer=PERSON)
+    row = 1 if intervening_writer else 2
+    second = memory.replace_entry(workspace, "user", row, "alpha", writer=REVIEW_MEMORY)
+
+    changes = agent.learning.of_run(AGENT_ID, REVIEW)
+    assert [(change.text, change.revisions) for change in changes.changes] == [
+        ("beta", (first.revision,)),
+        ("alpha", (second.revision,)),
+    ]
+    if intervening_writer:
+        # The intervening edit touched the same text. Strict Undo refuses it.
+        with pytest.raises(LearningUndoConflictError):
+            agent.learning.undo(AGENT_ID, REVIEW, workspace=workspace)
+        assert agent.entries()["user"] == ["alpha", "beta"]
+    else:
+        result = agent.learning.undo(AGENT_ID, REVIEW, workspace=workspace)
+        assert result.changes.summary.undone
+        assert agent.entries()["user"] == ["alpha", "beta"]
+
+
 @pytest.mark.parametrize("actor", ["rpc", "extension"])
 def test_undo_takes_back_every_change_with_the_callers_provenance(
     agent: _Agent, actor: str

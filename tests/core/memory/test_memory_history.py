@@ -600,6 +600,11 @@ def test_memory_without_an_agent_directory_works_without_history(tmp_path: Path)
         pytest.param('{"v":1,"id":2,"at":"ä'.encode()[:-1], id="torn-utf-8-sequence"),
         pytest.param(b'{"v":1,"id":2,"at":"', id="incomplete-last-line"),
         pytest.param(
+            b'{"v":1,"id":2,"at":"x","scope":"agent","kind":"external","actor":"external",'
+            b'"state":"s","entries":["\\ud800"]}\n',
+            id="escaped-surrogate",
+        ),
+        pytest.param(
             b'{"v":1,"id":2,"at":"x","scope":["agent"],"kind":"edit","actor":"tool","state":"s"}\n',
             id="mistyped-field",
         ),

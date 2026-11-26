@@ -331,6 +331,16 @@ def test_duplicate_add_changes_nothing(workspace: Path) -> None:
     assert files(workspace) == (AGENT, USER)
 
 
+def test_unpaired_unicode_is_refused_without_affecting_valid_unicode(workspace: Path) -> None:
+    result = one(workspace, {"action": "add", "scope": "user", "content": "\ud800"})
+    failure(result, "memory_error")
+    assert files(workspace) == (AGENT, USER)
+
+    result = one(workspace, {"action": "add", "scope": "user", "content": "Uses 😀 as a code."})
+    assert result["ok"] is True
+    assert files(workspace) == (AGENT, USER + "- Uses 😀 as a code.\n")
+
+
 def test_replace_and_remove_address_entries_by_text(workspace: Path) -> None:
     replaced, removed = run(
         workspace,

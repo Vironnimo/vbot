@@ -794,6 +794,12 @@ def _normalize_entry_content(content: object) -> str:
         raise MemoryError("content must be a non-empty string")
     if len(normalized) > _MAX_ENTRY_LENGTH:
         raise MemoryError(f"content must be at most {_MAX_ENTRY_LENGTH} characters")
+    try:
+        normalized.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise MemoryError(
+            "Nothing was changed. Replace the invalid Unicode character in content and retry."
+        ) from error
     return normalized
 
 

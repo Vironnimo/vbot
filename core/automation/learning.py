@@ -32,6 +32,7 @@ from core.memory import (
     MemoryScope,
     MemoryService,
     MemoryWriter,
+    memory_edits_by_run,
 )
 from core.settings import is_valid_agent_id
 from core.skills import (
@@ -294,15 +295,15 @@ class _Histories:
         memory_homes: list[tuple[str | None, list[MemoryRevision]]] = [(None, self.memory)]
         memory_homes.extend((key, revisions) for key, (_, revisions) in self.projects.items())
         for project_id, revisions in memory_homes:
-            by_run = _by_requested_run(revisions, wanted)
+            by_run = memory_edits_by_run(
+                revisions, wanted, agent_id=agent_id if project_id is not None else None
+            )
             if not by_run:
                 continue
             # Reverts can belong to another Run, so resolve them over the whole home.
             undone = _undone(revisions)
             for run_id, edits in by_run.items():
-                for entry in _net_memory_changes(
-                    edits, run_id, agent_id=agent_id if project_id is not None else None
-                ):
+                for entry in edits:
                     changes[run_id].append(
                         LearningChange(
                             store="memory",
@@ -341,7 +342,7 @@ class _Histories:
         memory_undone = _undone(self.memory)
         memory = {
             revision
-            for entry in _net_memory_changes(self.memory, run_id)
+            for entry in memory_edits_by_run(self.memory, {run_id}).get(run_id, ())
             for revision in entry.revisions
             if revision not in memory_undone
         }
@@ -359,7 +360,9 @@ class _Histories:
             pending = sorted(
                 {
                     revision
-                    for entry in _net_memory_changes(revisions, run_id, agent_id=agent_id)
+                    for entry in memory_edits_by_run(revisions, {run_id}, agent_id=agent_id).get(
+                        run_id, ()
+                    )
                     for revision in entry.revisions
                     if revision not in undone
                 }
@@ -916,80 +919,6 @@ def _lineage(
         if any(target in lineage for target in revision.reverts):
             lineage.add(revision.id)
     return lineage
-
-
-@dataclass
-class _NetEntry:
-    """One entry as the Run left it: its text before the Run and after it.
-
-    ``original`` is ``None`` for an entry the Run added and ``text`` is
-    ``None`` for one it removed; ``revisions`` are the Run's revisions that
-    changed the entry.
-    """
-
-    scope: MemoryScope
-    original: str | None
-    text: str | None
-    revisions: list[int]
-
-    @property
-    def kind(self) -> str:
-        """``added``, ``removed`` or ``replaced``; empty when it ends where it started."""
-        if self.original is None:
-            return "added" if self.text is not None else ""
-        if self.text is None:
-            return "removed"
-        return "replaced" if self.text != self.original else ""
-
-    @property
-    def shown(self) -> str:
-        return self.text if self.text is not None else self.original or ""
-
-
-def _net_memory_changes(
-    revisions: Sequence[MemoryRevision], run_id: str, *, agent_id: str | None = None
-) -> list[_NetEntry]:
-    """Return the entries the Run's Memory edits changed for good, in the order it touched them.
-
-    Each edit continues the entry it matches by text: a removal or replacement
-    the entry that reads its old text, an addition an entry the Run removed
-    with that same text. Entries that end where they started are left out.
-    """
-    entries: list[_NetEntry] = []
-    for revision in revisions:
-        if (
-            revision.run_id != run_id
-            or revision.kind != "edit"
-            or (agent_id is not None and revision.agent_id != agent_id)
-        ):
-            continue
-        for change in revision.changes:
-            if change.op == "added":
-                before, after = None, change.text
-            elif change.op == "removed":
-                before, after = change.text, None
-            else:
-                before, after = change.previous or change.text, change.text
-            entry = next(
-                (
-                    entry
-                    for entry in reversed(entries)
-                    if entry.scope == revision.scope
-                    and (
-                        entry.text == before
-                        if before is not None
-                        else entry.text is None and entry.original == after
-                    )
-                ),
-                None,
-            )
-            if entry is None:
-                entries.append(_NetEntry(revision.scope, before, after, [revision.id]))
-                continue
-            entry.text = after
-            if revision.id not in entry.revisions:
-                entry.revisions.append(revision.id)
-    return [entry for entry in entries if entry.kind]
 
 
 def _skill_change(
