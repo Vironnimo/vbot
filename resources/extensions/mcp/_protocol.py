@@ -147,6 +147,7 @@ class ConnectionProtocol:
         self._subscriptions: dict[str, asyncio.Task[None]] = {}
         self._resource_watches: dict[str, tuple[asyncio.Task[None], asyncio.Future[None]]] = {}
         self._resource_subscriptions: set[str] = set()
+        self._legacy_unsubscribes: set[str] = set()
         self._resource_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -357,6 +358,7 @@ class ConnectionProtocol:
             if current is None or current[1] is not ready:
                 raise SubscriptionEndedError(_SUBSCRIPTION_ENDED)
             self._resource_subscriptions.add(uri)
+            self._legacy_unsubscribes.discard(uri)
             return {"subscribed": uri}
         if operation == "resources/unsubscribe":
             uri = arguments["uri"]
@@ -365,6 +367,9 @@ class ConnectionProtocol:
                 watch = self._resource_watches.pop(uri, None)
                 if watch is not None:
                     watch[0].cancel()
+                    if client.protocol_version < DISCOVERY_PROTOCOL_VERSION:
+                        self._legacy_unsubscribes.add(uri)
+                if watch is not None or uri in self._legacy_unsubscribes:
                     # Finish the admitted unsubscribe before a later subscribe
                     # starts, even when its own caller stops waiting meanwhile.
                     await settle_before_cancelling(self._unsubscribe_resource(client, uri, watch))
@@ -624,11 +629,16 @@ class ConnectionProtocol:
             self._catalog_stale = False
             # Changes reported meanwhile join this refresh.
             await _sleep(CATALOG_REFRESH_DELAY_SECONDS)
-            try:
-                await self._runner.invoke("catalog", {})
-            except ValueError as error:
-                self._runner._events.record("subscription_failed", {"error": str(error)})
-                return
+            await self._refresh_after_notification()
+
+    async def _refresh_after_notification(self) -> None:
+        try:
+            await self._runner.invoke("catalog", {})
+        except ValueError as error:
+            # A failed list call does not end the notification subscription.
+            self._runner._events.record(
+                "subscription_failed", {"error": self._runner.safe_error(error)}
+            )
 
     async def _progress(
         self, context: ToolContext | None, progress: float, total: float | None, message: str | None
@@ -657,7 +667,7 @@ class ConnectionProtocol:
             ) as events:
                 async for event in events:
                     self._runner._events.record("catalog_changed", dump(event))
-                    await self._runner.invoke("catalog", {})
+                    await self._refresh_after_notification()
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -690,13 +700,19 @@ class ConnectionProtocol:
         return watch[1]
 
     async def _unsubscribe_resource(
-        self, client: Client, uri: str, watch: tuple[asyncio.Task[None], asyncio.Future[None]]
+        self,
+        client: Client,
+        uri: str,
+        watch: tuple[asyncio.Task[None], asyncio.Future[None]] | None,
     ) -> None:
-        await asyncio.gather(watch[0], return_exceptions=True)
+        if watch is not None:
+            await asyncio.gather(watch[0], return_exceptions=True)
         if client.protocol_version < DISCOVERY_PROTOCOL_VERSION:
             # A pending subscribe can already have taken effect remotely before
             # its acknowledgement; cancelling its wait does not undo that effect.
             await self._legacy("resource_subscriptions", lambda: client.unsubscribe_resource(uri))
+            if self._runner.client is client:
+                self._legacy_unsubscribes.discard(uri)
 
     async def _watch_resource(self, uri: str, ready: asyncio.Future[None]) -> None:
         """Subscribe to *uri* for this connection; changes become ``resource_changed`` events."""

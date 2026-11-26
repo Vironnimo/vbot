@@ -6,10 +6,12 @@ import asyncio
 import importlib.util
 import json
 import logging
+import sqlite3
 import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +24,8 @@ from core.storage import SettingsConflictError
 from core.tools.tools import ToolRegistry, tool_success
 from resources.extensions.mcp._connectors import load_connectors
 from resources.extensions.mcp._management import register_management
+from resources.extensions.mcp._recovery import configuration_hash
+from resources.extensions.mcp._recovery_storage import TASK_SCHEMA
 from resources.extensions.mcp.client import ConnectionRunner
 from resources.extensions.mcp.config import validate_connection
 from resources.extensions.mcp.extension import remote_tool_name
@@ -148,6 +152,72 @@ async def test_stopping_a_connection_that_ignores_cancellation_still_retires_its
         release.set()
         await runner._task
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_recreating_after_a_failed_recovery_purge_cannot_restore_old_work(host, monkeypatch):
+    service, registry = await start_service(host)
+    service.connections["example"] = validate_connection(_CONNECTION)
+    runner = service._runner(service.connections["example"])
+    runner.state = "connected"
+    runner.catalog = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+    service._publish(runner, runner.catalog)
+    names = {"mcp_example", remote_tool_name("example", "echo")}
+    assert names <= set(_tool_names(registry))
+
+    assert service.recovery is not None
+    database = sqlite3.connect(":memory:")
+    database.row_factory = sqlite3.Row
+    database.executescript(TASK_SCHEMA)
+    database.execute(
+        "INSERT INTO protected_tasks(receipt_id,connection_id,configuration_hash,arguments_json)"
+        " VALUES (?,?,?,?)",
+        ("old-receipt", runner.id, configuration_hash(runner.config), "{}"),
+    )
+    database.commit()
+    writable = False
+    recovered = []
+
+    async def write(callback):
+        if not writable:
+            raise OSError("recovery storage unavailable")
+        with database:
+            return callback(database)
+
+    async def read(callback):
+        return callback(database)
+
+    async def recover(_runner, row):
+        recovered.append(row["receipt_id"])
+
+    monkeypatch.setattr(
+        service.recovery, "database", SimpleNamespace(write_async=write, read_async=read)
+    )
+    monkeypatch.setattr(service.recovery, "_recover", recover)
+    monkeypatch.setattr(ConnectionRunner, "start", lambda self: None)
+    try:
+        with pytest.raises(OSError, match="recovery storage unavailable"):
+            await service.management.manage("remove", {"id": "example"})
+        assert runner.state == "disconnected"
+        assert not names.intersection(_tool_names(registry))
+
+        assert service.store is not None
+        with pytest.raises(OSError, match="recovery storage unavailable"):
+            await service.management.manage("save", {"connection": _CONNECTION})
+        assert "example" not in service.connections
+        assert "example" not in service.store.load()
+        assert database.execute("SELECT COUNT(*) FROM protected_tasks").fetchone()[0] == 1
+
+        writable = True
+        await service.management.manage("save", {"connection": _CONNECTION})
+        await asyncio.gather(*tuple(service.recovery._workers.values()))
+        assert not recovered
+        assert service.runners["example"] is not runner
+        assert names.intersection(_tool_names(registry)) == {"mcp_example"}
+        assert database.execute("SELECT COUNT(*) FROM protected_tasks").fetchone()[0] == 0
+    finally:
+        await service.close()
+        database.close()
 
 
 @pytest.mark.asyncio

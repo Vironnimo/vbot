@@ -913,6 +913,10 @@ class MCPService:
                 raise SettingsConflictError((f"MCP connection {identifier}",))
             if not replace and identifier in self._occupied_ids():
                 raise ValueError(f"MCP connection {identifier} already exists")
+            if previous is None and self.recovery is not None:
+                # Removal persists first. A crash or failed purge can leave
+                # old task records under an otherwise vacant connection id.
+                await self.recovery.stop_connection(identifier, remove=True)
             # Import credentials belong to the admitted connection save.
             # A competing import that loses this id must leave them alone.
             if credentials:
@@ -1083,10 +1087,12 @@ class MCPService:
             if runner is not None:
                 await runner.close()
         finally:
-            if self.recovery is not None and identifier not in self.connections:
-                await self.recovery.stop_connection(identifier, remove=True)
-            if not self._closing:
-                self.api.operations.replace_tools(identifier, [])
+            try:
+                if self.recovery is not None and identifier not in self.connections:
+                    await self.recovery.stop_connection(identifier, remove=True)
+            finally:
+                if not self._closing:
+                    self.api.operations.replace_tools(identifier, [])
 
 
 def _without_description(config: dict[str, Any]) -> dict[str, Any]:
