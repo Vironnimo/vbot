@@ -209,6 +209,14 @@ class _ResponsesContinuation:
 
 
 @dataclass(eq=False)
+class _OpeningSocket:
+    """A checked-out request whose network handshake is still pending."""
+
+    key: _SocketKey
+    retired: bool = False
+
+
+@dataclass(eq=False)
 class _PooledSocket:
     """One open socket of one Session on one route, with its continuation."""
 
@@ -256,9 +264,11 @@ class ResponsesTransports:
         self._max_sockets = max_sockets
         self._clock = clock
         self._idle: dict[_SocketKey, list[_PooledSocket]] = {}
+        self._opening: set[_OpeningSocket] = set()
         self._in_use: set[_PooledSocket] = set()
-        self._closing: set[asyncio.Task[None]] = set()
+        self._closing: dict[asyncio.Task[None], _SocketKey] = {}
         self._preconnecting: dict[asyncio.Task[_PooledSocket | None], _SocketKey] = {}
+        self._connection_tokens: dict[ResponsesConnectionKey, object] = {}
         self._failures: dict[ResponsesConnectionKey, int] = {}
         self._websocket_retry_at: dict[ResponsesConnectionKey, float] = {}
         self._message_limits: dict[ResponsesConnectionKey, int] = {}
@@ -275,6 +285,13 @@ class ResponsesTransports:
             return False
         del self._websocket_retry_at[connection]
         return True
+
+    def connection_token(self, connection: ResponsesConnectionKey) -> object:
+        """Identify the Connection generation seen by a dispatched exchange."""
+        return self._connection_tokens.setdefault(connection, object())
+
+    def is_current_connection(self, connection: ResponsesConnectionKey, token: object) -> bool:
+        return self._connection_tokens.get(connection) is token
 
     def record_websocket_failure(self, connection: ResponsesConnectionKey) -> bool:
         """Count one transport failure; return whether the Connection now uses SSE."""
@@ -369,7 +386,11 @@ class ResponsesTransports:
         return task
 
     def discard_preconnect(self, task: asyncio.Task[_PooledSocket | None]) -> asyncio.Task[None]:
-        self._preconnecting.pop(task, None)
+        key = self._preconnecting.pop(task, None)
+        if key is None and task.done() and not task.cancelled() and task.exception() is None:
+            pooled = task.result()
+            if pooled is not None:
+                key = pooled.key
         if not task.cancelling():
             task.cancel()
 
@@ -387,8 +408,8 @@ class ResponsesTransports:
                 await self.release(pooled, reusable=False)
 
         closing = asyncio.create_task(drain())
-        self._closing.add(closing)
-        closing.add_done_callback(self._closing.discard)
+        if key is not None:
+            self._track_close(closing, key)
         return closing
 
     def take(
@@ -444,7 +465,12 @@ class ResponsesTransports:
     ) -> _PooledSocket:
         """Open and check out a new socket, closing idle ones over the limit first."""
         self._evict_idle(self._max_sockets - 1)
-        websocket = await connect()
+        opening = _OpeningSocket(key)
+        self._opening.add(opening)
+        try:
+            websocket = await connect()
+        finally:
+            self._opening.discard(opening)
         pooled = _PooledSocket(
             key=key,
             route=route,
@@ -452,6 +478,7 @@ class ResponsesTransports:
             websocket=websocket,
             deflate_window_bits=_negotiated_deflate_window_bits(websocket),
             opened_at=self._clock(),
+            retired=opening.retired,
         )
         self._in_use.add(pooled)
         return pooled
@@ -489,18 +516,23 @@ class ResponsesTransports:
         def matches(connection: ResponsesConnectionKey) -> bool:
             return connection[0] == provider_id and connection_id in {None, connection[1]}
 
-        for connection in [*self._failures, *self._websocket_retry_at]:
+        for connection in [*self._connection_tokens, *self._failures, *self._websocket_retry_at]:
             if matches(connection):
+                self._connection_tokens.pop(connection, None)
                 self._failures.pop(connection, None)
                 self._websocket_retry_at.pop(connection, None)
         await self._close_matching(lambda key: matches(key[0]))
 
     async def aclose(self) -> None:
         """Close every socket; sockets in use close when their request ends."""
+        self._connection_tokens.clear()
         await self._close_matching(lambda _key: True)
 
     def abort(self) -> None:
         """Drop every socket without a closing handshake (synchronous shutdown)."""
+        self._connection_tokens.clear()
+        for opening in self._opening:
+            opening.retired = True
         pending = tuple(self._preconnecting)
         self._preconnecting.clear()
         for task in pending:
@@ -517,6 +549,9 @@ class ResponsesTransports:
             _abort_websocket(pooled.websocket)
 
     async def _close_matching(self, matches: Callable[[_SocketKey], bool]) -> None:
+        for opening in self._opening:
+            if matches(opening.key):
+                opening.retired = True
         for task, key in list(self._preconnecting.items()):
             if matches(key):
                 self.discard_preconnect(task)
@@ -526,7 +561,7 @@ class ResponsesTransports:
         for pooled in [pooled for idle in self._idle.values() for pooled in idle]:
             if matches(pooled.key):
                 self._retire(pooled)
-        pending = {task for task in self._closing if not task.done()}
+        pending = {task for task, key in self._closing.items() if matches(key) and not task.done()}
         if pending:
             await asyncio.wait(pending)
 
@@ -554,8 +589,11 @@ class ResponsesTransports:
             _abort_websocket(pooled.websocket)
             return
         task = loop.create_task(_close_websocket(pooled.websocket))
-        self._closing.add(task)
-        task.add_done_callback(self._closing.discard)
+        self._track_close(task, pooled.key)
+
+    def _track_close(self, task: asyncio.Task[None], key: _SocketKey) -> None:
+        self._closing[task] = key
+        task.add_done_callback(lambda done: self._closing.pop(done, None))
 
     def _unidle(self, pooled: _PooledSocket) -> None:
         sockets = self._idle.get(pooled.key)
@@ -934,6 +972,7 @@ class ResponsesWebSocket:
         key = (self._connection, route[0])
         handshake = _handshake_fingerprint(url, headers)
         fresh = False
+        token = self._transports.connection_token(self._connection)
         # Only final Provider snapshots can prove what previous_response_id
         # restores. The decoder also retains incomplete/modified snapshots.
         output_items: dict[int | None, dict[str, Any] | None] = {}
@@ -949,6 +988,7 @@ class ResponsesWebSocket:
                         route=route,
                         handshake=handshake,
                         fresh=fresh,
+                        token=token,
                         state=state,
                         output_items=output_items,
                     )
@@ -956,12 +996,20 @@ class ResponsesWebSocket:
                     async for delta in deltas:
                         yield delta
             except _FreshSocketRequiredError as missing:
+                if not self._transports.is_current_connection(self._connection, token):
+                    raise ProviderError(
+                        "Responses WebSocket Connection changed during the exchange",
+                        retryable=True,
+                    ) from None
                 if fresh:
                     raise ProviderError(
                         f"Responses WebSocket failed on a fresh connection: {missing.code}",
                         retryable=True,
                     ) from None
             except _ResponsesWebSocketTransportError as error:
+                # A retired exchange cannot put the replacement Connection into backoff.
+                if not self._transports.is_current_connection(self._connection, token):
+                    raise
                 if error.message_too_big:
                     # A fresh socket would refuse the full request too; the
                     # Connection itself works, so nothing counts as a failure.
@@ -976,7 +1024,8 @@ class ResponsesWebSocket:
                 if error.events_received or unavailable or fresh:
                     raise
             else:
-                self._transports.record_websocket_success(self._connection)
+                if self._transports.is_current_connection(self._connection, token):
+                    self._transports.record_websocket_success(self._connection)
                 return
             fresh = True
             output_items.clear()
@@ -992,11 +1041,17 @@ class ResponsesWebSocket:
         route: ResponsesWebSocketRoute,
         handshake: str,
         fresh: bool,
+        token: object,
         state: ResponsesStreamState,
         output_items: dict[int | None, dict[str, Any] | None],
     ) -> AsyncGenerator[dict[str, Any]]:
         if not fresh and self._preconnect is not None:
             await self._finish_preconnect(route, handshake)
+            if not self._transports.is_current_connection(self._connection, token):
+                raise _ResponsesWebSocketTransportError(
+                    "Responses WebSocket Connection changed during the handshake",
+                    events_received=False,
+                )
         pooled = (
             None
             if fresh
