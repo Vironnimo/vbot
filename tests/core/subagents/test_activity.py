@@ -9,6 +9,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from core.sessions import SessionAddress
 from core.storage import TemporaryFileManager
 from core.subagents import activity as activity_module
 from core.subagents.activity import SubAgentActivity
+from core.subagents.forwarding import SubAgentActivities
 
 # The note that marks activity which never reached the file.
 MISSING_NOTE = activity_module._MISSING_ACTIVITY_NOTE.strip()
@@ -314,6 +316,33 @@ async def test_activity_write_failure_does_not_change_run_result(
 
     assert await run.wait() is expected
     await activity.drain()
+
+
+@pytest.mark.asyncio
+async def test_activity_allocation_retries_after_a_temporary_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = TemporaryFileManager(tmp_path)
+    runtime: Any = SimpleNamespace(storage=SimpleNamespace(temporary_files=files))
+    activities = SubAgentActivities(runtime)
+    child = SessionAddress(None, "worker", "child-session")
+    parent = SessionAddress(None, "coder", "parent-session")
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("temporary sharing conflict")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "create", unavailable)
+        assert await activities.ensure(child, "generation", parent=parent) is None
+
+    activity = await activities.ensure(child, "generation", parent=parent)
+    assert activity is not None
+    try:
+        assert await activities.ensure(child, "generation", parent=parent) is activity
+        assert activity.path.is_file()
+    finally:
+        activity.release()
+        await activities.drain()
 
 
 @pytest.mark.asyncio
