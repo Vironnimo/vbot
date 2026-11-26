@@ -817,16 +817,8 @@ def literal_query(request: RecallSearchRequest) -> LiteralQuery | None:
     literal = LiteralSearchQuery(request.query, request.match_mode)
     if not literal.values:
         return None
-    if request.match_mode == "phrase":
-        # A canonical phrase allows any run of Unicode whitespace between
-        # its words. Use individual trigrams as candidates and let the
-        # literal check enforce adjacency and order on the original text.
-        terms = [word for word in literal.compact.split() if len(word) >= 3]
-        if terms:
-            anchor = LiteralSearchQuery(" ".join(terms))
-            return LiteralQuery(_TRIGRAM_TABLE, anchor.fts_expression, TRIGRAM_RANKING)
-    if literal.trigram_supported:
-        return LiteralQuery(_TRIGRAM_TABLE, literal.fts_expression, TRIGRAM_RANKING)
+    if (anchor := literal.trigram_candidates) is not None:
+        return LiteralQuery(_TRIGRAM_TABLE, anchor.fts_expression, TRIGRAM_RANKING)
     return LiteralQuery(_TOKEN_TABLE, literal.fts_expression, _TOKEN_RANKING)
 
 

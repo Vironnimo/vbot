@@ -154,8 +154,7 @@ class DisposableDatabase:
         process still has the file open or the files cannot be removed.
         """
         with self._lock:
-            self._release()
-            _discard(self.spec)
+            self._discard_locked()
 
     def discard_for(self, error: BaseException) -> bool:
         """Discard for the damage ``error`` showed, at most once per failure.
@@ -169,11 +168,12 @@ class DisposableDatabase:
         and returns ``True``.
         """
         signature = _failure_signature(error)
-        if signature in self._discarded_for:
-            return False
-        self.discard()
-        self._discarded_for.add(signature)
-        return True
+        with self._lock:
+            if signature in self._discarded_for:
+                return False
+            self._discard_locked()
+            self._discarded_for.add(signature)
+            return True
 
     async def discard_async(self) -> None:
         """``discard`` for the Event Loop: closing and deleting run on the worker pool."""
@@ -185,6 +185,10 @@ class DisposableDatabase:
             self._closed = True
             self._release()
         self._workers.shutdown(wait=False)
+
+    def _discard_locked(self) -> None:
+        self._release()
+        _discard(self.spec)
 
     def _release(self) -> None:
         database, self._database = self._database, None

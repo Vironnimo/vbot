@@ -74,9 +74,14 @@ class LiteralSearchQuery:
         matches = (value in haystack for value in self.folded_values)
         return any(matches) if self.match_mode == "any_term" else all(matches)
 
-    @property
-    def trigram_supported(self) -> bool:
-        return bool(self.values) and all(len(value) >= 3 for value in self.values)
+    @cached_property
+    def trigram_candidates(self) -> LiteralSearchQuery | None:
+        if self.match_mode == "phrase":
+            # A phrase matches across arbitrary whitespace. Match its long
+            # words in the index and check the complete phrase against the text.
+            words = tuple(word for word in self.compact.split() if len(word) >= 3)
+            return LiteralSearchQuery(" ".join(words)) if words else None
+        return self if self.values and all(len(value) >= 3 for value in self.values) else None
 
     @cached_property
     def fts_expression(self) -> str:

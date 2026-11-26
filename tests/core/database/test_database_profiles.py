@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -274,6 +274,37 @@ def test_a_disposable_database_is_discarded_at_runtime_and_rebuilt_empty(
         projection.close()
     with pytest.raises(DatabaseUnavailableError, match="closed"):
         projection.get()
+
+
+def test_concurrent_recovery_discards_a_disposable_database_once_for_the_same_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    projection = DisposableDatabase(projection_spec(tmp_path / "index.db"))
+    projection.get()
+    barrier = threading.Barrier(2, timeout=5)
+    lock = projection._lock
+
+    class ConcurrentLock:
+        def __enter__(self) -> None:
+            barrier.wait()
+            lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            lock.release()
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(projection, "_lock", ConcurrentLock())
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                attempts = [
+                    workers.submit(
+                        projection.discard_for, sqlite3.OperationalError("missing table")
+                    )
+                    for _ in range(2)
+                ]
+                assert sorted(attempt.result() for attempt in attempts) == [False, True]
+    finally:
+        projection.close()
 
 
 def _worker_thread() -> str:

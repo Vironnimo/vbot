@@ -115,6 +115,44 @@ def test_search_without_trigram_support_uses_the_standard_index(
         sessions.close()
 
 
+@pytest.mark.parametrize(
+    ("query", "method"), [("needle alternative", "fts"), ("needle an", "scan")]
+)
+def test_timeline_any_term_keeps_matches_of_each_alternative(
+    manager: ChatSessionManager, query: str, method: str
+) -> None:
+    session = manager.create("agent", session_id="timeline")
+    session.append_many([ChatMessage.user("needle"), ChatMessage.user("an alternative")])
+
+    result = manager.search_messages(
+        query,
+        project_id=None,
+        agent_id="agent",
+        session_id=session.id,
+        match_mode="any_term",
+        timeline_only=True,
+        roles=("user", "assistant"),
+    )
+
+    assert {hit.text for hit in result.hits} == {"needle", "an alternative"}
+    assert result.method == method
+
+
+@pytest.mark.parametrize("query", ["alpha beta", "ab cd"])
+def test_fts_phrase_matches_across_line_breaks(manager: ChatSessionManager, query: str) -> None:
+    session = manager.create("agent", session_id="phrase")
+    match = ChatMessage.user(query.replace(" ", "\n\t"))
+    reversed_words = ChatMessage.user(" ".join(reversed(query.split())))
+    session.append_many([match, reversed_words])
+
+    result = manager.search_messages(
+        query, project_id=None, agent_id="agent", roles=("user",), match_mode="phrase"
+    )
+
+    assert [hit.message_id for hit in result.hits] == [match.id]
+    assert result.method == "fts"
+
+
 def test_detached_fts_reopens_complete_when_canonical_projection_already_exists(
     tmp_path: Path,
 ) -> None:
