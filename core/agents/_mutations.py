@@ -216,8 +216,10 @@ class AgentMutations:
             try:
                 _placement.reject_new_private_grants(self._owner, agent, None)
                 agent = _delegation.bind_changes(self._owner, agent, None)
-                self._owner._seed_workspace(Path(agent.workspace))
+                # Stage the config under the store guard first. A rejected
+                # creation must not seed a user-owned external Workspace.
                 self._owner._write_agent(agent)
+                self._owner._seed_workspace(Path(agent.workspace))
             except Exception:
                 shutil.rmtree(agent_dir, ignore_errors=True)
                 raise
@@ -225,8 +227,8 @@ class AgentMutations:
                 # Future grants to this previously absent id do not survive private placement.
                 self._owner._remove_from_allow_lists(agent_id, best_effort=True, preserve_own=True)
             # ``list_with_order`` appends this newly valid Agent after every existing
-            # roster entry and persists that projection. The config write remains the
-            # creation commit point; an auxiliary order write failure is logged there
+            # roster entry and persists that projection. Config and Workspace are
+            # already prepared; an auxiliary order write failure is logged there
             # and never turns a successfully created identity into a false failure.
             if agent.permission_rules is not None:
                 _log_permission_rules(agent.id, agent.permission_rules)
