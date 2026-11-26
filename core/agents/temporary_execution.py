@@ -140,6 +140,8 @@ class _Group:
     bindings: dict[str, TemporarySessionBinding] = field(default_factory=dict)
     pending: set[asyncio.Future[None]] = field(default_factory=set)
     close_task: asyncio.Task[dict[str, Any]] | None = None
+    close_reason: str | None = None
+    closing_runs: dict[str, None] = field(default_factory=dict)
     locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     inputs: dict[str, TemporaryRunAdmission] = field(default_factory=dict)
 
@@ -263,8 +265,10 @@ class TemporaryExecutionGroups:
             self._require_current()
             state = self._groups.setdefault(group_id, _Group())
             if state.close_task is not None:
-                await asyncio.shield(state.close_task)
+                await self.close_group(group_id)
                 state.close_task = None
+                state.close_reason = None
+                state.closing_runs.clear()
             if not state.open:
                 after = ""
                 while True:
@@ -504,12 +508,17 @@ class TemporaryExecutionGroups:
     async def close_group(self, group_id: str, reason: str = "extension") -> dict[str, Any]:
         state = self._groups.setdefault(group_id, _Group())
         state.open = False
-        if state.close_task is None:
-            state.close_task = asyncio.create_task(
-                self._drain(group_id, state, reason),
+        pending = state.close_task
+        if pending is None or (
+            pending.done() and (pending.cancelled() or pending.exception() is not None)
+        ):
+            if state.close_reason is None:
+                state.close_reason = reason
+            pending = state.close_task = asyncio.create_task(
+                self._drain(group_id, state, state.close_reason),
                 name=f"extension-group-close:{self._identity.name}",
             )
-        return await asyncio.shield(state.close_task)
+        return await asyncio.shield(pending)
 
     async def _drain(self, group_id: str, state: _Group, reason: str) -> dict[str, Any]:
         if state.pending:
@@ -528,15 +537,25 @@ class TemporaryExecutionGroups:
                     project_id=address.project_id,
                 )
         runs = [run for run in self._manager.active_runs() if matches(run.execution_owner)]
+        state.closing_runs.update(dict.fromkeys(run.id for run in runs))
         initiator = f"extension:{self._identity.name}"
-        await asyncio.gather(
+        await self._settle_drains(
             *(self._manager.cancel(run.id, reason=reason, initiator=initiator) for run in runs)
         )
         # Owned Runs are terminal here; resources rely on this ordering.
-        await asyncio.gather(
+        await self._settle_drains(
             *(resource.close_execution_group(*key) for resource in self._resources)
         )
-        return {"closed": True, "run_ids": [run.id for run in runs]}
+        return {"closed": True, "run_ids": list(state.closing_runs)}
+
+    @staticmethod
+    async def _settle_drains(*drains: Awaitable[object]) -> None:
+        # A retry must not overlap cancellation or resource cleanup still
+        # running from the previous attempt.
+        results = await asyncio.gather(*drains, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def quiesce(self, reason: str = "extension") -> None:
         self._retiring = True
