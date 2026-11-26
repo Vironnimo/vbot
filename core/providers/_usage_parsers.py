@@ -62,11 +62,12 @@ def _openai_window(raw: Any, label_for: Callable[[Any], str]) -> UsageWindow | N
     used_percent = _as_number(raw.get("used_percent"))
     if used_percent is None:
         return None
+    window_seconds = _positive_int(raw.get("limit_window_seconds"))
     return UsageWindow(
-        label=label_for(raw.get("limit_window_seconds")),
+        label=label_for(window_seconds),
         used_percent=clamp_percent(used_percent),
         reset_at=_epoch_to_iso(raw.get("reset_at")),
-        window_seconds=_positive_int(raw.get("limit_window_seconds")),
+        window_seconds=window_seconds,
     )
 
 
@@ -366,9 +367,7 @@ def _minimax_window_label(entry: Mapping[str, Any]) -> str:
 
 def _minimax_window_seconds(entry: Mapping[str, Any]) -> int | None:
     minutes = _as_number(entry.get("current_interval_minutes"))
-    if minutes is None or minutes <= 0:
-        return None
-    return round(minutes * 60)
+    return _positive_int(minutes * 60) if minutes is not None else None
 
 
 def _minimax_reset_at(entry: Mapping[str, Any]) -> str | None:
@@ -463,11 +462,11 @@ def _date_to_iso(value: Any) -> str | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC).isoformat()
+        return parsed.astimezone(UTC).isoformat()
+    except OverflowError, ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC).isoformat()
 
 
 def _first_number(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> float | None:
@@ -491,7 +490,10 @@ def _as_number(value: Any) -> float | None:
 
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     return number if isfinite(number) else None
 
 
@@ -517,6 +519,8 @@ def _is_positive_number(value: Any) -> bool:
 
 def _positive_int(value: Any) -> int | None:
     number = _as_number(value)
-    if number is None or number <= 0:
+    if number is None:
         return None
-    return round(number)
+    seconds = round(number)
+    # The Usage history table uses a signed SQLite INTEGER for durations.
+    return seconds if 0 < seconds < 2**63 else None

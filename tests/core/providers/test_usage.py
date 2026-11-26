@@ -350,6 +350,23 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             {"windows": [UsageWindow(label="5h", used_percent=3.0, window_seconds=18_000)]},
             id="openai-primary-window-only",
         ),
+        pytest.param(
+            "openai",
+            FakeResponse(
+                payload={
+                    "rate_limit": {
+                        "primary_window": {"used_percent": 3, "limit_window_seconds": 10**400}
+                    },
+                    "credits": {"has_credits": True, "balance": 12},
+                }
+            ),
+            {
+                "windows": [UsageWindow(label=_PRIMARY_FALLBACK_LABEL, used_percent=3.0)],
+                "credits": UsageCredits(enabled=True, balance=12.0),
+                "error": None,
+            },
+            id="openai-unrepresentable-duration-keeps-other-measurements",
+        ),
         # The live body reports the balance as a string gated by ``has_credits``.
         pytest.param(
             "openai",
@@ -518,6 +535,16 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             _openrouter_key(limit_reset="not-a-date"),
             {"windows": [UsageWindow(**{**_OPENROUTER_CAP_WINDOW.to_dict(), "reset_at": None})]},
             id="openrouter-non-iso-reset",
+        ),
+        pytest.param(
+            "openrouter",
+            _openrouter_key(limit_reset="0001-01-01T00:00:00+01:00"),
+            {
+                "windows": [UsageWindow(**{**_OPENROUTER_CAP_WINDOW.to_dict(), "reset_at": None})],
+                "credits": _OPENROUTER_CREDITS,
+                "error": None,
+            },
+            id="openrouter-unrepresentable-utc-reset-keeps-other-measurements",
         ),
         pytest.param(
             "openrouter",
@@ -736,12 +763,14 @@ async def test_report_caches_each_snapshot_until_its_ttl(
     )
 
     first = await service.report()
+    first_snapshot = first.to_dict()["providers"]
+    first.providers[0].windows.clear()
     now = 1000.0 + ttl - 0.1
     cached = await service.report()
     now = 1000.0 + ttl
     await service.report()
 
-    assert cached.providers == first.providers
+    assert cached.to_dict()["providers"] == first_snapshot
     assert len(transport.calls) == 2
 
 
@@ -779,6 +808,39 @@ async def test_report_fans_out_across_providers_failing_open() -> None:
     assert by_connection["openai:subscription"].error is None
     assert by_connection["github-copilot:oauth"].error == "HTTP 401"
     assert by_connection["minimax:api-key"].windows[0].used_percent == 75.0
+
+
+@pytest.mark.asyncio
+async def test_observation_listener_failure_preserves_report_and_other_listeners() -> None:
+    service = ProviderUsageService(
+        usage_runtime("openai"), transport=FakeTransport(FakeResponse(payload=OPENAI_BODY))
+    )
+    observed: list[dict[str, Any]] = []
+
+    def fail(_observation: dict[str, Any]) -> None:
+        raise RuntimeError("mock subscriber disconnected")
+
+    service.subscribe_observations(fail)
+    service.subscribe_observations(observed.append)
+    try:
+        [snapshot] = (await service.report()).providers
+        assert snapshot.error is None
+        assert observed == service.observations()
+        assert observed[0]["windows"] == [window.to_dict() for window in snapshot.windows]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("event", [[], {"rate_limit_type": "five_hour", "status": []}])
+def test_native_claude_ignores_malformed_quota_events(event: object) -> None:
+    observed = ClaudeAgentUsage()
+    observed.observe({"rate_limit_type": "five_hour", "status": "allowed", "utilization": 0.2})
+    valid = observed.observation()
+    assert valid[1][0].used_percent == 20.0
+
+    observed.observe(event)
+
+    assert observed.observation() == valid
 
 
 @pytest.mark.asyncio

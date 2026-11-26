@@ -28,7 +28,9 @@ class ClaudeAgentUsage:
         self._observed_at: datetime | None = None
         self._lock = Lock()
 
-    def observe(self, info: Mapping[str, Any]) -> None:
+    def observe(self, info: object) -> None:
+        if not isinstance(info, Mapping):
+            return
         unified = info.get("unifiedWindows")
         raw = info.get("raw")
         if not isinstance(unified, Mapping) and isinstance(raw, Mapping):
@@ -90,22 +92,17 @@ def _known(window_type: object, status: object) -> TypeGuard[str]:
     return (
         isinstance(window_type, str)
         and window_type in _WINDOWS
+        and isinstance(status, str)
         and status in {"allowed", "allowed_warning", "rejected"}
     )
 
 
 def _window(window_type: str, entry: Mapping[str, Any]) -> UsageWindow | None:
-    try:
-        utilization = _as_number(entry.get("utilization"))
-    except OverflowError:
-        utilization = None
+    utilization = _as_number(entry.get("utilization"))
     if utilization is None or utilization < 0:
         return None
-    try:
-        reset_value = entry.get("resets_at")
-        reset_at = _epoch_to_iso(reset_value if reset_value is not None else entry.get("resetsAt"))
-    except OverflowError:
-        reset_at = None
+    reset_value = entry.get("resets_at")
+    reset_at = _epoch_to_iso(reset_value if reset_value is not None else entry.get("resetsAt"))
     label, duration = _WINDOWS[window_type]
     return UsageWindow(
         label=label,
