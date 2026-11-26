@@ -45,7 +45,7 @@ def test_pages_preserve_every_occurrence_and_the_original_query(tool, monkeypatc
             "action": "list",
             "time_min": "2029-01-01",
             "time_max": "2033-01-01",
-            "query": "daily",
+            "query": "DAILY",
             "cursor": data["next_cursor"],
         }
     assert len(bodies) > 1
@@ -134,7 +134,7 @@ def test_free_time_pages_cover_a_large_period_without_losing_gaps(tool, monkeypa
         monkeypatch.setattr(
             "core.tools.calendar.datetime", clock_at(datetime(2040, 1, 1, tzinfo=UTC))
         )
-        call = {"action": "find_free_time", "cursor": data["next_cursor"]}
+        call = {"action": "find_free_time", "cursor": data["next_cursor"], "duration": 60}
     lines = "".join(bodies).splitlines()
     assert len(bodies) > 1
     assert count == len(lines) == 1001
