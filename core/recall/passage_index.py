@@ -436,9 +436,22 @@ class PassageIndex(PassageCatalog):
         and every stored Passage is queued for embedding again. Skipped texts
         and spent usage belong to the old space and are cleared.
         """
-        if header.dimension <= 0:
-            raise PassageIndexError(f"refusing to pin non-positive dimension: {header.dimension}")
         return await self.write(lambda connection: _use_space(connection, header))
+
+    async def use_observed_space(self, header: VectorHeader, observed: VectorHeader | None) -> bool:
+        """Pin a query's space only while its original observation still holds."""
+        observed_generation = observed.generation if observed is not None else None
+
+        def pin(connection: sqlite3.Connection) -> bool:
+            current = _read_header(connection)
+            if current == header:
+                return False
+            current_generation = current.generation if current is not None else None
+            if current_generation != observed_generation:
+                raise PassageIndexError("the pinned embedding space changed during query embedding")
+            return _use_space(connection, header)
+
+        return await self.write(pin)
 
     async def reset_vectors(self) -> None:
         """Drop every vector, skipped text and spent usage; queue every Passage again.
@@ -901,6 +914,8 @@ def _drop_vectors(connection: sqlite3.Connection) -> None:
 
 
 def _use_space(connection: sqlite3.Connection, header: VectorHeader) -> bool:
+    if header.dimension <= 0:
+        raise PassageIndexError(f"refusing to pin non-positive dimension: {header.dimension}")
     if _read_header(connection) == header:
         return False
     _drop_vectors(connection)
