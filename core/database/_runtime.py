@@ -297,15 +297,20 @@ class ConnectionRuntime:
                     if self._reader_access_closed:
                         raise DatabaseUnavailableError(f"{self.label} is closed")
                 writer = self.writer
-                writer.execute("BEGIN")
+                previous_query_only = int(writer.execute("PRAGMA query_only").fetchone()[0])
+                writer.execute("PRAGMA query_only=ON")
                 try:
-                    yield writer
-                    writer.execute("COMMIT")
-                except BaseException:
-                    with contextlib.suppress(BaseException):
-                        if writer.in_transaction:
-                            writer.execute("ROLLBACK")
-                    raise
+                    writer.execute("BEGIN")
+                    try:
+                        yield writer
+                        writer.execute("COMMIT")
+                    except BaseException:
+                        with contextlib.suppress(BaseException):
+                            if writer.in_transaction:
+                                writer.execute("ROLLBACK")
+                        raise
+                finally:
+                    writer.execute(f"PRAGMA query_only={previous_query_only}")
             finally:
                 self._lock.release()
             return
@@ -336,14 +341,14 @@ class ConnectionRuntime:
         with self._reader_lock:
             if self._reader_access_closed or self._writer is None:
                 raise DatabaseUnavailableError(f"{self.label} is closed")
-            if self._reader_open_failed_at and (
-                time.monotonic() - self._reader_open_failed_at < READ_OPEN_RETRY_SECONDS
-            ):
-                return None
             try:
                 return self._readers.get_nowait()
             except queue.Empty:
                 pass
+            if self._reader_open_failed_at and (
+                time.monotonic() - self._reader_open_failed_at < READ_OPEN_RETRY_SECONDS
+            ):
+                return None
             if not self._reader_permits.acquire(blocking=False):
                 self._reader_permit_exhausted += 1
                 return None
