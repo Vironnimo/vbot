@@ -794,6 +794,63 @@ async def test_compaction_recovers_remote_overflow_after_the_adapter_learns_a_sm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fresh_prefix_size", [1600, 6000])
+async def test_compaction_refits_reduced_request_after_projection_refresh(
+    fresh_prefix_size: int,
+) -> None:
+    capacity = 4800
+    rejection = ProviderContextOverflowError("context rejected")
+    submitted: list[int] = []
+
+    class RestrictedInputAdapter:
+        def input_token_limit(self, _model: str) -> int | None:
+            return capacity if submitted else None
+
+        def estimate_request_input_tokens(
+            self, messages: list[dict[str, Any]], *, model_id: str, tools: Any = None
+        ) -> int:
+            return sum(len(row.get("content", "")) for row in messages)
+
+        async def stream(
+            self, messages: list[dict[str, Any]], **options: Any
+        ) -> AsyncIterator[dict[str, Any]]:
+            submitted.append(
+                self.estimate_request_input_tokens(messages, model_id=options["model_id"])
+            )
+            if len(submitted) == 1:
+                raise rejection
+            yield {"type": "content_delta", "text": "Summary"}
+            yield {"type": "finish", "reason": "stop"}
+
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Question"},
+        {"role": "assistant", "tool_calls": [{"id": "read"}]},
+        {"role": "tool", "tool_call_id": "read", "content": "x" * 12_000},
+        system_reminder_request_message("Summarize"),
+    ]
+
+    def refresh_projection() -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+        if submitted:
+            return ([{"role": "system", "content": "y" * fresh_prefix_size}, *messages], [])
+        return None
+
+    operation = _send_streaming_model_request(
+        RestrictedInputAdapter(),
+        messages,
+        {"model_id": "model"},
+        refresh_projection=refresh_projection,
+    )
+    if fresh_prefix_size > capacity:
+        with pytest.raises(ProviderContextOverflowError) as failure:
+            await operation
+        assert failure.value is rejection
+        assert len(submitted) == 1
+    else:
+        assert (await operation)["content"] == "Summary"
+        assert len(submitted) == 2 and submitted[1] <= capacity
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("heartbeats", [False, True])
 async def test_compaction_stalled_stream_is_bounded_and_closed(monkeypatch, heartbeats):
     closed = asyncio.Event()

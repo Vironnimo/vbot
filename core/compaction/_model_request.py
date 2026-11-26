@@ -109,6 +109,7 @@ async def _send_streaming_model_request(
     recovery_budget: RequestInput | None = None
     reduction = 0
     omitted_exchanges = 0
+    overflow_error: ProviderContextOverflowError | None = None
 
     def reduce_request(
         characters: int, omit_old_exchanges: bool
@@ -176,11 +177,20 @@ async def _send_streaming_model_request(
                         original_estimate = counted.estimated
                         messages = original_messages
                         if reduction:
-                            projected, counted, _ = await COMPACTION_WORKERS.run(
-                                reduce_request,
-                                OVERFLOW_TOOL_CHARACTERS[reduction - 1],
-                                reduction == len(OVERFLOW_TOOL_CHARACTERS),
-                            )
+                            # Fresh visibility can make the selected view too
+                            # large again. Fit the new projection before sending.
+                            while True:
+                                projected, counted, fits = await COMPACTION_WORKERS.run(
+                                    reduce_request,
+                                    OVERFLOW_TOOL_CHARACTERS[reduction - 1],
+                                    reduction == len(OVERFLOW_TOOL_CHARACTERS),
+                                )
+                                if fits:
+                                    break
+                                if reduction == len(OVERFLOW_TOOL_CHARACTERS):
+                                    assert overflow_error is not None
+                                    raise overflow_error
+                                reduction += 1
                             messages = projected.messages
                             omitted_exchanges = projected.omitted_exchanges
                         input_estimate, recovery_budget = counted.estimated, counted.budget
@@ -221,7 +231,8 @@ async def _send_streaming_model_request(
                         raise
                     plain = True
                     remember_plain = isinstance(error, ProviderRouteStreamingUnsupportedError)
-                except ProviderContextOverflowError:
+                except ProviderContextOverflowError as error:
+                    overflow_error = error
                     while reduction < len(OVERFLOW_TOOL_CHARACTERS):
                         characters = OVERFLOW_TOOL_CHARACTERS[reduction]
                         reduction += 1
