@@ -22,6 +22,7 @@ from tests.core.model_tasks.model_tasks_test_support import (
     _Credentials,
     _model,
     _Models,
+    _provider,
     _Providers,
     _Storage,
 )
@@ -159,18 +160,34 @@ def test_update_rejects_invalid_embedding_dimensions(dimensions: object) -> None
         )
 
 
-def test_update_rejects_reserved_embedding_extra_options() -> None:
-    service = TaskModelService(_Providers(), _Models([]), _Credentials(), _Storage())
+@pytest.mark.parametrize(
+    ("provider_id", "model_id", "extras"),
+    [
+        ("openrouter", "google/gemini-embedding-2", {"model": "other", "input": "wrong"}),
+        ("google", "gemini-embedding-2", {"taskType": "CLUSTERING", "outputDimensionality": 512}),
+    ],
+)
+def test_update_rejects_reserved_embedding_extra_options(
+    provider_id: str, model_id: str, extras: dict[str, int | str]
+) -> None:
+    target = f"{provider_id}/{model_id}::api-key"
+    service = TaskModelService(
+        _Providers([_provider(provider_id, "Provider", [("api-key", "API Key")])]),
+        _Models([_model(model_id, (TASK_TEXT_EMBEDDING,), provider_id=provider_id)]),
+        _Credentials(),
+        _Storage(),
+    )
+    service.update({TASK_TEXT_EMBEDDING: {"target": target}})
 
     with pytest.raises(TaskModelValidationError):
         service.update(
             {
                 TASK_TEXT_EMBEDDING: {
-                    "target": "openrouter/google/gemini-embedding-2::api-key",
-                    "options": {"extra_options": {"model": "other", "input": "wrong"}},
+                    "options": {"extra_options": extras},
                 }
             }
         )
+    assert service.binding_for(TASK_TEXT_EMBEDDING).options == {}
 
 
 def test_patch_options_preserves_siblings_and_validates_tts_voice() -> None:

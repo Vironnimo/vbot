@@ -128,7 +128,7 @@ __all__ = [
 ]
 
 
-def validate_text_embedding_options(options: Mapping[str, Any]) -> None:
+def validate_text_embedding_options(options: Mapping[str, Any], *, provider_id: str = "") -> None:
     """Validate values that define the embedding request and vector space."""
 
     dimensions = options.get("dimensions")
@@ -143,7 +143,10 @@ def validate_text_embedding_options(options: Mapping[str, Any]) -> None:
         return
     if not isinstance(extra_options, Mapping):
         raise TaskModelOptionValidationError("text_embedding extra_options must be an object")
-    reserved = sorted(EMBEDDING_RESERVED_PAYLOAD_FIELDS.intersection(extra_options))
+    reserved_fields = EMBEDDING_RESERVED_PAYLOAD_FIELDS
+    if provider_id == "google":
+        reserved_fields |= {"content", "embedContentConfig", "taskType", "outputDimensionality"}
+    reserved = sorted(reserved_fields.intersection(extra_options))
     if reserved:
         raise TaskModelOptionValidationError(
             "text_embedding extra_options cannot override reserved fields: " + ", ".join(reserved)
