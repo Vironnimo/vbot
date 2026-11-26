@@ -846,12 +846,15 @@ def test_a_full_pairing_table_makes_room_at_the_expense_of_the_crowding_client(
             "local": [await status(started) for started in local],
             "local_replacement": await status(replacement),
         }
-        for started in (crowding[1], other, newcomer):
+        for started in (other, newcomer):
             service.decide_pairing(started["code"], Principal("host"), approved=True)
-        try:
+        denied = crowding[1]
+        service.decide_pairing(denied["code"], Principal("host"), approved=False)
+        outcome["first_denial"] = await status(denied)
+        with pytest.raises(AccessError) as exc:
             start("198.51.100.6")
-        except AccessError as exc:
-            outcome["approved_table"] = exc.status
+        outcome["decided_table"] = exc.value.status
+        outcome["retried_denial"] = await status(denied)
         await service.close()
         return outcome
 
@@ -862,8 +865,10 @@ def test_a_full_pairing_table_makes_room_at_the_expense_of_the_crowding_client(
         # This computer's requests are not counted and never make room.
         "local": ["expired", "pending", "pending"],
         "local_replacement": "pending",
-        # Approved requests wait for their device; nothing gives way.
-        "approved_table": 429,
+        # Approved requests and outcomes within their retry grace stay available.
+        "first_denial": "denied",
+        "decided_table": 429,
+        "retried_denial": "denied",
     }
 
 

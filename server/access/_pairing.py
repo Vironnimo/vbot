@@ -94,9 +94,10 @@ class PairingRegistry:
     ) -> tuple[PairingRequest, str]:
         """Create a request; returns it with the poll secret only the new device learns.
 
-        A full table makes room by dropping the oldest undecided request of the
-        client that holds the most, so one client cannot crowd out the others.
-        ``OverflowError`` only when every counted request is already approved.
+        A full table makes room by dropping the oldest available request of the
+        client that holds the most. Approved requests and outcomes already
+        returned to the client stay available. Raises ``OverflowError`` if no
+        request can make room.
         """
         self.sweep()
         self._make_room(local=local)
@@ -129,7 +130,7 @@ class PairingRegistry:
             return
         held: dict[str, list[PairingRequest]] = {}
         for request in counted:
-            if request.state != "approved":
+            if request.state != "approved" and not request.handed_out:
                 held.setdefault(request.client_key, []).append(request)
         if not held:
             raise OverflowError("too many pending pairing requests")
