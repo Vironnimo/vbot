@@ -7,7 +7,7 @@ import contextlib
 import gc
 import logging
 import weakref
-from typing import Any
+from typing import Any, override
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -359,6 +359,25 @@ async def test_uncloneable_error_cannot_prevent_terminal_settlement(
 
     next_run = await manager.start(SESSION, succeed)
     assert await next_run.wait() == "done"
+    await manager.aclose()
+
+
+async def test_unprintable_error_cannot_prevent_terminal_settlement() -> None:
+    class UnprintableError(VBotError):
+        @override
+        def __str__(self) -> str:
+            raise ValueError("cannot format exception")
+
+    async def execute(_run: Run) -> None:
+        raise UnprintableError("failure")
+
+    manager = ChatRunManager()
+    run = await manager.start(SESSION, execute)
+    with pytest.raises(UnprintableError):
+        await asyncio.wait_for(run.wait(), timeout=1)
+    assert run.status == RunStatus.FAILED
+    assert run.events[-1].type == "run_failed"
+    assert manager.active_runs() == []
     await manager.aclose()
 
 

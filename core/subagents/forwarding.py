@@ -242,16 +242,12 @@ class SubAgentForwarding:
             if handoff.run_id in live:
                 continue
             # Reuse the same recipient and history projection as a live completion.
-            # This detached already-terminal Run is never admitted or executed.
-            run = Run(
+            run = Run.from_completed_history(
+                handoff.child,
                 run_id=handoff.run_id,
-                agent_id=handoff.child.agent_id,
-                session_id=handoff.child.session_id,
-                project_id=handoff.child.project_id,
                 run_kind=RunKind(handoff.run_kind),
-                expected_session_generation_id=handoff.generation_id,
+                generation_id=handoff.generation_id,
             )
-            run.mark_completed(None)
             self._watch(run, recovered_parent=handoff.parent_generation_id)
 
     async def close(self) -> None:

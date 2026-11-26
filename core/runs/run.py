@@ -10,15 +10,16 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from core.event_stream import ReplayEventStream
-from core.runs._errors import detached_error
+from core.runs._errors import detached_error, error_message
 from core.runs._timeline import RunTimeline
 from core.utils.errors import VBotError
 
 if TYPE_CHECKING:
     from core.projects import AgentOverrides
+    from core.sessions import SessionAddress
 
 JsonObject = dict[str, Any]
 type ApprovalAnswer = bool | Literal["permitted"]
@@ -290,6 +291,11 @@ class QueuedRunItem:
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     waiting_scope: str | None = field(default=None, repr=False)
 
+    @property
+    def abandoned(self) -> bool:
+        """Only transient work is abandoned when its waiter cancels."""
+        return self.future.cancelled() and self.admission.accessor_input_id is None
+
     def to_dict(self) -> JsonObject:
         """Return a server-safe queued item dictionary."""
         return {
@@ -355,7 +361,7 @@ _ACTIVE_TOOL_CALL = _ActiveToolCallSentinel()
 
 
 class Run:
-    """One active execution inside a persisted chat session."""
+    """One execution inside a persisted chat session."""
 
     def __init__(
         self,
@@ -485,6 +491,29 @@ class Run:
         self._user_compaction_requested = False
         self._tool_background_callbacks: dict[str, Callable[[], bool]] = {}
 
+    @classmethod
+    def from_completed_history(
+        cls,
+        address: SessionAddress,
+        *,
+        run_id: str,
+        run_kind: RunKind,
+        generation_id: str,
+    ) -> Self:
+        """Reconstruct the identity of a Run whose settled result lives in history."""
+        run = cls(
+            run_id=run_id,
+            agent_id=address.agent_id,
+            session_id=address.session_id,
+            project_id=address.project_id,
+            run_kind=run_kind,
+            expected_session_generation_id=generation_id,
+        )
+        run.status = RunStatus.COMPLETED
+        run._mark_admitted()
+        run._settle()
+        return run
+
     def capture_continuation_source(self) -> RunContinuationSource:
         """Keep this Session's continuation settings beyond completed-Run retention."""
         return RunContinuationSource(
@@ -590,7 +619,7 @@ class Run:
             try:
                 await finalizer(status)
             except (Exception, asyncio.CancelledError) as exc:
-                errors.append(str(exc) or type(exc).__name__)
+                errors.append(error_message(exc) or type(exc).__name__)
                 _LOGGER.exception("Run completion finalizer failed: %s", self.id)
         return errors
 
@@ -601,7 +630,7 @@ class Run:
                 await observer(status)
             except (Exception, asyncio.CancelledError) as exc:
                 # A notification cannot undo a committed execution result.
-                errors.append(str(exc) or type(exc).__name__)
+                errors.append(error_message(exc) or type(exc).__name__)
                 _LOGGER.exception("Run completion observer failed: %s", self.id)
         return errors
 
@@ -883,7 +912,7 @@ class Run:
     def _settle(self) -> None:
         """Release execution resources after the terminal event, then wake waiters.
 
-        Callers run this only after publishing the terminal event. The manager
+        Live Runs call this after publishing the terminal event. The manager
         has already drained cancellation cleanup and notified completion
         observers, so every callback registry is dead weight from here on:
         dropping it lets adapters, clients and Tool resources those closures
@@ -938,7 +967,7 @@ class Run:
             return
         self.error = detached_error(error)
         self.status = RunStatus.FAILED
-        payload: JsonObject = {"status": self.status.value, "error": str(error)}
+        payload: JsonObject = {"status": self.status.value, "error": error_message(error)}
         if payload_extras:
             payload.update(payload_extras)
         fields = self._terminal_log_fields(payload)
@@ -1033,7 +1062,7 @@ class Run:
 
 def _error_summary(error: BaseException) -> str:
     """Name an error's type with its message, as the terminal line's trailing summary."""
-    message = str(error)
+    message = error_message(error)
     return f"{type(error).__name__}: {message}" if message else type(error).__name__
 
 
