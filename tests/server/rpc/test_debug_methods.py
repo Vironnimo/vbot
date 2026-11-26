@@ -356,16 +356,19 @@ _CATALOG = [
 @respx.mock
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("catalog", "preview"),
+    ("raw_body", "preview"),
     [
-        pytest.param(_CATALOG, {"model_count": 3, "models": _CATALOG}, id="catalog"),
-        pytest.param([], {"model_count": 0, "models": []}, id="empty-catalog"),
+        pytest.param(
+            json.dumps({"data": _CATALOG}), {"model_count": 3, "models": _CATALOG}, id="envelope"
+        ),
+        pytest.param(json.dumps(_CATALOG), {"model_count": 3, "models": _CATALOG}, id="bare-array"),
+        pytest.param('{"data":[]}', {"model_count": 0, "models": []}, id="empty-catalog"),
     ],
 )
 async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    catalog: list[JsonObject],
+    raw_body: str,
     preview: JsonObject,
 ) -> None:
     state = _make_debug_state(tmp_path)
@@ -375,7 +378,6 @@ async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
         _make_probe_provider(),
         process_env={"OPENROUTER_API_KEY": "sk-test-key"},
     )
-    raw_body = json.dumps({"data": catalog})
     respx.get("https://openrouter.ai/api/v1/models").mock(
         return_value=httpx.Response(
             200,

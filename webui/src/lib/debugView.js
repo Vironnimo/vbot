@@ -75,8 +75,9 @@ export function applyModelProbeProviders(state, result) {
     state.modelProbeProvider &&
     !state.modelProbeProviders.some((p) => p.id === state.modelProbeProvider)
   ) {
-    state.modelProbeProvider = '';
-    state.modelProbeConnection = '';
+    selectModelProbeProvider(state, '');
+  } else if (state.modelProbeConnection && !modelProbeCanProbe(state)) {
+    selectModelProbeConnection(state, '');
   }
 
   return state.modelProbeProviders;
@@ -104,15 +105,7 @@ export function selectModelProbeConnection(state, connectionId) {
   const normalizedId = asOptionalText(connectionId);
   const provider = resolveSelectedProbeProvider(state);
 
-  if (!provider || normalizedId === null) {
-    state.modelProbeConnection = '';
-    return state.modelProbeConnection;
-  }
-
-  const connections = Array.isArray(provider.connections)
-    ? provider.connections
-    : [];
-  const connection = connections.find((c) => c.id === normalizedId);
+  const connection = provider?.connections.find((c) => c.id === normalizedId);
 
   state.modelProbeConnection = connection ? connection.id : '';
   state.modelProbeResult = null;

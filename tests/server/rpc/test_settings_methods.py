@@ -83,6 +83,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
     state.runtime.storage.secrets.set_entry(CREDENTIALS, "EXA_API_KEY", "  ")
     state.runtime.providers.add(_copilot_device_flow_provider())
     state.runtime.providers.add(openrouter_provider())
+    state.runtime.providers.get("openai").connections[1].models_endpoint = "/models"
     state.runtime.models._models["github-copilot"] = []
     state.runtime.models._models["openrouter"] = []
     state.server_bind = {
@@ -136,6 +137,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                             "configured": False,
                             "enabled": True,
                             "usable": False,
+                            "model_probe_available": False,
                             "accounts": [],
                             "credential_key": "ANTHROPIC_API_KEY",
                         }
@@ -159,6 +161,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                             "configured": False,
                             "enabled": True,
                             "usable": False,
+                            "model_probe_available": False,
                             "accounts": [],
                             # A device-flow OAuth Connection can be signed in from Settings.
                             "connectable": True,
@@ -183,6 +186,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                             "configured": False,
                             "enabled": True,
                             "usable": False,
+                            "model_probe_available": False,
                             "accounts": [],
                             "credential_key": "OLLAMA_API_KEY",
                         }
@@ -206,6 +210,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                             "configured": False,
                             "enabled": True,
                             "usable": False,
+                            "model_probe_available": False,
                             "accounts": [],
                             "connectable": False,
                         },
@@ -216,6 +221,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                             "configured": True,
                             "enabled": True,
                             "usable": True,
+                            "model_probe_available": True,
                             "accounts": [
                                 {
                                     "id": "default",
@@ -247,6 +253,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                             "configured": False,
                             "enabled": True,
                             "usable": False,
+                            "model_probe_available": True,
                             "accounts": [],
                             "credential_key": "OPENROUTER_API_KEY",
                         }
