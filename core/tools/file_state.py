@@ -129,8 +129,15 @@ class FileReadState:
             return
         self._record(generation_id, resolved, stamp, unseen=False)
 
-    def record_change(self, generation_id: str | None, resolved: Path, *, merged: bool) -> None:
-        """Stamp a file after a change of the Session wrote it or left it as it was.
+    def record_change(
+        self,
+        generation_id: str | None,
+        resolved: Path,
+        stamp: tuple[float, int] | None,
+        *,
+        merged: bool,
+    ) -> None:
+        """Record the captured stamp of the file the Session verified after changing it.
 
         The file edit Tools call this in place of ``record_read``: the Session knows
         the result only as far as it knew the file before. ``merged`` says the
@@ -138,18 +145,18 @@ class FileReadState:
         read; that content stays unseen, as does content left unseen by an
         earlier such change, until the Session reads the file again.
         """
-        if generation_id is None:
+        if not FILE_STATE_GUARD_ENABLED or generation_id is None or stamp is None:
             return
-        stamp = self.stamp(resolved)
-        if stamp is None:
-            return
-        key = (generation_id, str(resolved))
-        with self._stamps_lock:
-            unseen = merged or key in self._unseen
-        self._record(generation_id, resolved, stamp, unseen=unseen)
+        self._record(generation_id, resolved, stamp, unseen=merged, keep_unseen=True)
 
     def _record(
-        self, generation_id: str | None, resolved: Path, stamp: tuple[float, int], *, unseen: bool
+        self,
+        generation_id: str | None,
+        resolved: Path,
+        stamp: tuple[float, int],
+        *,
+        unseen: bool,
+        keep_unseen: bool = False,
     ) -> None:
         if generation_id is None:
             return
@@ -160,7 +167,7 @@ class FileReadState:
             self._stamps[key] = stamp
             if unseen:
                 self._unseen.add(key)
-            else:
+            elif not keep_unseen:
                 self._unseen.discard(key)
             while len(self._stamps) > _MAX_TRACKED_FILES:
                 oldest = next(iter(self._stamps))

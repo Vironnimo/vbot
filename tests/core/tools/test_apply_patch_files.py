@@ -247,6 +247,30 @@ async def test_overwrite_guard_does_not_stamp_unseen_content(tmp_path, monkeypat
     assert path.read_bytes() == b"unseen external content\n"
 
 
+@pytest.mark.asyncio
+async def test_post_write_verification_does_not_stamp_a_later_external_change(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "file.txt"
+    path.write_bytes(b"old\n")
+    tools = registry()
+    snapshot = file_changes_module._snapshot
+
+    def snapshot_then_change(checked):
+        observed = snapshot(checked)
+        if checked == path and observed.payload == b"new\n":
+            path.write_bytes(b"external content\n")
+        return observed
+
+    monkeypatch.setattr(file_changes_module, "_snapshot", snapshot_then_change)
+    updated = await call(tmp_path, {"patch": update("@@\n-old\n+new")}, tools=tools)
+    assert updated["ok"], updated
+    repeated = await call(tmp_path, {"patch": "*** Add File: file.txt\n+replacement"}, tools=tools)
+    assert not repeated["ok"]
+    assert repeated["error"]["code"] == "file_modified_since_read"
+    assert path.read_bytes() == b"external content\n"
+
+
 @pytest.mark.parametrize(
     ("existing", "body", "expected"),
     [
@@ -1105,14 +1129,45 @@ def test_move_rechecks_destination_before_deleting_source(tmp_path, monkeypatch)
         return result
 
     monkeypatch.setattr(file_changes_module, "_snapshot", snapshot)
-    result = apply(tmp_path, "*** Move File: source.txt -> destination.txt")
+    ctx = context(tmp_path)
+    result = apply(
+        tmp_path,
+        "*** Update File: source.txt\n@@\n-source bytes\n+changed bytes\n"
+        "*** Move File: source.txt -> destination.txt",
+        ctx=ctx,
+    )
     assert edit_outcome(text(result)) == "partial"
     assert text(result).endswith(
         "Incomplete: destination.txt changed on disk while this patch ran. Read it and resend "
         "the unfinished changes.\nAlready done: destination.txt. Not done: source.txt."
     )
-    assert source.read_bytes() == b"source bytes\n"
+    [effects] = [
+        item["files"] for item in ctx.presentation_details if item["type"] == "file_changes"
+    ]
+    assert {(item["path"], item["change"]) for item in effects} == {
+        ("source.txt", "updated"),
+        ("destination.txt", "created"),
+    }
+    assert source.read_bytes() == b"changed bytes\n"
     assert destination.read_bytes() == b"external bytes\n"
+
+
+def test_delete_detects_a_link_that_appears_during_verification(tmp_path, monkeypatch):
+    snapshot = file_changes_module._snapshot
+    path, target = tmp_path / "file.txt", tmp_path / "other.txt"
+    path.write_bytes(b"would be deleted\n")
+    target.write_bytes(b"other content\n")
+
+    def replaced(checked):
+        if checked == path and not path.exists():
+            _symlink_or_skip(path, target)
+        return snapshot(checked)
+
+    monkeypatch.setattr(file_changes_module, "_snapshot", replaced)
+    result = apply(tmp_path, "*** Delete File: file.txt\n*** Add File: separate.txt\n+done")
+    assert edit_outcome(text(result)) == "partial"
+    assert path.is_symlink() and path.read_bytes() == b"other content\n"
+    assert (tmp_path / "separate.txt").read_bytes() == b"done\n"
 
 
 @pytest.mark.asyncio

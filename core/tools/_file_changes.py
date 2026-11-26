@@ -440,20 +440,29 @@ def _commit(
                 "code": "file_read_error",
                 "message": _UNCONFIRMED.format(path=batch.shown(path), reason=reason),
             }
-        if actual.payload != target.payload or (
-            target.mode is not None and actual.mode != target.mode
+        if (
+            actual.payload != target.payload
+            or actual.link != target.link
+            or (target.mode is not None and actual.mode != target.mode)
         ):
             batch.blocked.update(before)
             return completed, _error_data(_PatchError("file_changed", path=path), batch)
         pending[path] = expected[path] = batch.after[path] = batch.observed[path] = actual
         if actual.payload is not None:
-            state.record_change(context.session_generation_id, path, merged=stale or moved_unseen)
+            state.record_change(
+                context.session_generation_id, path, actual.stamp, merged=stale or moved_unseen
+            )
     for path in before:
         batch.observed[path] = pending[path]
         if path not in changed and pending[path].payload is not None:
             # A file left as it was shows the Session no more than it had read.
             unread = state.check_stale(context.session_generation_id, path) is StaleReason.MODIFIED
-            state.record_change(context.session_generation_id, path, merged=unread or moved_unseen)
+            state.record_change(
+                context.session_generation_id,
+                path,
+                before[path].stamp,
+                merged=unread or moved_unseen,
+            )
     return completed, None
 
 
@@ -495,7 +504,7 @@ def _rename(
         return completed, _error_data(error, batch)
     batch.after[destination] = batch.observed[destination] = actual
     if actual.payload is not None:
-        state.record_change(context.session_generation_id, destination, merged=unread)
+        state.record_change(context.session_generation_id, destination, actual.stamp, merged=unread)
     return completed, None
 
 
@@ -724,7 +733,12 @@ def _run_step(
             batch.replaced.add(source)
         elif moving and first.destination and source in batch.replaced:
             batch.replaced.add(paths[first.destination])
-        if first.action == "move" and destination is not None and completed:
+        if (
+            first.action == "move"
+            and destination is not None
+            and completed
+            and (source == destination or batch.shown(source) in completed)
+        ):
             batch.moves[batch.shown(source)] = batch.shown(destination)
         if failure:
             outcome.update(status="partial" if completed else "failed", error=failure)
