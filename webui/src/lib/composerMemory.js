@@ -17,10 +17,10 @@
 //
 // Several browser tabs share one origin's localStorage. A tab therefore never
 // writes its whole in-memory maps back: it records which drafts/attachments it
-// changed and which messages it sent, re-reads the stored maps and applies only
-// those changes on persist, and adopts the other tabs' writes from the
-// `storage` event. Concurrent tabs neither erase nor resurrect each other's
-// entries.
+// changed, which messages it sent, and which Agents were renamed. It re-reads
+// the stored maps and applies those changes on persist, and adopts other tabs'
+// writes from the `storage` event. Concurrent tabs neither erase nor resurrect
+// each other's entries.
 //
 // A `/secret` command with an argument can hold a Secret value: it is never
 // kept as a draft or a history entry, so it reaches neither memory nor
@@ -46,8 +46,9 @@ const PERSIST_DEBOUNCE_MS = 350;
 let drafts = readStore(DRAFTS_STORAGE_KEY) ?? {};
 let histories = readStore(HISTORY_STORAGE_KEY) ?? {};
 let attachments = readStore(ATTACHMENTS_STORAGE_KEY) ?? {};
-// Keys this tab set or removed since its last persist, oldest edit first.
-const dirtyDrafts = new Set();
+// Oldest edit first. A rename moves the edit itself, including removals.
+let pendingDraftEdits = new Map();
+let pendingDraftRenames = [];
 const draftListeners = new Set();
 const attachmentListeners = new Set();
 // Native File/Blob objects and their server tickets stay in this tab.
@@ -189,8 +190,13 @@ function schedulePersist() {
 }
 
 function persistNow() {
-  if (dirtyDrafts.size > 0) {
-    drafts = persistKeyedChanges(DRAFTS_STORAGE_KEY, drafts, dirtyDrafts);
+  if (pendingDraftEdits.size > 0 || pendingDraftRenames.length > 0) {
+    const stored = readStore(DRAFTS_STORAGE_KEY);
+    if (stored) drafts = withPendingDrafts(stored);
+    if (writeStore(DRAFTS_STORAGE_KEY, drafts)) {
+      pendingDraftEdits.clear();
+      pendingDraftRenames = [];
+    }
     notifyDrafts();
   }
   if (pendingAttachmentChanges.length > 0) {
@@ -212,30 +218,22 @@ function persistNow() {
   }
 }
 
-// Apply this tab's changed keys to the currently stored map (not its own stale
-// snapshot of it), bound it, write it, and adopt the result as memory.
-function persistKeyedChanges(storageKey, local, dirty) {
-  const merged = withLocalChanges(readStore(storageKey) ?? local, local, dirty);
+function withPendingDrafts(base, renames = pendingDraftRenames) {
+  let merged = { ...base };
+  for (const { fromAgent, toAgent } of renames) {
+    merged = withRenamedSessionKeys(merged, fromAgent, toAgent);
+  }
+  for (const [key, text] of pendingDraftEdits) {
+    delete merged[key];
+    if (text) merged[key] = text;
+  }
   pruneOldest(merged, MAX_DRAFT_SESSIONS);
-  if (writeStore(storageKey, merged)) dirty.clear();
   return merged;
 }
 
-// `base` minus every locally changed key, then the local values re-inserted
-// at the end (freshest for the insertion-order LRU prune).
-function withLocalChanges(base, local, dirty) {
-  const merged = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (!dirty.has(key)) {
-      merged[key] = value;
-    }
-  }
-  for (const key of dirty) {
-    if (Object.hasOwn(local, key)) {
-      merged[key] = local[key];
-    }
-  }
-  return merged;
+function recordDraftEdit(key, text) {
+  pendingDraftEdits.delete(key);
+  pendingDraftEdits.set(key, text);
 }
 
 function withPendingHistory(base) {
@@ -278,11 +276,6 @@ function withPendingAttachments(base) {
   return merged;
 }
 
-function markChanged(dirty, key) {
-  dirty.delete(key);
-  dirty.add(key);
-}
-
 // Another tab persisted: adopt its maps, keeping this tab's not yet persisted
 // changes on top. The listener lives as long as this app-wide module.
 function adoptOtherTabWrites() {
@@ -296,10 +289,8 @@ function adoptOtherTabWrites() {
         readStore(DRAFTS_STORAGE_KEY) ??
         (adoptAll ? null : parseStore(event.newValue));
       if (external) {
-        drafts = withLocalChanges(
+        drafts = withPendingDrafts(
           cleanStoredText(DRAFTS_STORAGE_KEY, external),
-          drafts,
-          dirtyDrafts,
         );
         notifyDrafts();
       }
@@ -383,7 +374,7 @@ export function setDraft(sessionKey, text) {
   // for the insertion-order LRU prune below.
   delete drafts[sessionKey];
   drafts[sessionKey] = next;
-  markChanged(dirtyDrafts, sessionKey);
+  recordDraftEdit(sessionKey, next);
   pruneOldest(drafts, MAX_DRAFT_SESSIONS);
   schedulePersist();
   notifyDrafts();
@@ -394,7 +385,7 @@ export function clearDraft(sessionKey) {
     return;
   }
   delete drafts[sessionKey];
-  markChanged(dirtyDrafts, sessionKey);
+  recordDraftEdit(sessionKey, '');
   schedulePersist();
   notifyDrafts();
 }
@@ -548,8 +539,23 @@ export function renameComposerAgent(oldAgentId, newAgentId) {
   if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) {
     return;
   }
-  drafts = withRenamedSessionKeys(drafts, oldAgentId, newAgentId, dirtyDrafts);
   const prefix = `${oldAgentId}::`;
+  const rename = { fromAgent: oldAgentId, toAgent: newAgentId };
+  pendingDraftRenames.push(rename);
+  const edits = pendingDraftEdits;
+  pendingDraftEdits = new Map();
+  for (const [key, text] of edits) {
+    recordDraftEdit(
+      key.startsWith(prefix)
+        ? `${newAgentId}::${key.slice(prefix.length)}`
+        : key,
+      text,
+    );
+  }
+  const stored = readStore(DRAFTS_STORAGE_KEY);
+  drafts = stored
+    ? withPendingDrafts(stored)
+    : withPendingDrafts(drafts, [rename]);
   for (const [key, entries] of [...parkedMedia]) {
     if (key.startsWith(prefix)) {
       const next = `${newAgentId}::${key.slice(prefix.length)}`;
@@ -569,7 +575,7 @@ export function renameComposerAgent(oldAgentId, newAgentId) {
   schedulePersist();
 }
 
-function withRenamedSessionKeys(store, oldAgentId, newAgentId, dirty) {
+function withRenamedSessionKeys(store, oldAgentId, newAgentId) {
   const prefix = `${oldAgentId}::`;
   const renamed = {};
   for (const [key, value] of Object.entries(store)) {
@@ -579,10 +585,6 @@ function withRenamedSessionKeys(store, oldAgentId, newAgentId, dirty) {
     }
     const newKey = `${newAgentId}::${key.slice(prefix.length)}`;
     renamed[newKey] = value;
-    if (dirty) {
-      markChanged(dirty, key);
-      markChanged(dirty, newKey);
-    }
   }
   return renamed;
 }
@@ -609,7 +611,8 @@ export function resetComposerMemory() {
   drafts = {};
   histories = {};
   attachments = {};
-  dirtyDrafts.clear();
+  pendingDraftEdits.clear();
+  pendingDraftRenames = [];
   pendingAttachmentChanges = [];
   pendingHistoryChanges = [];
   if (persistTimer !== null) {
