@@ -70,6 +70,7 @@ from core.utils.timestamps import (
     parse_canonical_timestamp,
     utc_now_timestamp,
 )
+from core.utils.workers import settle_before_cancelling
 
 # Socket platforms may redeliver recent events after a reconnect; remembering the
 # newest receipts per Channel bounds both the dedupe window and the table.
@@ -805,7 +806,9 @@ class ChannelStateStore:
                 (normalized_id, normalized_id, RECEIVED_MESSAGE_WINDOW),
             )
 
-        await self._database.write_async(record)
+        # The conversation already admitted the input. Keep the receipt even
+        # if the adapter stops before the database worker starts writing it.
+        await settle_before_cancelling(self._database.write_async(record))
 
     # -- Pending replies ---------------------------------------------------------------
 

@@ -256,22 +256,34 @@ async def test_slack_download_cannot_leak_token_and_is_bounded(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("write_started", [False, True], ids=["queued", "running"])
 async def test_cancelled_ingress_drains_receipt_write_before_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_started: bool
 ) -> None:
     h = make_adapter(tmp_path, "slack")
     database = channel_state(tmp_path, "test-slack").database
     entered = asyncio.Event()
     release = threading.Event()
+    worker_slot = asyncio.Event()
     loop = asyncio.get_running_loop()
     original_write = database.write
+    run_async = database.run_async
 
     def blocked_write(*args: Any, **kwargs: Any) -> Any:
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(5)
         return original_write(*args, **kwargs)
 
-    monkeypatch.setattr(database, "write", blocked_write)
+    async def queue_write(function: Any, *args: Any, **kwargs: Any) -> Any:
+        if function == original_write:
+            entered.set()
+            await worker_slot.wait()
+        return await run_async(function, *args, **kwargs)
+
+    if write_started:
+        monkeypatch.setattr(database, "write", blocked_write)
+    else:
+        monkeypatch.setattr(database, "run_async", queue_write)
     receiving = asyncio.create_task(h.adapter.handle_event(event("slack")))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
@@ -283,6 +295,7 @@ async def test_cancelled_ingress_drains_receipt_write_before_restart(
         assert not done
     finally:
         release.set()
+        worker_slot.set()
         await asyncio.gather(receiving, return_exceptions=True)
         await h.adapter.stop()
     assert receiving.cancelled()
