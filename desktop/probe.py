@@ -173,7 +173,7 @@ def _access_mode(get: Callable[[str], HttpResponse], status_url: str) -> str | N
     except ValueError:
         return None
     mode = payload.get("mode") if isinstance(payload, dict) else None
-    return mode if mode in _ACCESS_MODES else None
+    return mode if isinstance(mode, str) and mode in _ACCESS_MODES else None
 
 
 def _error_code(response: HttpResponse) -> str | None:

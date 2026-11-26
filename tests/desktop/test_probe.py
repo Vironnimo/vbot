@@ -64,6 +64,9 @@ NOT_VBOT = desktop_probe.PROBE_NOT_VBOT_SERVER
         pytest.param(
             HEALTH_OK, FakeResponse(200), FakeResponse(200, {"mode": "x"}), AVAILABLE, None
         ),
+        pytest.param(
+            HEALTH_OK, FakeResponse(200), FakeResponse(200, {"mode": []}), AVAILABLE, None
+        ),
         pytest.param(HEALTH_OK, FakeResponse(400), None, UNAVAILABLE, None),
         pytest.param(HEALTH_OK, FakeResponse(500), None, UNAVAILABLE, None),
         pytest.param(HEALTH_OK, httpx.ConnectError("closed"), None, UNAVAILABLE, None),
@@ -84,6 +87,7 @@ NOT_VBOT = desktop_probe.PROBE_NOT_VBOT_SERVER
         "webui-200-authenticated",
         "webui-399-without-access-modes",
         "webui-unknown-access-mode",
+        "webui-malformed-access-mode",
         "webui-400",
         "webui-500",
         "webui-request-error",
