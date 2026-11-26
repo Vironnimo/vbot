@@ -362,7 +362,8 @@ def google_client():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_google_decisions_translates_ids_criteria_answers_and_usage():
+@pytest.mark.parametrize("feedback", [{}, {"prompt_feedback": {"block_reason": []}}])
+async def test_google_decisions_translates_ids_criteria_answers_and_usage(feedback):
     questions = [
         {
             "id": "Beschädigt?",
@@ -387,6 +388,7 @@ async def test_google_decisions_translates_ids_criteria_answers_and_usage():
     route = respx.post(_GOOGLE_URL).respond(
         200,
         json={
+            **feedback,
             "answers": {
                 "q1": {"type": "noul", "noul": 0.97, "confidence": 0.97},
                 "q2": {
