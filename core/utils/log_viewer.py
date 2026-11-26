@@ -240,8 +240,12 @@ class LogViewer:
             for subscriber in catch_up_subscribers:
                 _deliver(subscriber, [catch_up_event], tail, catalog)
 
-        if replay_event is not None:
-            _deliver(queue, [replay_event], tail, catalog)
+        if read_cursor is not None:
+            # A daily file may have appeared between log.list and subscribing,
+            # before the new watcher had a catalog change to report.
+            initial = [] if replay_event is None else [replay_event]
+            initial.append(_catalog_event(file_name, catalog))
+            _deliver(queue, initial, tail, catalog)
 
         try:
             while True:
