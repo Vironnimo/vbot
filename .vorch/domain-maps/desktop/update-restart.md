@@ -28,7 +28,7 @@ Local Terminals add an unbounded automatic hold, before the ordinary Voice/page 
 4. The old Desktop's activation listener routes a `handoff` request to `DesktopRestart.accept_handoff`, never to focusing; only the current attempt's nonce counts. It then destroys its window; the normal shutdown releases the guard.
 5. The successor claims the guard and opens the request's server with the location appended to the first navigation, at the recorded placement. A server still starting after the update is waited for (`desktop/connection.md` -> Launch wait).
 
-The old window closes only after step 4. Without the signal within `HANDOFF_TIMEOUT_SECONDS` (60 s), or when the relaunch process exits nonzero first, the attempt fails: the request is deleted (only when it still holds this nonce), the window stays, and the page shows the failure. Closing the Desktop during a handoff abandons it and deletes the request.
+The old window closes only after step 4. The attempt fails if the signal times out after `HANDOFF_TIMEOUT_SECONDS` (60 s), the relaunch process exits nonzero first, or closing the old window raises an error. Failure removes the request when it still holds this nonce, releases the native execution fence and shows the failure in the open window. Closing the Desktop during a handoff abandons it and deletes the request.
 
 ## Restored state
 

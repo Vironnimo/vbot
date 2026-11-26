@@ -619,10 +619,10 @@ class DesktopRestart:
         logger.info("Desktop handing over to version %s; closing this window", self._active_version)
         try:
             self._close_window()
-        except Exception:
-            logger.exception("The Desktop window could not close for the restart")
+        except Exception as exc:
+            self._fail(nonce, "the previous Desktop window could not close", error=exc)
 
-    def _fail(self, nonce: str, reason: str) -> None:
+    def _fail(self, nonce: str, reason: str, *, error: Exception | None = None) -> None:
         discard_restart_request(self._config_directory, nonce)
         with self._lock:
             if self._nonce != nonce:
@@ -633,8 +633,12 @@ class DesktopRestart:
             self._next_automatic = self._clock() + retry
             status = self._status_locked()
         self._restart_failed()
-        logger.warning(
-            "Desktop restart failed: %s; the window stays open (retry_in=%ds)", reason, retry
+        logger.log(
+            logging.ERROR if error is not None else logging.WARNING,
+            "Desktop restart failed: %s; the window stays open (retry_in=%ds)",
+            reason,
+            retry,
+            exc_info=error,
         )
         self._page.publish_update(status)
 
