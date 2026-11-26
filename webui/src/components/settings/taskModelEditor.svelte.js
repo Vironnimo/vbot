@@ -115,9 +115,9 @@ export function createTaskModelEditor({
   // binding is never updated with an invalid value; this map only drives the
   // inline error message under the textarea.
   let jsonErrors = $state({});
-  // The text the user typed into each JSON field, under the same keys, so the
-  // textarea keeps it while the parsed value (or a cleared one) is stored.
-  let jsonTexts = $state({});
+  // Keep the user's JSON formatting while it still represents the binding.
+  // Invalid text remains a draft until the user can complete it.
+  let jsonDrafts = $state({});
   let autoSaveArmed = $state(false);
   // A queued target reload waits here while the user is actively editing,
   // since a reload replaces the available option controls.
@@ -196,7 +196,7 @@ export function createTaskModelEditor({
   });
 
   async function load() {
-    if (loading) {
+    if (destroyed || loading) {
       return;
     }
 
@@ -210,6 +210,7 @@ export function createTaskModelEditor({
           return [row.taskType, normalizeTargets(result)];
         }),
       );
+      if (destroyed) return;
       targetsByType = Object.fromEntries(targetEntries);
       loaded = true;
 
@@ -226,7 +227,10 @@ export function createTaskModelEditor({
         }
       }
     } catch (error) {
-      onError(`${t('settings.specializedModels.loadError')} ${error.message}`);
+      if (!destroyed)
+        onError(
+          `${t('settings.specializedModels.loadError')} ${error.message}`,
+        );
     } finally {
       loading = false;
     }
@@ -242,6 +246,7 @@ export function createTaskModelEditor({
   }
 
   async function loadSchema(taskType, target) {
+    if (destroyed) return false;
     const requestId = (schemaRequestIds[taskType] ?? 0) + 1;
     schemaRequestIds = { ...schemaRequestIds, [taskType]: requestId };
     const isCurrentRequest = () =>
@@ -277,7 +282,6 @@ export function createTaskModelEditor({
       ...schemasByType,
       [taskType]: normalizeOptionSchema(result),
     };
-    clearJsonEdits(taskType);
     return true;
   }
 
@@ -395,8 +399,14 @@ export function createTaskModelEditor({
   function handleOptionInput(taskType, field, event) {
     if (field.type === JSON_OPTION_TYPE) {
       const text = event.currentTarget.value;
-      jsonTexts = { ...jsonTexts, [jsonKey(taskType, field)]: text };
       const { value, error } = parseJsonFieldValue(text);
+      jsonDrafts = {
+        ...jsonDrafts,
+        [jsonKey(taskType, field)]: {
+          text,
+          encodedValue: JSON.stringify(value),
+        },
+      };
       setJsonError(taskType, field, error);
       if (error === '') {
         setOption(taskType, field, value);
@@ -609,21 +619,19 @@ export function createTaskModelEditor({
   }
 
   function optionValue(taskType, field) {
-    const text = jsonTexts[jsonKey(taskType, field)];
-    if (field.type === JSON_OPTION_TYPE && text !== undefined) {
-      return text;
-    }
     const value = binding(taskType).options[field.name];
-    if (value === undefined || value === null) {
-      if (field.type === JSON_OPTION_TYPE) {
-        return stringifyJsonFieldValue(field.default);
-      }
-      return field.default ?? '';
-    }
     if (field.type === JSON_OPTION_TYPE) {
-      return stringifyJsonFieldValue(value);
+      const key = jsonKey(taskType, field);
+      const draft = jsonDrafts[key];
+      if (
+        draft &&
+        (jsonErrors[key] || draft.encodedValue === JSON.stringify(value))
+      ) {
+        return draft.text;
+      }
+      return stringifyJsonFieldValue(value ?? field.default);
     }
-    return value;
+    return value ?? field.default ?? '';
   }
 
   // A switch whose target sets no default offers "Provider default" besides
@@ -664,7 +672,7 @@ export function createTaskModelEditor({
     const prefix = `${taskType}::`;
     const keep = ([key]) => !key.startsWith(prefix);
     jsonErrors = Object.fromEntries(Object.entries(jsonErrors).filter(keep));
-    jsonTexts = Object.fromEntries(Object.entries(jsonTexts).filter(keep));
+    jsonDrafts = Object.fromEntries(Object.entries(jsonDrafts).filter(keep));
   }
 
   return {
