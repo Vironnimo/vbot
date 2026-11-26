@@ -647,6 +647,9 @@ def test_delete_removes_blob_and_sidecar_and_missing_is_noop(tmp_path: Path) -> 
     assert not DataDirectoryLayout(tmp_path).attachments.exists()
     record = store.store("notes.txt", b"to delete")
     blob_path = Path(record.file_path)
+    session_file = record.session_path(tmp_path, "test-generation")
+    adjacent_file = session_file.with_suffix(".log")
+    adjacent_file.write_bytes(b"keep me")
     sidecar_path = DataDirectoryLayout(tmp_path).attachments / f"{record.id}.json"
     assert blob_path.exists()
     assert sidecar_path.exists()
@@ -658,6 +661,26 @@ def test_delete_removes_blob_and_sidecar_and_missing_is_noop(tmp_path: Path) -> 
     # Assert
     assert not blob_path.exists()
     assert not sidecar_path.exists()
+    assert not session_file.exists()
+    assert adjacent_file.read_bytes() == b"keep me"
+
+
+@pytest.mark.parametrize("replacement", [b"", b"longer than the original file"])
+def test_session_attachment_delivery_rejects_an_incomplete_copy(
+    tmp_path: Path, replacement: bytes
+) -> None:
+    store = AttachmentStore(tmp_path)
+    record = store.store("notes.txt", b"original")
+    blob = Path(record.file_path)
+    blob.write_bytes(replacement)
+
+    with pytest.raises(OSError):
+        record.session_path(tmp_path, "test-generation")
+
+    folder = DataDirectoryLayout(tmp_path).session_attachments / "test-generation"
+    assert not (folder / blob.name).exists()
+    blob.write_bytes(b"original")
+    assert record.session_path(tmp_path, "test-generation").read_bytes() == b"original"
 
 
 def test_delete_rejects_path_traversal_id_without_removing_existing_files(tmp_path: Path) -> None:

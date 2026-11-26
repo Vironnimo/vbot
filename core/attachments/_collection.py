@@ -66,7 +66,9 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
                 raise AttachmentError("Attachment blob does not match its recorded size")
             # Remove only the pair the validated record owns. A failed second
             # unlink leaves the ledger candidate for a retry, never a fresh id.
-            remove_session_files(copies.get(record.id, ()))
+            remove_session_files(
+                copy for copy in copies.get(record.id, ()) if copy.name == blob.name
+            )
             blob.unlink(missing_ok=True)
             sidecar.unlink()
             forgotten.append(record.id)
