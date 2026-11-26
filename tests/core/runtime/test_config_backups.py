@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -31,7 +33,7 @@ async def test_the_schedule_backs_up_at_start_after_changes_and_at_stop(
     data_dir = tmp_path / "config-data"
     data_dir.mkdir()
     write_bootstrap_marker(data_dir)
-    _write_settings(data_dir, "UTC")
+    _write_settings(data_dir, "Etc/GMT")
     ticks: asyncio.Queue[None] = asyncio.Queue()
     sleeping = asyncio.Event()
 
@@ -55,9 +57,24 @@ async def test_the_schedule_backs_up_at_start_after_changes_and_at_stop(
         await next_check()
         assert _reasons(data_dir) == ["start"]
 
-        _write_settings(data_dir, "Europe/Berlin")
+        settings = data_dir / "settings.json"
+        before = settings.stat()
+        replacement = data_dir / ".settings.new"
+        replacement.write_bytes(settings.read_bytes().replace(b"Etc/GMT", b"Etc/UTC"))
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(settings)
+        assert settings.stat().st_size == before.st_size
+        assert settings.stat().st_mtime_ns == before.st_mtime_ns
         await next_check()
         assert _reasons(data_dir) == ["change", "start"]
+
+        mode = settings.stat().st_mode
+        settings.chmod(mode & ~stat.S_IWRITE)
+        try:
+            await next_check()
+            assert _reasons(data_dir) == ["change", "change", "start"]
+        finally:
+            settings.chmod(mode)
 
         # While a data snapshot holds the operation lock the change waits for the next check.
         _write_settings(data_dir, "America/New_York")
@@ -67,12 +84,12 @@ async def test_the_schedule_backs_up_at_start_after_changes_and_at_stop(
             await next_check()
         finally:
             lock.release()
-        assert _reasons(data_dir) == ["change", "start"]
-        await next_check()
         assert _reasons(data_dir) == ["change", "change", "start"]
+        await next_check()
+        assert _reasons(data_dir) == ["change", "change", "change", "start"]
 
         _write_settings(data_dir, "Asia/Tokyo")
     finally:
         await schedule.aclose()
 
-    assert _reasons(data_dir) == ["stop", "change", "change", "start"]
+    assert _reasons(data_dir) == ["stop", "change", "change", "change", "start"]

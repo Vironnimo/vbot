@@ -611,7 +611,7 @@ def test_purging_retired_files_rewrites_the_backups_and_deletes_their_contents(
 
     with pytest.raises(ValueError, match="outside the configuration set"):
         purge_config_backup_files(data_dir, ("settings.json",))
-    purge = purge_config_backup_files(data_dir, (".env", "oauth/*.json"))
+    purge = purge_config_backup_files(data_dir, (".env", "oauth/*.json", "*.json"))
 
     assert purge == ConfigBackupPurge(removed_entries=4, rewritten_backups=2, complete=True)
     backups = list_config_backups(data_dir)

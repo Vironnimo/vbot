@@ -1,8 +1,8 @@
 """The Runtime's schedule of configuration backups (``core.database.config_backups``).
 
 A backup is checked when the Runtime starts, every :data:`CHECK_INTERVAL_SECONDS`
-while it serves, and once more when it shuts down. A check compares path, size
-and modification time of the configuration files with the last backed-up state
+while it serves, and once more when it shuts down. A check compares the current
+configuration files' metadata with the last backed-up state
 and backs them up only when that changed; the capture itself skips a state equal
 to the newest backup. All file work runs on one worker, never on the Event Loop.
 """
@@ -20,6 +20,7 @@ from core.database import (
     capture_config_backup,
     configuration_fingerprint,
 )
+from core.database.config_backups import ConfigurationFingerprint
 from core.utils.log_conditions import LoggedConditions
 from core.utils.workers import BoundedWorkerPool
 
@@ -29,8 +30,6 @@ CHECK_INTERVAL_SECONDS = 300.0
 
 _WORKERS = BoundedWorkerPool(name="config-backups", max_workers=1)
 _FAILURES = LoggedConditions()
-
-type Fingerprint = tuple[tuple[str, int, int], ...]
 
 
 async def _sleep(seconds: float) -> None:
@@ -44,7 +43,7 @@ class ConfigBackupSchedule:
     def __init__(self, data_dir: Path, barrier: SnapshotBarrier) -> None:
         self._data_dir = Path(data_dir)
         self._barrier = barrier
-        self._backed_up: Fingerprint | None = None
+        self._backed_up: ConfigurationFingerprint | None = None
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
