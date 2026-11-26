@@ -134,7 +134,8 @@ command -v python3 >/dev/null || fail "python3 is missing; install it first (sud
 
 INSTALL_DIR="$(python3 -c 'import os, sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$INSTALL_DIR")"
 DATA_DIR="$(python3 -c 'import os, sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$DATA_DIR")"
-if [ -f "$INSTALL_DIR/application.json" ]; then
+PENDING="$INSTALL_DIR/.install-pending"
+if [ -f "$INSTALL_DIR/application.json" ] && [ ! -e "$PENDING" ] && [ ! -L "$PENDING" ]; then
     ACTIVE_VERSION=$(head -n 1 "$INSTALL_DIR/active-version" 2>/dev/null | tr -d '\r') || ACTIVE_VERSION=""
     case "$ACTIVE_VERSION" in
         "" | *[!A-Za-z0-9_.-]* | .*)
@@ -223,14 +224,27 @@ with zipfile.ZipFile(sys.argv[1]) as bundle:
 PY
 
 status_line WORK "Installing vBot into $INSTALL_DIR"
-"$WORK/payload/runtime/bin/python3" -I -B -X utf8 -m cli.application.install \
+RECOVERY_PROTOCOL="$(python3 - "$WORK/payload/release.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    protocol = json.load(manifest).get("first_install_recovery_protocol")
+print("1" if type(protocol) is int and protocol == 1 else "0")
+PY
+)" || fail "Could not read the downloaded package manifest"
+if [ "$RECOVERY_PROTOCOL" = "0" ] && { [ -e "$PENDING" ] || [ -L "$PENDING" ]; }; then
+    fail "The pending installation requires its original verified package. For another release choose another installation directory"
+fi
+APPLICATION_INSTALL=("$WORK/payload/runtime/bin/python3" -I -B -X utf8 -m cli.application.install
     --root "$INSTALL_DIR" --payload "$WORK/payload" --shape server \
     ${HOST:+--host "$HOST"} --port "$PORT" --data-dir "$DATA_DIR" \
     --public-key "$RELEASE_PUBLIC_KEY" --channel "$CHANNEL" \
-    ${ACCESS_ARGS[@]+"${ACCESS_ARGS[@]}"} \
-    || fail "The installation failed"
+    ${ACCESS_ARGS[@]+"${ACCESS_ARGS[@]}"})
+if [ "$RECOVERY_PROTOCOL" = "1" ]; then
+    "${APPLICATION_INSTALL[@]}" --defer-completion || fail "The installation could not be prepared"
+else
+    "${APPLICATION_INSTALL[@]}" || fail "The installation failed"
+fi
 VBOT="$INSTALL_DIR/vbot"
-status_line OK "vBot installed at $INSTALL_DIR"
 
 mkdir -p "$BIN_DIR"
 if [ ! -e "$BIN_DIR/vbot" ] || [ -L "$BIN_DIR/vbot" ]; then
@@ -243,6 +257,14 @@ fi
 if [ "$NO_AUTOSTART" -eq 0 ]; then
     "$VBOT" autostart enable >/dev/null || fail "The systemd user unit could not be registered; inspect: $VBOT autostart enable"
     status_line OK "Registered the systemd user unit vbot.service"
+fi
+
+if [ "$RECOVERY_PROTOCOL" = "1" ]; then
+    "${APPLICATION_INSTALL[@]}" --finish || fail "The installation could not be completed"
+fi
+status_line OK "vBot installed at $INSTALL_DIR"
+
+if [ "$NO_AUTOSTART" -eq 0 ]; then
     # Lingering starts the server at boot, before anyone logs in.
     if [ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" != "yes" ]; then
         if command -v sudo >/dev/null && sudo loginctl enable-linger "$(id -un)"; then

@@ -3,12 +3,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from cli.application import install
+from cli.application import _install_recovery, install
 from cli.application.install import install_payload
 from cli.application.state import CHANNEL_URLS, ApplicationError, current_platform
 from core.access.config import AccessConfig, access_config
@@ -104,7 +105,7 @@ def test_install_rejects_overlapping_payload_before_mutations(
     def unexpected_mutation(*args: object, **kwargs: object) -> None:
         pytest.fail("Overlapping paths reached installation mutation")
 
-    monkeypatch.setattr("cli.application.install.shutil.copytree", unexpected_mutation)
+    monkeypatch.setattr(_install_recovery.shutil, "copytree", unexpected_mutation)
 
     with pytest.raises(ApplicationError):
         install_payload(
@@ -172,6 +173,125 @@ def test_a_nonempty_destination_is_refused_before_any_change(
 
     assert contents() == original
     assert not (destination / "versions" / "v1_test").exists()
+
+
+@pytest.mark.parametrize("cut", ["receipt", "payload", "application_record", "active_pointer"])
+def test_interrupted_first_install_resumes_from_its_verified_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    root = tmp_path / "application"
+    payload = _payload(tmp_path, "desktop-client")
+    independent_download = _payload(tmp_path / "retry", "desktop-client")
+    copy_file = _install_recovery._copy_file
+    publish = _install_recovery.replace_path
+
+    def interrupted_receipt(destination: Path, contents: bytes, *, mode: int | None) -> None:
+        assert mode == 0o600
+        destination.write_bytes(contents[:12])
+        raise RuntimeError("process interrupted before the receipt was durable")
+
+    def interrupted_copy(source: str, destination: str) -> str:
+        if Path(source).name == "main.py":
+            Path(destination).write_bytes(b"cl")
+            raise RuntimeError("process interrupted during copy")
+        return copy_file(source, destination)
+
+    def interrupted_publish(source: Path, destination: Path) -> None:
+        if destination.name == "active-version":
+            if cut == "active_pointer":
+                publish(source, destination)
+            raise RuntimeError("process interrupted during publication")
+        publish(source, destination)
+
+    with monkeypatch.context() as patch:
+        if cut == "receipt":
+            patch.setattr(_install_recovery, "write_new_bytes", interrupted_receipt)
+        elif cut == "payload":
+            patch.setattr(_install_recovery, "_copy_file", interrupted_copy)
+        else:
+            patch.setattr(_install_recovery, "replace_path", interrupted_publish)
+        with pytest.raises(RuntimeError):
+            install_payload(root, payload, shape="desktop-client")
+
+    assert (root / _install_recovery.PENDING_NAME).is_dir()
+    assert (root / "application.json").is_file() == (
+        cut in {"application_record", "active_pointer"}
+    )
+    assert (root / "active-version").is_file() == (cut == "active_pointer")
+
+    result = install_payload(root, independent_download, shape="desktop-client")
+
+    assert not (root / _install_recovery.PENDING_NAME).exists()
+    assert (result.version() / "app" / "cli" / "main.py").read_bytes() == b"cli"
+    with pytest.raises(ApplicationError):
+        install_payload(root, independent_download, shape="desktop-client")
+
+
+@pytest.mark.parametrize(
+    "foreign", ["other_release", "modified_file", "unknown_file", "changed_options", "hard_link"]
+)
+def test_resuming_install_preserves_files_of_unverified_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: str
+) -> None:
+    root = tmp_path / "application"
+    payload = _payload(tmp_path, "desktop-client")
+
+    def interrupted_copy(source: str, destination: str) -> str:
+        Path(destination).write_bytes(Path(source).read_bytes()[:1])
+        raise RuntimeError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_install_recovery, "_copy_file", interrupted_copy)
+        with pytest.raises(RuntimeError):
+            install_payload(root, payload, shape="desktop-client")
+
+    stage = root / _install_recovery.PENDING_NAME / "payload"
+    if foreign == "other_release":
+        manifest_path = payload / "release.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["version_id"] = "v2_newer"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    elif foreign == "modified_file":
+        first_file = next(file for file in stage.rglob("*") if file.is_file())
+        first_file.write_bytes(b"another file's contents")
+    elif foreign == "unknown_file":
+        (stage / "user-document.txt").write_bytes(b"unrelated")
+    elif foreign == "hard_link":
+        first_file = next(file for file in stage.rglob("*") if file.is_file())
+        outside = tmp_path / "outside-file"
+        outside.write_bytes(first_file.read_bytes())
+        first_file.unlink()
+        os.link(outside, first_file)
+    channel = "main" if foreign == "changed_options" else "release"
+    original = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+    with pytest.raises(ApplicationError):
+        install_payload(root, payload, shape="desktop-client", channel=channel)
+
+    assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == original
+
+
+def test_native_install_can_resume_after_activation_until_integration_finishes(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "application"
+    payload = _payload(tmp_path, "desktop-client")
+    args = ["--root", str(root), "--payload", str(payload), "--shape", "desktop-client"]
+
+    assert install.main([*args, "--defer-completion"]) == 0
+    assert (root / "active-version").is_file()
+    # Inno and Autostart have written their own integration records since prepare.
+    (root / "unins000.dat").write_bytes(b"registration")
+    (root / "logs").mkdir()
+    (root / "logs" / "integration.log").write_bytes(b"log")
+
+    assert install.main([*args, "--defer-completion"]) == 0
+    assert install.main([*args, "--finish"]) == 0
+    assert (root / "unins000.dat").read_bytes() == b"registration"
+    assert (root / "logs" / "integration.log").read_bytes() == b"log"
+    assert not (root / _install_recovery.PENDING_NAME).exists()
+    with pytest.raises(ApplicationError):
+        install.main([*args, "--defer-completion"])
 
 
 @pytest.mark.parametrize("relationship", ["same", "child", "parent", "normalized-child"])

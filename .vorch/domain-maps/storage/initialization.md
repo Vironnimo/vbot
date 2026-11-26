@@ -11,3 +11,5 @@ Seeding missing Settings into an existing root also stages the document privatel
 ## Fresh roots
 
 Callers that require a fresh root use `initialize_data_directory(require_new=True)`: an existing root, including one created concurrently, raises `FileExistsError` before any seeding. Worktree creation uses this mode; its separate ownership records govern cleanup (`scripts/README-worktree.md`).
+
+An installer can pass its complete initial Settings document as `new_root_settings`. That document is published with the root and marker, so a stop between root publication and installer completion keeps the install defaults. An existing root is untouched by this override.

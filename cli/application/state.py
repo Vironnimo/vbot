@@ -255,15 +255,19 @@ class Installation:
             if not isinstance(exc.__cause__, FileNotFoundError):
                 raise
             value = {}
+        value.update(self.to_record())
+        if self.server_access is None:
+            value.pop("server_access", None)
+        write_json(path, value)
+
+    def to_record(self) -> dict[str, Any]:
         known = asdict(self)
         known.pop("root")
         known.pop("server_access")
-        value.update(known)
-        value.pop("server_access", None)
         if self.server_access is not None:
-            value["server_access"] = self.server_access.to_record()
-        value["schema_version"] = 1
-        write_json(path, value)
+            known["server_access"] = self.server_access.to_record()
+        known["schema_version"] = 1
+        return known
 
 
 def load_installation(root: Path) -> Installation:

@@ -299,7 +299,7 @@ def _publish_noreplace(staging: Path, target: Path) -> None:
         os.close(descriptor)
 
 
-def _create_marked_root(root: Path) -> bool:
+def _create_marked_root(root: Path, settings: str) -> bool:
     """A new root becomes visible only once its authorization marker is complete."""
     try:
         root.stat()
@@ -311,7 +311,7 @@ def _create_marked_root(root: Path) -> bool:
     root.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=f".{root.name}.initializing-", dir=root.parent) as temporary:
         staging = Path(temporary)
-        _write_initial_settings(staging / SETTINGS_FILE_NAME)
+        _write_initial_settings(staging / SETTINGS_FILE_NAME, settings)
         # Import at call time: storage is at the bottom of the import graph.
         # The fallback also supports executing layout.py as a standalone script.
         try:
@@ -327,9 +327,9 @@ def _create_marked_root(root: Path) -> bool:
     return True
 
 
-def _write_initial_settings(path: Path) -> None:
+def _write_initial_settings(path: Path, document: str = INITIAL_SETTINGS_DOCUMENT) -> None:
     with path.open("x", encoding="utf-8", newline="\n") as settings:
-        settings.write(INITIAL_SETTINGS_DOCUMENT)
+        settings.write(document)
         settings.flush()
         os.fsync(settings.fileno())
 
@@ -365,9 +365,11 @@ def initialize_data_directory(
     data_dir: str | Path,
     *,
     require_new: bool = False,
+    new_root_settings: str = INITIAL_SETTINGS_DOCUMENT,
 ) -> DataDirectoryInitializationResult:
     """Create the canonical layout, optionally requiring exclusive root creation.
 
+    ``new_root_settings`` is the complete Settings JSON for a new root only.
     Credentials are never seeded: they live in the Secret Store
     (``secrets.json``), which its first write creates.
     """
@@ -375,7 +377,7 @@ def initialize_data_directory(
     layout = DataDirectoryLayout(data_dir)
     created_directories: list[Path] = []
     created_files: list[Path] = []
-    if _create_marked_root(layout.root):
+    if _create_marked_root(layout.root, new_root_settings):
         created_directories.append(layout.root)
         created_files.extend((layout.data_store_marker_path, layout.settings_file))
     elif require_new:

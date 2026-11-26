@@ -50,7 +50,18 @@ cp "$file" "$out"
 # out an installation whose bootstrap records every vBot command.
 _INTERPRETER = r"""
 echo "install $*" >> "$FAKE_LOG"
-while [ $# -gt 0 ]; do [ "$1" = --root ] && root="$2"; shift; done
+phase=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --root) root="$2" ;;
+        --defer-completion | --finish) phase="$1" ;;
+    esac
+    shift
+done
+if [ "$phase" = --finish ]; then
+    [ -L "$HOME/.local/bin/vbot" ] && rmdir "$root/.install-pending"
+    exit
+fi
 mkdir -p "$root"
 echo '{}' > "$root/application.json"
 echo 'v1_test' > "$root/active-version"
@@ -58,6 +69,13 @@ mkdir -p "$root/versions/v1_test/runtime/bin"
 cp "$0" "$root/versions/v1_test/runtime/bin/python3"
 printf '#!/bin/sh\necho "vbot $*" >> "$FAKE_LOG"\n' > "$root/vbot"
 chmod 755 "$root/vbot"
+if [ "$phase" = --defer-completion ]; then
+    mkdir -p "$root/.install-pending"
+    if [ -f "$HOME/interrupt-activation" ]; then
+        rm "$HOME/interrupt-activation"
+        exit 70
+    fi
+fi
 """
 
 
@@ -94,12 +112,13 @@ def _publish(
         )
 
 
-def _package(path: Path) -> bytes:
+def _package(path: Path, *, journaled: bool = False) -> bytes:
     with zipfile.ZipFile(path, "w") as bundle:
         interpreter = zipfile.ZipInfo("runtime/bin/python3")
         interpreter.external_attr = 0o100755 << 16
         bundle.writestr(interpreter, "#!/bin/sh\n" + _INTERPRETER)
-        bundle.writestr("release.json", "{}")
+        manifest = {"first_install_recovery_protocol": 1} if journaled else {}
+        bundle.writestr("release.json", json.dumps(manifest))
     return path.read_bytes()
 
 
@@ -284,6 +303,36 @@ def test_installer_reports_an_incomplete_existing_installation(
     assert "already installed" not in result.stdout
     assert str(root) in result.stderr
     assert _calls(environment) == []
+
+
+def test_installer_resumes_a_pending_application_before_finishing_integration(
+    tmp_path: Path,
+) -> None:
+    environment = _environment(tmp_path)
+    package = _package(tmp_path / "package.zip", journaled=True)
+    _publish(Path(environment["FAKE_WEB"]), "latest/download", package)
+    home = Path(environment["HOME"])
+    root = home / ".local" / "share" / "vbot"
+    (home / "interrupt-activation").touch()
+
+    first = _install(environment, "--no-autostart")
+
+    assert first.returncode != 0
+    assert (root / "active-version").is_file()
+    assert (root / ".install-pending").is_dir()
+    assert not (home / ".local" / "bin" / "vbot").is_symlink()
+
+    second = _install(environment, "--no-autostart")
+
+    assert second.returncode == 0, second.stderr
+    assert "already installed" not in second.stdout
+    assert not (root / ".install-pending").exists()
+    install_calls = [call for call in _calls(environment) if call.startswith("install ")]
+    assert [call.split()[-1] for call in install_calls] == [
+        "--defer-completion",
+        "--defer-completion",
+        "--finish",
+    ]
 
 
 @pytest.mark.parametrize(

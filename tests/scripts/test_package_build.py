@@ -143,7 +143,10 @@ def test_backend_locks_refuse_stale_inputs_and_runtime_replacements(
 
 
 @pytest.mark.parametrize("protocol", [None, 1, True])
-@pytest.mark.parametrize("contract", ["server-access-protocol", "version-switch-protocol"])
+@pytest.mark.parametrize(
+    "contract",
+    ["server-access-protocol", "version-switch-protocol", "first-install-recovery-protocol"],
+)
 @pytest.mark.parametrize("shape", ["server", "desktop-client"])
 def test_manifest_declares_only_the_packaged_sources_contracts(
     tmp_path: Path, protocol: object, contract: str, shape: str

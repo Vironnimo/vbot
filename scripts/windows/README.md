@@ -152,9 +152,10 @@ when they exceed that limit; the hosts include the corresponding manifest, but
 the installer does not change machine-wide policy. The standard payloads fit
 below the legacy limit at the default location used in native verification.
 
-The installer requires an empty destination directory. An existing installation
-is updated with `vbot update` from its channel; rerunning an installer over it is
-refused. `vbot application channel main|release` switches the channel of an
+Use a new or empty destination for a first install. If setup is interrupted, rerun
+the original installer with the same destination, package and server settings.
+Setup verifies a pending receipt before continuing. A completed installation is
+updated with `vbot update` from its channel. `vbot application channel main|release` switches the channel of an
 existing installation. Uninstall preserves server data by default.
 
 For Extension dependencies in an installation, see
