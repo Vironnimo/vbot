@@ -33,7 +33,11 @@ class _Failure:
     timed_out: bool = False
 
 
-def _extract_error_detail(response: httpx.Response) -> str:
+def _hide_token(text: str, token: str) -> str:
+    return text.replace(token, "[redacted]") if token else text
+
+
+def _extract_error_detail(response: httpx.Response, token: str) -> str:
     """Extract a human-readable error message from an HA HTTP response."""
     try:
         payload = response.json()
@@ -43,17 +47,17 @@ def _extract_error_detail(response: httpx.Response) -> str:
     if isinstance(payload, dict):
         message = payload.get("message")
         if isinstance(message, str) and message.strip():
-            return message.strip()
+            return _hide_token(message, token).strip()
 
     # Home Assistant answers some refusals with a bare "400: Bad Request" body.
-    fallback = response.text.strip().removeprefix(f"{response.status_code}: ")
+    fallback = _hide_token(response.text, token).strip().removeprefix(f"{response.status_code}: ")
     if fallback:
         return fallback[:300]
     return response.reason_phrase or "request failed"
 
 
-def _error_text(error: Exception) -> str:
-    text = str(error).strip()
+def _error_text(error: Exception, token: str) -> str:
+    text = _hide_token(str(error), token).strip()
     return (f"{type(error).__name__}: {text}" if text else type(error).__name__)[:200]
 
 
@@ -110,21 +114,22 @@ class HomeAssistantClient:
                     if repeatable and attempt < _RETRY_MAX_RETRIES:
                         await sleep_for_retry(attempt)
                         continue
-                    self.logger.warning("Home Assistant request failed: %s", _error_text(error))
+                    detail = _error_text(error, self.token)
+                    self.logger.warning("Home Assistant request failed: %s", detail)
                     return None, _Failure(
-                        detail=_error_text(error),
+                        detail=detail,
                         retryable=repeatable,
                         attempts=attempt + 1,
                         sent=sent,
                         timed_out=isinstance(error, httpx.TimeoutException),
                     )
 
-                if response.status_code >= 400:
+                if not response.is_success:
                     retryable = _status_retryable(response.status_code, idempotent)
                     if retryable and attempt < _RETRY_MAX_RETRIES:
                         await sleep_for_retry(attempt)
                         continue
-                    detail = _extract_error_detail(response)
+                    detail = _extract_error_detail(response, self.token)
                     self.logger.warning(
                         "Home Assistant request failed: HTTP %s: %s",
                         response.status_code,
