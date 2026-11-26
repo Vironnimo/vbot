@@ -63,7 +63,7 @@ from core.providers.errors import ProviderContentRefusedError, ProviderOutcomeUn
 from core.providers.task_client import TaskClientRuntime
 from core.usage import UsageRecorder
 from core.utils.errors import ConfigError, TaskError, VBotError
-from core.utils.ids import write_id_file
+from core.utils.ids import write_exclusive_bytes, write_id_file
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import BoundedWorkerPool
@@ -1012,8 +1012,7 @@ def _write_image_artifact(
         if file_path is None:
             file_path = write_id_file(output_dir, "img", f".{extension}", payload)
         else:
-            with file_path.open("xb") as stream:
-                stream.write(payload)
+            write_exclusive_bytes(file_path, payload)
     except FileExistsError:
         raise
     except OSError as exc:

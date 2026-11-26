@@ -81,25 +81,40 @@ def test_log_websocket_streams_appends_and_resets_for_the_selected_file(tmp_path
     assert app.state.log_viewer.watcher_count == 0
 
 
-def test_log_websocket_replays_handoff_entries_appended_after_log_read(tmp_path: Path) -> None:
+@pytest.mark.parametrize("append", [False, True])
+def test_log_websocket_replays_changes_between_list_read_and_subscribe(
+    tmp_path: Path, append: bool
+) -> None:
     app, log_file = _log_app(tmp_path)
 
     with TestClient(app) as client:
+        catalog_before = client.post("/api/rpc", json={"method": "log.list"}).json()["result"]
+        assert catalog_before["files"] == [log_file.name]
         read_response = client.post(
             "/api/rpc",
             json={"method": "log.read", "params": {"file": "2026-05-11"}},
         )
         cursor = read_response.json()["result"]["cursor"]
 
-        _append_line(log_file, _FAILED)
+        newer_file = log_file.with_name("2026-05-12")
+        newer_file.write_text("New day\n", encoding="utf-8", newline="\n")
+        if append:
+            _append_line(log_file, _FAILED)
 
         with client.websocket_connect(f"/ws/logs?file=2026-05-11&cursor={cursor}") as websocket:
-            event = websocket.receive_json()
+            if append:
+                assert websocket.receive_json() == _append_event()
+            catalog = websocket.receive_json()
             websocket.close()
 
         wait_for_log_viewer_idle(app)
 
-    assert event == _append_event()
+    assert catalog == {
+        "type": "catalog",
+        "file": log_file.name,
+        "files": [newer_file.name, log_file.name],
+        "default_file": newer_file.name,
+    }
 
 
 def _append_line(log_file: Path, line: str) -> None:

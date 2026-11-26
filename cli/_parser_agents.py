@@ -963,9 +963,9 @@ def _add_archive_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     )
     list_parser.add_argument(
         "--cursor",
-        type=_json_object_argument,
-        metavar="<json-object>",
-        help="Continuation JSON a previous list printed for its next page",
+        type=lambda raw: decode_cursor(raw, scope="archive"),
+        metavar="<cursor>",
+        help="Continue from the cursor printed by the previous page. Omit for the first page.",
     )
     list_parser.add_argument(
         "--all", action="store_true", help="Fetch every page and print every matching entry"

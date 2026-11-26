@@ -230,7 +230,7 @@ class ConversationApp(App[int]):
         from cli.tui.setup import SetupScreen
 
         await self.push_screen_wait(SetupScreen(self.client))
-        self.navigation.roster_loaded = False
+        self.navigation.invalidate_roster()
         await self.navigation.load_roster()
         self._header()
 

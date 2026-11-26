@@ -18,6 +18,7 @@ from core.sessions import (
     _store_lineage,
     _store_prompts,
     _store_values,
+    _takeovers,
 )
 from core.sessions._archive_types import ARCHIVE_KIND_AGENT, ARCHIVE_KIND_SESSION
 from core.sessions._metadata import _RUN_KIND_VALUES
@@ -401,7 +402,17 @@ def _carried_working_project(state: sqlite3.Row, target: SessionAddress) -> str 
     return _store_values._working_project_from_state(state)
 
 
-def move(connection: sqlite3.Connection, source: SessionAddress, target: SessionAddress) -> None:
+def move(
+    connection: sqlite3.Connection,
+    source: SessionAddress,
+    target: SessionAddress,
+    *,
+    takeover: _takeovers.SessionTakeover | None = None,
+    sealed_task: str | None = None,
+    messages: Sequence[ChatMessage] = (),
+    finalize_metadata: Callable[[JsonObject], ChatMessage | None] | None = None,
+    expected_generation_id: str | None = None,
+) -> str:
     """Give one live Session a new address, history and relations unchanged.
 
     A move into another scope leaves the Agent-bound prompt state behind and
@@ -411,10 +422,18 @@ def move(connection: sqlite3.Connection, source: SessionAddress, target: Session
     Project scope it works in that Project.
     """
     state = _store_values._require_live(connection, source)
+    if expected_generation_id is not None and state["generation_id"] != expected_generation_id:
+        raise SessionNotFoundError("The original Session is no longer at this address.")
     _store_values._reject_owner_managed_mutation(connection, state)
     if _store_values._find_live(connection, target) is not None:
         raise ChatSessionError(f"destination session already exists: {target.session_id}")
     session_key = int(state["session_key"])
+    if connection.execute(
+        "SELECT 1 FROM session_takeovers WHERE session_key = ?", (session_key,)
+    ).fetchone():
+        raise ChatSessionError(
+            "Wait for the previous Agent Takeover to finish before moving again."
+        )
     connection.execute(
         "UPDATE sessions SET project_id = ?, agent_id = ?, session_id = ?, "
         "working_project_id = ?, state_revision = state_revision + 1 WHERE session_key = ?",
@@ -449,6 +468,18 @@ def move(connection: sqlite3.Connection, source: SessionAddress, target: Session
             state["generation_id"],
         ),
     )
+    if takeover is not None:
+        _takeovers.record(connection, session_key, takeover, sealed_task)
+    extra = None
+    if finalize_metadata is not None:
+
+        def mutate(metadata: JsonObject) -> None:
+            nonlocal extra
+            extra = finalize_metadata(metadata)
+
+        mutate_metadata(connection, target, mutate)
+    append_messages(connection, target, (*messages, extra) if extra is not None else messages)
+    return str(state["generation_id"])
 
 
 def _fork_point(connection: sqlite3.Connection, state: sqlite3.Row, *, side_chat: bool) -> int:
@@ -843,6 +874,17 @@ def retarget_identity_agent(
     connection.execute(
         "UPDATE sessions SET agent_id = ?, state_revision = state_revision + 1 "
         "WHERE project_id = '' AND agent_id = ? AND state = 'live'",
+        (new_agent_id, old_agent_id),
+    )
+    connection.execute(
+        "UPDATE session_takeovers SET target_agent_id = ? "
+        "WHERE target_project_id = '' AND target_agent_id = ? AND session_key IN ("
+        "SELECT session_key FROM sessions WHERE project_id = '' AND agent_id = ? AND state = 'live')",
+        (new_agent_id, old_agent_id, new_agent_id),
+    )
+    connection.execute(
+        "UPDATE session_takeovers SET source_agent_id = ? "
+        "WHERE source_project_id = '' AND source_agent_id = ?",
         (new_agent_id, old_agent_id),
     )
     archived = connection.execute(

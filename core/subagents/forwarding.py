@@ -72,7 +72,7 @@ class SubAgentActivities:
 
     def __init__(self, runtime: RuntimeServices) -> None:
         self._runtime = runtime
-        self._files: dict[tuple[SessionAddress, str | None], SubAgentActivity | None] = {}
+        self._files: dict[tuple[SessionAddress, str | None], SubAgentActivity] = {}
         self._creating: dict[
             tuple[SessionAddress, str | None], asyncio.Task[SubAgentActivity | None]
         ] = {}
@@ -103,7 +103,8 @@ class SubAgentActivities:
         finally:
             if task.done():
                 self._creating.pop(key, None)
-        self._files[key] = activity
+        if activity is not None:
+            self._files[key] = activity
         return activity
 
     def path(self, address: SessionAddress, generation_id: str | None) -> str | None:
@@ -113,8 +114,7 @@ class SubAgentActivities:
 
     async def drain(self) -> None:
         """Wait until every activity file's text so far is on disk."""
-        files = [activity for activity in self._files.values() if activity is not None]
-        await asyncio.gather(*(activity.drain() for activity in files))
+        await asyncio.gather(*(activity.drain() for activity in self._files.values()))
 
 
 class SubAgentForwarding:

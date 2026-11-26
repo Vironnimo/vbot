@@ -323,6 +323,8 @@ export function createChatController({
     }
     sessionState.actionError = '';
     const previousRunId = sessionState.currentRun?.runId;
+    const expectedGenerationId =
+      options.expectedGenerationId ?? sessionState.historyGeneration;
     const widgetStates =
       Array.isArray(options.widgetStates) &&
       !namesKnownCommand(content, chatState.availableSkills)
@@ -337,10 +339,19 @@ export function createChatController({
           content,
           {
             ...options,
+            expectedGenerationId,
             widgetStates,
           },
         ),
       );
+      if (
+        expectedGenerationId &&
+        sessionState.historyGeneration &&
+        sessionState.historyGeneration !== expectedGenerationId
+      ) {
+        // The request belongs to the former Session at this address.
+        return { kind: 'accepted', runId: run?.run_id ?? '' };
+      }
       if (run?.command_handled) {
         return commandOutcome(run, sessionState.agentId);
       }

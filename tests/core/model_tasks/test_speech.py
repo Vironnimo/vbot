@@ -77,9 +77,16 @@ async def test_synthesize_artifact_persists_metadata(tmp_path: Path) -> None:
     assert artifact.size_bytes == 5
     assert artifact.file_path.parent == DataDirectoryLayout(tmp_path).speech
     assert artifact.file_path.read_bytes() == b"audio"
-    assert (
-        service.get_artifact(artifact.id).to_dict()["url"] == f"/api/speech/artifacts/{artifact.id}"
-    )
+    read_artifact = service.get_artifact
+
+    def read_on_worker(artifact_id: str) -> Any:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return read_artifact(artifact_id)
+
+    with patch.object(service, "get_artifact", side_effect=read_on_worker):
+        loaded = await service.get_artifact_async(artifact.id)
+    assert loaded.to_dict()["url"] == f"/api/speech/artifacts/{artifact.id}"
     with pytest.raises(SpeechArtifactNotFoundError):
         service.get_artifact("aud_missing")
     artifact.file_path.unlink()

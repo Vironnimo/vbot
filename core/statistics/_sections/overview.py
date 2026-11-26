@@ -7,7 +7,7 @@ from collections import Counter
 from typing import Any, NamedTuple
 
 from core.statistics._extensions import EXTENSION_ACTOR_PREFIX
-from core.statistics._projection import MICROSECONDS_PER_HOUR
+from core.statistics._projection import hour_sql
 from core.statistics._rollups import ORIGINS
 from core.statistics._sections.common import (
     RUN_STATUSES,
@@ -63,7 +63,7 @@ def _run_groups(context: ReportContext, window: ReportWindow | None = None) -> l
         RunGroup(*row)
         for row in context.query(
             f"""
-            SELECT r.start_instant / {MICROSECONDS_PER_HOUR} AS hour, r.origin, r.status,
+            SELECT {hour_sql("r.start_instant")} AS hour, r.origin, r.status,
                 r.session_key, COUNT(*), SUM(COALESCE(r.iterations, 0) >= {RUNAWAY_ITERATIONS}),
                 COUNT({_KNOWN_COST}), COALESCE(SUM({_KNOWN_COST}), 0)
             FROM agg_runs r WHERE {context.instant_condition("r.start_instant", window)}

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,28 @@ def test_write_persists_blob_and_versioned_sidecar(tmp_path: Path) -> None:
         "size_bytes": 5,
     }
     assert validate_task_artifact_metadata_file(sidecar_path).diagnostics == ()
+
+
+def test_failed_sidecar_publication_keeps_no_unpublished_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.model_tasks import artifacts
+
+    store = _store(tmp_path)
+    existing = store.write(b"existing", extension="mp3", media_type="audio/mpeg")
+
+    def fail_write(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("metadata publication failed")
+
+    monkeypatch.setattr(artifacts, "atomic_write_text", fail_write)
+    with pytest.raises(OSError):
+        store.write(b"unpublished", extension="mp3", media_type="audio/mpeg")
+
+    assert set(existing.file_path.parent.iterdir()) == {
+        existing.file_path,
+        existing.file_path.with_suffix(".json"),
+    }
+    assert store.read(existing.id) == existing
 
 
 def test_read_ignores_unknown_fields_and_refuses_a_newer_version(tmp_path: Path) -> None:
@@ -114,6 +137,12 @@ def _rewrite(**changes: object) -> Callable[[Path, StoredArtifact], None]:
             "artifact file not found",
             id="missing-blob",
         ),
+        pytest.param(
+            None,
+            lambda _, artifact: artifact.file_path.write_bytes(b"bad"),
+            "artifact file does not match",
+            id="mismatched-blob-size",
+        ),
     ],
 )
 def test_read_rejects_every_unusable_artifact(
@@ -179,6 +208,55 @@ def test_generated_media_ids_never_overwrite_colliding_files(
     assert result.id == f"{prefix}_000000000002"
     assert original.read_bytes() == b"keep"
     assert result.file_path.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("concrete_path", [False, True], ids=["allocated", "authorized"])
+@pytest.mark.parametrize("replaced", [False, True], ids=["partial", "replaced"])
+def test_generated_write_failure_cleans_up_only_its_own_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concrete_path: bool, replaced: bool
+) -> None:
+    from core.model_tasks.artifacts import OutputWriteError
+
+    replacement = tmp_path / "replacement"
+    if replaced:
+        replacement.write_bytes(b"external replacement")
+    original_open = Path.open
+    writes: list[Path] = []
+
+    @contextmanager
+    def partial_write(path: Path, mode: str, **kwargs: Any) -> Iterator[Any]:
+        with original_open(path, mode, **kwargs) as stream:
+
+            class PartialFile:
+                fileno = stream.fileno
+
+                def write(self, data: bytes) -> None:
+                    stream.write(data[:3])
+                    writes.append(path)
+                    if replaced:
+                        stream.close()
+                        replacement.replace(path)
+                    raise OSError("fixture write failed")
+
+            yield PartialFile()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", partial_write)
+        with pytest.raises(OutputWriteError) as error:
+            write_generated_media_artifact(
+                b"complete media",
+                output_dir=tmp_path,
+                extension="mp4",
+                media_type="video/mp4",
+                file_path=tmp_path / "vid_authorized.mp4" if concrete_path else None,
+            )
+
+    assert error.value.saved == ()
+    (path,) = writes
+    if replaced:
+        assert path.read_bytes() == b"external replacement"
+    else:
+        assert not path.exists()
 
 
 @pytest.mark.parametrize("can_delete", [False, True])

@@ -134,6 +134,36 @@ const statusChecks = () =>
 describe('ChatView Runs', () => {
   const chat = setupChatViewTestSuite();
 
+  it('sends from the displayed Session generation and keeps a refused draft', async () => {
+    const generation = 'displayed-generation';
+    const refusal = 'The original Session is no longer at this address.';
+    const fallback = createChatRpcMock({
+      streamHandler: (params) => {
+        if (params.expected_generation_id === generation)
+          throw new Error(refusal);
+        return runningRun('replacement-run');
+      },
+    });
+    rpcMock.mockImplementation(async (method, params) => {
+      const result = await fallback(method, params);
+      return method === 'chat.timeline'
+        ? { ...result, history_generation: generation }
+        : result;
+    });
+    await chat.mountChat(alphaProps(), { ready: null });
+    await waitForText('Hello');
+
+    const draft = 'Send only to this Session';
+    sendComposerMessage(draft);
+    await waitForCondition(() => rpcCalls('chat.stream').length > 0);
+    expect(rpcCalls('chat.stream')).toMatchObject([
+      { session_id: 'session-1', expected_generation_id: generation },
+    ]);
+    await waitForText(refusal);
+    expect(document.querySelector('.msg-input').value).toBe(draft);
+    expect(subscribeRunEventsMock).not.toHaveBeenCalled();
+  });
+
   // A background sub-agent row whose child Run `child-run` is running. The
   // row is running as soon as the child Session starts, before the spawn
   // result arrives.

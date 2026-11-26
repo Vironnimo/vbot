@@ -22,6 +22,10 @@ History Windows are appended to `<data_dir>/artifacts/performance/history/<YYYY-
 
 A failed History Window append retains that captured window, including its peaks and stalls, for retry before the next window is captured. Retrying an already complete last line does not duplicate it, including when the earlier write reported failure after publication. Recording stop similarly becomes owned pending work before waiting for its worker: caller cancellation waits for publication, and service shutdown drains requested stops as well as automatic stops.
 
+An append retry completes the trailing LF when the previous write stored the entire window JSON without it. Recording labels and trace event text replace lone UTF-16 surrogates with U+FFFD so status responses and retained files remain UTF-8.
+
+Recording publications and their retention sweeps serialize even when capture windows stop in quick succession. A pending trace cannot take a newer complete Recording's retention slot.
+
 ## Trace events
 
 Each Track emits a `process_name` metadata event and each Lane a `thread_name` (`lane <n>`); spans are `X` events with `cat` = first metric segment; gauges and `event_loop.lag` are `C` counters; stalls are process-scoped `i` events named `event_loop.stall` with `duration_ms`, `gc_ms`, `cpu_window_ms`, `loop_cpu_ms`, `samples`, `awaited_by` and `threads` args; counted occurrences with a track are process-scoped `i` events named after their counter (an accepted client report is a `webui.reports` event on the `webui` Track with `rpcs`, `long_tasks`, `long_task_max_ms` and `invalidations` args); garbage collections of at least 1 ms are `gc gen<n>` spans on the `runtime` Track.

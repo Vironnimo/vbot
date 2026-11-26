@@ -43,6 +43,11 @@ if TYPE_CHECKING:
     )
     from core.sessions._io import SessionWriteLeaseScope
     from core.sessions._store_schema import session_database_spec
+    from core.sessions._takeovers import (
+        TAKEOVER_TASK_INPUT_PREFIX,
+        PendingSessionTakeover,
+        SessionTakeover,
+    )
     from core.sessions._types import (
         AGENT_DEFAULT_PROJECT,
         CHANNEL_MESSAGE_NOTE_PREFIX,
@@ -140,6 +145,9 @@ if TYPE_CHECKING:
 
 
 _EXPORT_MODULES = {
+    "TAKEOVER_TASK_INPUT_PREFIX": "core.sessions._takeovers",
+    "PendingSessionTakeover": "core.sessions._takeovers",
+    "SessionTakeover": "core.sessions._takeovers",
     "SessionConversationMessage": "core.sessions._types",
     "SessionConversationPage": "core.sessions._types",
     "AccessorInputRecord": "core.sessions._types",
@@ -276,6 +284,9 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "TAKEOVER_TASK_INPUT_PREFIX",
+    "PendingSessionTakeover",
+    "SessionTakeover",
     "AccessorInputRecord",
     "session_database_spec",
     "ARCHIVE_ENTRIES_DIR",

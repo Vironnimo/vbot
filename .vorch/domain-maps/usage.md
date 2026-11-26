@@ -42,7 +42,8 @@ public address or Run-id reuse never proves historical ownership.
   their per-field estimate provenance and a cost snapshot, returning Usage with
   `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
   precedence over catalog valuation. Recording does not infer token quantities
-  for media. Besides counters, flags and cost it keeps only Chat's validated
+  for media. Token and speed counters outside SQLite's nonnegative integer range
+  are treated as unreported. Besides counters, flags and cost it keeps only Chat's validated
   output `speed` (`chat/usage.md` -> Output speed) and the request outcome
   (Failures); other producer metadata such as `context_usage` returns to the
   caller unpersisted. Chat captures the duration at the response boundary, then settles
@@ -50,14 +51,17 @@ public address or Run-id reuse never proves historical ownership.
 - `update(id, usage, *, input_estimate=None)` enriches the same call without
   changing its outcome. On either operation, with `input_estimate=(model, estimate)` a measured
   input in the merged Usage also teaches the calibration in the same write
-  transaction. When Usage carries `last_request_usage`,
+  transaction. A physical request teaches at most one accepted sample, even if
+  its settlement or enrichment is retried after restart. When Usage carries `last_request_usage`,
   only that final physical attempt's measured input teaches calibration; an
   empty or partial snapshot never falls back to aggregate attempt counters.
   Cumulative Live Voice reports replace counters instead of adding repeated
   snapshots. Token-only or estimated-cost updates keep an existing
-  Provider-reported cost snapshot. A newer Provider-reported cost replaces it
-  across scalar and structured reports. Catalog-valued enrichment uses the rates
-  already stored for that call, including after a cumulative update leaves the amount temporarily unknown. Completion without new Usage retains earlier measurements.
+  Provider-reported charge. A newer actual charge replaces it across scalar
+  and structured reports, including an estimate with the same amount.
+  Catalog-valued enrichment uses the first rates observed for that call, even
+  when its initial or intermediate counters leave the amount temporarily unknown.
+  Completion without new Usage retains earlier measurements.
 - `input_estimate_factor(model)` and `record_input_estimate(model, *, measured,
   estimated)` are the input estimate calibration (`_calibration.py`). vBot counts
   every Model with one local encoding (`providers/request-policy.md`), while

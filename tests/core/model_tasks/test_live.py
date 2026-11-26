@@ -361,10 +361,24 @@ async def test_call_goes_live_relays_captions_and_answers_delegations():
 
 
 @pytest.mark.asyncio
-async def test_the_voice_session_records_the_call_in_order_and_releases_its_tools():
+@pytest.mark.parametrize("record_in_flight", [False, True])
+async def test_the_voice_session_records_the_call_in_order_and_releases_its_tools(
+    record_in_flight, monkeypatch
+):
     wire, host = FakeWire(), FakeHost()
     call, voice = _call(wire, host)
     assert voice.hosts.get(voice.session_id) is call
+    record_started = asyncio.Event()
+    record_release = asyncio.Event()
+    if record_in_flight:
+        original = voice.record_user
+
+        async def blocked_record(text):
+            record_started.set()
+            await record_release.wait()
+            await original(text)
+
+        monkeypatch.setattr(voice, "record_user", blocked_record)
 
     wire.push(
         WireStarted(None),
@@ -374,7 +388,14 @@ async def test_the_voice_session_records_the_call_in_order_and_releases_its_tool
     )
     await _until(lambda: len(host.of_type("caption")) == 3)
     call.announce_run(_notice())
-    await call.close()
+    if record_in_flight:
+        await record_started.wait()
+        closing = asyncio.create_task(call.close())
+        await _until(lambda: bool(host.of_type("closed")))
+        record_release.set()
+        await closing
+    else:
+        await call.close()
 
     # Partial captions are not stored; what was said and the updates keep their order.
     assert voice.records == [("user", "Hi there"), ("assistant", "Hello"), ("note", NOTICE_TEXT)]
@@ -1006,20 +1027,33 @@ async def test_relay_audio_backlog_drops_the_oldest_audio():
 
 
 @pytest.mark.asyncio
-async def test_relay_audio_stops_when_the_socket_is_gone():
+async def test_relay_audio_drops_lost_frames_and_resumes_with_the_connection(monkeypatch):
     wire, host = FakeWire(relay=True), FakeHost()
     wire.audio_error = WireSendError("closed")
+    attempted = asyncio.Event()
+    send = wire.send_audio
+
+    async def observe_audio(pcm):
+        attempted.set()
+        await send(pcm)
+
+    monkeypatch.setattr(wire, "send_audio", observe_audio)
     call, _voice = _call(wire, host)
     wire.push(WireStarted(None))
     await _until(lambda: any(u.get("phase") == "live" for u in host.updates))
 
     call.push_audio(b"\x01\x00")
-    await asyncio.sleep(0.01)
+    await attempted.wait()
     wire.audio_error = None
+    wire.push(WireConnection(reconnecting=True))
+    await _until(lambda: any(u.get("reconnecting") is True for u in host.updates))
     call.push_audio(b"\x02\x00")
-    await asyncio.sleep(0.01)
+    wire.push(WireConnection(reconnecting=False))
+    await _until(lambda: any(u.get("reconnecting") is False for u in host.updates))
+    call.push_audio(b"\x03\x00")
+    await _until(lambda: bool(wire.audio))
 
-    assert wire.audio == []
+    assert wire.audio == [b"\x03\x00"]
     await call.close()
 
 

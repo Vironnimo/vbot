@@ -434,17 +434,92 @@ def test_restore_keeps_the_archive_while_its_history_cannot_be_read(
     assert record is not None and (record.origin, record.pinned) == ("agent", True)
 
 
-@pytest.mark.parametrize("failure", ["before-append", "during-history-sync", "after-move"])
+def test_pin_and_history_follow_the_package_after_a_declared_rename(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    folder = root / "package"
+    document = folder / "SKILL.md"
+    folder.mkdir(parents=True)
+    document.write_text(skill_document("former", author="agent"), encoding="utf-8")
+    first_pin = service.set_pinned(root, "package", True, writer=HUMAN_WRITER)
+    original = service.records(root)["package"]
+    assert all("package" not in line for line in history_lines(root))
+
+    document.write_text(skill_document("renamed", author="agent"), encoding="utf-8")
+    assert service.record(root, "renamed") == original
+    service.set_pinned(root, "renamed", False, writer=HUMAN_WRITER)
+    service.set_pinned(root, "renamed", True, writer=HUMAN_WRITER)
+    archived = service.delete(root, "renamed", writer=HUMAN_WRITER)
+    assert service.archived(root)[0].name == "renamed"
+    history = service.history(root, "renamed")
+    assert first_pin.revision in {revision.id for revision in history}
+    archive_revision = history[0]
+    assert archive_revision.id == archived.revision
+    assert archive_revision.to_dict()["skill"] == "renamed"
+    assert "package" not in archive_revision.to_dict()
+    assert [item.path for item in archive_revision.files] == ["SKILL.md"]
+
+    # A new package using either the former declaration or the same folder
+    # starts independently; the archived package keeps its original pin.
+    service.create(root, "former", skill_document("former"), writer=HUMAN_WRITER)
+    service.create(root, "package", skill_document("package"), writer=HUMAN_WRITER)
+    assert not any(record.pinned for record in service.records(root).values())
+    assert first_pin.revision not in {r.id for r in service.history(root, "former")}
+    with pytest.raises(SkillAuthoringError):
+        service.restore(root, str(archived.archive_id), writer=HUMAN_WRITER)
+    assert (archived.path / "SKILL.md").is_file()
+    service.delete(root, "package", writer=HUMAN_WRITER)
+
+    recovered = SkillAuthoringService()
+    restored = recovered.restore(root, str(archived.archive_id), writer=HUMAN_WRITER)
+    assert (restored.name, restored.path) == ("renamed", folder)
+    assert root / "former" != restored.path
+    record = recovered.records(root)["package"]
+    assert (record.origin, record.created_at, record.pinned) == (
+        original.origin,
+        original.created_at,
+        True,
+    )
+    with pytest.raises(SkillProtectedError):
+        recovered.check_writable(root, "renamed", writer=REFLECTION)
+    # A folder of the same spelling as the live declaration is ambiguous.
+    conflicting = root / "renamed"
+    conflicting.mkdir()
+    (conflicting / "SKILL.md").write_text(skill_document("different"), encoding="utf-8")
+    assert recovered.record(root, "renamed") is None
+    with pytest.raises(SkillAuthoringError):
+        recovered.history(root, "renamed")
+    with pytest.raises(SkillAuthoringError):
+        recovered.set_pinned(root, "renamed", False, writer=HUMAN_WRITER)
+    assert recovered.records(root)["package"].pinned
+    assert not recovered.records(root)["renamed"].pinned
+
+
+@pytest.mark.parametrize(
+    ("failure", "name"),
+    [
+        ("before-append", "demo"),
+        ("during-history-sync", "demo"),
+        ("after-move", "demo"),
+        ("after-move", "renamed"),
+    ],
+)
 def test_restore_retry_keeps_provenance_and_pin_without_recording_twice(
-    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    service: SkillAuthoringService,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    name: str,
 ) -> None:
     service.create(root, "demo", skill_document(), writer=AGENT)
     service.write_file(root, "demo", "references/guide.md", "Guide", writer=AGENT)
     service.set_pinned(root, "demo", True, writer=HUMAN_WRITER)
     original = service.records(root)["demo"]
-    deleted = service.delete(root, "demo", writer=HUMAN_WRITER)
-    archive_id = str(deleted.archive_id)
     destination = root / "demo"
+    if name != "demo":
+        (destination / "SKILL.md").write_text(skill_document(name), encoding="utf-8")
+    deleted = service.delete(root, name, writer=HUMAN_WRITER)
+    archive_id = str(deleted.archive_id)
     append, sync_directory = SkillHistory.append, archive_module.sync_directory
 
     def fail_sync(_descriptor: int) -> None:
@@ -478,7 +553,7 @@ def test_restore_retry_keeps_provenance_and_pin_without_recording_twice(
     # though its fsync failed. Listing and history leave the pending restore intact.
     reopened = SkillAuthoringService()
     assert [entry.archive_id for entry in reopened.archived(root)] == [archive_id]
-    assert all(revision.kind != "restore" for revision in reopened.history(root, "demo"))
+    assert all(revision.kind != "restore" for revision in reopened.history(root, name))
     assert all(revision.kind != "restore" for revision in reopened.recorded_revisions(root))
     with pytest.raises(SkillAuthoringError, match="Retry restoring archive"):
         reopened.purge(root, archive_id)
@@ -491,7 +566,7 @@ def test_restore_retry_keeps_provenance_and_pin_without_recording_twice(
     reopened.create(root, "unrelated", skill_document("unrelated"), writer=HUMAN_WRITER)
 
     restored = reopened.restore(root, archive_id, writer=HUMAN_WRITER)
-    [revision] = [r for r in reopened.history(root, "demo") if r.kind == "restore"]
+    [revision] = [r for r in reopened.history(root, name) if r.kind == "restore"]
     assert [r for r in reopened.recorded_revisions(root) if r.kind == "restore"] == [revision]
     assert revision.id == restored.revision
     assert (revision.actor, revision.run_id) == (AGENT.actor, AGENT.run_id)
@@ -505,7 +580,7 @@ def test_restore_retry_keeps_provenance_and_pin_without_recording_twice(
     )
     assert reopened.archived(root) == []
     with pytest.raises(SkillProtectedError, match="pinned"):
-        reopened.check_writable(root, "demo", writer=REFLECTION)
+        reopened.check_writable(root, name, writer=REFLECTION)
 
 
 def test_pending_restore_leaves_an_outside_destination_and_replaced_archive_untouched(
@@ -729,6 +804,57 @@ def test_archived_skill_follows_later_merges_to_the_skill_holding_it(
     ]
 
 
+def test_archived_holder_follows_the_original_package_when_its_name_is_reused(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    for name in ("notes", "guide"):
+        service.create(root, name, skill_document(name), writer=HUMAN_WRITER)
+    # A merge target written outside vBot has no history yet.
+    target = root / "original"
+    target.mkdir()
+    document = target / "SKILL.md"
+    document.write_text(skill_document("original"), encoding="utf-8")
+    service.delete(root, "notes", writer=HUMAN_WRITER, absorbed_into="original")
+
+    document.write_text(skill_document("renamed"), encoding="utf-8")
+    reopened = SkillAuthoringService()
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and (entry.absorbed_into, entry.holder) == ("original", "renamed")
+    moved = reopened.delete(root, "renamed", writer=HUMAN_WRITER, absorbed_into="guide")
+    reopened.purge(root, str(moved.archive_id))
+    reopened.create(root, "original", skill_document("original"), writer=HUMAN_WRITER)
+
+    SkillHistory._logs.clear()
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and entry.holder == "guide"
+    removed = reopened.delete(root, "guide", writer=HUMAN_WRITER)
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and entry.holder is None
+    reopened.restore(root, str(removed.archive_id), writer=HUMAN_WRITER)
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and entry.holder == "guide"
+
+
+def test_legacy_archive_without_target_history_does_not_guess_a_holder(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    service.create(root, "notes", skill_document("notes"), writer=HUMAN_WRITER)
+    service.create(root, "guide", skill_document("guide"), writer=HUMAN_WRITER)
+    service.delete(root, "notes", writer=HUMAN_WRITER, absorbed_into="guide")
+    history = root.parent / "skill-history.jsonl"
+    # An old merge may have archived the source without observing the target.
+    history.write_text(
+        "".join(
+            json.dumps(line) + "\n" for line in history_lines(root) if line["skill"] != "guide"
+        ),
+        encoding="utf-8",
+    )
+
+    entry = service.archived_skill(root, "notes")
+    assert entry is not None and (entry.absorbed_into, entry.holder) == ("guide", None)
+    assert (root / "guide" / "SKILL.md").is_file()
+
+
 def test_revert_returns_files_to_their_earlier_text(
     service: SkillAuthoringService, root: Path
 ) -> None:
@@ -813,16 +939,25 @@ def test_retry_resumes_a_partial_revert_and_keeps_newer_outside_changes(
         assert reopened.history(root)[0].actor == ("external" if outside_change else "human")
 
 
-@pytest.mark.parametrize("interrupted_at", ["move-cursor", "history-fsync"])
+@pytest.mark.parametrize(
+    ("interrupted_at", "name"),
+    [("move-cursor", "demo"), ("history-fsync", "demo"), ("move-cursor", "renamed")],
+)
 def test_revert_resumes_a_pinned_archive_and_multiple_revisions(
-    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch, interrupted_at: str
+    service: SkillAuthoringService,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupted_at: str,
+    name: str,
 ) -> None:
     service.create(root, "review", skill_document("review"), writer=AGENT)
     edited = service.edit(root, "review", skill_document("review", body="Later.\n"), writer=AGENT)
     service.create(root, "demo", skill_document(), writer=AGENT)
     service.set_pinned(root, "demo", True, writer=HUMAN_WRITER)
     original = service.records(root)["demo"]
-    archived = service.delete(root, "demo", writer=HUMAN_WRITER)
+    if name != "demo":
+        (root / "demo" / "SKILL.md").write_text(skill_document(name), encoding="utf-8")
+    archived = service.delete(root, name, writer=HUMAN_WRITER)
     targets = [int(edited.revision or 0), int(archived.revision or 0)]
     append = SkillHistory.append
 
@@ -967,6 +1102,7 @@ def test_revert_refuses_what_the_history_cannot_restore(
             "unsafe file path",
         ),
         ({"skill": "C:.."}, "unsafe Skill name"),
+        ({"skill": "found", "package": "C:.."}, "unsafe Skill name"),
         (
             {"skill": "ghost", "kind": "archive", "live": False, "archive_id": "C:.."},
             "unsafe archive",

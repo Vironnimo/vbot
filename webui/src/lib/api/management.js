@@ -839,11 +839,17 @@ export function restoreArchiveEntry(
   );
 }
 
-// Deletes entries permanently: the named `entryIds` (1 to 100), or with
-// `all` every entry matching the filters.
+// The exact set of matches a bulk delete confirmation may authorize.
+export function previewArchivePurge(filters = {}, options = {}) {
+  return rpc('archive.purge_preview', archiveFilterParams(filters), options);
+}
+
+// Deletes the named entryIds (1 to 100), all current matches, or the fixed
+// set recorded by a bulk delete preview.
 export function purgeArchiveEntries(
   {
     entryIds = null,
+    confirmationToken = null,
     all = false,
     kind = '',
     agentId = '',
@@ -851,6 +857,25 @@ export function purgeArchiveEntries(
   } = {},
   options = {},
 ) {
+  if (confirmationToken !== null) {
+    requireNonEmptyString(
+      confirmationToken,
+      'Archive purge confirmation token must be a non-empty string',
+      'archive.purge',
+    );
+    if (entryIds !== null || all || kind || agentId || projectId) {
+      throw new ApiClientError(
+        RPC_ERROR_INVALID_CLIENT_REQUEST,
+        'Archive purge confirmation token must be used on its own',
+        { method: 'archive.purge' },
+      );
+    }
+    return rpc(
+      'archive.purge',
+      { confirmation_token: confirmationToken },
+      options,
+    );
+  }
   if (all === true) {
     if (entryIds !== null) {
       throw new ApiClientError(

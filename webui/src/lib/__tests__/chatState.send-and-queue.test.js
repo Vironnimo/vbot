@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   appendRunEvent,
   ensureSessionState,
+  loadHistory,
   startRun,
   visibleTimelineItemsForRender,
 } from '../chatState.js';
@@ -599,6 +600,29 @@ describe('send and edit admission', () => {
     expect(runStream.subscribeToRun).not.toHaveBeenCalled();
     controller.destroy();
   });
+
+  it.each([
+    ['Hello', { run_id: 'old', status: 'running', sse_url: '/old' }],
+    ['/new', { command_handled: true, data: { command: 'new' } }],
+  ])(
+    'keeps an accepted send of %s out of a later Session at the same address',
+    async (content, acknowledgment) => {
+      const response = deferred();
+      const { controller, chatState, runStream } = setupController({
+        operationOverrides: { startChatRun: vi.fn(() => response.promise) },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'session');
+      loadHistory(session, [], { generation: 'original' });
+      const sending = controller.sendMessage(session, content);
+      loadHistory(session, [], { generation: 'replacement' });
+      response.resolve(acknowledgment);
+
+      expect(await sending).toMatchObject({ kind: 'accepted' });
+      expect(session.currentRun).toBeNull();
+      expect(runStream.subscribeToRun).not.toHaveBeenCalled();
+      controller.destroy();
+    },
+  );
 
   it('restarts from an edited message only after server admission succeeds', async () => {
     const editChatMessage = vi.fn().mockResolvedValue({

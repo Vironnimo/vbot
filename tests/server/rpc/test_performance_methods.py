@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from core.performance import PerformanceService
+from core.performance import PerformanceService, measure
 from core.performance._metrics import bucket_index
 from core.performance.performance import reset_for_tests
 from server.rpc import performance_methods
@@ -141,16 +141,22 @@ async def test_snapshot_reports_metrics_gauges_stalls_and_recording(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "wanted_label"), [("baseline", "baseline"), ("probe\ud800", "probe\ufffd")]
+)
 async def test_recording_start_stop_and_list_follow_the_contract(
-    service: PerformanceService,
+    service: PerformanceService, label: str, wanted_label: str
 ) -> None:
-    status = await _result(service, "performance.recording_start", label="baseline", max_seconds=30)
+    status = await _result(service, "performance.recording_start", label=label, max_seconds=30)
+    with measure("test.operation", track="test", args={"phase": label}):
+        pass
     snapshot = await _result(service, "performance.snapshot")
     stopped = await _result(service, "performance.recording_stop")
     listed = await _result(service, "performance.recording_list", limit=5)
 
     assert set(status) == STATUS_KEYS
-    assert status["label"] == "baseline" and status["max_seconds"] == 30
+    assert status["label"] == stopped["label"] == listed["recordings"][0]["label"] == wanted_label
+    assert status["max_seconds"] == 30
     assert snapshot["recording"]["recording_id"] == status["recording_id"]
     assert set(stopped) == LIST_KEYS | {"summary"}
     assert stopped["stopped_reason"] == "requested"
@@ -160,6 +166,9 @@ async def test_recording_start_stop_and_list_follow_the_contract(
     events = json.loads(trace_path.read_text(encoding="utf-8"))["traceEvents"]
     rpc_spans = [event["name"] for event in events if event["ph"] == "X"]
     assert "performance.snapshot" in rpc_spans
+    assert next(event for event in events if event["name"] == "test.operation")["args"] == {
+        "phase": wanted_label
+    }
     assert set(listed) == {"recordings"}
     assert [entry["recording_id"] for entry in listed["recordings"]] == [status["recording_id"]]
     assert set(listed["recordings"][0]) == LIST_KEYS

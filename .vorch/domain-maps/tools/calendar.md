@@ -74,6 +74,7 @@ Shared reason for every row (user decision 2026-10-08): minimal, trained shapes;
 | Collision refusal: `Nothing was changed.` | States that the whole update was refused, including other fields sent with it. |
 | Collision refusal: `Exceptions for ... would both apply to ...` | Names the original occurrences and their conflicting target so the Agent can explain why the requested series change would lose an exception (MO/TU reproduction, user decision 2026-10-23). |
 | Collision refusal: `Choose a start or rrule that keeps these occurrences distinct.` | Offers a valid next step without choosing which exception to discard or suggesting a destructive retry. |
+| Rule refusal: `rrule <selector> value '<value>' must be from <range>` | Names out-of-range calendar selectors the recurrence library could otherwise ignore and widen the rule. |
 | cursor: `For reads: continuation from next_cursor.` | All four reads can exceed the output budget; continuation needs no manual date arithmetic. |
 | cursor: `Omit for the first page; to continue, send only action and cursor.` | Retains resolved defaults and filters without Agent reconstruction; avoids gaps when time advances. |
 | Result: `More results follow. Continue with ...` | Names an executable continuation; `complete` distinguishes a partial page from exhausted results. |

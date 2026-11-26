@@ -49,7 +49,12 @@ from typing import Any
 
 from core.runs import UNATTENDED_RUN_KINDS
 from core.statistics._measurements import SPEED_BASES
-from core.statistics._projection import COST_CATALOG, COST_PROVIDER_ESTIMATE, MICROSECONDS_PER_HOUR
+from core.statistics._projection import (
+    COST_CATALOG,
+    COST_PROVIDER_ESTIMATE,
+    MICROSECONDS_PER_HOUR,
+    hour_sql,
+)
 from core.statistics._rollup_schema import ROLLUP_SCHEMA as ROLLUP_SCHEMA
 from core.statistics._rollup_schema import ROLLUP_TABLES
 
@@ -122,7 +127,7 @@ class RollupChanges:
             f"ELSE {session_origin_sql('s')} END"
         )
         row = connection.execute(
-            f"SELECT r.instant / {MICROSECONDS_PER_HOUR}, r.session_key, {origin}, r.name "
+            f"SELECT {hour_sql('r.instant')}, r.session_key, {origin}, r.name "
             "FROM stat_tools r CROSS JOIN stat_sessions s ON s.session_key = r.session_key "
             "LEFT JOIN stat_run_records rr ON rr.session_key = r.session_key "
             "AND rr.run_id = r.run_id "
@@ -447,7 +452,7 @@ USAGE_ORIGIN_SQL = f"""CASE WHEN u.owner_name <> '' THEN 'extension'
     ELSE 'background' END"""
 # A failed attempt: a finished ledger request that did not complete.
 FAILED_STATUS_SQL = "r.status NOT IN ('completed', 'started')"
-_HOUR = f"r.instant / {MICROSECONDS_PER_HOUR}"
+_HOUR = hour_sql("r.instant")
 _NUSD = "CAST(ROUND(c.cost_usd * 1000000000) AS INTEGER)"
 _ESTIMATED_COST = f"c.cost_source IN ({COST_CATALOG}, {COST_PROVIDER_ESTIMATE})"
 # Catalog-priced calls that report usage but no cache counter.
@@ -885,7 +890,7 @@ def _recompute_cache(connection: sqlite3.Connection, *, append: bool = False) ->
             hour, session_key, turns, input_tokens, cache_read_tokens, cache_write_tokens,
             evaluated_turns, suspected_turns, last_instant
         )
-        SELECT t.instant / {MICROSECONDS_PER_HOUR} AS hour, t.unit, COUNT(*),
+        SELECT {hour_sql("t.instant")} AS hour, t.unit, COUNT(*),
             SUM(t.input_tokens), SUM(t.cache_read_tokens), SUM(t.cache_write_tokens),
             SUM(t.evaluated), SUM(t.incident), MAX(t.instant)
         FROM temp.rollup_cache_turns t

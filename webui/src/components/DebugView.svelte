@@ -96,9 +96,7 @@
     return providerItems
       .filter(
         (provider) =>
-          typeof provider?.id === 'string' &&
-          provider.id.length > 0 &&
-          provider.models_endpoint != null,
+          typeof provider?.id === 'string' && provider.id.length > 0,
       )
       .map((provider) => ({
         id: provider.id,
@@ -113,17 +111,18 @@
         )
           .filter(
             (connection) =>
-              typeof connection?.id === 'string' && connection.id.length > 0,
+              typeof connection?.id === 'string' &&
+              connection.id.length > 0 &&
+              (connection.model_probe_available ??
+                Boolean(provider.models_endpoint)),
           )
           .map((connection) => ({
             id: connection.id,
             connection_id: connection.id,
-            name:
-              typeof connection.name === 'string' && connection.name.length > 0
-                ? connection.name
-                : connection.id,
+            name: connection.name || connection.label || connection.id,
           })),
-      }));
+      }))
+      .filter((provider) => provider.connections.length > 0);
   }
 
   async function refreshTraces() {

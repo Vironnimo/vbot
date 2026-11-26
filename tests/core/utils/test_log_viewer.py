@@ -469,8 +469,7 @@ class _LiveFile:
         self.changed()
 
     async def subscribe(self) -> AsyncGenerator[dict[str, Any]]:
-        read = await self.viewer.read_file(self.path.name)
-        return self.viewer.subscribe(self.path.name, cursor=read["cursor"])
+        return self.viewer.subscribe(self.path.name)
 
     async def next_after(
         self, stream: AsyncGenerator[dict[str, Any]], change: Callable[[], None]

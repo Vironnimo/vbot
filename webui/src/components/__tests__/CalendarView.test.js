@@ -28,6 +28,7 @@ function calendarWindow({
   occurrences = [],
   cron = [],
   incomplete = false,
+  calendarIncomplete = false,
   timezone = 'UTC',
 } = {}) {
   return {
@@ -35,6 +36,7 @@ function calendarWindow({
     occurrences,
     cron,
     cron_incomplete: incomplete,
+    calendar_incomplete: calendarIncomplete,
     system_timezone: timezone,
   };
 }
@@ -263,9 +265,10 @@ describe('CalendarView', () => {
       vi.useRealTimers();
     });
 
-    it('shows incomplete Schedule preview feedback alongside entries until a complete reload', async () => {
+    it('shows incomplete preview feedback alongside entries until a complete reload', async () => {
       const partial = calendarWindow({
         incomplete: true,
+        calendarIncomplete: true,
         occurrences: [
           occurrence(
             'Local event',
@@ -284,11 +287,11 @@ describe('CalendarView', () => {
       serveWindow(partial);
       const props = reactiveProps({ calendarRefreshToken: 0 });
       mountedComponent = mount(CalendarView, { target: document.body, props });
-      const notice = () =>
-        document.querySelector(
+      const notices = () =>
+        document.querySelectorAll(
           '.calendar-view .calendar-preview-notice[role="status"]',
         );
-      await waitForCondition(notice);
+      await waitForCondition(() => notices().length === 2);
       const titles = () =>
         [...document.querySelectorAll('.calendar-entry-title')].map(
           (entry) => entry.textContent,
@@ -305,21 +308,26 @@ describe('CalendarView', () => {
       );
       props.calendarRefreshToken += 1;
       flushSync();
-      expect(notice()).not.toBeNull();
+      expect(notices()).toHaveLength(2);
       expect(titles()).toEqual(
         expect.arrayContaining(['Local event', 'Projected job']),
       );
       reload.reject(new Error('Window unavailable'));
       await waitForCondition(() => document.querySelector('.banner--error'));
-      expect(notice()).toBeNull();
+      expect(notices()).toHaveLength(0);
 
       // The same entries in a complete response remove the warning.
-      serveWindow({ ...partial, cron_incomplete: false });
+      serveWindow({
+        ...partial,
+        cron_incomplete: false,
+        calendar_incomplete: false,
+      });
       props.calendarRefreshToken += 1;
       await waitForCondition(
-        () => document.querySelector('.calendar-grid') && !notice(),
+        () =>
+          document.querySelector('.calendar-grid') && notices().length === 0,
       );
-      expect(notice()).toBeNull();
+      expect(notices()).toHaveLength(0);
       expect(titles()).toEqual(
         expect.arrayContaining(['Local event', 'Projected job']),
       );

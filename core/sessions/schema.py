@@ -43,6 +43,30 @@ CREATE TABLE store_meta (
   value TEXT NOT NULL
 ) STRICT;
 
+-- A row exists only while a committed Agent Takeover has unfinished work.
+CREATE TABLE session_takeovers (
+  operation_id TEXT PRIMARY KEY,
+  session_key INTEGER NOT NULL UNIQUE REFERENCES sessions (session_key) ON DELETE CASCADE,
+  source_project_id TEXT NOT NULL,
+  source_agent_id TEXT NOT NULL,
+  source_session_id TEXT NOT NULL,
+  target_project_id TEXT NOT NULL,
+  target_agent_id TEXT NOT NULL,
+  target_session_id TEXT NOT NULL,
+  source_incarnation TEXT,
+  target_created_at TEXT,
+  target_updated_at TEXT,
+  target_current_session_id TEXT,
+  sealed_task TEXT,
+  reply_surface TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE session_takeover_attachments (
+  session_key INTEGER NOT NULL REFERENCES session_takeovers (session_key) ON DELETE CASCADE,
+  attachment_id TEXT NOT NULL,
+  PRIMARY KEY (session_key, attachment_id)
+) STRICT;
+
 -- The latest completion and its read mark name runs of this Session by run_key.
 -- A Run is deleted only with its Session, so these keys never dangle; they
 -- carry no foreign key, which would scan sessions for every deleted Run.

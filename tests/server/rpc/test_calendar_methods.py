@@ -14,6 +14,7 @@ import pytest
 from core.automation import CronPreview
 from core.automation.cron import CronOccurrence
 from core.calendar import BoundJob, CalendarService
+from server._app_lifecycle import _register_calendar_change_bridge
 from server.events import ServerEventBus
 from tests.server.rpc_test_support import resource_changes, rpc_error, rpc_result
 
@@ -35,7 +36,7 @@ def state(tmp_path: Path) -> SimpleNamespace:
     cron_service.project_occurrences.return_value = CronPreview([], False)
     cron_service.load_projection = AsyncMock()
     cron_service.projection.return_value = cron_service
-    return SimpleNamespace(
+    state = SimpleNamespace(
         runtime=SimpleNamespace(
             calendar_service=CalendarService(tmp_path, tz="Europe/Berlin"),
             cron_service=cron_service,
@@ -43,6 +44,8 @@ def state(tmp_path: Path) -> SimpleNamespace:
         event_bus=ServerEventBus(),
         agent_delete_lock=asyncio.Lock(),
     )
+    _register_calendar_change_bridge(state)
+    return state
 
 
 @pytest.mark.asyncio
@@ -115,6 +118,7 @@ async def test_calendar_window_returns_event_and_cron_layers(
     ]
     assert window["system_timezone"] == service.system_timezone_name()
     assert window["cron_incomplete"] is incomplete
+    assert window["calendar_incomplete"] is False
 
     # An undecided job may yield no rows; the status still belongs to the window.
     state.runtime.cron_service.project_occurrences.return_value = CronPreview([], incomplete)
@@ -122,6 +126,23 @@ async def test_calendar_window_returns_event_and_cron_layers(
     assert empty["cron"] == []
     assert empty["cron_incomplete"] is incomplete
     assert empty["occurrences"] == window["occurrences"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [500, 501])
+async def test_calendar_window_reports_an_event_cut_off(state: SimpleNamespace, count: int) -> None:
+    state.runtime.calendar_service.create_event(
+        title="Hourly",
+        start="2026-11-01T00:00:00",
+        end="2026-11-01T00:30:00",
+        rrule=f"FREQ=DAILY;COUNT={count};BYHOUR={','.join(map(str, range(24)))}",
+    )
+    window = await rpc_result(
+        state, "calendar.window", **{"from": "2026-11-01", "to": "2026-12-12"}
+    )
+    assert len(window["occurrences"]) == 500
+    assert window["calendar_incomplete"] is (count > 500)
+    assert window["cron_incomplete"] is False
 
 
 @pytest.mark.asyncio
@@ -147,6 +168,7 @@ async def test_calendar_event_create_update_delete_roundtrip(
         rrule="FREQ=DAILY",
         timezone="Asia/Tokyo",
     )
+    await rpc_result(state, "calendar.update", id=event_id, title="Daily")
     deleted = await rpc_result(state, "calendar.delete", id=event_id)
 
     event = created["event"]
@@ -281,6 +303,7 @@ async def test_calendar_refusals_change_nothing(
     service: CalendarService = state.runtime.calendar_service
     series = service.create_event(title="X", start="2026-09-07T09:00:00", rrule="FREQ=WEEKLY")
     before = [event.to_dict() for event in service.list_events()]
+    notices_before = resource_changes(state)
     params = {
         key: value.replace("{series}", series.id) if isinstance(value, str) else value
         for key, value in params.items()
@@ -291,4 +314,4 @@ async def test_calendar_refusals_change_nothing(
     assert error["code"] == code
     assert named in error["message"]
     assert [event.to_dict() for event in service.list_events()] == before
-    assert resource_changes(state) == []
+    assert resource_changes(state) == notices_before

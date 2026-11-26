@@ -642,8 +642,15 @@ describe('DebugView', () => {
           {
             id: 'openai',
             name: 'OpenAI',
-            models_endpoint: '/v1/models',
-            connections: [{ id: 'default', name: 'Default' }],
+            models_endpoint: null,
+            connections: [
+              { id: 'default', label: 'Default', model_probe_available: true },
+              {
+                id: 'unprobed',
+                label: 'Unprobed',
+                model_probe_available: false,
+              },
+            ],
           },
         ],
       },
@@ -651,13 +658,17 @@ describe('DebugView', () => {
     debugModelProbeMock
       .mockResolvedValueOnce(
         probeResult('{"data":[{"id":"gpt-5.2","object":"model"}]}', {
-          model_count: 1,
-          models: [{ id: 'gpt-5.2', name: 'GPT-5.2' }],
+          model_count: 2,
+          models: [
+            { id: 'gpt-5.2', name: 'GPT-5.2' },
+            { id: 'gpt-5.2', name: 'GPT-5.2 via second source' },
+          ],
         }),
       )
       .mockResolvedValueOnce(probeResult('plain text response'));
 
-    mountedComponent = mountDebugView({ target: document.body });
+    const props = reactiveProps({ settings });
+    mountedComponent = mountDebugView({ target: document.body, props });
     // Settings (and with them the probe Providers) resolve with the trace
     // list; the empty trace state marks that initial load as complete.
     await waitForCondition(() =>
@@ -696,13 +707,15 @@ describe('DebugView', () => {
       JSON.stringify({ data: [{ id: 'gpt-5.2', object: 'model' }] }, null, 2),
     );
     expect(
-      document.querySelector('.debug-view__probe-model-chip').textContent,
-    ).toBe('GPT-5.2');
+      [...document.querySelectorAll('.debug-view__probe-model-chip')].map(
+        (element) => element.textContent,
+      ),
+    ).toEqual(['GPT-5.2', 'GPT-5.2 via second source']);
     expect(
       document
         .querySelector('.debug-view__probe-model-count')
         .textContent.trim(),
-    ).toBe(t('debug.modelProbe.modelCount', { count: 1 }));
+    ).toBe(t('debug.modelProbe.modelCount', { count: 2 }));
 
     // Any other response stays exactly as received.
     probeButton.click();
@@ -710,6 +723,29 @@ describe('DebugView', () => {
       () => probeRawResponseBlock()?.textContent === 'plain text response',
     );
     expect(document.querySelector('.debug-view__probe-model-chip')).toBeNull();
+
+    // A Settings refresh can retire the selected Connection during a probe.
+    let finishProbe;
+    debugModelProbeMock.mockImplementationOnce(
+      () => new Promise((resolve) => (finishProbe = resolve)),
+    );
+    probeButton.click();
+    props.settings = {
+      ...settings,
+      providers: {
+        items: [{ ...settings.providers.items[0], connections: [] }],
+      },
+    };
+    await waitForCondition(
+      () =>
+        dropdownTriggerLabel('debug-probe-provider') ===
+        t('debug.modelProbe.selectProvider'),
+    );
+    finishProbe(probeResult('stale response'));
+    await waitForCondition(
+      () => probeButton.textContent.trim() === t('debug.modelProbe.run'),
+    );
+    expect(probeRawResponseBlock()).toBeNull();
   });
 });
 

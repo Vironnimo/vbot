@@ -700,6 +700,7 @@ def bootstrap(runtime: Runtime) -> None:
         runtime._chat_run_manager = ChatRunManager(
             persistence=runtime._chat_sessions,
             input_withdrawer=runtime._chat_sessions.remove_accessor_input_async,
+            unadmitted_input_withdrawer=runtime._chat_sessions.withdraw_unadmitted_accessor_input,
             admission_validator=runtime._validate_temporary_admission,
         )
         runtime.chat_runs = runtime._chat_run_manager
@@ -925,6 +926,7 @@ def bootstrap(runtime: Runtime) -> None:
             goals=runtime._goal_service,
             secrets=runtime._agent_secrets,
             secret_requests=runtime._secret_requests,
+            chat_loop=runtime._chat_loop,
         )
         if runtime._extensions is not None:
             runtime._extensions.apply_commands(runtime._command_dispatcher)

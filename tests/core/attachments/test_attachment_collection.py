@@ -20,7 +20,7 @@ from core.chat.content_blocks import FileBlock
 from core.chat.messages import ToolCall
 from core.database import create_data_snapshot
 from core.runs import Run
-from core.sessions import ChatSessionManager
+from core.sessions import ChatSessionManager, SessionAddress, SessionTakeover
 
 
 @pytest.fixture
@@ -145,6 +145,8 @@ def test_previously_admitted_blobs_are_reclaimed_without_expiring_fresh_uploads(
         "started-path",
         "queued-carrier",
         "snapshot-queued-path",
+        "takeover",
+        "snapshot-takeover",
     ],
 )
 @pytest.mark.asyncio
@@ -156,6 +158,29 @@ async def test_retained_history_roots_keep_their_attachments(
         store.store("file.txt", b"content"), (clock - timedelta(days=20)).isoformat()
     )
     source = sessions.create("coder")
+    if root.endswith("takeover"):
+        target = SessionAddress(None, "writer", source.id)
+        takeover = SessionTakeover(
+            "tko_fixture",
+            source.address,
+            target,
+            None,
+            None,
+            f"Read /api/attachments/{record.id}",
+            "webui",
+        )
+        await sessions.move_for_takeover(takeover, ())
+        assert record.id in sessions.referenced_attachment_ids()
+        if root == "snapshot-takeover":
+            assert create_data_snapshot(tmp_path, reason="test", databases=[sessions.database])
+            await sessions.complete_takeover(takeover.operation_id)
+            assert record.id not in sessions.referenced_attachment_ids()
+        assert store.collect_session_orphans(sessions) == 0
+        assert store.get(record.id) == record
+        if root == "takeover":
+            await sessions.complete_takeover(takeover.operation_id)
+            assert store.collect_session_orphans(sessions) == 1
+        return
     if "queued" in root or "started" in root:
         await sessions.accept_accessor_input_async(
             source.address,
@@ -240,6 +265,7 @@ async def test_retained_history_roots_keep_their_attachments(
         "linked_sidecar",
         "linked_blob",
         "redirected_root",
+        "mismatched_blob_size",
     ],
 )
 def test_uncertain_ownership_keeps_blobs_and_partial_collection_can_retry(
@@ -267,6 +293,8 @@ def test_uncertain_ownership_keeps_blobs_and_partial_collection_can_retry(
     elif failure == "unreadable_snapshot":
         snapshot = tmp_path / "snapshots" / "broken"
         snapshot.mkdir(parents=True)
+    elif failure == "mismatched_blob_size":
+        Path(record.file_path).write_bytes(b"replacement")
     elif failure == "partial_unlink":
         unlink = Path.unlink
 
@@ -299,5 +327,8 @@ def test_uncertain_ownership_keeps_blobs_and_partial_collection_can_retry(
         monkeypatch.setattr(Path, "unlink", unlink)
         assert store.collect_session_orphans(sessions) == 1
         assert not sidecar.exists()
+    elif failure == "mismatched_blob_size":
+        assert Path(record.file_path).read_bytes() == b"replacement"
+        assert sidecar.is_file()
     else:
         assert Path(record.file_path).read_bytes() == b"content"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from core.statistics._period import StatisticsPeriodError
+from core.statistics._sections.window import StatisticsWindowBoundsError
 from core.statistics._sources import (
     AgentDirectory,
     ProjectDirectory,
@@ -28,5 +29,6 @@ __all__ = [
     "StatisticsPeriodError",
     "StatisticsService",
     "StatisticsUnavailableError",
+    "StatisticsWindowBoundsError",
     "counts_as_skill_use",
 ]

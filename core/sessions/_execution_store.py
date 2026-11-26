@@ -129,9 +129,13 @@ class SessionExecutionStore:
         )
         return _store_accessor_inputs.decode(row)
 
-    def remove_accessor_input(self, address: SessionAddress, input_id: str) -> bool:
+    def remove_accessor_input(
+        self, address: SessionAddress, input_id: str, *, admission_failed: bool = False
+    ) -> bool:
         return self._store._execute_write(
-            lambda connection: _store_accessor_inputs.remove(connection, address, input_id)
+            lambda connection: _store_accessor_inputs.remove(
+                connection, address, input_id, admission_failed=admission_failed
+            )
         )
 
     def admit_run(self, address: SessionAddress, admission: SessionRunAdmission) -> list[str]:

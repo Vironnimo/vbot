@@ -102,23 +102,28 @@ def referenced(connection: sqlite3.Connection) -> frozenset[str]:
             "SELECT attachment_id FROM session_attachment_refs "
             "UNION SELECT attachment_id FROM session_accessor_input_attachments"
         )
-    ) | _pending_input_references(connection)
+    ) | _unfinished_references(connection)
 
 
-def _pending_input_references(connection: sqlite3.Connection) -> frozenset[str]:
-    """Retain opaque pending bodies too, including those written before this reader.
+def _unfinished_references(connection: sqlite3.Connection) -> frozenset[str]:
+    """Retain handles in work that may not have reached the history or input index.
 
-    The explicit index is supplied by callers and can omit inline handles and
-    paths. Only unfinished inputs need a body scan, never complete History;
-    snapshots use this same read without modifying their older saved indexes.
+    The Takeover index retains references without opening sealed task text.
+    Scan only unfinished Accessor input bodies for handles their index omitted.
+    Snapshots use the same read against their saved schema.
     """
     tables = {
         str(row[0])
         for row in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
     }
-    if "session_accessor_inputs" not in tables:
-        return frozenset()
     found: set[str] = set()
+    if "session_takeover_attachments" in tables:
+        found.update(
+            str(row[0])
+            for row in connection.execute("SELECT attachment_id FROM session_takeover_attachments")
+        )
+    if "session_accessor_inputs" not in tables:
+        return frozenset(found)
     for table, columns in (
         ("session_accessor_input_payloads", ("payload_json",)),
         ("session_accessor_input_carriers", ("message_json", "notes_json")),
@@ -168,18 +173,18 @@ def snapshot_references(connection: sqlite3.Connection) -> frozenset[str]:
                     "SELECT DISTINCT attachment_id FROM session_accessor_input_attachments"
                 )
             )
-        return frozenset(indexed_ids) | _pending_input_references(connection)
+        return frozenset(indexed_ids) | _unfinished_references(connection)
     ids: set[str] = set()
     for _entry_key, value in _stored_values(connection):
         ids.update(attachment_ids(value))
-    return frozenset(ids) | _pending_input_references(connection)
+    return frozenset(ids) | _unfinished_references(connection)
 
 
 def unreferenced(
     connection: sqlite3.Connection, *, additional: Sequence[str] = ()
 ) -> tuple[str, ...]:
     """Known orphan ids and supplied candidates with no retained canonical owner."""
-    pending = _pending_input_references(connection)
+    pending = _unfinished_references(connection)
     return tuple(
         str(row[0])
         for row in connection.execute(

@@ -15,6 +15,7 @@ from core.skills._authoring_documents import (
     _declared_name,
     _occupied_skill_name,
     _reject_redirect,
+    _validate_skill_name,
 )
 from core.skills._authoring_history import _check_writer
 from core.skills._authoring_types import (
@@ -34,12 +35,18 @@ from core.skills._history import (
     document_fields,
 )
 from core.skills._packages import is_redirect
-from core.skills._restore_journal import RestoreIntent, intent_path, read_intent, write_intent
+from core.skills._restore_journal import (
+    RestoreIntent,
+    intent_path,
+    read_intent,
+    require_idle,
+    write_intent,
+)
 from core.skills._revert_journal import require_revert_idle
-from core.skills.skills import SKILL_FILENAME
+from core.skills.skills import SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import sync_directory
 from core.utils.file_status import exists_strict
-from core.utils.ids import has_id_entry, new_id
+from core.utils.ids import has_id_entry, is_reserved_name, new_id, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 
@@ -80,6 +87,12 @@ class SkillArchives:
                 raise SkillAuthoringError("followed is only valid with absorbed_into.")
             history = SkillHistory(root)
             self._owner._revisions._observe(history, skill_name, skill_dir, writer)
+            if absorbed_into is not None:
+                require_idle(root, absorbed_into)
+                try:
+                    history.observe(absorbed_into, root / absorbed_into)
+                except OSError as error:
+                    _LOGGER.warning("Skill merge target history could not be read: %s", error)
             # Path.walk never enters a link, Windows junctions included, so files
             # behind one are neither reported nor read; the move keeps the link.
             entries = (base / name for base, _, names in skill_dir.walk() for name in names)
@@ -110,6 +123,7 @@ class SkillArchives:
                 absorbed_into=absorbed_into,
                 archive_id=archive_id,
                 followed=tuple(followed),
+                package=skill_dir.name,
             )
             return SkillWriteResult(
                 name=skill_name,
@@ -127,8 +141,8 @@ class SkillArchives:
             history = SkillHistory(root)
             infos = self._archive_infos(history)
             packages = self._archived(history, infos)
-            newest = _newest_archives([*packages, *self._purged_absorbed(history, infos)])
-            return [self._with_holder(root, newest, entry) for entry in packages]
+            holders = _SkillHolders(history, infos)
+            return [holders.resolve(entry) for entry in packages]
 
     def archived_skill(self, target_root: Path, skill_name: str) -> ArchivedSkill | None:
         """Return the newest archive entry of *skill_name* in a home, if any.
@@ -144,7 +158,9 @@ class SkillArchives:
                 [*self._archived(history, infos), *self._purged_absorbed(history, infos)]
             )
             entry = newest.get(skill_name)
-            return None if entry is None else self._with_holder(root, newest, entry)
+            if entry is None or entry.absorbed_into is None:
+                return entry
+            return _SkillHolders(history, infos).resolve(entry)
 
     def restore(
         self, target_root: Path, archive_id: str, *, writer: SkillWriter
@@ -204,9 +220,11 @@ class SkillArchives:
         except OSError as error:
             raise SkillAuthoringError(f"The Skill history cannot be read: {error}") from error
         name = info.skill if info is not None else _declared_name(package)
-        destination = self._owner._skill_dir(history.home, name)
-        self._check_restore_destination(destination)
-        history.observe(name, None)
+        folder = info.package_name if info is not None else name
+        _validate_skill_name(name)
+        destination = self._restore_destination(history, folder)
+        self._check_restore_destination(destination, name)
+        history.observe(folder, None)
         status = package.lstat()
         intent = RestoreIntent(
             transaction=uuid4().hex,
@@ -218,16 +236,18 @@ class SkillArchives:
             created_at=info.created_at if info is not None else None,
             pinned=info.pinned if info is not None else False,
             writer=writer,
+            package=folder if folder != name else None,
         )
         write_intent(history.home, intent)
         return intent
 
     def _finish_restore(self, history: SkillHistory, intent: RestoreIntent) -> tuple[Path, int]:
         package = self._archive_path(history, intent.archive_id)
-        destination = self._owner._skill_dir(history.home, intent.name)
+        _validate_skill_name(intent.name)
+        destination = self._restore_destination(history, intent.package_name)
         source_exists = exists_strict(package, follow_symlinks=False)
         if source_exists:
-            self._check_restore_destination(destination, archive_id=intent.archive_id)
+            self._check_restore_destination(destination, intent.name, archive_id=intent.archive_id)
         current = package if source_exists else destination
         if not intent.matches(current):
             raise SkillAuthoringError(
@@ -239,7 +259,7 @@ class SkillArchives:
         # becomes visible in the home. A retry flushes a previously written line.
         journal = intent_path(history.home)
         sync_directory(journal.parent)
-        files, texts = history.changes(intent.name, current)
+        files, texts = history.changes(intent.package_name, current)
         revision = history.append(
             skill=intent.name,
             kind="restore",
@@ -256,11 +276,12 @@ class SkillArchives:
             created_at=intent.created_at,
             pinned=intent.pinned,
             restore_transaction=intent.transaction,
+            package=intent.package,
         )
         sync_directory(journal.parent)
         if source_exists:
             destination.parent.mkdir(exist_ok=True)
-            self._check_restore_destination(destination, archive_id=intent.archive_id)
+            self._check_restore_destination(destination, intent.name, archive_id=intent.archive_id)
             if not intent.matches(package):
                 raise SkillAuthoringError(
                     f"The package for archive '{intent.archive_id}' changed while restoring it."
@@ -272,10 +293,16 @@ class SkillArchives:
         journal.unlink()
         return destination, revision.id
 
+    def _restore_destination(self, history: SkillHistory, package_name: str) -> Path:
+        if is_reserved_name(package_name):
+            raise SkillAuthoringError(reserved_name_message("Skill folder", package_name))
+        return self._owner._skill_dir(history.home, package_name)
+
     @staticmethod
-    def _check_restore_destination(destination: Path, *, archive_id: str | None = None) -> None:
-        name = destination.name
-        if _occupied_skill_name(destination):
+    def _check_restore_destination(
+        destination: Path, name: str, *, archive_id: str | None = None
+    ) -> None:
+        if _occupied_skill_name(destination, name):
             if archive_id is not None:
                 raise SkillAuthoringError(
                     f"A Skill named '{name}' appeared during the restore. Move the conflicting "
@@ -382,7 +409,7 @@ class SkillArchives:
         entries = [_archived_entry(package, infos.get(package.name)) for package in packages]
         intent = read_intent(history.home)
         if intent is not None and all(entry.archive_id != intent.archive_id for entry in entries):
-            destination = self._owner._skill_dir(history.home, intent.name)
+            destination = self._restore_destination(history, intent.package_name)
             if intent.matches(destination):
                 entry = _archived_entry(destination, infos.get(intent.archive_id))
                 entries.append(replace(entry, archive_id=intent.archive_id))
@@ -400,28 +427,45 @@ class SkillArchives:
             and not (history.archive_root / info.archive_id).exists()
         ]
 
-    def _with_holder(
-        self, root: Path, newest: dict[str, ArchivedSkill], entry: ArchivedSkill
-    ) -> ArchivedSkill:
-        """Follow the merges from an absorbed *entry* to the Skill that holds it now."""
-        target, since = entry.absorbed_into, entry.archived_at
-        passed = {entry.name}
-        while target is not None and target not in passed:
-            if self._is_live(root, target):
-                return replace(entry, holder=target, holder_since=since)
-            passed.add(target)
-            later = newest.get(target)
+
+class _SkillHolders:
+    """Resolve redirects by the package lineage at each recorded merge."""
+
+    def __init__(self, history: SkillHistory, infos: dict[str, SkillArchiveInfo]) -> None:
+        self._infos = infos
+        self._archives: dict[int, SkillArchiveInfo] = {}
+        self._live: dict[int, str] = {}
+        if not any(info.absorbed_into_lineage_id is not None for info in infos.values()):
+            return
+        for info in sorted(infos.values(), key=lambda item: item.revision):
+            if not info.restored:
+                self._archives[info.lineage_id] = info
+        root = history.home
+        try:
+            lineages = history.live_lineage_ids()
+        except OSError as error:
+            _LOGGER.warning("Skill merge holders could not be checked: %s", error)
+            return
+        for skill in SkillRegistry.load(root).list_all():
+            folder = skill.path.parent
+            if folder.parent == root and (identity := lineages.get(folder.name)) is not None:
+                self._live[identity] = skill.name
+
+    def resolve(self, entry: ArchivedSkill) -> ArchivedSkill:
+        info = self._infos.get(entry.archive_id)
+        if info is None:
+            return entry
+        seen = {info.lineage_id}
+        while (target := info.absorbed_into_lineage_id) is not None and target not in seen:
+            holder = self._live.get(target)
+            if holder is not None:
+                return replace(entry, holder=holder, holder_since=info.at)
+            seen.add(target)
+            later = self._archives.get(target)
             if later is None:
                 break
-            target, since = later.absorbed_into, later.archived_at
+            info = later
         return entry
-
-    def _is_live(self, root: Path, skill_name: str) -> bool:
-        try:
-            self._owner._existing_skill_dir(root, skill_name)
-        except SkillAuthoringError:
-            return False
-        return True
 
 
 def _archived_entry(package: Path, info: SkillArchiveInfo | None) -> ArchivedSkill:

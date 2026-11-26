@@ -698,7 +698,7 @@ class FileDelivery:
 
     def preview_revision(self, token: str) -> str:
         root = self._preview_root(token)
-        entries: list[tuple[str, int, int]] = []
+        entries: list[tuple[str, tuple[int, int, int, int, int]]] = []
         count = 0
         try:
             # Path.walk lists links, Windows junctions included, among the files.
@@ -719,10 +719,7 @@ class FileDelivery:
                     path = base / name
                     if path.resolve() != path:
                         continue
-                    stat = path.stat()
-                    entries.append(
-                        (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
-                    )
+                    entries.append((path.relative_to(root).as_posix(), _file_revision(path.stat())))
         except OSError as exc:
             raise ValueError("Preview folder could not be read") from exc
         return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
@@ -967,11 +964,7 @@ class FileDelivery:
         # revalidation headers. Give each observed file revision a distinct URL.
         # The revision changes cache identity only: old links still serve the
         # current original, and missing files retain an address for UI recovery.
-        revision = (
-            [status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns]
-            if status is not None
-            else None
-        )
+        revision = _file_revision(status) if status is not None else None
         payload = _urlsafe_encode(
             json.dumps({"path": str(path), "revision": revision}, separators=(",", ":")).encode(
                 "utf-8"
@@ -993,6 +986,10 @@ class FileDelivery:
                 raise
         except OSError, RuntimeError, ValueError:
             return None
+
+
+def _file_revision(status: os.stat_result) -> tuple[int, int, int, int, int]:
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
 
 def _original_presentation(handle: VerifiedFile) -> DeliveredFile:

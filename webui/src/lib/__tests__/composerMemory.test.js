@@ -375,17 +375,42 @@ describe('composerMemory across browser tabs', () => {
     });
   });
 
-  it('does not resurrect a draft another tab already sent', async () => {
+  it.each(['ordinary write', 'rename before clear', 'rename after clear'])(
+    'does not resurrect a draft another tab sent during an %s',
+    async (operation) => {
+      localStorage.setItem(
+        DRAFTS,
+        JSON.stringify({ 'alpha::s1': 'sent text' }),
+      );
+      const tabA = await openTab();
+      const tabB = await openTab();
+
+      if (operation === 'rename before clear') {
+        tabB.renameComposerAgent('alpha', 'gamma');
+      }
+      tabA.clearDraft('alpha::s1');
+      tabA.flushComposerMemory();
+      if (operation === 'rename after clear') {
+        tabB.renameComposerAgent('alpha', 'gamma');
+      }
+      tabB.setDraft('beta::s2', 'unrelated');
+      tabB.flushComposerMemory();
+
+      expect(storedDrafts()).toEqual({ 'beta::s2': 'unrelated' });
+    },
+  );
+
+  it('carries an unsaved draft removal through a rename another tab already saved', async () => {
     localStorage.setItem(DRAFTS, JSON.stringify({ 'alpha::s1': 'sent text' }));
     const tabA = await openTab();
     const tabB = await openTab();
-
-    tabA.clearDraft('alpha::s1');
+    tabA.renameComposerAgent('alpha', 'gamma');
     tabA.flushComposerMemory();
-    tabB.setDraft('alpha::s2', 'unrelated');
+    tabB.clearDraft('alpha::s1');
+    tabB.renameComposerAgent('alpha', 'gamma');
     tabB.flushComposerMemory();
 
-    expect(storedDrafts()).toEqual({ 'alpha::s2': 'unrelated' });
+    expect(storedDrafts()).toEqual({});
   });
 
   it.each(['unsaved', 'saved before the event'])(

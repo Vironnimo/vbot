@@ -54,14 +54,19 @@ class FakeHost:
     def clipboard_sequence(self) -> int:
         return self.sequence
 
-    def read_clipboard_text(self) -> str:
-        return self.clipboard
+    def read_clipboard_snapshot(self) -> tuple[str, int]:
+        return self.clipboard, self.sequence
 
-    def write_clipboard_text(self, text: str) -> None:
+    def write_clipboard_text(
+        self, text: str, *, expected_sequence: int | None = None
+    ) -> int | None:
         if self.clipboard_busy:
             raise OSError("clipboard busy")
+        if expected_sequence is not None and expected_sequence != self.sequence:
+            return None
         self.clipboard = text
         self.sequence += 1
+        return self.sequence
 
 
 class Scheduler:
@@ -98,15 +103,27 @@ def _inserter(
     return ClipboardTextInserter(host, clock=clock, sleep=clock.sleep, schedule=scheduler)
 
 
-@pytest.mark.parametrize("copied_at", ["never", "while-waiting", "after-paste"])
+@pytest.mark.parametrize(
+    "copied_at", ["never", "while-waiting", "after-paste", "while-opening-for-restore"]
+)
 def test_a_paste_restores_the_previous_text_unless_something_new_was_copied(
-    copied_at: str,
+    copied_at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host, scheduler = FakeHost(modifier_polls=3), Scheduler()
+    write = host.write_clipboard_text
 
     def copy_during_wait() -> None:
         if copied_at == "while-waiting":
             host.write_clipboard_text("copied by the user")
+
+    if copied_at == "while-opening-for-restore":
+
+        def copy_before_restore(text: str, *, expected_sequence: int) -> int | None:
+            if text == "previous":
+                write("copied by the user")
+            return write(text, expected_sequence=expected_sequence)
+
+        monkeypatch.setattr(host, "write_clipboard_text", copy_before_restore)
 
     assert (
         _inserter(host, scheduler, on_wait=copy_during_wait).insert(
@@ -180,6 +197,31 @@ def test_a_clipboard_that_cannot_be_written_fails_the_insert() -> None:
     assert host.pastes == 0
 
 
+@pytest.mark.parametrize("copied_at", ["before-publishing", "after-publishing"])
+def test_a_copy_around_publication_is_preserved_and_not_pasted(
+    copied_at: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, scheduler = FakeHost(), Scheduler()
+    write = host.write_clipboard_text
+
+    def publish(text: str, *, expected_sequence: int) -> int | None:
+        if copied_at == "before-publishing":
+            write("new copy")
+        sequence = write(text, expected_sequence=expected_sequence)
+        if copied_at == "after-publishing":
+            write("new copy")
+        return sequence
+
+    monkeypatch.setattr(host, "write_clipboard_text", publish)
+    assert (
+        _inserter(host, scheduler).insert("transcript", TARGET, cancel=threading.Event())
+        == INSERT_FAILED
+    )
+    assert host.clipboard == "new copy"
+    assert host.pastes == 0
+    assert scheduler.pending == []
+
+
 @pytest.mark.parametrize(
     ("during", "previous"),
     [
@@ -202,11 +244,11 @@ def test_cancellation_preserves_the_clipboard_and_never_pastes(
         host.modifier_polls = 200
     elif during == "clipboard-read":
 
-        def read() -> str:
+        def read() -> tuple[str, int]:
             cancel.set()
-            return host.clipboard
+            return host.clipboard, host.sequence
 
-        monkeypatch.setattr(host, "read_clipboard_text", read)
+        monkeypatch.setattr(host, "read_clipboard_snapshot", read)
     else:
 
         def focused() -> int:

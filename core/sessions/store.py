@@ -32,6 +32,7 @@ from core.sessions import (
     _store_timeline,
     _store_usage,
     _store_values,
+    _takeovers,
 )
 from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S, SessionExecutionStore
@@ -213,6 +214,13 @@ class SessionStore:
             lambda connection: _store_usage.usage_history(connection, after_entry_key, limit=limit)
         )
 
+    def retained_usage_origins(
+        self, requests: Sequence[tuple[str, str | None]]
+    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
+        return self._read(
+            lambda connection: _store_usage.retained_usage_origins(connection, requests)
+        )
+
     # -- Session lifecycle -------------------------------------------------------
 
     def create(
@@ -373,10 +381,43 @@ class SessionStore:
             )
         )
 
-    def move(self, source: SessionAddress, target: SessionAddress) -> None:
-        return self._execute_write(
-            lambda connection: _store_mutations.move(connection, source, target)
+    def move(
+        self,
+        source: SessionAddress,
+        target: SessionAddress,
+        *,
+        takeover: _takeovers.SessionTakeover | None = None,
+        messages: Sequence[ChatMessage] = (),
+        finalize_metadata: Callable[[JsonObject], ChatMessage | None] | None = None,
+        expected_generation_id: str | None = None,
+    ) -> str:
+        # The Secret Store must admit document writes before entering SQLite.
+        sealed_task = (
+            _takeovers.seal_task(self._secrets, takeover.operation_id, takeover.task)
+            if takeover is not None and takeover.task is not None
+            else None
         )
+        return self._execute_write(
+            lambda connection: _store_mutations.move(
+                connection,
+                source,
+                target,
+                takeover=takeover,
+                sealed_task=sealed_task,
+                messages=messages,
+                finalize_metadata=finalize_metadata,
+                expected_generation_id=expected_generation_id,
+            )
+        )
+
+    def pending_takeovers(self) -> tuple[_takeovers.PendingSessionTakeover, ...]:
+        return self._read(_takeovers.pending)
+
+    def read_takeover_task(self, pending: _takeovers.PendingSessionTakeover) -> str | None:
+        return _takeovers.open_task(self._secrets, pending)
+
+    def complete_takeover(self, operation_id: str) -> None:
+        self._execute_write(lambda connection: _takeovers.complete(connection, operation_id))
 
     def latest_side_chat(self, source: SessionAddress) -> tuple[str, SessionAddress | None]:
         return self._read(lambda connection: _store_queries.latest_side_chat(connection, source))

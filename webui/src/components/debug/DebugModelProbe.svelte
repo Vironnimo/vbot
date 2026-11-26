@@ -52,14 +52,22 @@
     viewState.modelProbeError = '';
     viewState.modelProbeResult = null;
 
+    const provider = viewState.modelProbeProvider;
+    const connection = viewState.modelProbeConnection;
+    const selectionIsCurrent = () =>
+      viewState.modelProbeProvider === provider &&
+      viewState.modelProbeConnection === connection;
+
     try {
-      const result = await debugModelProbe(
-        viewState.modelProbeProvider,
-        viewState.modelProbeConnection,
-      );
-      applyModelProbeResult(viewState, result);
+      const result = await debugModelProbe(provider, connection);
+      if (selectionIsCurrent()) applyModelProbeResult(viewState, result);
     } catch (error) {
-      viewState.modelProbeError = errorMessageText(error, t('errors.generic'));
+      if (selectionIsCurrent())
+        viewState.modelProbeError = errorMessageText(
+          error,
+          t('errors.generic'),
+        );
+    } finally {
       viewState.modelProbeLoading = false;
     }
   }
@@ -150,7 +158,7 @@
         </h4>
         {#if viewState.modelProbeResult.normalized?.preview?.length > 0}
           <div class="debug-view__probe-model-list">
-            {#each viewState.modelProbeResult.normalized.preview as model (model.id)}
+            {#each viewState.modelProbeResult.normalized.preview as model, index (index)}
               <span class="debug-view__probe-model-chip">{model.name}</span>
             {/each}
           </div>

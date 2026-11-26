@@ -111,7 +111,6 @@ export function createContributions(source) {
           if (revision !== readRevision) continue;
           error = '';
           acceptSettings(settings);
-          source.onSettingsCommit?.(settings);
         } catch (failure) {
           if (revision !== readRevision) continue;
           error = `${t('settings.saveError')} ${failure.message}`;

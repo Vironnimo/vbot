@@ -828,6 +828,13 @@ describe('App', () => {
       flushSync();
       expect(document.querySelector(OUTDATED_NOTICE)).toBeNull();
 
+      const previousBuild = Promise.withResolvers();
+      getServedWebuiBuildMock.mockReturnValueOnce(previousBuild.promise);
+      connection.onEvent({ type: 'connection_ready', active_runs: [] });
+      await waitForCondition(() =>
+        expect(getServedWebuiBuildMock).toHaveBeenCalledTimes(2),
+      );
+
       getServedWebuiBuildMock.mockResolvedValue('build-served');
       connection.onEvent({
         type: 'connection_ready',
@@ -843,6 +850,12 @@ describe('App', () => {
         ).toBeTruthy(),
       );
 
+      // A delayed reply from the last connection still names the old build.
+      previousBuild.resolve('build-loaded');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      flushSync();
+      expect(document.querySelector(OUTDATED_NOTICE)).toBeTruthy();
+
       // Closed, it stays away until the next connection.
       document.querySelector(`${OUTDATED_NOTICE} .toast-close`).click();
       flushSync();
@@ -854,6 +867,33 @@ describe('App', () => {
     } finally {
       meta.remove();
     }
+  });
+
+  it('keeps the newer App settings when a Contribution startup read answers late', async () => {
+    const oldestRead = Promise.withResolvers();
+    const connected = createOnboardingRpcMock({ connected: true });
+    const disconnected = createOnboardingRpcMock({ connected: false });
+    let settingsReads = 0;
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'settings.get' && ++settingsReads === 1) {
+        return oldestRead.promise;
+      }
+      return connected(method, params);
+    });
+
+    mountApp();
+    const providerSetup = () =>
+      document.querySelector('.chat-view__no-provider-action');
+    await waitForCondition(() => {
+      expect(settingsReads).toBeGreaterThanOrEqual(2);
+      expect(document.querySelector('.chat-view')).toBeTruthy();
+      expect(providerSetup()).toBeNull();
+    });
+
+    oldestRead.resolve(await disconnected('settings.get'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    expect(providerSetup()).toBeNull();
   });
 
   it('holds a recovered data store in a Dialog until it is acknowledged', async () => {

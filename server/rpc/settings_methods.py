@@ -868,7 +868,7 @@ def _provider_settings_item(runtime: Any, provider_id: str) -> JsonObject:
         "base_url": provider.base_url,
         "models_endpoint": getattr(provider, "models_endpoint", None),
         "connections": [
-            _provider_settings_connection(runtime, provider.id, connection)
+            _provider_settings_connection(runtime, provider, connection)
             for connection in provider.connections
         ],
         "credentials_configured": credentials_configured,

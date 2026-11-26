@@ -71,6 +71,7 @@ from core.performance._recording import (
 )
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
+from core.utils.surrogates import replace_lone_surrogates
 
 _LOGGER = get_logger("performance")
 
@@ -406,6 +407,7 @@ class PerformanceService:
         self._recording: Recording | None = None
         self._auto_stop: asyncio.TimerHandle | None = None
         self._finishing: set[asyncio.Task[dict[str, Any]]] = set()
+        self._recording_write_lock = asyncio.Lock()
         self._census_lock = asyncio.Lock()
         self._last_census: HeapCensus | None = None
         self._window_lock = threading.Lock()
@@ -528,7 +530,7 @@ class PerformanceService:
                 raise RecordingActiveError("A performance recording is already active")
             recording = Recording(
                 recording_id=new_recording_id(self._recordings_dir),
-                label=label,
+                label=replace_lone_surrogates(label) if label is not None else None,
                 max_seconds=max_seconds,
                 max_events=self._max_recording_events,
                 max_metric_names=MAX_METRIC_NAMES,
@@ -674,12 +676,15 @@ class PerformanceService:
 
     async def _finish(self, recording: Recording) -> dict[str, Any]:
         try:
-            result = await self._workers.run(
-                write_recording,
-                recording,
-                self._recordings_dir,
-                keep=self._retained_recordings,
-            )
+            # Retention must see each earlier publication's complete pair,
+            # rather than ranking an in-flight trace by its write time.
+            async with self._recording_write_lock:
+                result = await self._workers.run(
+                    write_recording,
+                    recording,
+                    self._recordings_dir,
+                    keep=self._retained_recordings,
+                )
         except Exception:
             _LOGGER.error(
                 "Writing a performance recording failed (recording=%s)",

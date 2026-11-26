@@ -329,15 +329,15 @@ export function createLiveVoice({
     schedule(call, () => applyClosed(call, {}), CLOSE_TIMEOUT_MS);
   }
 
-  function playbackFailed(call, error) {
-    if (!isCurrent(call) || call.closing || error?.name === 'AbortError')
-      return;
-    fail(call, 'playback_blocked');
-  }
-
   function wirePeer(call, peer) {
+    const ownsMedia = () =>
+      isCurrent(call) && call.peer === peer && !call.closing;
+    const playbackFailed = (error) => {
+      if (ownsMedia() && error?.name !== 'AbortError')
+        fail(call, 'playback_blocked');
+    };
     peer.addEventListener('track', (event) => {
-      if (!isCurrent(call) || call.closing || !audio) return;
+      if (!ownsMedia() || !audio) return;
       audio.srcObject = event.streams?.[0] ?? new MediaStream([event.track]);
       call.playing = true;
       applyOutput(call);
@@ -345,13 +345,13 @@ export function createLiveVoice({
       try {
         playback = audio.play();
       } catch (error) {
-        playbackFailed(call, error);
+        playbackFailed(error);
         return;
       }
-      playback?.catch?.((error) => playbackFailed(call, error));
+      playback?.catch?.(playbackFailed);
     });
     peer.addEventListener('connectionstatechange', () => {
-      if (!isCurrent(call) || call.closing) return;
+      if (!ownsMedia()) return;
       const connectionState = peer.connectionState;
       if (connectionState === 'connected') {
         cancel(call, call.disconnectTimer);
@@ -451,11 +451,13 @@ export function createLiveVoice({
       applyClosed(call, {});
       return;
     }
-    if (
-      outcome === 'unknown_call' ||
-      outcome === 'replaced' ||
-      outcome === 'signed_out'
-    ) {
+    if (outcome === 'replaced') {
+      state.closeReason = 'replaced';
+      notify('replaced', 'info');
+      finish(call);
+      return;
+    }
+    if (outcome === 'unknown_call' || outcome === 'signed_out') {
       fail(call, call.reachedLive ? 'connection_lost' : 'connection_failed');
       return;
     }
@@ -748,9 +750,11 @@ export function createLiveVoice({
     try {
       relay = await createAudio({
         microphone: call.microphone,
-        onFrame: (pcm) => sendAudio(call, pcm),
+        onFrame: (pcm) => {
+          if (call.relay === relay) sendAudio(call, pcm);
+        },
         onPlayback: (report) => {
-          if (!isCurrent(call) || call.closing) return;
+          if (!isCurrent(call) || call.relay !== relay || call.closing) return;
           const { generation, played_samples, enabled } = report;
           call.playback = { generation, played_samples, enabled };
           call.socket?.sendJson({ type: 'playback', ...report });

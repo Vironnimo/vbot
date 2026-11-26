@@ -25,6 +25,11 @@ class RestoreIntent:
     created_at: str | None
     pinned: bool
     writer: SkillWriter
+    package: str | None = None
+
+    @property
+    def package_name(self) -> str:
+        return self.package if self.package is not None else self.name
 
     def matches(self, path: Path) -> bool:
         status = stat_or_none(path, follow_symlinks=False)
@@ -42,7 +47,7 @@ def intent_path(home: Path) -> Path:
 
 def require_idle(home: Path, *names: str) -> None:
     intent = read_intent(home)
-    if intent is not None and (not names or intent.name in names):
+    if intent is not None and (not names or intent.name in names or intent.package_name in names):
         raise SkillAuthoringError(
             f"Skill '{intent.name}' has a pending restore. "
             f"Ask the user to retry restoring archive '{intent.archive_id}'."
@@ -51,6 +56,8 @@ def require_idle(home: Path, *names: str) -> None:
 
 def write_intent(home: Path, intent: RestoreIntent) -> None:
     payload = {"format_version": 1, **asdict(intent)}
+    if intent.package is None:
+        payload.pop("package")
     atomic_write_bytes(
         intent_path(home), (json.dumps(payload) + "\n").encode("utf-8"), replace_existing=False
     )
@@ -85,6 +92,7 @@ def read_intent(home: Path) -> RestoreIntent | None:
             not isinstance(intent.transaction, str)
             or UUID(hex=intent.transaction).hex != intent.transaction
             or not isinstance(intent.name, str)
+            or (intent.package is not None and not isinstance(intent.package, str))
             or not isinstance(intent.archive_id, str)
             or type(intent.device) is not int
             or type(intent.inode) is not int

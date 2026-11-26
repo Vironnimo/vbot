@@ -37,6 +37,7 @@ _FIELDS = frozenset(
     {
         "agent",
         "session",
+        "generation_id",
         "project",
         "project_selected",
         "title",
@@ -93,7 +94,7 @@ def _validate(value: Any) -> list[JsonDiagnostic]:
         for key in ("agent", "title", "draft"):
             if not isinstance(record.get(key), str):
                 add_error(errors, f"{location}.{key}", "must be a string")
-        for key in ("session", "project", "pending_session_id"):
+        for key in ("session", "generation_id", "project", "pending_session_id"):
             if record.get(key) is not None and not isinstance(record[key], str):
                 add_error(errors, f"{location}.{key}", "must be a string or null")
         for key in ("project_selected", "uncertain"):
@@ -191,6 +192,7 @@ def saved_input_record(value: JsonObject) -> JsonObject:
     view = Conversation(
         value["agent"],
         session=value.get("session"),
+        generation_id=value.get("generation_id"),
         project=value.get("project"),
         project_selected=value.get("project_selected", False),
         draft=kept_draft(value["text"]),

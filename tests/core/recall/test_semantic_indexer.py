@@ -518,6 +518,28 @@ async def test_accepted_halves_set_size_for_later_batches_and_passes(
     assert len(embeddings.embed_calls[-1]) == 4
 
 
+async def test_a_skip_before_the_first_pin_survives_only_its_binding(
+    tmp_path: Path, index: PassageIndex, sessions: ChatSessionManager
+) -> None:
+    _conversation(sessions, "one", "fruit", 1)
+    original = _Embeddings(reject=lambda _texts: _provider_failure(400))
+    await _indexer(index, sessions, original).run_pass()
+    assert (await index.counts()).skipped == 1
+    assert await index.read_header() is None
+
+    with closing(PassageIndex(tmp_path)) as reopened:
+        same_binding = _Embeddings()
+        await _indexer(reopened, sessions, same_binding).run_pass()
+        assert same_binding.embed_calls == []
+
+        replacement = _Embeddings()
+        replacement.space_fingerprint = "replacement"
+        await _indexer(reopened, sessions, replacement).run_pass()
+        assert replacement.embed_calls == [["fruit"]]
+        counts = await reopened.counts()
+        assert (counts.indexed, counts.waiting, counts.skipped) == (1, 0, 0)
+
+
 async def test_batch_whose_every_text_fails_alone_stops_without_skipping(
     index: PassageIndex, sessions: ChatSessionManager
 ) -> None:

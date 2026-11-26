@@ -143,6 +143,24 @@ def test_session_show_reduces_page_without_skipping_unseen_entries(
 
 
 @pytest.mark.parametrize("json_output", [False, True])
+def test_session_show_rejects_a_malformed_server_cursor(
+    rpc: FakeRpc, run_cli: RunCli, json_output: bool
+) -> None:
+    rpc.reply(
+        "session.show",
+        {"session": {"id": "one", "agent_address": "coder"}, "entries": [], "next_cursor": "bad"},
+    )
+    code, out, _err = run_cli("session", "show", "one", *(("--json",) if json_output else ()))
+
+    assert code == 1
+    if json_output:
+        assert json.loads(out)["ok"] is False
+    else:
+        assert "cursor" in out
+    assert rpc.methods == ["session.show"]
+
+
+@pytest.mark.parametrize("json_output", [False, True])
 def test_session_usage_sends_multiple_ids_and_keeps_unknown_costs(
     rpc: FakeRpc, run_cli: RunCli, json_output: bool
 ) -> None:

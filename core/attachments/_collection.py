@@ -55,12 +55,15 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
                 continue
             blob = store._blob_path(record.id, record.media_type)
             sidecar = store._sidecar_path(record.id)
-            statuses = [stat_or_none(path, follow_symlinks=False) for path in (blob, sidecar)]
-            if statuses[1] is None or any(
+            blob_status = stat_or_none(blob, follow_symlinks=False)
+            sidecar_status = stat_or_none(sidecar, follow_symlinks=False)
+            if sidecar_status is None or any(
                 value is not None and (is_link_status(value) or not stat.S_ISREG(value.st_mode))
-                for value in statuses
+                for value in (blob_status, sidecar_status)
             ):
                 continue
+            if blob_status is not None and blob_status.st_size != record.size_bytes:
+                raise AttachmentError("Attachment blob does not match its recorded size")
             # Remove only the pair the validated record owns. A failed second
             # unlink leaves the ledger candidate for a retry, never a fresh id.
             remove_session_files(copies.get(record.id, ()))

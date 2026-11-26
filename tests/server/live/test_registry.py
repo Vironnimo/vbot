@@ -797,7 +797,10 @@ async def test_each_call_starts_with_refs_of_its_own(live: Harness) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_owner_reports_what_the_app_shows_to_the_call(live: Harness) -> None:
+@pytest.mark.parametrize("owner_loss", ["replaced", "detached", "lagged"])
+async def test_the_owner_reports_what_the_app_shows_to_the_call(
+    live: Harness, owner_loss: str
+) -> None:
     call = await live.start()
     assert (await run_tool(call, "overview", {}))["data"]["content"].startswith("Agents: Joel.")
     owner = live.registry.attach(call.id)
@@ -816,9 +819,17 @@ async def test_the_owner_reports_what_the_app_shows_to_the_call(live: Harness) -
     )
     shown = "App: terminals view; selected Agent: Joel."
     assert (await run_tool(call, "overview", {}))["data"]["content"].startswith(shown)
-    # Other frames, oversized or malformed frames, and a replaced owner change nothing.
+    if owner_loss == "detached":
+        owner.detach()
+    elif owner_loss == "lagged":
+        for _ in range(FAST.owner_queue_limit):
+            call.host.publish({"type": "heartbeat"})
+        assert owner.close_code == LIVE_SOCKET_CLOSE_LAGGED
+    if owner_loss != "replaced":
+        assert (await run_tool(call, "overview", {}))["data"]["content"].startswith("Agents: Joel.")
     newer = live.registry.attach(call.id)
     assert newer is not None
+    # No reports from the previous owner or invalid reports count for the new socket.
     for text in (
         json.dumps({"type": "state", "view": "chat"}),
         "not json",
@@ -826,7 +837,9 @@ async def test_the_owner_reports_what_the_app_shows_to_the_call(live: Harness) -
     ):
         newer.receive_text(text)
     owner.receive_text(json.dumps({"type": "context", "view": "chat"}))
-    assert (await run_tool(call, "overview", {}))["data"]["content"].startswith(shown)
+    assert (await run_tool(call, "overview", {}))["data"]["content"].startswith("Agents: Joel.")
+    newer.receive_text(json.dumps({"type": "context", "view": "chat"}))
+    assert (await run_tool(call, "overview", {}))["data"]["content"].startswith("App: chat view.")
 
 
 @pytest.mark.asyncio

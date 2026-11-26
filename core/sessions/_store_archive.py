@@ -287,6 +287,13 @@ def _scope_predicate(scope: ArchiveScope) -> tuple[str, tuple[Any, ...]]:
 
 
 def _archive_members(connection: sqlite3.Connection, entry_key: int, now: str) -> None:
+    # An explicit archive retires an unfinished Takeover. Restoring the same
+    # generation must not unexpectedly resume its optional user task.
+    connection.execute(
+        "DELETE FROM session_takeovers WHERE session_key IN "
+        "(SELECT session_key FROM archive_entry_sessions WHERE entry_key = ?)",
+        (entry_key,),
+    )
     connection.execute(
         "UPDATE sessions SET state = 'archived', archived_at = ?, state_revision = state_revision + 1 "
         "WHERE state = 'live' AND session_key IN "
@@ -759,7 +766,12 @@ def finish_restore(connection: sqlite3.Connection, entry_key: int) -> None:
 # -- Purge -----------------------------------------------------------------------
 
 
-def begin_purge(connection: sqlite3.Connection, entry_id: str) -> ArchiveEntry:
+def begin_purge(
+    connection: sqlite3.Connection,
+    entry_id: str,
+    *,
+    check: Callable[[ArchiveEntry], None] | None = None,
+) -> ArchiveEntry:
     """Claim an ``archived`` entry for deletion; a ``purging`` one is resumed."""
     entry = entry_by_id(connection, entry_id)
     if entry is None:
@@ -767,6 +779,8 @@ def begin_purge(connection: sqlite3.Connection, entry_id: str) -> ArchiveEntry:
     if entry.state == ARCHIVE_STATE_PURGING:
         return entry
     _require_state(connection, entry.entry_key, ARCHIVE_STATE_ARCHIVED)
+    if check is not None:
+        check(entry)
     connection.execute(
         "UPDATE archive_entries SET state = ? WHERE entry_key = ?",
         (ARCHIVE_STATE_PURGING, entry.entry_key),

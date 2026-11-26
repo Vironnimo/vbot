@@ -22,7 +22,7 @@ from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.settings.settings import SettingsValidationError, validate_timezone_name
 from core.skills import project_skill_origin, scan_skill_names
-from core.statistics import REPORT_SECTIONS, StatisticsService
+from core.statistics import REPORT_SECTIONS, StatisticsService, StatisticsWindowBoundsError
 from core.subagents.links import descendants
 from core.utils.timestamps import parse_timestamp
 from server.rpc._mutations import serialized_mutation, serialized_read
@@ -63,6 +63,8 @@ async def _statistics_report(state: Any, params: JsonObject) -> JsonObject:
         return await statistics_service(state).report_async(
             since=since, until=until, timezone=timezone, sections=sections, period=period
         )
+    except StatisticsWindowBoundsError as exc:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 

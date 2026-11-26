@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from core.debug import SpeechDebugDisabledError, SpeechDebugStore
+from core.debug import speech as speech_module
 from core.storage.layout import DataDirectoryLayout
 
 
@@ -36,6 +37,33 @@ async def test_original_upload_and_outcome_survive_reopening(
         directory = DataDirectoryLayout(tmp_path).debug / "speech"
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
         assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in directory.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_finished", [False, True])
+async def test_speech_metadata_write_error_keeps_a_published_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement_finished: bool
+) -> None:
+    settings = {"enabled": True}
+    store = SpeechDebugStore(tmp_path, lambda: settings)
+    write_metadata = speech_module.atomic_write_text
+
+    def interrupted_publish(path: Path, text: str, *, mode: int) -> None:
+        if replacement_finished:
+            write_metadata(path, text, mode=mode)
+        raise OSError("controlled metadata write failure")
+
+    monkeypatch.setattr(speech_module, "atomic_write_text", interrupted_publish)
+    capture = store.begin(b"probe audio", "audio/wav")
+    assert capture is not None
+    capture.finish("test transcript", None)
+    records = await store.list_async()
+    if replacement_finished:
+        (record,) = records
+        assert await store.audio_async(record["recording_id"]) == (b"probe audio", "audio/wav")
+    else:
+        assert records == []
+        assert list((DataDirectoryLayout(tmp_path).debug / "speech").iterdir()) == []
 
 
 @pytest.mark.asyncio

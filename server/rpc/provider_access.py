@@ -188,7 +188,8 @@ def _connection_response(runtime: Any, provider_id: str, connection: Any) -> Jso
     return response
 
 
-def _provider_settings_connection(runtime: Any, provider_id: str, connection: Any) -> JsonObject:
+def _provider_settings_connection(runtime: Any, provider: Any, connection: Any) -> JsonObject:
+    provider_id = provider.id
     connection_id = f"{provider_id}:{connection.id}"
     response = {
         "id": connection_id,
@@ -197,6 +198,7 @@ def _provider_settings_connection(runtime: Any, provider_id: str, connection: An
         "configured": _connection_has_credentials(runtime, provider_id, connection_id),
         "enabled": _connection_is_enabled(runtime, provider_id, connection_id),
         "usable": _connection_is_usable(runtime, provider_id, connection_id),
+        "model_probe_available": bool(_connection_models_endpoint(connection, provider)),
         "accounts": _connection_accounts_response(runtime, provider_id, connection),
     }
     if getattr(connection, "auto_refresh", False):

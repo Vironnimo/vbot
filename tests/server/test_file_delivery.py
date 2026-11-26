@@ -372,8 +372,17 @@ def test_preview_changes_track_assets_additions_and_removal(tmp_path: Path) -> N
     asset.write_text("body { color:red; }")
     changed = delivery.preview_revision(token)
     assert changed != added
+    original = asset.stat()
+    replacement = tmp_path / "replacement.tmp"
+    replacement.write_text("body { color:tan; }")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(asset)
+    assert asset.stat().st_size == original.st_size
+    assert asset.stat().st_mtime_ns == original.st_mtime_ns
+    replaced = delivery.preview_revision(token)
+    assert replaced != changed
     asset.unlink()
-    assert delivery.preview_revision(token) != changed
+    assert delivery.preview_revision(token) != replaced
     # Non-website private files are neither served nor part of the watch set.
     (tmp_path / ".env").write_text("SECRET=sentinel")
     assert delivery.preview_revision(token) == preview["revision"]

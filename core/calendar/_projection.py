@@ -90,6 +90,19 @@ class CalendarProjection:
         max_per_event: int = MAX_OCCURRENCES_PER_EVENT,
     ) -> list[EventOccurrence]:
         """Expand all events into occurrences overlapping the half-open window."""
+        occurrences, _ = self.preview_occurrences(
+            window_start_utc, window_end_utc, max_per_event=max_per_event
+        )
+        return occurrences
+
+    def preview_occurrences(
+        self,
+        window_start_utc: datetime,
+        window_end_utc: datetime,
+        *,
+        max_per_event: int = MAX_OCCURRENCES_PER_EVENT,
+    ) -> tuple[list[EventOccurrence], bool]:
+        """Return the capped preview and whether another occurrence exists."""
         if (
             isinstance(max_per_event, bool)
             or not isinstance(max_per_event, int)
@@ -99,12 +112,14 @@ class CalendarProjection:
         self._ensure_events_loaded(allow_degraded=True)
         window_start, window_end = _checked_window(window_start_utc, window_end_utc)
         occurrences: list[EventOccurrence] = []
+        incomplete = False
         for event in self._events.values():
-            occurrences.extend(
-                islice(self._iter_event_window(event, window_start, window_end), max_per_event)
-            )
+            items = self._iter_event_window(event, window_start, window_end)
+            occurrences.extend(islice(items, max_per_event))
+            if not incomplete:
+                incomplete = next(items, None) is not None
         occurrences.sort(key=lambda item: (item.start_utc, item.event_id, item.id))
-        return occurrences
+        return occurrences, incomplete
 
     def iter_occurrences(self, event: CalendarEvent, after: datetime) -> Iterator[EventOccurrence]:
         """Yield the occurrences of ``event`` that end after ``after``, in start order.
@@ -117,11 +132,7 @@ class CalendarProjection:
     def _iter_event_window(
         self, event: CalendarEvent, start: datetime, end: datetime
     ) -> Iterator[EventOccurrence]:
-        overlapping = takewhile(
-            lambda item: item.start_utc < end, self.iter_occurrences(event, start)
-        )
-        # An all-day event on a skipped local date has no span in UTC.
-        return (item for item in overlapping if item.start_utc < item.end_utc)
+        return takewhile(lambda item: item.start_utc < end, self.iter_occurrences(event, start))
 
     def iter_window_occurrences(
         self, window_start_utc: datetime, window_end_utc: datetime

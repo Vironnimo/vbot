@@ -344,6 +344,7 @@ async def test_secret_command_is_sent_alone_and_never_kept(
                 "session_id": "session-one",
                 "reply_surface": "tui",
                 "content": "/secret GITHUB_TOKEN --permanent ghp_value123",
+                "expected_generation_id": "one",
             }
         ]
         assert app.conversation.attachments == [attachment]

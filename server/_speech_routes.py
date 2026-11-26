@@ -189,7 +189,7 @@ def register_speech_routes(app: FastAPIType) -> None:
     async def get_speech_artifact(request: Request, artifact_id: str) -> FileResponse:
         speech_service = request.app.state.runtime.speech
         try:
-            artifact = speech_service.get_artifact(artifact_id)
+            artifact = await speech_service.get_artifact_async(artifact_id)
         except SpeechError as exc:
             raise _speech_http_exception(exc) from exc
         return FileResponse(

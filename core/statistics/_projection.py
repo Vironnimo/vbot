@@ -101,6 +101,15 @@ def datetime_instant(value: datetime) -> int:
     return (value - _EPOCH) // _MICROSECOND
 
 
+def hour_sql(instant: str) -> str:
+    """Match Python's hour floor for a SQLite integer instant column."""
+    # SQLite divides negative integers toward zero. Bias the negative side
+    # before dividing so records before 1970 agree with the report bounds.
+    return (
+        f"(({instant} - ({instant} < 0) * {MICROSECONDS_PER_HOUR - 1}) / {MICROSECONDS_PER_HOUR})"
+    )
+
+
 def timestamp_instant(value: str) -> int:
     """Return the instant of a stored canonical Session timestamp.
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from core.agents import AGENT_FORMAT_VERSION
-from core.archive import _restore, _retention
+from core.archive import _purge, _restore, _retention
 from core.archive._operations import stored_path
 from core.archive._types import ArchiveEntryDetail, ArchiveListing, ArchivePage
 from core.archive.errors import ArchiveRetentionUnknownError
@@ -92,7 +92,7 @@ def show(services: ArchiveServices, entry_id: str, session_limit: int) -> Archiv
         sessions=ledger.members(entry.entry_key, limit=session_limit),
         files=files,
         restore=_restore.check(services, entry_id, None),
-        user_folders=_retention.user_folder_trees(entry),
+        user_folders=_purge.user_folder_trees(entry),
         external_workspace=external_workspace,
         restores_access=_restores_session_access(services, entry),
     )
@@ -128,7 +128,7 @@ def listing(
         reason is None,
         reason,
         _retention.purge_at(entry, retention_days),
-        _retention.may_hold_user_folders(entry),
+        _purge.may_hold_user_folders(entry),
         _restore.accepts_target_id(entry),
     )
 

@@ -812,7 +812,10 @@ def _carry_occurrence_changes(candidate: CalendarEvent, event: CalendarEvent) ->
     start time; a changed occurrence's own start goes the same way and takes
     the series' new length.
     """
-    keys = sorted({*event.exdates, *event.overrides})
+    previous_keys = {*event.exdates, *event.overrides}
+    if not previous_keys:
+        return
+    keys = sorted(occurrence_keys(event, previous_keys))
     all_day = candidate.all_day
     new_start = local_time(candidate.start)
 

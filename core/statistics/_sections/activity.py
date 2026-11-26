@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import date, timedelta
 from typing import NamedTuple
 
-from core.statistics._projection import MICROSECONDS_PER_HOUR
+from core.statistics._projection import hour_sql
 from core.statistics._sections.common import (
     JsonObject,
     ReportContext,
@@ -56,7 +56,7 @@ def build(context: ReportContext) -> JsonObject:
         _HourRuns(*row)
         for row in context.query(
             f"""
-            SELECT r.start_instant / {MICROSECONDS_PER_HOUR} AS hour, r.session_key,
+            SELECT {hour_sql("r.start_instant")} AS hour, r.session_key,
                 r.origin IN ({origins}) AS yours, COUNT(*),
                 COALESCE(SUM(CASE WHEN r.origin IN ({origins}) THEN r.user_messages END), 0),
                 SUM(r.tool_calls), COALESCE(SUM(r.changed_files), 0),

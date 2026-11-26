@@ -172,10 +172,12 @@ class SessionArchiveLedger:
 
     # -- Purge -------------------------------------------------------------------
 
-    def begin_purge(self, entry_id: str) -> ArchiveEntry:
-        """Claim an entry for permanent deletion; a ``purging`` one is resumed."""
+    def begin_purge(
+        self, entry_id: str, *, check: Callable[[ArchiveEntry], None] | None = None
+    ) -> ArchiveEntry:
+        """Claim an entry for permanent deletion, optionally checking it in the transaction."""
         return self._store._execute_write(
-            lambda connection: _store_archive.begin_purge(connection, entry_id)
+            lambda connection: _store_archive.begin_purge(connection, entry_id, check=check)
         )
 
     def purge_next_session(self, entry_key: int) -> bool:

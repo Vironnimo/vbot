@@ -201,20 +201,22 @@ export function eventFormPayload(
     payload.start = `${values.start_date}T${values.start_time}:00`;
     payload.end = `${values.end_date}T${values.end_time}:00`;
     if (values.timezone) {
-      for (const name of ['start', 'end']) {
-        const original = values._source_times;
-        const clock = `${values[`${name}_date`]}T${values[`${name}_time`]}`;
-        payload[name] =
-          original?.timezone === values.timezone &&
-          original[`${name}_clock`] === clock
-            ? original[name]
-            : new Date(
-                zoneInstant(
-                  naiveWallMilliseconds(payload[name]),
-                  values.timezone,
-                ),
-              ).toISOString();
-      }
+      const zone = values.timezone;
+      const startWall = naiveWallMilliseconds(payload.start);
+      const endWall = naiveWallMilliseconds(payload.end);
+      const exactStart = unchangedEndpoint(values, 'start');
+      const start = exactStart
+        ? Date.parse(exactStart)
+        : zoneInstant(startWall, zone);
+      // A nonexistent start moves the whole entered interval by the gap.
+      const shift = exactStart
+        ? 0
+        : start + zoneOffset(start, zone) - startWall;
+      const exactEnd = shift === 0 ? unchangedEndpoint(values, 'end') : null;
+      payload.start = exactStart ?? new Date(start).toISOString();
+      payload.end =
+        exactEnd ??
+        new Date(zoneInstant(endWall + shift, zone, start)).toISOString();
       if (repeats) payload.timezone = values.timezone;
     }
   }
@@ -276,6 +278,13 @@ function spanMinutes(values) {
   }
   const start = naiveMinutes(values.start_date, values.start_time);
   const end = naiveMinutes(values.end_date, values.end_time);
+  if (values._exact_span === clockKey(values)) {
+    return (
+      (Date.parse(values._source_times.end) -
+        Date.parse(values._source_times.start)) /
+      60000
+    );
+  }
   return start === null || end === null ? null : Math.max(end - start, 0);
 }
 
@@ -470,7 +479,16 @@ function naiveWallMilliseconds(naive) {
   return Date.UTC(year, month - 1, day, hour, minute, second);
 }
 
-function zoneInstant(wall, timeZone) {
+function unchangedEndpoint(values, name) {
+  const original = values._source_times;
+  const clock = `${values[`${name}_date`]}T${values[`${name}_time`]}`;
+  return original?.timezone === values.timezone &&
+    original[`${name}_clock`] === clock
+    ? original[name]
+    : null;
+}
+
+function zoneInstant(wall, timeZone, after = -Infinity) {
   if (!Number.isFinite(wall)) return Number.NaN;
   const day = 86400000;
   const candidates = [
@@ -478,12 +496,15 @@ function zoneInstant(wall, timeZone) {
       [-day, 0, day].map((shift) => wall - zoneOffset(wall + shift, timeZone)),
     ),
   ].sort((left, right) => left - right);
-  // Overlaps use the first instant (fold=0); gaps use the old offset, which
-  // round-trips forward by the gap, matching Calendar's resolve_local_span.
+  // An overlap uses the first instant unless an end needs the second to
+  // follow its start. A nonexistent wall time resolves forward by the gap.
+  const matches = candidates.filter(
+    (instant) => instant + zoneOffset(instant, timeZone) === wall,
+  );
   return (
-    candidates.find(
-      (instant) => instant + zoneOffset(instant, timeZone) === wall,
-    ) ?? candidates.at(-1)
+    matches.find((instant) => instant > after) ??
+    matches[0] ??
+    candidates.at(-1)
   );
 }
 

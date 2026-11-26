@@ -9,6 +9,7 @@ from typing import Any
 from core.chat.model_resolution import parse_bare_model
 from core.statistics.report import JsonObject
 from core.tools import is_tool_result_envelope
+from core.usage import bounded_usage_count
 
 UNKNOWN_MODEL_KEY = "unknown"
 SPEED_BASES = ("output", "answer", "provider")
@@ -46,10 +47,7 @@ def _parse_envelope(content: Any) -> JsonObject | None:
 def _duration_ms(timing: JsonObject | None) -> int | None:
     if not isinstance(timing, dict):
         return None
-    value = timing.get("duration_ms")
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
+    return bounded_usage_count(timing.get("duration_ms"))
 
 
 def _timing_field(timing: JsonObject | None, key: str) -> str | None:
@@ -66,10 +64,7 @@ def _mean(values: list[int]) -> float | None:
 def _usage_nonnegative_int(usage: JsonObject | None, field_name: str) -> int | None:
     if not isinstance(usage, dict):
         return None
-    value = usage.get(field_name)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
+    return bounded_usage_count(usage.get(field_name))
 
 
 def _speed_facts(usage: JsonObject) -> tuple[int | None, int | None, bool, int | None, str]:

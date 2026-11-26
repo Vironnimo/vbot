@@ -61,7 +61,7 @@ from core.secrets.agent_secrets import SecretMasker
 from core.tools.live import TOOL_END_CALL, TOOL_VBOT_REQUEST, LiveToolHost, LiveToolHosts
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
-from core.utils.workers import finish_despite_cancel
+from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat import ExternalRun
@@ -217,6 +217,7 @@ class LiveCallSession:
         self._audio_backlog_bytes = 0
         self._audio_ready = asyncio.Event()
         self._audio_overflow_logged = False
+        self._reconnecting = False
         self._playback_generation = 1
 
     @property
@@ -278,6 +279,7 @@ class LiveCallSession:
             or not pcm
             or self._phase != "live"
             or self._closing
+            or self._reconnecting
             or self._done.is_set()
         ):
             return
@@ -414,6 +416,10 @@ class LiveCallSession:
             if event.fatal:
                 self._spawn(self._abort("provider_error"), name=f"live-call-failure:{self._log_id}")
         elif isinstance(event, WireConnection):
+            self._reconnecting = event.reconnecting
+            if self._reconnecting:
+                self._audio_backlog.clear()
+                self._audio_backlog_bytes = 0
             self._publish({"type": "connection", "reconnecting": event.reconnecting})
 
     def _on_caption(self, event: WireCaption) -> None:
@@ -595,9 +601,11 @@ class LiveCallSession:
                 try:
                     await self._wire.send_audio(pcm)
                 except WireSendError:
+                    # These frames belong to the lost connection. The reader
+                    # may resume the call and the pump will forward fresh input.
                     self._audio_backlog.clear()
                     self._audio_backlog_bytes = 0
-                    return
+                    break
 
     async def _await_user_settled(self) -> None:
         """Wait for the user's unfinished transcript, if any, to finish."""
@@ -617,7 +625,7 @@ class LiveCallSession:
 
     async def _record_in_order(self) -> None:
         """Store what was said and noted in the voice Session, in arrival order."""
-        while True:
+        while not self._finishing or self._records:
             await self._record_ready.wait()
             self._record_ready.clear()
             await self._store_records()
@@ -710,6 +718,7 @@ class LiveCallSession:
         if self._done.is_set() or self._finishing:
             return
         self._finishing = True
+        self._record_ready.set()
         for task in list(self._tasks):
             if not self._hangup_call(task):
                 task.cancel()
@@ -777,7 +786,7 @@ class LiveCallSession:
                     self._clock() - self._started_at,
                 )
                 try:
-                    await self._end_sessions(_FAILURES.get(reason or ""))
+                    await settle_before_cancelling(self._end_sessions(_FAILURES.get(reason or "")))
                 finally:
                     self._done.set()
 
@@ -792,9 +801,6 @@ class LiveCallSession:
 
     async def _end_sessions(self, failure: str | None) -> None:
         """Stop the backend, store what is left, and end the voice Run; never raises."""
-        recorder = self._recorder
-        if recorder is not None and recorder is not asyncio.current_task():
-            recorder.cancel()
         try:
             if self._backend is not None:
                 async with asyncio.timeout(_TEARDOWN_TIMEOUT_SECONDS):
@@ -814,8 +820,12 @@ class LiveCallSession:
                 await asyncio.wait(pending, timeout=_RECORD_DRAIN_SECONDS)
             for task in list(self._tasks):
                 task.cancel()
-            async with asyncio.timeout(_RECORD_DRAIN_SECONDS):
-                await self._store_records()
+            if self._recorder is not None:
+                try:
+                    async with asyncio.timeout(_RECORD_DRAIN_SECONDS):
+                        await self._recorder
+                except TimeoutError:
+                    _LOGGER.warning("Live call record drain timed out (call=%s)", self._log_id)
             await self._voice.finish(failure=failure)
         except Exception as exc:
             _LOGGER.warning(

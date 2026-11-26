@@ -178,6 +178,7 @@ class ChatRunManager:
         *,
         persistence: RunPersistence | None = None,
         input_withdrawer: Callable[[SessionAddress, str], Awaitable[bool]] | None = None,
+        unadmitted_input_withdrawer: Callable[[SessionAddress, str], Awaitable[bool]] | None = None,
         completed_run_retention_limit: int = DEFAULT_COMPLETED_RUN_RETENTION_LIMIT,
         run_event_retention_limit: int = DEFAULT_RUN_EVENT_RETENTION_LIMIT,
         waiting_work_limit: int = DEFAULT_WAITING_WORK_LIMIT,
@@ -214,6 +215,7 @@ class ChatRunManager:
         self._closed = False
         self._persistence = persistence
         self._input_withdrawer = input_withdrawer
+        self._unadmitted_input_withdrawer = unadmitted_input_withdrawer or input_withdrawer
         self._admission_validator = admission_validator
         self._work_span_reader: Callable[[SessionAddress], datetime | None] | None = None
 
@@ -1196,8 +1198,9 @@ class ChatRunManager:
                     )
                 elif self._persistence is not None:
                     payload["history_persisted"] = False
-                    if run.accessor_input_id is not None and self._input_withdrawer is not None:
-                        await self._input_withdrawer(address, run.accessor_input_id)
+                    withdraw = self._unadmitted_input_withdrawer
+                    if run.accessor_input_id is not None and withdraw is not None:
+                        await withdraw(address, run.accessor_input_id)
             except Exception as exc:
                 # No terminal acknowledgement may claim a durable completion
                 # when its transaction failed. The running row is recoverable.
@@ -1290,12 +1293,10 @@ class ChatRunManager:
                         address.session_id,
                         item.item_id,
                     )
-                if (
-                    item.admission.accessor_input_id is not None
-                    and self._input_withdrawer is not None
-                ):
+                withdraw = self._unadmitted_input_withdrawer
+                if item.admission.accessor_input_id is not None and withdraw is not None:
                     try:
-                        await self._input_withdrawer(address, item.admission.accessor_input_id)
+                        await withdraw(address, item.admission.accessor_input_id)
                     except Exception:
                         _LOGGER.exception(
                             "Queue receipt withdrawal failed (agent=%s session=%s item=%s)",

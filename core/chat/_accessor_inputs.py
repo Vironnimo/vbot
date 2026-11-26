@@ -374,7 +374,7 @@ class AccessorInputs:
                 try:
                     await run.wait_admitted()
                 except BaseException:
-                    await sessions.remove_accessor_input_async(session.address, input_id)
+                    await sessions.withdraw_unadmitted_accessor_input(session.address, input_id)
                     raise
             record = await sessions.lookup_accessor_input_async(input_id)
             assert record is not None

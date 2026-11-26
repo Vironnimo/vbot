@@ -196,7 +196,7 @@ class _Pairing:
         while True:
             now = self.clock()
             if now >= pending.expires_at:
-                self.store.drop_pending(self.origin)
+                self.store.drop_pending(self.origin, pending.request_id)
                 return self._expired(pending)
             if now >= deadline:
                 return self._not_finished(pending, problem)
@@ -214,7 +214,7 @@ class _Pairing:
                 if result == "approved":
                     return self._approved(pending, body)
                 if result in {"denied", "expired"}:
-                    self.store.drop_pending(self.origin)
+                    self.store.drop_pending(self.origin, pending.request_id)
                     if result == "expired":
                         return self._expired(pending)
                     return self._done(
@@ -225,7 +225,7 @@ class _Pairing:
                 if refusal and _error(response).get("code"):
                     # Sign-in turned off, or this connection refused: waiting cannot help.
                     if response.status_code == 409:
-                        self.store.drop_pending(self.origin)
+                        self.store.drop_pending(self.origin, pending.request_id)
                     raise _StopError(
                         self._refused(response, "POST " + _POLL_PATH, "Nothing was stored.")
                     )

@@ -51,6 +51,12 @@ _PARTS = (
     "BYSETPOS",
     "WKST",
 )
+_CALENDAR_SELECTORS = {
+    "BYMONTH": (12, False),
+    "BYMONTHDAY": (31, True),
+    "BYYEARDAY": (366, True),
+    "BYWEEKNO": (53, True),
+}
 _UNTIL = re.compile(r"(\d{8})(?:T(\d{6})(Z?))?")
 _PREFIX = "RRULE:"
 _END_OF_DAY = time(23, 59, 59)
@@ -155,6 +161,9 @@ def _check_parts(parts: dict[str, str], *, all_day: bool) -> None:
         raise CalendarValidationError(
             "rrule UNTIL must be a date such as 20301231, or a time such as 20301231T235959Z"
         )
+    for name, (maximum, signed) in _CALENDAR_SELECTORS.items():
+        if name in parts:
+            _check_calendar_selector(name, parts[name], maximum, signed=signed)
     if all_day and ("BYHOUR" in parts or "BYMINUTE" in parts):
         raise CalendarValidationError(
             "an all-day event repeats on days; rrule must not give BYHOUR or BYMINUTE"
@@ -172,6 +181,17 @@ def _check_whole_number(parts: dict[str, str], key: str, maximum: int) -> None:
         not (text.isascii() and text.isdecimal()) or not 1 <= int(text) <= maximum
     ):
         raise CalendarValidationError(f"rrule {key} must be a whole number from 1 to {maximum}")
+
+
+def _check_calendar_selector(name: str, values: str, maximum: int, *, signed: bool) -> None:
+    """Reject out-of-range selectors that dateutil can silently ignore."""
+    allowed = f"1 to {maximum}" if not signed else f"-{maximum} to -1 or 1 to {maximum}"
+    for value in values.split(","):
+        if re.fullmatch(r"[+-]?[0-9]+", value):
+            number = int(value)
+            if 1 <= (abs(number) if signed else number) <= maximum:
+                continue
+        raise CalendarValidationError(f"rrule {name} value {value!r} must be from {allowed}")
 
 
 def _build(
@@ -239,11 +259,15 @@ class _InstantRule(rrulebase):
     def __iter__(self) -> Iterator[datetime]:
         count = 0
         for moment in self._rule:
-            instant = (
-                self._anchor
-                if moment == self._start and self._anchor is not None
-                else moment.replace(tzinfo=self._zone, fold=0).astimezone(UTC)
-            )
+            try:
+                instant = (
+                    self._anchor
+                    if moment == self._start and self._anchor is not None
+                    else moment.replace(tzinfo=self._zone, fold=0).astimezone(UTC)
+                )
+            except OverflowError:
+                # This local start falls outside the representable UTC range.
+                continue
             if self._anchor is not None and instant < self._anchor:
                 continue
             if self._until is not None and instant > self._until:

@@ -81,6 +81,9 @@
   );
   let localCount = $derived(viewState.occurrences.length);
   let cronCount = $derived(viewState.cron.length);
+  let showIncompleteEvents = $derived(
+    viewState.showLocalLayer && viewState.eventsIncomplete,
+  );
 
   let localByDay = $derived(
     viewState.showLocalLayer
@@ -483,6 +486,12 @@
     </Banner>
   {/if}
 
+  {#if showIncompleteEvents && !viewState.loading && !viewState.loadError && !serverUnavailable}
+    <Banner variant="warn" class="calendar-preview-notice" role="status">
+      {t('calendar.eventsIncomplete')}
+    </Banner>
+  {/if}
+
   {#if viewState.loadError}
     <Banner variant="error">
       <span
@@ -725,7 +734,7 @@
             </h2>
             {#if entries.length === 0}
               <p class="calendar-agenda-free">
-                {viewState.cronIncomplete
+                {viewState.cronIncomplete || showIncompleteEvents
                   ? t('calendar.previewEmpty')
                   : t('calendar.freeDay')}
               </p>

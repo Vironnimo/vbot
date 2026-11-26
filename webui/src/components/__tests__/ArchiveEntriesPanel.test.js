@@ -15,6 +15,7 @@ import { reactiveProps } from './reactiveProps.support.svelte.js';
 const listMock = vi.fn();
 const showMock = vi.fn();
 const restoreMock = vi.fn();
+const previewPurgeMock = vi.fn();
 const purgeMock = vi.fn();
 
 vi.mock('svelte', async () => {
@@ -25,6 +26,7 @@ vi.mock('$lib/api.js', () => ({
   listArchiveEntries: (...args) => listMock(...args),
   showArchiveEntry: (...args) => showMock(...args),
   restoreArchiveEntry: (...args) => restoreMock(...args),
+  previewArchivePurge: (...args) => previewPurgeMock(...args),
   purgeArchiveEntries: (...args) => purgeMock(...args),
 }));
 
@@ -210,7 +212,13 @@ describe('ArchiveEntriesPanel', () => {
     archiveRetention.days = undefined;
     archiveRetention.unknown = false;
     mounted = null;
-    for (const mock of [listMock, showMock, restoreMock, purgeMock]) {
+    for (const mock of [
+      listMock,
+      showMock,
+      restoreMock,
+      previewPurgeMock,
+      purgeMock,
+    ]) {
       mock.mockReset();
     }
   });
@@ -565,6 +573,11 @@ describe('ArchiveEntriesPanel', () => {
 
   it('deletes a selection or every matching entry only after a confirmation', async () => {
     listMock.mockResolvedValue(page([CODER, NOTES, LEGACY]));
+    previewPurgeMock.mockResolvedValue({
+      confirmation_token: 'preview-token',
+      count: 2,
+      kept: 1,
+    });
     purgeMock
       .mockResolvedValueOnce({
         purged: [{ entry_id: 'e-coder' }, { entry_id: 'e-notes' }],
@@ -576,7 +589,8 @@ describe('ArchiveEntriesPanel', () => {
         kept: [{ entry_id: 'e-legacy', reason: 'files' }],
       });
     const onToast = vi.fn();
-    mountView({ onToast });
+    const props = reactiveProps({ onToast, archiveRefreshToken: 0 });
+    mountView(props);
     await waitForCondition(() => rowIds().length === 3);
 
     select('Coder');
@@ -616,14 +630,31 @@ describe('ArchiveEntriesPanel', () => {
     );
     button(t('archive.purgeAll.everything')).click();
     await waitForCondition(() => document.querySelector('[role="dialog"]'));
+    expect(previewPurgeMock).toHaveBeenCalledWith(NO_FILTERS);
+    expect(purgeMock).toHaveBeenCalledTimes(1);
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog.textContent).toContain(t('archive.purgeAll.everythingTitle'));
     expect(dialog.textContent).toContain(
       `${t('archive.purgeAll.everythingBody', { count: 2 })} ${t('archive.purgeAll.keptOne')}`,
     );
+    const added = entry({
+      ...NOTES,
+      entry_id: 'e-added',
+      label: 'Added after preview',
+    });
+    listMock.mockResolvedValue(page([added, CODER, NOTES, LEGACY]));
+    props.archiveRefreshToken += 1;
+    flushSync();
+    await waitForCondition(() => rowIds().length === 4);
+    expect(dialog.textContent).toContain(
+      t('archive.purgeAll.everythingBody', { count: 2 }),
+    );
+    expect(previewPurgeMock).toHaveBeenCalledTimes(1);
     dialogButton(t('archive.purgeAll.everythingAction')).click();
     await waitForCondition(() => onToast.mock.calls.length === 2);
-    expect(purgeMock).toHaveBeenLastCalledWith({ all: true, ...NO_FILTERS });
+    expect(purgeMock).toHaveBeenLastCalledWith({
+      confirmationToken: 'preview-token',
+    });
     expect(onToast).toHaveBeenLastCalledWith({
       title: t('archive.purge.successMany', { count: 2 }),
       message: t('archive.purge.keptOne'),
@@ -631,32 +662,85 @@ describe('ArchiveEntriesPanel', () => {
     });
   });
 
-  it('does not open a bulk-delete confirmation after leaving the list', async () => {
-    const pending = Promise.withResolvers();
-    listMock
-      .mockResolvedValueOnce(page([CODER], { next_cursor: 'more' }))
-      .mockReturnValueOnce(pending.promise);
-    showMock.mockResolvedValue(detailOf(CODER));
-    const navigation = createStandaloneNavigation();
-    mountView({ navigation });
+  it.each(['open an entry', 'hide and return'])(
+    'retires a bulk-delete preview when users %s',
+    async (leave) => {
+      const pending = Promise.withResolvers();
+      listMock.mockResolvedValue(page([CODER], { next_cursor: 'more' }));
+      previewPurgeMock.mockReturnValueOnce(pending.promise);
+      showMock.mockResolvedValue(detailOf(CODER));
+      const navigation = createStandaloneNavigation();
+      const props = reactiveProps({ navigation, active: true });
+      mountView(props);
+      await waitForCondition(() => row(CODER.entry_id));
+
+      button(t('archive.purgeAll.everything')).click();
+      expect(previewPurgeMock).toHaveBeenCalledWith(NO_FILTERS);
+      expect(listMock).toHaveBeenCalledTimes(1);
+      if (leave === 'open an entry') {
+        row(CODER.entry_id).querySelector('.archive-row__main').click();
+        await waitForCondition(() => showMock.mock.calls.length === 1);
+      } else {
+        props.active = false;
+        flushSync();
+        props.active = true;
+        flushSync();
+      }
+      pending.resolve({
+        confirmation_token: 'stale-preview',
+        count: 2,
+        kept: 0,
+      });
+      for (let pass = 0; pass < 5; pass++) await Promise.resolve();
+      flushSync();
+
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(purgeMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('asks for a new confirmation when a bulk-delete token has expired', async () => {
+    const busyEntry = entry({ ...CODER, state: 'restoring' });
+    listMock.mockResolvedValue(page([busyEntry], { next_cursor: 'more' }));
+    previewPurgeMock
+      .mockResolvedValueOnce({
+        confirmation_token: 'expired',
+        count: 2,
+        kept: 0,
+      })
+      .mockResolvedValueOnce({
+        confirmation_token: 'fresh',
+        count: 1,
+        kept: 0,
+      });
+    purgeMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('expired'), {
+          code: 'archive_purge_confirmation_expired',
+        }),
+      )
+      .mockResolvedValueOnce({ purged: [{ entry_id: NOTES.entry_id }] });
+    const onToast = vi.fn();
+    mountView({ onToast });
     await waitForCondition(() => row(CODER.entry_id));
 
     button(t('archive.purgeAll.everything')).click();
-    await waitForCondition(() => listMock.mock.calls.length === 2);
-    expect(listMock).toHaveBeenLastCalledWith({
-      ...NO_FILTERS,
-      cursor: null,
-      limit: 200,
+    await waitForCondition(() => document.querySelector('[role="dialog"]'));
+    dialogButton(t('archive.purgeAll.everythingAction')).click();
+    await waitForCondition(() => onToast.mock.calls.length === 1);
+    expect(onToast).toHaveBeenLastCalledWith({
+      title: t('archive.purge.error'),
+      message: t('archive.purgeAll.confirmationExpired'),
+      variant: 'error',
     });
-    row(CODER.entry_id).querySelector('.archive-row__main').click();
-    await waitForCondition(() => showMock.mock.calls.length === 1);
-    pending.resolve(page([CODER, NOTES]));
-    for (let pass = 0; pass < 5; pass++) await Promise.resolve();
-    flushSync();
+    expect(purgeMock).toHaveBeenCalledTimes(1);
 
-    expect(navigation.place).toEqual([CODER.entry_id]);
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(purgeMock).not.toHaveBeenCalled();
+    button(t('archive.purgeAll.everything')).click();
+    await waitForCondition(() => document.querySelector('[role="dialog"]'));
+    expect(purgeMock).toHaveBeenCalledTimes(1);
+    dialogButton(t('archive.purgeAll.everythingAction')).click();
+    await waitForCondition(() => onToast.mock.calls.length === 2);
+    expect(purgeMock).toHaveBeenLastCalledWith({ confirmationToken: 'fresh' });
   });
 
   it('shows the review forks of a Session entry as its Reflections', async () => {

@@ -59,9 +59,10 @@ def _ensure_debug_enabled(runtime: Any) -> None:
 
 def _make_debug_store(runtime: Any) -> DebugTraceStore:
     """Create a :class:`DebugTraceStore` from current runtime settings."""
-    debug_settings = runtime.storage.load_debug_settings()
-    trace_limit = debug_settings.get("trace_limit", 50)
-    return DebugTraceStore(runtime.storage.data_dir, trace_limit=trace_limit)
+    return DebugTraceStore(
+        runtime.storage.data_dir,
+        trace_limit=lambda: runtime.storage.load_debug_settings().get("trace_limit", 50),
+    )
 
 
 def _make_speech_store(runtime: Any) -> SpeechDebugStore:
@@ -183,6 +184,8 @@ def _extract_model_list(payload: Any) -> list[Any]:
     Handles common response shapes (top-level ``data`` list, ``models``
     list, or bare top-level list).
     """
+    if isinstance(payload, list):
+        return payload
     if not isinstance(payload, dict):
         return []
     if "data" in payload and isinstance(payload["data"], list):

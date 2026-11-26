@@ -121,6 +121,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         # A sample reads Provider credentials through the Runtime, which refuses
         # once readiness is withdrawn; stop the sampler while they are readable.
         yield _Step("provider_usage_sampler", provider_usage.stop, provider_usage.astop)
+    if (dispatcher := runtime._command_dispatcher) is not None:
+        yield _Step("agent_takeovers", None, dispatcher.close_takeover_recovery)
     yield _Step("readiness", None, partial(_withdraw_readiness, runtime))
     if (activity := runtime._session_activity) is not None:
         # Before the work it follows ends, so shutdown publishes no finished work.

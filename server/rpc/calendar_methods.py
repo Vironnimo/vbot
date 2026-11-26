@@ -7,12 +7,10 @@ from typing import Any
 from core.automation import CronProjection
 from core.calendar import CalendarProjection, CalendarService, parse_occurrence_id
 from core.utils.workers import BoundedWorkerPool
-from server.events import RESOURCE_KIND_CALENDAR
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
-from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
 
 JsonObject = dict[str, Any]
@@ -54,11 +52,10 @@ def _window_response(
 ) -> JsonObject:
     window_start, window_end = calendar.parse_window(start, end)
     cron_preview = cron.project_occurrences(window_start, window_end)
+    occurrences, calendar_incomplete = calendar.preview_occurrences(window_start, window_end)
     return {
-        "occurrences": [
-            _occurrence_payload(item)
-            for item in calendar.occurrences_in_window(window_start, window_end)
-        ],
+        "occurrences": [_occurrence_payload(item) for item in occurrences],
+        "calendar_incomplete": calendar_incomplete,
         "events": [_event_payload(event) for event in calendar.list_events()],
         "cron": [_cron_occurrence_payload(item) for item in cron_preview.occurrences],
         "cron_incomplete": cron_preview.incomplete,
@@ -78,7 +75,6 @@ async def _calendar_create(state: Any, params: JsonObject) -> JsonObject:
         event = await service.create_event_async(title=title, start=start, actor="rpc", **fields)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    publish_resource_changed(state, RESOURCE_KIND_CALENDAR)
     return {"event": _event_payload(event)}
 
 
@@ -114,7 +110,6 @@ async def _calendar_update(state: Any, params: JsonObject) -> JsonObject:
                 result = {"event": _event_payload(event)}
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    publish_resource_changed(state, RESOURCE_KIND_CALENDAR)
     return result
 
 
@@ -142,7 +137,6 @@ async def _calendar_delete(state: Any, params: JsonObject) -> JsonObject:
             }
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    publish_resource_changed(state, RESOURCE_KIND_CALENDAR)
     return result
 
 

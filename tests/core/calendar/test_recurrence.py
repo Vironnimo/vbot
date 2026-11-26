@@ -50,6 +50,10 @@ def test_rule_text_is_stored_in_one_form(
         ("2030-01-10T09:00", "FREQ=DAILY;COUNT=2;UNTIL=20300120", "COUNT or UNTIL, not both"),
         ("2030-01-10T09:00", "FREQ=DAILY;UNTIL=2030-01-20", "UNTIL must be a date such as"),
         ("2030-01-10T09:00", "FREQ=DAILY;BYDAY=XX", "rrule is not valid"),
+        ("2030-01-10T09:00", "FREQ=DAILY;BYMONTHDAY=0", "BYMONTHDAY"),
+        ("2030-01-10T09:00", "FREQ=DAILY;BYMONTH=1,13", "BYMONTH"),
+        ("2030-01-10T09:00", "FREQ=YEARLY;BYYEARDAY=1,367", "BYYEARDAY"),
+        ("2030-01-10T09:00", "FREQ=YEARLY;BYWEEKNO=1,54", "BYWEEKNO"),
         ("2030-01-10T09:00", "FREQ=DAILY;BYHOUR=1,2,3,4,5;BYMINUTE=0,10,20,30,40", "24 times"),
         ("2030-01-10", "FREQ=DAILY;BYHOUR=9", "an all-day event repeats on days"),
         # dateutil alone would look for a 30 February until the year 9999.

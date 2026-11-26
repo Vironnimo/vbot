@@ -58,6 +58,52 @@ def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(tmp_
 
 
 @pytest.mark.asyncio
+async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() -> None:
+    class ReplacingServer(Server):
+        generation = "original"
+
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "chat.stream":
+                assert params is not None
+                self.calls.append((method, copy.deepcopy(params)))
+                assert params["expected_generation_id"] == "original"
+                raise ClientError("Original Session replaced", code="domain_error")
+            result = await super().rpc(method, params)
+            if method == "chat.timeline":
+                result["history_generation"] = self.generation
+            return result
+
+    server = ReplacingServer()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        old = app.conversation
+        assert old is not None and old.generation_id == "original"
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Draft for the original")
+        server.generation = "replacement"
+        await app.action_send().wait()
+        await app.navigation.refresh(old)
+
+        assert not old.available
+        assert editor.text == "Draft for the original"
+        await app.action_send().wait()
+        assert sum(method == "chat.stream" for method, _ in server.calls) == 1
+
+        selecting = app.action_sessions()
+        await pilot.pause()
+        await pilot.press("enter")
+        await selecting.wait()
+        assert app.conversation is not old
+        assert app.conversation is not None and app.conversation.generation_id == "replacement"
+        assert editor.text == ""
+        saved = app.submissions.recovered_drafts[old.draft_id]
+        assert saved["generation_id"] == "original"
+        assert saved["draft"] == "Draft for the original"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["retry", "restore", "edited", "retired"])
 async def test_restored_submission_retains_its_identity_until_the_input_changes(
     tmp_path: Path, recovery: str

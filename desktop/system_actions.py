@@ -219,6 +219,8 @@ def _windows_clipboard_libraries() -> tuple[Any, Any, Any]:
     user32.GetClipboardData.restype = wintypes.HANDLE
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
     user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.GetClipboardSequenceNumber.argtypes = []
+    user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
@@ -240,8 +242,8 @@ def _open_windows_clipboard(ctypes: Any, user32: Any) -> None:
     raise ctypes.WinError(ctypes.get_last_error())
 
 
-def write_windows_clipboard(text: str) -> None:
-    """Publish UTF-16 text through the native Windows clipboard API."""
+def write_windows_clipboard(text: str, *, expected_sequence: int | None = None) -> int | None:
+    """Publish UTF-16 text and return its sequence, or skip a changed clipboard."""
     ctypes, user32, kernel32 = _windows_clipboard_libraries()
     clipboard_format_unicode_text = 13
     global_memory_moveable = 0x0002
@@ -262,11 +264,17 @@ def write_windows_clipboard(text: str) -> None:
 
         _open_windows_clipboard(ctypes, user32)
         try:
+            if (
+                expected_sequence is not None
+                and user32.GetClipboardSequenceNumber() != expected_sequence
+            ):
+                return None
             if not user32.EmptyClipboard():
                 raise ctypes.WinError(ctypes.get_last_error())
             if not user32.SetClipboardData(clipboard_format_unicode_text, handle):
                 raise ctypes.WinError(ctypes.get_last_error())
             ownership_transferred = True
+            return int(user32.GetClipboardSequenceNumber())
         finally:
             user32.CloseClipboard()
     finally:
@@ -276,13 +284,17 @@ def write_windows_clipboard(text: str) -> None:
 
 def read_windows_clipboard() -> str:
     """Read UTF-16 text through the native Windows clipboard API."""
+    return read_windows_clipboard_snapshot()[0]
+
+
+def read_windows_clipboard_snapshot() -> tuple[str, int]:
+    """Read plain text and its sequence while holding the native clipboard open."""
     ctypes, user32, kernel32 = _windows_clipboard_libraries()
     clipboard_format_unicode_text = 13
-    if not user32.IsClipboardFormatAvailable(clipboard_format_unicode_text):
-        return ""
-
     _open_windows_clipboard(ctypes, user32)
     try:
+        if not user32.IsClipboardFormatAvailable(clipboard_format_unicode_text):
+            return "", int(user32.GetClipboardSequenceNumber())
         handle = user32.GetClipboardData(clipboard_format_unicode_text)
         if not handle:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -290,7 +302,7 @@ def read_windows_clipboard() -> str:
         if not pointer:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            return cast("str", ctypes.wstring_at(pointer))
+            return cast("str", ctypes.wstring_at(pointer)), int(user32.GetClipboardSequenceNumber())
         finally:
             kernel32.GlobalUnlock(handle)
     finally:

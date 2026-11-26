@@ -19,6 +19,8 @@ What the server serves to browsers by capability instead of credential: signed o
 
 ## Website previews
 
+A preview revision includes the same file stat identity as original-file URLs, so an atomic replacement with the same size and modification time still refreshes the preview.
+
 - Static website previews extend `file_delivery.py`: `file.preview_open` in `operations_methods.py` accepts an absolute HTML entry path or an existing signed file URL and grants a domain-separated, per-process capability to the entry's parent directory. `file.preview_revision` scans a bounded website tree off the Event Loop; `/api/preview-assets/{token}/{path}` serves allowed website file types, rejecting traversal, hidden/private paths, symlinks/junctions and excluded dependency folders. Relative assets, modules, data fetches, subpages and HTTPS presentation assets work; server execution and root-relative website routing are outside this contract. Opening a delivered HTML file redirects to the same website URL; standalone pages poll the capability-scoped `.revision` endpoint for live updates, while embedded pages leave polling to the WebUI. Unavailable standalone pages retain a visible HTTP status and probe their own URL with HEAD until it returns; recovery connections require a valid signed capability even while the directory is temporarily missing, and each asset request still validates the current tree. HTML responses announce their location to the parent for reload recovery; the WebUI validates that message against the active frame and capability prefix. Evidence: `tests/server/test_file_delivery.py`.
 
 ## Agent widgets

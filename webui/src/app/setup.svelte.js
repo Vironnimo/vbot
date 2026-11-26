@@ -33,16 +33,22 @@ export function createAppSetup(context) {
     }
   }
 
-  async function loadAppSettings() {
+  async function readSettings() {
     const request = ++settingsRequest;
+    const result = await getSettings();
+    if (disposed) return null;
+    if (request !== settingsRequest) return settings ?? result;
+    settings = result;
+    setApplicationTimeZone(result?.general?.timezone);
+    applyAppearanceSettings(result?.appearance);
+    applyArchiveSettings(result?.archive);
+    return result;
+  }
+
+  async function loadAppSettings() {
     const setupRead = loadSetup();
     try {
-      const result = await getSettings();
-      if (disposed || request !== settingsRequest) return;
-      settings = result;
-      setApplicationTimeZone(result?.general?.timezone);
-      applyAppearanceSettings(result?.appearance);
-      applyArchiveSettings(result?.archive);
+      await readSettings();
     } catch {
       // Keep the last settings projection during a connection failure.
     } finally {
@@ -88,15 +94,14 @@ export function createAppSetup(context) {
     get settings() {
       return settings;
     },
-    set settings(value) {
-      settings = value;
-    },
     acceptEditorSettings(value) {
       // Settings editors can publish a newer snapshot while this owner is
       // still loading. Its earlier reply must not restore global preferences.
+      if (disposed) return;
       settingsRequest += 1;
       settings = value;
     },
+    readSettings,
     get state() {
       return setupState;
     },

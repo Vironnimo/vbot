@@ -30,6 +30,11 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Bounds of an open window side, beyond every stored instant and hour.
 _MIN = -(2**62)
 _MAX = 2**62
+_FIRST_INSTANT = datetime.min.replace(tzinfo=UTC)
+
+
+class StatisticsWindowBoundsError(ValueError):
+    """The requested time window cannot be represented by a Statistics report."""
 
 
 def floor_hour(value: datetime) -> datetime:
@@ -41,7 +46,10 @@ def ceil_hour(value: datetime) -> datetime:
     """Return the first UTC hour start at or after an aware ``value``."""
     utc = value.astimezone(UTC)
     floored = floor_hour(utc)
-    return floored if floored == utc else floored + _HOUR
+    try:
+        return floored if floored == utc else floored + _HOUR
+    except OverflowError as error:
+        raise StatisticsWindowBoundsError("until exceeds the last UTC hour boundary") from error
 
 
 def zone_for(name: str) -> ZoneInfo:
@@ -142,6 +150,8 @@ class ReportWindow:
         length = self.length
         if self.measurement_period or self.since is None or length is None:
             return None
+        if length > self.since - _FIRST_INSTANT:
+            return None
         return ReportWindow(self.since - length, self.since, self.zone, self.now)
 
     def echo(self) -> JsonObject:
@@ -181,7 +191,12 @@ class LocalCalendar:
         """Return the local ISO date and local hour of day at the start of ``hour``."""
         cached = self._hours.get(hour)
         if cached is None:
-            moment = hour_start(hour).astimezone(self._zone)
+            try:
+                moment = hour_start(hour).astimezone(self._zone)
+            except OverflowError as error:
+                raise StatisticsWindowBoundsError(
+                    "The requested hour is outside the range supported in this timezone"
+                ) from error
             cached = (moment.date().isoformat(), moment.hour)
             self._hours[hour] = cached
         return cached

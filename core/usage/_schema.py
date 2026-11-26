@@ -40,7 +40,8 @@ CREATE TABLE usage_calls (
     session_generation_id TEXT,
     duration_ms INTEGER,
     failure_class TEXT,
-    http_status INTEGER
+    http_status INTEGER,
+    input_calibrated INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 -- duration_ms: dispatch to settlement, measured by the recorder; NULL when

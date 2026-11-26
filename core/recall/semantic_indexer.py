@@ -677,7 +677,7 @@ class SemanticIndexer:
                     async with self._rebuild_lock:
                         self._require_current_pass(totals.revision)
                         if not await self._index.record_skipped(
-                            header, outcome.rejected, at=self._clock()
+                            header, outcome.rejected, at=self._clock(), binding=binding
                         ):
                             raise _SpaceMovedError()
                     totals.skipped += len(outcome.rejected)
@@ -739,10 +739,13 @@ class SemanticIndexer:
         """
         stored = await self._index.read_header()
         self._require_current_pass(revision)
-        if stored is None or stored.same_space(binding):
+        if stored is not None and stored.same_space(binding):
             return stored
         async with self._rebuild_lock:
             self._require_current_pass(revision)
+            if stored is None:
+                await self._index.clear_obsolete_provisional_skips(binding)
+                return None
             await self._index.reset_vectors()
             self._completed_once = False
         self._log_info(

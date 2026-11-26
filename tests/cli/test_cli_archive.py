@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shlex
 from dataclasses import replace
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from cli import main
+from cli._pagination import encode_cursor
 from cli.parser import parse_args
 from cli.server_management import ServerInstance
 from tests.cli.cli_test_support import FakeRpc, RunCli
@@ -178,6 +180,7 @@ def test_archive_list_prints_each_entry_and_the_next_page(rpc: FakeRpc, run_cli:
         "archived_at=2026-09-29T08:00:00.000000Z purge_at=- restorable=no "
         "reason=kind_not_restorable",
     ]
+    assert f" --cursor {encode_cursor(CURSOR)}" in out.splitlines()[-1]
     followup = parse_args(shlex.split(out.splitlines()[-1].removeprefix("next page: "))[1:])
     assert (followup.project, followup.cursor) == ("vbot", CURSOR)
 
@@ -271,6 +274,17 @@ def test_archive_list_all_follows_every_page(rpc: FakeRpc, run_cli: RunCli) -> N
         "id=arc_7k2m9q4xw1ab",
         "id=arc_h2q9c4m7r1sd",
     ]
+
+
+def test_archive_list_all_stops_when_the_starting_cursor_repeats(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("archive.list", {"entries": [AGENT_ENTRY], "next_cursor": CURSOR})
+    code, out, _err = run_cli("archive", "list", "--all", "--cursor", json.dumps(CURSOR))
+
+    assert code == 1
+    assert "pagination" in out and str(AGENT_ENTRY["entry_id"]) not in out
+    assert rpc.calls == [("archive.list", {"limit": 50, "cursor": CURSOR})]
 
 
 def test_an_empty_archive_says_so(rpc: FakeRpc, run_cli: RunCli) -> None:

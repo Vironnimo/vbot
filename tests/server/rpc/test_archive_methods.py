@@ -13,6 +13,7 @@ import pytest
 
 from core.agents import AgentPlacement
 from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
+from core.archive import archive as archive_module
 from core.permissions import PermissionRulesError, resolve_permission_profile
 from core.sessions import SessionAddress
 from core.storage import StorageManager
@@ -598,6 +599,82 @@ async def test_purge_deletes_named_entries_or_all_matching_ones(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_a_confirmed_purge_uses_only_the_previewed_set(tmp_path: Path) -> None:
+    state, entries = await _archived(tmp_path)
+    runtime = state.runtime
+    ledger = runtime.sessions.archive_ledger
+
+    preview = await rpc_result(state, "archive.purge_preview")
+    token = preview["confirmation_token"]
+    assert token and preview == {"confirmation_token": token, "count": 3, "kept": 0}
+    later = runtime.sessions.create("manager", session_id="later").address
+    added = (await runtime.archive.archive_session(later)).entry_id
+    ledger.begin_restore(entries["session"], {"target_id": None})
+    await rpc_result(state, "archive.purge", entry_ids=[entries["project"]])
+
+    confirmed = await rpc_result(state, "archive.purge", confirmation_token=token)
+
+    assert [entry["entry_id"] for entry in confirmed["purged"]] == [entries["agent"]]
+    assert confirmed["skipped"] == [
+        {"entry_id": entries["session"], "reason": "busy", "state": "restoring"}
+    ]
+    assert confirmed["gone"] == [entries["project"]]
+    assert ledger.entry(added) is not None
+    assert (await rpc_error(state, "archive.purge", confirmation_token=token))["code"] == (
+        "archive_purge_confirmation_expired"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_purge_confirmation_expires_and_requires_a_fresh_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 0.0
+    monkeypatch.setattr(archive_module, "monotonic", lambda: now)
+    state, entries = await _archived(tmp_path)
+    preview = await rpc_result(state, "archive.purge_preview", kind="session")
+    assert preview["count"] == 1
+    now += archive_module._PURGE_CONFIRMATION_SECONDS
+
+    expired = await rpc_error(
+        state, "archive.purge", confirmation_token=preview["confirmation_token"]
+    )
+    assert expired["code"] == "archive_purge_confirmation_expired"
+    assert state.runtime.sessions.archive_ledger.entry(entries["session"]) is not None
+
+    refreshed = await rpc_result(state, "archive.purge_preview", kind="session")
+    confirmed = await rpc_result(
+        state, "archive.purge", confirmation_token=refreshed["confirmation_token"]
+    )
+    assert [entry["entry_id"] for entry in confirmed["purged"]] == [entries["session"]]
+    assert await rpc_result(state, "archive.purge_preview", kind="session") == {
+        "confirmation_token": None,
+        "count": 0,
+        "kept": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_purge_confirmation_storage_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(archive_module, "_PURGE_CONFIRMATION_ID_LIMIT", 2)
+    state, entries = await _archived(tmp_path)
+    limit = await rpc_error(state, "archive.purge_preview")
+    assert limit["code"] == "archive_purge_confirmation_limit"
+
+    first = await rpc_result(state, "archive.purge_preview", kind="session")
+    keeper = await rpc_result(state, "archive.purge_preview", kind="agent")
+    latest = await rpc_result(state, "archive.purge_preview", kind="project")
+    assert len({preview["confirmation_token"] for preview in (first, keeper, latest)}) == 3
+    assert (
+        await rpc_error(state, "archive.purge", confirmation_token=first["confirmation_token"])
+    )["code"] == "archive_purge_confirmation_expired"
+    ledger = state.runtime.sessions.archive_ledger
+    assert all(ledger.entry(entry_id) is not None for entry_id in entries.values())
+
+
+@pytest.mark.asyncio
 async def test_a_purge_whose_usage_import_fails_leaves_every_entry_restorable(
     tmp_path: Path,
 ) -> None:
@@ -679,6 +756,11 @@ async def test_a_permanent_delete_another_operation_preempts_still_succeeds_and_
         pytest.param({"entry_ids": []}, id="no-ids"),
         pytest.param({"entry_ids": [f"arc_{index}" for index in range(101)]}, id="too-many-ids"),
         pytest.param({"entry_ids": ["arc_x"], "kind": "agent"}, id="filter-without-all"),
+        pytest.param({"confirmation_token": "x", "all": True}, id="confirmation-with-all"),
+        pytest.param(
+            {"confirmation_token": "x", "entry_ids": ["arc_x"]}, id="confirmation-with-ids"
+        ),
+        pytest.param({"confirmation_token": "x", "kind": "agent"}, id="confirmation-with-filter"),
     ],
 )
 async def test_purge_needs_exactly_one_form(tmp_path: Path, params: dict[str, Any]) -> None:

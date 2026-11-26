@@ -724,8 +724,34 @@ def test_skipped_local_day_does_not_split_free_time(tmp_path: Path) -> None:
 
     assert service.get_event(event.id).start == "2011-12-30"
     assert service.occurrences_in_window(start, end) == []
+    assert list(service.iter_occurrences(event, start)) == []
     (slot,) = service.find_free_slots(start, end, 36 * 60, now_utc=start)
     assert (slot.start_utc, slot.end_utc) == (start, end)
+
+    series = service.create_event(
+        title="Across skipped local day", start="2011-12-29", rrule="FREQ=DAILY;COUNT=3"
+    )
+    assert [item.original_start for item in service.iter_occurrences(series, start)] == [
+        "2011-12-29",
+        "2011-12-31",
+    ]
+
+
+def test_extreme_windows_remain_readable_with_a_repeating_event(service: CalendarService) -> None:
+    event = service.create_event(
+        title="Year end",
+        start="8999-12-31T23:00",
+        end="9000-01-01T01:00",
+        timezone="UTC",
+        rrule="FREQ=YEARLY",
+    )
+
+    early = datetime.min.replace(tzinfo=UTC)
+    assert service.occurrences_in_window(early, early + timedelta(hours=1)) == []
+    late = datetime.max.replace(tzinfo=UTC)
+    assert service.occurrences_in_window(late - timedelta(hours=1), late) == []
+    with pytest.raises(CalendarEventNotFoundError):
+        service.get_occurrence(occurrence_id(event.id, "9999-12-31T23:00:00"))
 
 
 def _events_path(root: Path) -> Path:
@@ -733,11 +759,38 @@ def _events_path(root: Path) -> Path:
 
 
 class TestPersistence:
+    def test_a_stored_move_requires_a_real_occurrence_key(self, tmp_path: Path) -> None:
+        service = CalendarService(tmp_path, tz="UTC")
+        series = service.create_event(title="Weekly", start="2026-11-02T09:00", rrule="FREQ=WEEKLY")
+        path = _events_path(tmp_path)
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["events"][0]["overrides"] = {
+            "2026-11-05T09:00:00": {
+                "start": "2026-11-08T20:00:00",
+                "end": "2026-11-08T21:00:00",
+            },
+            "2026-11-09T09:00:00": {
+                "start": "2026-11-08T23:00:00",
+                "end": "2026-11-09T01:00:00",
+            },
+        }
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+        restarted = CalendarService(tmp_path, tz="UTC")
+        (moved,) = _window(restarted, "2026-11-08", "2026-11-09")
+        assert moved.id == occurrence_id(series.id, "2026-11-09T09:00:00")
+        assert moved == restarted.get_occurrence(moved.id)
+        reedited = asyncio.run(restarted.update_event(series.id, rrule="FREQ=DAILY"))
+        assert list(reedited.overrides) == ["2026-11-09T09:00:00"]
+
     @pytest.mark.parametrize(
         ("field", "value", "path"),
         [
             pytest.param("rrule", {"freq": "daily"}, "$.events[0].rrule", id="rule-object"),
             pytest.param("rrule", "FREQ=HOURLY", "$.events[0]", id="rule-text"),
+            pytest.param(
+                "rrule", "FREQ=DAILY;BYMONTHDAY=0", "$.events[0]", id="ignored-calendar-selector"
+            ),
             pytest.param("start", "soon", "$.events[0]", id="start"),
             pytest.param("tz_name", "Mars/Olympus", "$.events[0]", id="zone"),
             pytest.param(

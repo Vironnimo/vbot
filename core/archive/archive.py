@@ -21,19 +21,17 @@ from __future__ import annotations
 
 import builtins
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from secrets import token_urlsafe
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from core.archive import _operations, _purge, _read_model, _recovery, _restore
-from core.archive._retention import (
-    RetentionSweeper,
-    default_retention_days,
-    may_hold_user_folders,
-)
+from core.archive._retention import RetentionSweeper, default_retention_days
 from core.archive._types import (
     AgentArchiveOutcome,
     ArchiveEntryDetail,
@@ -41,15 +39,21 @@ from core.archive._types import (
     KeptEntry,
     ProjectArchiveOutcome,
     PurgeOutcome,
+    PurgePreview,
     RestoreCheck,
     RestoreOutcome,
     SessionArchiveOutcome,
+    SkippedPurge,
 )
-from core.archive.errors import ArchiveAgentBusyError, ArchiveSubjectInUseError
+from core.archive.errors import (
+    ArchiveAgentBusyError,
+    ArchivePurgeConfirmationExpiredError,
+    ArchivePurgeConfirmationLimitError,
+    ArchiveSubjectInUseError,
+)
 from core.runs import RunAdmissionBlockedError
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
-    ARCHIVE_KIND_FILES,
     ARCHIVE_KIND_PROJECT,
     ARCHIVE_KIND_SESSION,
     ARCHIVE_STATE_ARCHIVED,
@@ -83,6 +87,9 @@ _LOGGER = get_logger("archive")
 
 # Purges walk all entries of a filter in pages of this size.
 _PURGE_PAGE = 200
+_PURGE_CONFIRMATION_SECONDS = 300
+_PURGE_CONFIRMATION_LIMIT = 32
+_PURGE_CONFIRMATION_ID_LIMIT = 100_000
 # One sweep deletes at most this many expired Ephemeral Sessions; the next
 # sweep continues.
 _EPHEMERAL_PAGE = 100
@@ -155,11 +162,24 @@ class ArchiveServices:
     release_agent_secrets: Callable[[str], object] = _keep_agent_secrets
 
 
+@dataclass(frozen=True)
+class _PurgeConfirmation:
+    expires_at: float
+    entry_ids: tuple[str, ...]
+    kept_ids: tuple[str, ...]
+
+    @property
+    def size(self) -> int:
+        return len(self.entry_ids) + len(self.kept_ids)
+
+
 class ArchiveService:
     """Archive, restore, purge and read archive entries, and delete them after retention."""
 
     def __init__(self, services: ArchiveServices) -> None:
         self._services = services
+        # Only the serving Event Loop creates or consumes confirmations.
+        self._purge_confirmations: dict[str, _PurgeConfirmation] = {}
         # Set by stop(): purges end before their next Session or tree.
         self._stopping = threading.Event()
         self._retention = RetentionSweeper(
@@ -664,6 +684,83 @@ class ArchiveService:
 
     # -- Purge -------------------------------------------------------------------
 
+    async def preview_purge(self, filters: ArchiveEntryFilter) -> PurgePreview:
+        """Count the exact entries a confirmed bulk delete may claim."""
+        entry_ids, kept_ids = await self._services.sessions.run_async(
+            self._preview_purge_targets, filters
+        )
+        if not entry_ids:
+            return PurgePreview(None, 0, len(kept_ids))
+        now = monotonic()
+        confirmation = _PurgeConfirmation(now + _PURGE_CONFIRMATION_SECONDS, entry_ids, kept_ids)
+        confirmations = self._purge_confirmations
+        for token, preview in tuple(confirmations.items()):
+            if preview.expires_at <= now:
+                del confirmations[token]
+        retained = sum(preview.size for preview in confirmations.values())
+        while (
+            len(confirmations) >= _PURGE_CONFIRMATION_LIMIT
+            or retained + confirmation.size > _PURGE_CONFIRMATION_ID_LIMIT
+        ):
+            retained -= confirmations.pop(next(iter(confirmations))).size
+        token = token_urlsafe(24)
+        while token in confirmations:
+            token = token_urlsafe(24)
+        confirmations[token] = confirmation
+        return PurgePreview(token, len(entry_ids), len(kept_ids))
+
+    def _preview_purge_targets(
+        self, filters: ArchiveEntryFilter
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        entry_ids: builtins.list[str] = []
+        kept_ids: builtins.list[str] = []
+        for entry in self._matching_entries(filters):
+            if _purge.kept_for_bulk(entry):
+                kept_ids.append(entry.entry_id)
+            elif entry.state in (ARCHIVE_STATE_ARCHIVED, ARCHIVE_STATE_PURGING):
+                entry_ids.append(entry.entry_id)
+            if len(entry_ids) + len(kept_ids) > _PURGE_CONFIRMATION_ID_LIMIT:
+                raise ArchivePurgeConfirmationLimitError(
+                    "Too many items to confirm together. Select fewer items or narrow the filters."
+                )
+        return tuple(entry_ids), tuple(kept_ids)
+
+    async def purge_confirmed(self, token: str) -> PurgeOutcome:
+        """Consume one confirmation and recheck its own entries before deletion."""
+        confirmation = self._purge_confirmations.pop(token, None)
+        if confirmation is None or confirmation.expires_at <= monotonic():
+            raise ArchivePurgeConfirmationExpiredError(
+                "This confirmation is no longer available. Open the bulk-delete dialog again."
+            )
+        entries, initial = await self._services.sessions.run_async(
+            self._confirmed_purge_targets, confirmation
+        )
+        return await self._purge_selected(entries, initial, reason="manual", actor="rpc", bulk=True)
+
+    def _confirmed_purge_targets(
+        self, confirmation: _PurgeConfirmation
+    ) -> tuple[builtins.list[ArchiveEntry], PurgeOutcome]:
+        ledger = self._services.sessions.archive_ledger
+        entries: builtins.list[ArchiveEntry] = []
+        kept: builtins.list[KeptEntry] = []
+        skipped: builtins.list[SkippedPurge] = []
+        gone: builtins.list[str] = []
+        for entry_id in confirmation.entry_ids:
+            entry = ledger.entry(entry_id)
+            if entry is None:
+                gone.append(entry_id)
+            elif protected := _purge.kept_for_bulk(entry):
+                kept.append(protected)
+            elif entry.state in (ARCHIVE_STATE_ARCHIVED, ARCHIVE_STATE_PURGING):
+                entries.append(entry)
+            else:
+                skipped.append(SkippedPurge(entry_id, _purge.BUSY, entry.state))
+        for entry_id in confirmation.kept_ids:
+            entry = ledger.entry(entry_id)
+            if entry is not None and (protected := _purge.kept_for_bulk(entry)):
+                kept.append(protected)
+        return entries, PurgeOutcome(gone=tuple(gone), skipped=tuple(skipped), kept=tuple(kept))
+
     async def purge(
         self,
         entry_ids: Sequence[str] = (),
@@ -690,26 +787,58 @@ class ArchiveService:
         between that check and the purge is reported skipped (still held, nothing
         deleted) or gone (no longer in the archive).
         """
-        services = self._services
-        entries, kept = await services.sessions.run_async(
+        entries, kept = await self._services.sessions.run_async(
             self._purge_targets, entry_ids, all_matching
         )
+        return await self._purge_selected(
+            entries,
+            PurgeOutcome(kept=kept),
+            reason=reason,
+            actor=actor,
+            bulk=all_matching is not None,
+        )
+
+    async def _purge_selected(
+        self,
+        entries: Sequence[ArchiveEntry],
+        initial: PurgeOutcome,
+        *,
+        reason: str,
+        actor: str,
+        bulk: bool,
+    ) -> PurgeOutcome:
         if not entries:
-            return PurgeOutcome(kept=kept)
+            return initial
         try:
             outcome = await _purge.PURGE_WORKERS.run(
                 _purge.purge_entries,
-                services,
+                self._services,
                 entries,
                 reason=reason,
                 actor=actor,
                 stopping=self._stopping,
+                bulk=bulk,
             )
         finally:
             self._notify()
         if outcome.pending:
             self._retention.wake()
-        return replace(outcome, kept=kept)
+        return replace(
+            outcome,
+            kept=initial.kept + outcome.kept,
+            gone=initial.gone + outcome.gone,
+            skipped=initial.skipped + outcome.skipped,
+        )
+
+    def _matching_entries(self, filters: ArchiveEntryFilter) -> Iterator[ArchiveEntry]:
+        ledger = self._services.sessions.archive_ledger
+        cursor: ArchiveEntryCursor | None = None
+        while True:
+            found = ledger.page(filters, cursor=cursor, limit=_PURGE_PAGE)
+            yield from found.entries
+            cursor = found.next_cursor
+            if cursor is None:
+                return
 
     def _purge_targets(
         self, entry_ids: Sequence[str], all_matching: ArchiveEntryFilter | None
@@ -719,18 +848,12 @@ class ArchiveService:
         if all_matching is not None:
             entries: builtins.list[ArchiveEntry] = []
             kept: builtins.list[KeptEntry] = []
-            cursor: ArchiveEntryCursor | None = None
-            while True:
-                found = ledger.page(all_matching, cursor=cursor, limit=_PURGE_PAGE)
-                for entry in found.entries:
-                    if entry.state == ARCHIVE_STATE_ARCHIVED and may_hold_user_folders(entry):
-                        reason = "files" if entry.kind == ARCHIVE_KIND_FILES else "user_folders"
-                        kept.append(KeptEntry(entry.entry_id, reason))
-                    elif entry.state in (ARCHIVE_STATE_ARCHIVED, ARCHIVE_STATE_PURGING):
-                        entries.append(entry)
-                if found.next_cursor is None:
-                    return entries, tuple(kept)
-                cursor = found.next_cursor
+            for entry in self._matching_entries(all_matching):
+                if protected := _purge.kept_for_bulk(entry):
+                    kept.append(protected)
+                elif entry.state in (ARCHIVE_STATE_ARCHIVED, ARCHIVE_STATE_PURGING):
+                    entries.append(entry)
+            return entries, tuple(kept)
         found_entries = {entry_id: ledger.entry(entry_id) for entry_id in dict.fromkeys(entry_ids)}
         missing = [entry_id for entry_id, entry in found_entries.items() if entry is None]
         if missing:

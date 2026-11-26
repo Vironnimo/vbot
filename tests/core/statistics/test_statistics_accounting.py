@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -24,6 +25,7 @@ from tests.core.sessions.history_fixtures import complete_run
 from tests.core.statistics.statistics_test_support import (
     BASE,
     StatisticsFactory,
+    _admit,
     _assistant,
     _call,
     _compaction,
@@ -114,11 +116,18 @@ async def test_standalone_task_and_auxiliary_calls_count_without_fake_sessions(a
 
 
 @pytest.mark.asyncio
-async def test_model_route_usage_counts_completed_chat_requests_of_own_conversations(accounting):
+async def test_model_route_usage_counts_completed_chat_requests_of_own_conversations(
+    accounting, index: StatisticsIndex
+):
     service, manager, recorder = accounting
     own = manager.create("main", session_id="own").address
     helper = manager.create("main", session_id="helper").address
+    system = manager.create("main", session_id="system")
     manager.set_metadata(helper, {"is_subagent_session": True})
+    _admit(manager, system.address, "system-run", "system")
+    complete_run(
+        system, _run_summary(status="completed", at=BASE, duration_ms=1, run_id="system-run")
+    )
     model = "openai/gpt-5.2::api-key"
     for _ in range(2):
         await _call(recorder, {}, model=model, address=own, connection_id="openai:api-key")
@@ -130,18 +139,31 @@ async def test_model_route_usage_counts_completed_chat_requests_of_own_conversat
         status="failed", failure="incomplete",
     )  # fmt: skip
     await _call(recorder, {}, model=model, address=helper, connection_id="openai:oauth")
+    await _call(
+        recorder, {}, model=model, address=system.address, run_id="system-run",
+        connection_id="openai:oauth",
+    )  # fmt: skip
     await _call(recorder, {}, model=model, kind="session_title", address=own)
     await _call(
         recorder, {}, model=model, address=own, connection_id="openai:oauth",
         at=BASE - timedelta(days=31),
     )  # fmt: skip
 
-    routes = service.model_route_usage(since=BASE - timedelta(days=30))
-
-    assert routes == (
+    expected = (
         ModelRouteUse("openai/gpt-5.2", "openai:api-key", 2),
         ModelRouteUse("openai/gpt-5.2", "", 1),
     )
+    since = BASE - timedelta(days=30)
+    assert service.model_route_usage(since=since) == expected
+    await manager.archive(helper)
+    await manager.archive(own)
+    await manager.archive(system.address)
+    manager.create("main", session_id=helper.session_id)
+    # Archiving does not turn a Sub-Agent request into human use. A new
+    # Session at the old address cannot supply identity for that request.
+    assert service.model_route_usage(since=since) == expected
+    index.discard()
+    assert service.model_route_usage(since=since) == expected
 
 
 @pytest.mark.asyncio
@@ -553,10 +575,21 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
 
 
 @pytest.mark.asyncio
-async def test_partial_counters_remain_incomplete_and_count_what_they_report(accounting):
+@pytest.mark.parametrize("legacy", [False, True], ids=["incoming", "saved"])
+async def test_partial_counters_remain_incomplete_and_count_what_they_report(accounting, legacy):
     service, _manager, recorder = accounting
     partial = await recorder.start(model="task/m", kind="speech_to_text")
-    await recorder.finish(partial, {"input_tokens": 12, "input_tokens_estimated": True})
+    counters = {"input_tokens": 12, "input_tokens_estimated": True, "output_tokens": 2**64}
+    saved = await recorder.finish(partial, counters)
+    assert "output_tokens" not in saved
+    if legacy:
+        # An older recorder could store the unsupported integer as JSON.
+        await recorder.database.write_async(
+            lambda connection: connection.execute(
+                "UPDATE usage_calls SET usage_json = ? WHERE id = ?",
+                (json.dumps(counters), partial),
+            )
+        )
     details = await recorder.start(model="task/m", kind="live_voice")
     await recorder.finish(details, {"cache_read_tokens": 7, "reasoning_tokens": 4})
 

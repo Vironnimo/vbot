@@ -370,6 +370,18 @@ class TestGetTrace:
 
 
 class TestRetentionPruning:
+    def test_reads_changed_retention_at_save_for_an_existing_store(self, tmp_path: Path) -> None:
+        limit = 5
+        store = DebugTraceStore(tmp_path, trace_limit=lambda: limit)
+        store.save_trace(TRACE_ID_1, _make_trace_data(TRACE_ID_1, "2025-01-01T00:00:00Z"))
+        limit = 1
+        store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-01-02T00:00:00Z"))
+
+        assert [trace["trace_id"] for trace in store.get_traces()] == [TRACE_ID_2]
+        assert {path.stem for path in (store.get_data_dir() / "traces").glob("*.json")} == {
+            TRACE_ID_2
+        }
+
     @pytest.mark.parametrize("cleanup_failure", [False, True])
     def test_keeps_traces_up_to_the_limit_and_then_deletes_the_oldest(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_failure: bool

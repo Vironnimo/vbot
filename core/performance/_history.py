@@ -101,21 +101,18 @@ def append_window(
     encoded = line.encode("utf-8")
     with path.open("a+b") as handle:
         end = handle.tell()
-        # A previous write can report failure after its complete line landed.
-        # The service retries that exact window before publishing another one.
-        if end >= len(encoded):
-            handle.seek(end - len(encoded))
-            already_written = handle.read(len(encoded)) == encoded
-        else:
-            already_written = False
-        # A crash can leave a torn last line; start on a fresh line so only
-        # that line is lost.
-        if not already_written and end > 0:
-            handle.seek(-1, 2)
-            if handle.read(1) != b"\n":
-                encoded = b"\n" + encoded
-        if not already_written:
-            handle.write(encoded)
+        start = max(0, end - len(encoded) - 1)
+        handle.seek(start)
+        tail = handle.read(end - start)
+        # Give a first record the same boundary as every later LF-delimited one.
+        bounded_tail = tail if start else b"\n" + tail
+        if bounded_tail.endswith(b"\n" + encoded[:-1]):
+            # The complete JSON landed, but its LF did not.
+            handle.write(b"\n")
+        elif not bounded_tail.endswith(b"\n" + encoded):
+            # Leave a genuinely torn record on its own line and start fresh.
+            separator = b"\n" if tail and not tail.endswith(b"\n") else b""
+            handle.write(separator + encoded)
     prune_history(directory, today=day, retention_days=retention_days, max_bytes=max_bytes)
 
 
