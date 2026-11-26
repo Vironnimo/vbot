@@ -216,6 +216,40 @@ describe('createNavigator', () => {
     expect(browser.location.hash).toBe('#settings/providers');
   });
 
+  it('keeps Back and Forward usable when the browser denies session storage', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'sessionStorage',
+    );
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Storage disabled', 'SecurityError');
+      },
+    });
+    try {
+      const browser = createBrowser();
+      const navigator = createNavigator({
+        defaultView: 'chat',
+        browserHistory: browser.history,
+        browserWindow: browser.window,
+      });
+      navigator.start();
+      navigator.navigate('agents', ['alpha']);
+      navigator.back();
+      await settle();
+      expect(shown(navigator).view).toBe('chat');
+      navigator.forward();
+      await settle();
+      expect(shown(navigator).place).toEqual(['alpha']);
+      navigator.destroy();
+    } finally {
+      if (descriptor)
+        Object.defineProperty(globalThis, 'sessionStorage', descriptor);
+      else delete globalThis.sessionStorage;
+    }
+  });
+
   it('returns to the last place of a view and keeps the shown view in place', async () => {
     const { navigator, browser } = setup();
     navigator.navigate('skills', ['all', 'pkg']);

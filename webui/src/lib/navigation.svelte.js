@@ -206,7 +206,7 @@ export function createNavigator({
   handleInput = false,
   browserHistory = globalThis.history,
   browserWindow = globalThis.window,
-  storage = globalThis.sessionStorage,
+  storage,
 }) {
   const baseIndex = guardExit ? 1 : 0;
 
@@ -248,10 +248,13 @@ export function createNavigator({
     return `${loc?.pathname ?? ''}${loc?.search ?? ''}${locationHash(location)}`;
   };
 
+  const stackStorage = () =>
+    storage === undefined ? globalThis.sessionStorage : storage;
+
   function persistStack() {
     try {
       const start = Math.max(0, entries.length - MAX_STORED_ENTRIES);
-      storage?.setItem(
+      stackStorage()?.setItem(
         STACK_STORAGE_KEY,
         JSON.stringify({ start, entries: entries.slice(start) }),
       );
@@ -265,7 +268,7 @@ export function createNavigator({
     let stored = null;
     try {
       stored = reloaded
-        ? JSON.parse(storage?.getItem(STACK_STORAGE_KEY) ?? 'null')
+        ? JSON.parse(stackStorage()?.getItem(STACK_STORAGE_KEY) ?? 'null')
         : null;
     } catch {
       stored = null;
