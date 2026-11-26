@@ -56,6 +56,7 @@ class RemoteTerminalAdapter:
         self._read_error: str | None = None
         self._closed = threading.Event()
         self._release_task: asyncio.Task[None] | None = None
+        self._release_retry = False
         self._unsubscribe = self._computers.subscribe(self._connection_changed)
 
     @property
@@ -240,22 +241,31 @@ class RemoteTerminalAdapter:
         if not self._same_instance():
             self._unsubscribe()
             return
-        if self._closed.is_set() and not self._alive and self._release_task is None:
-            self._release_task = asyncio.create_task(self._release_after_reconnect())
+        if self._closed.is_set() and not self._alive:
+            if self._release_task is None:
+                self._release_task = asyncio.create_task(self._release_after_reconnect())
+            else:
+                # This event can precede failure of the release on the old link.
+                self._release_retry = True
 
     async def _release_after_reconnect(self) -> None:
         try:
-            await self._computers.call(
-                self.computer_id,
-                "terminal",
-                "release",
-                {"process_id": self._process_id},
-                instance_id=self.instance_id,
-            )
-        except ComputerError:
-            pass
-        else:
-            self._unsubscribe()
+            while True:
+                self._release_retry = False
+                try:
+                    await self._computers.call(
+                        self.computer_id,
+                        "terminal",
+                        "release",
+                        {"process_id": self._process_id},
+                        instance_id=self.instance_id,
+                    )
+                except ComputerError:
+                    if not self._release_retry:
+                        return
+                else:
+                    self._unsubscribe()
+                    return
         finally:
             self._release_task = None
 

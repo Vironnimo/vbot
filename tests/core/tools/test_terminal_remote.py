@@ -377,6 +377,44 @@ async def test_remote_io_recovers_safe_reads_and_does_not_replay_unconfirmed_inp
 
 
 @pytest.mark.asyncio
+async def test_terminal_release_retries_if_its_link_is_replaced_while_waiting(
+    remote: tuple[TerminalManager, Link, AdapterFactory],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, link, factory = remote
+    started = await call(
+        manager, _context(tmp_path, link), {"action": "start", "command": "editor"}
+    )
+    assert started["ok"], started
+    entered, finish = asyncio.Event(), asyncio.Event()
+    execute = link.native.execute
+
+    async def hold_first_retry(operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if operation == "release" and not entered.is_set():
+            entered.set()
+            await finish.wait()
+            # The original link went away without processing the release.
+            return {"released": False}
+        return await execute(operation, params)
+
+    monkeypatch.setattr(link.native, "execute", hold_first_retry)
+    link.fail_next["release"] = "computer_connection_lost"
+    factory.adapters[0].finish(0)
+    await eventually(lambda: "release" not in link.fail_next)
+    try:
+        await link.connect()
+        async with asyncio.timeout(2):
+            await entered.wait()
+        # Replacing this link fails the old request and publishes the next
+        # connected event in one loop turn, before that request can unwind.
+        await link.connect()
+        await eventually(lambda: not link.native._processes)
+    finally:
+        finish.set()
+
+
+@pytest.mark.asyncio
 async def test_replacement_desktop_cannot_receive_an_old_terminal_input(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     tmp_path: Path,
