@@ -68,6 +68,8 @@ describe('connect()', () => {
     expect(state.status).toBe(CONNECTION_STATUS_RECONNECTING);
 
     latestSocket().emit('open', {});
+    const connectionId = queryParam(latestSocket(), 'connection_id');
+    expect(connectionId).toBeTruthy();
     expect(state.status).toBe(CONNECTION_STATUS_CONNECTED);
     latestSocket().emit('close', {});
     expect(state.status).toBe(CONNECTION_STATUS_DISCONNECTED);
@@ -77,6 +79,7 @@ describe('connect()', () => {
     expect(sockets).toHaveLength(1);
     vi.advanceTimersByTime(1);
     expect(sockets).toHaveLength(2);
+    expect(queryParam(latestSocket(), 'connection_id')).toBe(connectionId);
 
     // A second failure without an open waits twice as long.
     latestSocket().emit('close', {});

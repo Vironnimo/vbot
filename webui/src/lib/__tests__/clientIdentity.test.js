@@ -18,21 +18,29 @@ describe('clientIdentity', () => {
     localStorage.clear();
   });
 
-  it('mints one id for the tab and keeps it in sessionStorage', async () => {
+  it('reuses one id in the document without writing it to storage', async () => {
     const { resolveClientConnectionId } = await loadClientIdentity();
 
     const id = resolveClientConnectionId();
 
     expect(id).toBeTruthy();
     expect(resolveClientConnectionId()).toBe(id);
-    expect(sessionStorage.getItem(STORAGE_KEY)).toBe(id);
+    expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
-  it('reuses the id already stored for the tab', async () => {
-    sessionStorage.setItem(STORAGE_KEY, 'tab-seed');
-    const { resolveClientConnectionId } = await loadClientIdentity();
+  it('mints a new id on another document load with the same tab storage', async () => {
+    sessionStorage.setItem(STORAGE_KEY, 'copied-tab-seed');
+    const firstDocument = await loadClientIdentity();
+    const firstId = firstDocument.resolveClientConnectionId();
 
-    expect(resolveClientConnectionId()).toBe('tab-seed');
+    vi.resetModules();
+    const nextDocument = await loadClientIdentity();
+    const nextId = nextDocument.resolveClientConnectionId();
+
+    expect(firstId).not.toBe('copied-tab-seed');
+    expect(nextId).not.toBe('copied-tab-seed');
+    expect(nextId).not.toBe(firstId);
+    expect(sessionStorage.getItem(STORAGE_KEY)).toBe('copied-tab-seed');
   });
 
   it('ignores an id in localStorage, which every tab shares', async () => {
