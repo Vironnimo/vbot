@@ -48,6 +48,12 @@ class _MessageLockState:
     users: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class _InboundAttachment:
+    message: Any
+    attachment: Any
+
+
 class DiscordChannelAdapter(ChannelAdapter):
     """Discord Gateway adapter for bidirectional channel messaging."""
 
@@ -232,6 +238,11 @@ class DiscordChannelAdapter(ChannelAdapter):
 
     async def build_media_blocks(self, raw_message: Any) -> list[ContentBlock]:
         """Convert Discord attachments into canonical content blocks."""
+        if isinstance(raw_message, _InboundAttachment):
+            record = await self._store_inbound_attachment(
+                raw_message.attachment, raw_message.message
+            )
+            return content_blocks_for_attachment(record)
         blocks: list[ContentBlock] = []
         content = _message_content(raw_message)
         if content is not None:
@@ -345,7 +356,16 @@ class DiscordChannelAdapter(ChannelAdapter):
             should_backfill = self._should_backfill(conversation, content)
             observed_context = await self._backfill_history(message) if should_backfill else []
 
-            if attachments:
+            if len(attachments) > 1 and self._engine.should_respond(conversation, (content,)):
+                # Keep one addressed turn but let the engine process each file
+                # independently. Unaddressed posts keep one observation per post.
+                admitted = await self._engine.handle_inbound_media(
+                    conversation,
+                    tuple(_InboundAttachment(message, attachment) for attachment in attachments),
+                    companion_text=content,
+                    observed_context=observed_context,
+                )
+            elif attachments:
                 admitted = await self._engine.handle_inbound_media(
                     conversation, (message,), observed_context=observed_context
                 )

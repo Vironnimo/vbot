@@ -240,6 +240,40 @@ async def test_group_mention_triggers_shared_run_with_sender(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(tmp_path: Path) -> None:
+    target = FakeChannel(100, guild=None)
+    store = AttachmentStore(tmp_path)
+    h = make_adapter(tmp_path, target=target, allowed_chat_ids=[100], attachment_store=store)
+    oversized = FakeAttachment(300, "too-big.png", b"", size=store.max_size_bytes + 1)
+    accepted = FakeAttachment(301, "accepted.png", b"\x89PNG\r\n\x1a\nDATA")
+
+    try:
+        await h.receive(
+            make_message(
+                target,
+                message_id=200,
+                author_id=50,
+                content="Please review these",
+                attachments=[oversized, accepted],
+            )
+        )
+        await h.drain()
+
+        oversized.read.assert_not_awaited()
+        accepted.read.assert_awaited_once()
+        h.trigger.assert_awaited_once()
+        assert h.trigger.await_args is not None
+        caption, attachment = h.trigger.await_args.args[1]
+        assert caption == TextBlock(type="text", text="Please review these")
+        assert isinstance(attachment, MediaBlock)
+        assert attachment.filename == "accepted.png"
+        assert len(target.sent) == 2
+        assert target.sent[-1]["content"] == "ok"
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
     tmp_path: Path,
 ) -> None:
