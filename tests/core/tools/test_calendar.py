@@ -334,6 +334,10 @@ class TestList:
     ) -> None:
         assert tool.refused({"action": "list", **window}) == message
 
+    @pytest.mark.parametrize("when", ["0000-01", "9999-12", "9999-12-31"])
+    def test_unrepresentable_when_is_refused(self, tool: CalendarTool, when: str) -> None:
+        tool.refused({"action": "list", "when": when})
+
 
 class TestFindFreeTime:
     def test_lists_free_spans_of_at_least_duration_minutes(self, tool: CalendarTool) -> None:

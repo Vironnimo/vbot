@@ -117,7 +117,11 @@ class CalendarProjection:
     def _iter_event_window(
         self, event: CalendarEvent, start: datetime, end: datetime
     ) -> Iterator[EventOccurrence]:
-        return takewhile(lambda item: item.start_utc < end, self.iter_occurrences(event, start))
+        overlapping = takewhile(
+            lambda item: item.start_utc < end, self.iter_occurrences(event, start)
+        )
+        # An all-day event on a skipped local date has no span in UTC.
+        return (item for item in overlapping if item.start_utc < item.end_utc)
 
     def iter_window_occurrences(
         self, window_start_utc: datetime, window_end_utc: datetime
@@ -195,16 +199,21 @@ class CalendarProjection:
         text = value.strip() if isinstance(value, str) else ""
         if not text:
             raise CalendarValidationError("window bounds must be non-empty strings")
-        if looks_like_date(text):
-            day = parse_date_string(text, field_name="window bound")
-            local_midnight = datetime.combine(day, time.min).replace(tzinfo=self._timezone)
-            if is_end:
-                local_midnight += timedelta(days=1)
-            return local_midnight.astimezone(UTC)
-        parsed = _parse_iso_datetime(text, field_name="window bound")
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=self._timezone)
-        return parsed.astimezone(UTC)
+        try:
+            if looks_like_date(text):
+                day = parse_date_string(text, field_name="window bound")
+                parsed = datetime.combine(day, time.min)
+                if is_end:
+                    parsed += timedelta(days=1)
+            else:
+                parsed = _parse_iso_datetime(text, field_name="window bound")
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=self._timezone)
+            return parsed.astimezone(UTC)
+        except OverflowError as error:
+            raise CalendarValidationError(
+                f"window bound {text!r} falls outside the supported range"
+            ) from error
 
     def parse_window(
         self, window_start_value: str, window_end_value: str
