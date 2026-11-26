@@ -58,6 +58,10 @@ async def apply_settings_change(
 ) -> SettingsChangeEffects:
     """Refresh live consumers after persistence; return the catalogs to invalidate."""
     startup_id = runtime._startup_id
+
+    def still_current() -> bool:
+        return runtime._started and runtime._startup_id == startup_id
+
     newly_enabled = _disabled_names(previous) - _disabled_names(current)
     newly_disabled = _disabled_names(current) - _disabled_names(previous)
     rebuild_extensions = bool(newly_enabled) or previous.get(
@@ -74,7 +78,7 @@ async def apply_settings_change(
         # apply an independently changed Recall selection.
         await runtime.apply_extension_disabled_change(newly_disabled)
 
-    if not runtime._started or runtime._startup_id != startup_id:
+    if not still_current():
         return SettingsChangeEffects()
 
     old_providers = previous.get("providers") or {}
@@ -85,6 +89,8 @@ async def apply_settings_change(
     new_path = new_claude.get("executable_path", "")
     if old_path != new_path:
         await runtime._provider_operations().apply_claude_configuration(new_path)
+        if not still_current():
+            return SettingsChangeEffects()
 
     skills_changed = "skills" in refresh_sections or previous.get(
         "skill_directories"
@@ -94,7 +100,7 @@ async def apply_settings_change(
 
     # A scan can settle after shutdown or restart. Its publication is fenced by
     # its owner; the remaining effects must also stay on the original Runtime.
-    if not runtime._started or runtime._startup_id != startup_id:
+    if not still_current():
         return SettingsChangeEffects()
 
     # Reload startup observes the final values. A live config edit explicitly
@@ -109,8 +115,8 @@ async def apply_settings_change(
             await registry.fire_config_change(
                 name, old_configs.get(name, {}), new_configs.get(name, {})
             )
-        if not runtime._started or runtime._startup_id != startup_id:
-            return SettingsChangeEffects()
+            if not still_current():
+                return SettingsChangeEffects()
 
     recall_changed = "recall" in refresh_sections or previous.get("recall") != current.get("recall")
     if recall_changed and not rebuild_extensions:
@@ -141,17 +147,22 @@ async def apply_settings_change(
         await SpeechDebugStore(
             runtime.storage.data_dir, runtime.storage.load_debug_settings
         ).prune_async()
+        if not still_current():
+            return SettingsChangeEffects()
     if _debug_enabled(previous) != debug_enabled:
         # Provider traffic capture is a privacy-relevant mode an operator must see.
         _LOGGER.info("Debug Mode %s", "enabled" if debug_enabled else "disabled")
 
     extension_layer_changed = rebuild_extensions or bool(newly_disabled)
-    if _agent_defaults(previous) != _agent_defaults(current):
+    agents_changed = _agent_defaults(previous) != _agent_defaults(current)
+    if agents_changed:
         await runtime.chat_sessions.run_async(observe_setup, runtime, actor="settings")
+        if not still_current():
+            return SettingsChangeEffects()
     return SettingsChangeEffects(
         commands_changed=extension_layer_changed,
         skills_changed=extension_layer_changed or skills_changed,
-        agents_changed=_agent_defaults(previous) != _agent_defaults(current),
+        agents_changed=agents_changed,
         model_favorites_changed=previous.get("model_favorites") != current.get("model_favorites"),
     )
 

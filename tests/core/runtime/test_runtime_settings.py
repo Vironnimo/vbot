@@ -324,6 +324,63 @@ def test_settings_changes_refresh_only_their_live_services(
     } == {**_NO_EFFECTS, **expected}
 
 
+@pytest.mark.asyncio
+async def test_settings_apply_stops_after_provider_reload_crosses_restart() -> None:
+    runtime = Mock(spec=Runtime)
+    runtime._startup_id = "initial"
+    runtime._started = True
+    runtime.reload_skills_async = AsyncMock()
+
+    async def retire_provider(_path: str) -> None:
+        runtime._startup_id = "replacement"
+
+    runtime._provider_operations().apply_claude_configuration = AsyncMock(
+        side_effect=retire_provider
+    )
+    effects = await Runtime.apply_settings_change(
+        runtime,
+        {},
+        {**_SKILLS, "providers": {"claude_agent": {"executable_path": "new-path"}}},
+    )
+    assert effects == SettingsChangeEffects()
+    runtime.reload_skills_async.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_settings_apply_stops_extension_callbacks_when_runtime_closes() -> None:
+    runtime = Mock(spec=Runtime)
+    runtime._startup_id = "initial"
+    runtime._started = True
+
+    async def configure_extension(*_args: Any) -> None:
+        runtime._started = False
+
+    callback = AsyncMock(side_effect=configure_extension)
+    runtime.extensions.fire_config_change = callback
+    effects = await Runtime.apply_settings_change(
+        runtime, {}, _extensions(config={"one": {"enabled": True}, "two": {"enabled": True}})
+    )
+    assert effects == SettingsChangeEffects()
+    callback.assert_awaited_once_with("one", {}, {"enabled": True})
+
+
+@pytest.mark.asyncio
+async def test_settings_apply_discards_catalog_effects_after_restart_during_setup() -> None:
+    runtime = Mock(spec=Runtime)
+    runtime._startup_id = "initial"
+    runtime._started = True
+    runtime.extensions = None
+
+    async def observe_setup(*_args: Any, **_kwargs: Any) -> None:
+        runtime._startup_id = "replacement"
+
+    runtime.chat_sessions.run_async = AsyncMock(side_effect=observe_setup)
+    effects = await Runtime.apply_settings_change(
+        runtime, {}, {"defaults": {"agent": {"model": "openai/gpt-5.2"}}}
+    )
+    assert effects == SettingsChangeEffects()
+
+
 def test_archive_retention_never_falls_back_to_the_default_period(runtime: Runtime) -> None:
     def listed() -> tuple[int | None, bool]:
         page = asyncio.run(runtime.archive.list(ArchiveEntryFilter()))
