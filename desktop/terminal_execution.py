@@ -229,22 +229,20 @@ class TerminalCapability:
                 existing = self._processes.get(process_id)
                 if existing is not None:
                     return {"process_id": process_id, **existing.metadata}
-                if pending := self._starting.get(process_id):
-                    process = await asyncio.shield(pending)
-                    return {"process_id": process_id, **process.metadata}
-                if self.active_count + len(self._starting) >= _MAX_PROCESSES:
-                    raise ValueError("This Desktop already runs 32 terminals; close one first")
-                if len(self._processes) + len(self._starting) >= _MAX_RETAINED_PROCESSES:
-                    raise ValueError(
-                        "This Desktop retains too many terminal results. "
-                        "Reconnect so the server can collect them before starting another."
-                    )
-                # Publish ownership before starting the blocking native spawn.
-                # Reconnect reads and kill/close must settle this same launch.
-                starting = asyncio.create_task(self._create(process_id, params))
-                self._starting[process_id] = starting
-                process = await asyncio.shield(starting)
-                return {"process_id": process_id, **process.metadata}
+                starting = self._starting.get(process_id)
+                if starting is None:
+                    if self.active_count + len(self._starting) >= _MAX_PROCESSES:
+                        raise ValueError("This Desktop already runs 32 terminals; close one first")
+                    if len(self._processes) + len(self._starting) >= _MAX_RETAINED_PROCESSES:
+                        raise ValueError(
+                            "This Desktop retains too many terminal results. "
+                            "Reconnect so the server can collect them before starting another."
+                        )
+                    # Reconnect reads and kill/close must settle this same launch.
+                    starting = asyncio.create_task(self._create(process_id, params))
+                    self._starting[process_id] = starting
+            process = await asyncio.shield(starting)
+            return {"process_id": process_id, **process.metadata}
         process_id = params.get("process_id")
         if isinstance(process_id, str) and (pending := self._starting.get(process_id)):
             await asyncio.shield(pending)

@@ -208,8 +208,13 @@ def test_the_store_refuses_a_database_of_a_newer_generation(tmp_path: Path) -> N
     assert database.read_bytes() == original
 
 
-def test_restore_provenance_refuses_older_session_writers_without_changing_data(
+@pytest.mark.parametrize(
+    "migration_name",
+    ["sessions.0004_restore_provenance", "sessions.0016_archive_secret_cleanup"],
+)
+def test_session_ownership_migrations_refuse_older_writers_without_changing_data(
     tmp_path: Path,
+    migration_name: str,
 ) -> None:
     database = tmp_path / "sessions.db"
     manager = ChatSessionManager(tmp_path)
@@ -217,18 +222,14 @@ def test_restore_provenance_refuses_older_session_writers_without_changing_data(
     manager.close()
     # Exercise normal migration application, not just a fresh database's ledger.
     with closing(sqlite3.connect(database)) as connection:
-        connection.execute(
-            "DELETE FROM kernel_migrations WHERE name = 'sessions.0004_restore_provenance'"
-        )
+        connection.execute("DELETE FROM kernel_migrations WHERE name = ?", (migration_name,))
         connection.commit()
     ChatSessionManager(tmp_path).close()
     spec = session_database_spec(database)
     older_spec = replace(
         spec,
         migrations=tuple(
-            migration
-            for migration in spec.migrations
-            if migration.name != "sessions.0004_restore_provenance"
+            migration for migration in spec.migrations if migration.name != migration_name
         ),
     )
     before = {

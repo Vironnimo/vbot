@@ -191,19 +191,19 @@ class CalendarProjection:
             )
         window_start, window_end = _checked_window(window_start_utc, window_end_utc)
         reference_now = _as_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+        self._ensure_events_loaded()
         duration = timedelta(minutes=duration_minutes)
-        cursor = max(window_start, reference_now)
-        cursor = _round_up_to_minutes(cursor, FIND_FREE_ROUNDING_MINUTES)
-        for item in self.iter_window_occurrences(window_start, window_end):
+        cursor = _round_up_to_minutes(max(window_start, reference_now), FIND_FREE_ROUNDING_MINUTES)
+        if cursor is None or window_end - cursor < duration:
+            return
+        for item in self.iter_window_occurrences(cursor, window_end):
             busy_start, busy_end = item.start_utc, min(item.end_utc, window_end)
-            gap_end = min(busy_start, window_end)
-            if cursor + duration <= gap_end:
-                yield FreeSlot(start_utc=cursor, end_utc=gap_end)
+            if busy_start - cursor >= duration:
+                yield FreeSlot(start_utc=cursor, end_utc=busy_start)
             cursor = _round_up_to_minutes(max(cursor, busy_end), FIND_FREE_ROUNDING_MINUTES)
-            if cursor >= window_end:
+            if cursor is None or window_end - cursor < duration:
                 return
-        if cursor + duration <= window_end:
-            yield FreeSlot(start_utc=cursor, end_utc=window_end)
+        yield FreeSlot(start_utc=cursor, end_utc=window_end)
 
     def parse_window_bound(self, value: str, *, is_end: bool) -> datetime:
         """Parse one window bound: a date (local day) or an ISO 8601 datetime."""

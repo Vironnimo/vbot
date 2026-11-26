@@ -3,7 +3,9 @@ import {
   getDraft,
   pushHistory,
   setDraft,
+  subscribeComposerAgentRenames,
 } from '$lib/composerMemory.js';
+import { renameAgentInKey } from '$lib/chatState/sessionState.js';
 import {
   extractMentionTokens,
   resolveMentionFiles,
@@ -16,6 +18,27 @@ export function createComposerSubmission(context) {
   const { media, picker } = context;
   let inFlight = $state(false);
   let failedDraft = $state.raw(null);
+  let pendingSnapshot = null;
+  let destroyed = false;
+  const unsubscribeAgentRenames = subscribeComposerAgentRenames(
+    (oldId, newId) => {
+      if (pendingSnapshot) {
+        pendingSnapshot.draftKey = renameAgentInKey(
+          pendingSnapshot.draftKey,
+          oldId,
+          newId,
+        );
+        if (pendingSnapshot.historyKey === oldId)
+          pendingSnapshot.historyKey = newId;
+      }
+      if (failedDraft) {
+        failedDraft = {
+          ...failedDraft,
+          key: renameAgentInKey(failedDraft.key, oldId, newId),
+        };
+      }
+    },
+  );
 
   function recordFailure(snapshot, error) {
     failedDraft = {
@@ -127,6 +150,7 @@ export function createComposerSubmission(context) {
       return;
     }
     inFlight = true;
+    pendingSnapshot = snapshot;
     try {
       const fileMentions =
         snapshot.mentionTokens.length === 0
@@ -137,6 +161,8 @@ export function createComposerSubmission(context) {
       recordFailure(snapshot, error);
     } finally {
       inFlight = false;
+      pendingSnapshot = null;
+      if (destroyed) unsubscribeAgentRenames();
     }
   };
 
@@ -334,6 +360,10 @@ ${movedText}`
   }
 
   return {
+    destroy() {
+      destroyed = true;
+      if (!pendingSnapshot) unsubscribeAgentRenames();
+    },
     get error() {
       if (
         !failedDraft ||

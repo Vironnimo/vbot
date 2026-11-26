@@ -210,6 +210,87 @@ describe('QueuedMessages', () => {
     expect(openEditor.value).toBe('Unsaved change');
   });
 
+  it('does not discard an edited Queue draft when removal fails or is pending', async () => {
+    const firstRemoval = Promise.withResolvers();
+    const onRemoveQueuedMessage = vi
+      .fn()
+      .mockReturnValueOnce(firstRemoval.promise)
+      .mockResolvedValueOnce(true);
+    mountQueue({
+      queuedMessages: [{ id: 'q', content: 'Original', editable: true }],
+      onRemoveQueuedMessage,
+    });
+
+    button('queue.editMessage').click();
+    flushSync();
+    typeInEditor('Keep this');
+    button('queue.removeMessage').click();
+    flushSync();
+    expect(editor()?.value).toBe('Keep this');
+    expect(button('queue.removeMessage').disabled).toBe(true);
+
+    firstRemoval.resolve(false);
+    await vi.waitFor(() =>
+      expect(button('queue.removeMessage').disabled).toBe(false),
+    );
+    expect(editor()?.value).toBe('Keep this');
+
+    button('queue.removeMessage').click();
+    await vi.waitFor(() => expect(editor()).toBeNull());
+    expect(onRemoveQueuedMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps text typed while a successful Queue removal was pending', async () => {
+    const removal = Promise.withResolvers();
+    const props = reactiveProps({
+      queuedMessages: [{ id: 'q', content: 'Original', editable: true }],
+      onRemoveQueuedMessage: () => removal.promise,
+    });
+    mountQueue(props);
+
+    button('queue.editMessage').click();
+    flushSync();
+    button('queue.removeMessage').click();
+    typeInEditor('Written after requesting removal');
+    props.queuedMessages = [];
+    flushSync();
+    removal.resolve(true);
+    await removal.promise;
+    await Promise.resolve();
+    flushSync();
+
+    expect(editor()?.value).toBe('Written after requesting removal');
+    expect(button('common.copy')).toBeTruthy();
+  });
+
+  it('uses the last accepted content when judging edits made during a Queue save', async () => {
+    const save = Promise.withResolvers();
+    mountQueue({
+      queuedMessages: [
+        { id: 'first', content: 'Original', editable: true },
+        { id: 'second', content: 'Next', editable: true },
+      ],
+      onEditQueuedMessage: () => save.promise,
+    });
+    previews()[0].click();
+    flushSync();
+    typeInEditor('Update that was saved');
+    button('queue.saveEdit').click();
+    flushSync();
+    typeInEditor('Original');
+    save.resolve(true);
+    await vi.waitFor(() =>
+      expect(button('queue.saveEdit').disabled).toBe(false),
+    );
+
+    previews()[0].click();
+    flushSync();
+    expect(editor()?.value).toBe('Original');
+    expect(
+      document.querySelector('.queued-messages__notice')?.textContent,
+    ).toBe(t('queue.editPending'));
+  });
+
   it.each([true, false])(
     'ignores a cancelled save result (%s) after reopening the same item',
     async (previousResult) => {

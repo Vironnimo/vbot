@@ -573,6 +573,8 @@ export function createAppController({
       const scope = event.payload?.scope ?? {};
       state.queueInvalidation = {
         agentId: typeof scope.agent_id === 'string' ? scope.agent_id : '',
+        projectId:
+          typeof scope.project_id === 'string' ? scope.project_id : null,
         sessionId: typeof scope.session_id === 'string' ? scope.session_id : '',
       };
     }

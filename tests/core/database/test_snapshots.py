@@ -692,12 +692,20 @@ def test_snapshot_verification_preserves_operational_failures(
     assert snapshot.is_dir()
 
 
-@pytest.mark.parametrize("failed_operation", ["stat", "read_text", "open"])
+@pytest.mark.parametrize(
+    ("failed_operation", "relative_path"),
+    [
+        ("lstat", "."),
+        ("stat", SNAPSHOT_MANIFEST_NAME),
+        ("read_text", SNAPSHOT_MANIFEST_NAME),
+        ("open", "notes.db"),
+    ],
+)
 def test_snapshot_verification_preserves_file_access_failures(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, failed_operation: str
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, failed_operation: str, relative_path: str
 ) -> None:
     snapshot = snapshot_with_notes(data_dir, "retained")
-    target = snapshot / ("notes.db" if failed_operation == "open" else SNAPSHOT_MANIFEST_NAME)
+    target = snapshot / relative_path
     original = getattr(Path, failed_operation)
 
     def unavailable(path: Path, *args: Any, **kwargs: Any) -> Any:

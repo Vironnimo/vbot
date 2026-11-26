@@ -115,6 +115,9 @@ def session_database_spec(
             ),
             # Older runtimes would skip Takeover recovery and its lifecycle guards.
             Migration("sessions.0015_agent_takeovers", breaks_older=True),
+            # Older writers could reuse an address or restore an entry while its
+            # generation-specific Secret cleanup is still pending.
+            Migration("sessions.0016_archive_secret_cleanup", breaks_older=True),
         ),
         after_open=_store_fts._ensure_fts_schema,
         snapshot_facts=_SNAPSHOT_FACTS,

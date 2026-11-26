@@ -15,7 +15,7 @@ Orphan payload classification never follows a symbolic link or Windows junction 
 | archived Sessions without membership (an older vBot after a downgrade) | adopted as `session`/`owner_group` entries, WARNING |
 | `archive/entries/arc_*` without a row | real directories are adopted as a `recovered` entry; an empty one is removed; symbolic links and Windows junctions are left alone; WARNING |
 | `archiving` | a payload tree moves back to `source_path` when it is free; beside a source it is removed only if every payload entry also exists there unchanged (regular files compared byte for byte, no links followed). Matching configuration alone is insufficient after snapshot restore. Missing, different, unreadable or linked entries keep the payload, adopted as a `recovered` entry; recorded unroots are undone, the row is deleted |
-| `archived` with `cleanup_pending` | Agent cleanup or Project/Session current-pointer repair runs again; a live Session at the same address keeps its pointer, and an invalid or unreadable Agent document keeps cleanup pending |
+| `archived` with `cleanup_pending` | Session Secret cleanup runs again if recorded, then Agent cleanup or Project/Session current-pointer repair. A live Session at the same address keeps its pointer, and an invalid or unreadable Agent document keeps cleanup pending |
 | `restoring`, payload present or target gone | a moved legacy Workspace placed inside the archive returns to the payload (one already back in its own folder stays there), then `archived` again; with neither payload nor target its restore check names `payload_missing`, and it stays purgeable |
 | `restoring`, files live at the target | the Agent or Project store verifies the persisted creation timestamp against the restore plan before replaying the configuration rewrite, accepting the archived or target id; once valid, the restore commits and finishes. Missing or different identity evidence leaves the files and Sessions unchanged. Otherwise the files stay live, the entry stays `restoring` with `restore_plan.live_path` and `problem`, its restore check shows both, and a later start settles it again |
 | `restoring`, payload or target cannot be checked | state, member Sessions and `restore_plan` stay unchanged; purge remains blocked, and a later start retries the restore |
@@ -33,6 +33,14 @@ A Project Anchor that moved live before its older configuration was rewritten ta
 Agent restore plans also persist the selected `workspace` and `root_project_id`. If the tree is already live, recovery replays that configuration through `AgentStore.complete_restore_files` before the Session commit, using the normal restore rewrite without repairing an archived current-Session pointer. This includes the default Workspace chosen when a moved legacy Workspace's original folder is occupied (`test_archive_recovery.py`).
 
 A restore that fails and cannot return its moved legacy Workspace to the payload stays `restoring` with its Workspace destination recorded. Startup recovery can use that location even when the Agent and Private Agent trees have already moved back.
+
+## Session Secret cleanup
+
+Deleting a Session, Agent or Project commits `session_secrets_pending: true` with the exact archived membership. The ledger reserves those members' addresses against new or moved Sessions, restore and Identity Agent rename until the Secret Store removes the local Session Secrets and grant paths through those members. A Secret write that would bind to a reserved address is refused. An unrecorded live namesake blocks cleanup and is left untouched.
+
+Restore retries cleanup before moving any payload and purge retries it before claiming the entry. The read-only restore check shows the pending cleanup as a warning when it can be retried and as a blocker if a live namesake makes ownership ambiguous. A failed retry reports `session_secrets_pending` and keeps the membership.
+
+The Secret Store revokes the bindings and records the archive id plus a digest of the exact member generations in one write. Only then does Archive release the reservation. Data snapshots retain the current Secret Store. If a snapshot reinstates this pending entry and its completed receipt survives, cleanup leaves later Secret bindings intact and keeps the old Session archived until the operator resolves those bindings.
 
 ## Provenance limits
 

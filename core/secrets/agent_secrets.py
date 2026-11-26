@@ -50,6 +50,7 @@ from core.secrets._agent_secret_model import (
     session_address,
     with_given_lifetime,
 )
+from core.secrets._document import ARCHIVE_REVOCATIONS
 from core.secrets._references import (
     EMPTY_MASKER,
     MIN_MASKED_LENGTH,
@@ -188,10 +189,12 @@ class AgentSecrets:
         *,
         clock: Callable[[], datetime],
         credential_names: Callable[[], Iterable[str]] = tuple,
+        session_secrets_reserved: Callable[[SessionAddress], bool] = lambda _address: False,
     ) -> None:
         self._store = store
         self._clock = clock
         self._credential_names = credential_names
+        self._session_secrets_reserved = session_secrets_reserved
         # Serializes record writes, which hold it across the Secret Store write.
         self._lock = RLock()
         # Guards the in-memory state below; never held during I/O, so the
@@ -200,6 +203,7 @@ class AgentSecrets:
         # Replaced, never changed in place, after each committed write: readers
         # take no lock.
         self._records: dict[str, AgentSecret] = {}
+        self._blocked_session_grants: frozenset[SessionAddress] = frozenset()
         self._sources: dict[str, SecretSource] = {}
         self._source_labels: dict[str, str] = {}
         # External values stay masked for this process. Only the latest
@@ -316,7 +320,9 @@ class AgentSecrets:
         """
         chosen: dict[str, AgentSecret] = {}
         for secret in self.all():
-            if not secret.granted_to(address, passed_only=passed_only):
+            if not secret.grant_for(
+                address, passed_only=passed_only, blocked_sessions=self._blocked_session_grants
+            ):
                 continue
             current = chosen.get(secret.name)
             if current is None or _session_bound(secret, address) > _session_bound(
@@ -338,7 +344,9 @@ class AgentSecrets:
         secret = self.lookup(address, name, passed_only=passed_only)
         if secret is None:
             return None
-        grant = secret.grant_for(address, passed_only=passed_only)
+        grant = secret.grant_for(
+            address, passed_only=passed_only, blocked_sessions=self._blocked_session_grants
+        )
         return secret if grant is not None and grant.path == (address,) else None
 
     def describe(self, secret: AgentSecret) -> dict[str, Any]:
@@ -434,6 +442,8 @@ class AgentSecrets:
             created_by=actor,
         )
         with self._lock:
+            if session_id:
+                self._check_session_bindings(session_address(agent, session_id) for agent in agents)
             self._check_name_free(secret, passed_only=passed_only)
             superseded = []
             if passed_only and secret.session_id is not None:
@@ -443,7 +453,7 @@ class AgentSecrets:
                     updated = other
                     for agent in agents:
                         updated = updated.without_grants_through(
-                            session_address(agent, secret.session_id)
+                            frozenset((session_address(agent, secret.session_id),))
                         )
                     if updated != other:
                         superseded.append(updated)
@@ -493,6 +503,7 @@ class AgentSecrets:
                 address, passed_only = current
             if not candidates:
                 return {}
+            self._check_session_bindings((address,))
             actor = f"agent:{address.agent_id}" if source == "tool" else "user"
             available = self.usable(address, passed_only=passed_only)
             usable_values = {
@@ -625,6 +636,8 @@ class AgentSecrets:
         """Change a Secret (blocking); only the given parts change."""
         with self._lock:
             current = self._require(secret_id)
+            if given_to is not None:
+                self._check_session_bindings((given_to,))
             if (
                 given_to is not None
                 and self.replacement_target(given_to, current.name, passed_only=passed_only)
@@ -747,10 +760,14 @@ class AgentSecrets:
         """Pass grants to an exact child Session, retaining their revocation path."""
         changed = []
         with self._lock:
+            self._check_session_bindings((address, child))
             granted = self.passable(address, names, passed_only=passed_only)
             for secret in granted:
-                authority = secret.grant_for(address, passed_only=passed_only)
+                authority = secret.grant_for(
+                    address, passed_only=passed_only, blocked_sessions=self._blocked_session_grants
+                )
                 assert authority is not None
+                self._check_session_bindings(authority.path)
                 if child in authority.path:
                     raise SecretRecordError("A Secret cannot be passed back into its grant path.")
                 grant = SessionGrant(authority.agent, (*authority.path, child))
@@ -769,25 +786,53 @@ class AgentSecrets:
 
     def remove_session(self, address: SessionAddress) -> None:
         """Withdraw the Session's own and derived grants, without touching namesakes."""
+        self._remove_sessions(frozenset((address,)))
+
+    def remove_archived_sessions(
+        self, revocation_id: str, addresses: Sequence[SessionAddress]
+    ) -> bool:
+        """Revoke reserved bindings and record the completed cleanup in one transaction.
+
+        Returning false means that cleanup already completed and the addresses
+        have new bindings. A data snapshot can rewind Sessions without rewinding
+        the Secret Store, so these bindings cannot be revoked or inherited.
+        """
+        return self._remove_sessions(frozenset(addresses), revocation_id=revocation_id)
+
+    def _remove_sessions(
+        self, addresses: frozenset[SessionAddress], *, revocation_id: str | None = None
+    ) -> bool:
+        if not addresses:
+            return True
+        scopes = {(agent_address(address), address.session_id) for address in addresses}
         changes: list[SecretChange] = []
         with self._lock:
+            if revocation_id is not None:
+                # A write failure leaves these grants hidden until a retry can revoke them.
+                with self._memory_lock:
+                    self._blocked_session_grants |= addresses
+                    self._session_maskers.clear()
             updated: dict[str, AgentSecret | None] = {}
             for secret in self._records.values():
-                if (
-                    secret.session_id == address.session_id
-                    and agent_address(address) in secret.agents
-                    and secret.lifetime in ("session", "once")
+                if secret.lifetime in ("session", "once") and any(
+                    (agent, secret.session_id) in scopes for agent in secret.agents
                 ):
                     updated[secret.id] = None
                     changes.append(SecretChange("deleted", secret, "session removed"))
                     continue
-                kept = secret.without_grants_through(address)
+                kept = secret.without_grants_through(addresses)
                 if kept != secret:
                     updated[secret.id] = kept
                     changes.append(SecretChange("changed", kept, "session removed"))
-            self._write_changes(updated)
+            if not self._write_changes(updated, revocation_id=revocation_id):
+                return False
+            if revocation_id is not None:
+                with self._memory_lock:
+                    self._blocked_session_grants -= addresses
+                    self._session_maskers.clear()
         for change in changes:
             self._notify(change)
+        return True
 
     def naming_identity_agent(self, agent_id: str) -> list[AgentSecret]:
         """The Secrets whose grants name Identity Agent ``agent_id``, sorted by name.
@@ -1353,6 +1398,13 @@ class AgentSecrets:
             raise SecretRecordError(f"No Secret with id {secret_id}.")
         return secret
 
+    def _check_session_bindings(self, addresses: Iterable[SessionAddress]) -> None:
+        if any(self._session_secrets_reserved(address) for address in addresses):
+            raise SecretRecordError(
+                "Nothing was changed. Session Secret cleanup is pending. "
+                "Ask the user to resolve the pending cleanup in Archive before retrying."
+            )
+
     def _check_name_free(self, secret: AgentSecret, *, passed_only: bool) -> None:
         system = {credential_name_key(item).upper() for item in self._credential_names()}
         if secret.name in system:
@@ -1374,24 +1426,37 @@ class AgentSecrets:
                     "That Secret name is unavailable here. Choose another name."
                 )
 
-    def _write_changes(self, changes: Mapping[str, AgentSecret | None]) -> None:
+    def _write_changes(
+        self, changes: Mapping[str, AgentSecret | None], *, revocation_id: str | None = None
+    ) -> bool:
         """Persist updates and removals as a unit before publishing the new grants."""
-        if not changes:
-            return
+        if not changes and revocation_id is None:
+            return True
         texts = {
             key: None if secret is None else encode_record(secret)
             for key, secret in changes.items()
         }
 
-        def write(change: SecretTransaction) -> None:
+        def write(change: SecretTransaction) -> bool:
+            if (
+                revocation_id is not None
+                and change.get(ARCHIVE_REVOCATIONS, revocation_id) is not None
+            ):
+                return not texts
             for key, text in texts.items():
                 if text is None:
                     change.remove(AGENT_SECRETS, key)
                 else:
                     change.set(AGENT_SECRETS, key, text)
+            if revocation_id is not None:
+                change.set(ARCHIVE_REVOCATIONS, revocation_id, "revoked")
+            return True
 
-        self._store.update(write)
-        self._commit(changes)
+        if not self._store.update(write):
+            return False
+        if changes:
+            self._commit(changes)
+        return True
 
     def _write(self, secret: AgentSecret) -> None:
         text = encode_record(secret)

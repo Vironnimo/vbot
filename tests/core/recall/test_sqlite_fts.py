@@ -8,7 +8,7 @@ import pytest
 
 from core.chat import ChatMessage, ToolCall
 from core.chat.content_blocks import FileBlock, TextBlock
-from core.recall import RecallBackendContext, RecallOrder, SqliteFtsRecallBackend
+from core.recall import RecallBackendContext, RecallOrder, RecallSearchError, SqliteFtsRecallBackend
 from core.recall.canonical import CANONICAL_FALLBACK_PARTIAL_REASON
 from core.sessions import ChatSession, ChatSessionManager, FtsHealth, _store_fts, _store_values
 from tests.core.recall.recall_test_support import ALL_ROLES, request, timestamp
@@ -36,7 +36,8 @@ def _without_integrated_fts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
     messages = {
-        "phrase": ChatMessage.user("alpha beta", timestamp=timestamp(1)),
+        "phrase": ChatMessage.user("alpha\n\tbeta", timestamp=timestamp(1)),
+        "short_phrase": ChatMessage.user("ab\ncd", timestamp=timestamp(1)),
         "term": ChatMessage.user("gamma", timestamp=timestamp(2)),
         "lower": ChatMessage.user("Switched the agent to gpt4o today", timestamp=timestamp(3)),
         "upper": ChatMessage.user("Running GPT4O benchmark", timestamp=timestamp(4)),
@@ -73,6 +74,7 @@ def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
     ("query", "match_mode", "expected"),
     [
         ("alpha beta", "phrase", ["phrase"]),
+        ("ab cd", "phrase", ["short_phrase"]),
         ("missing gamma", "any_term", ["term"]),
         # Substrings inside tokens match case-insensitively.
         ("pt4", "all_terms", ["upper", "lower"]),
@@ -88,6 +90,7 @@ def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
     ],
     ids=[
         "phrase",
+        "short-phrase",
         "any-term",
         "substring",
         "short-token",
@@ -172,6 +175,20 @@ async def test_candidate_budget_marks_rejected_candidates_partial(
     assert page.ranking == "bm25"
     assert page.degraded is True
     assert page.degradation_reason == CANONICAL_FALLBACK_PARTIAL_REASON
+
+
+async def test_candidate_budget_keeps_the_latest_equally_ranked_matches(
+    tmp_path: Path, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_store_values, "_SEARCH_CANDIDATE_LIMIT", 3)
+    entries = [ChatMessage.user("needle", timestamp=timestamp(day)) for day in range(1, 8)]
+    sessions.create("coder").append_many(entries)
+
+    page = await backend(tmp_path, sessions).search_page(request("needle", limit=2))
+
+    assert [hit.message_id for hit in page.hits] == [entry.id for entry in reversed(entries[-2:])]
+    assert page.has_more
+    assert not page.degraded
 
 
 async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
@@ -287,6 +304,26 @@ async def test_fts_fallback_preserves_original_selection_snapshot(
     assert first.degraded and continued.degraded
     assert continued.snapshot_id == first.snapshot_id
     assert continued.hits == ()
+
+
+async def test_fts_continuation_enforces_the_original_search_method(
+    tmp_path: Path, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions.create("coder").append_many(
+        [
+            ChatMessage.user("needle", timestamp=timestamp(1)),
+            ChatMessage.user("a long document with one needle", timestamp=timestamp(2)),
+        ]
+    )
+    recall = backend(tmp_path, sessions)
+    first = await recall.search_page(request("needle", limit=1))
+    assert first.has_more
+    assert first.hits[0].text == "needle"
+    _without_integrated_fts(monkeypatch)
+    with pytest.raises(RecallSearchError, match="source changed"):
+        await recall.search_page(
+            request("needle", limit=1, offset=1, snapshot_id=first.snapshot_id)
+        )
 
 
 async def test_message_search_keeps_no_derived_index(

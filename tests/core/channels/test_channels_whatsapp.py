@@ -10,7 +10,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from core.channels import ChannelService
-from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
+from core.channels.config import (
+    ChannelConfig,
+    ChannelConfigError,
+    ChannelError,
+    ChannelNotFoundError,
+)
+from core.channels.whatsapp import WhatsAppChannelAdapter
 
 from .channels_test_support import make_service
 
@@ -140,6 +146,52 @@ async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
     finally:
         release.set()
         await asyncio.gather(running, return_exceptions=True)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replace", "disable", "delete"])
+async def test_whatsapp_status_samples_current_channel_after_reading_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    service, _start_adapter = await whatsapp_service(tmp_path, monkeypatch)
+    await service.enable_channel("wa")
+    adapter = Mock(spec=WhatsAppChannelAdapter)
+    adapter.pairing_status.return_value = {"state": "pairing", "qr_image": "retired QR"}
+    old = adapter
+    checking, resume = asyncio.Event(), asyncio.Event()
+
+    async def check_installation(*_args: object) -> bool:
+        checking.set()
+        await resume.wait()
+        return True
+
+    monkeypatch.setattr(service._connections, "adapter", lambda _: adapter)
+    monkeypatch.setattr("core.channels._network_adapter.channel_io", check_installation)
+    reading = asyncio.create_task(service.whatsapp_status("wa"))
+    try:
+        await asyncio.wait_for(checking.wait(), timeout=1)
+        if change == "delete":
+            await service.delete_channel("wa")
+        elif change == "disable":
+            await service.disable_channel("wa")
+        else:
+            adapter = Mock(spec=WhatsAppChannelAdapter)
+            adapter.pairing_status.return_value = {"state": "connected", "qr_image": None}
+
+        resume.set()
+        if change == "delete":
+            with pytest.raises(ChannelNotFoundError):
+                await reading
+        else:
+            status = await reading
+            assert status["installed"] is True
+            assert status["state"] == ("connected" if change == "replace" else "disconnected")
+            assert status["qr_image"] is None
+        old.pairing_status.assert_not_called()
+    finally:
+        resume.set()
+        await asyncio.gather(reading, return_exceptions=True)
         await service.aclose()
 
 

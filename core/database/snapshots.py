@@ -118,7 +118,7 @@ from core.database.spec import (
     validate_database_name,
 )
 from core.utils.atomic import atomic_write_text, replace_path
-from core.utils.file_status import exists_strict, is_file_strict, is_link_status
+from core.utils.file_status import exists_strict, is_file_strict, is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 from core.utils.timestamps import (
     is_canonical_timestamp,
@@ -217,19 +217,24 @@ def _foreign(manifest: SnapshotManifest, expected: Mapping[str, str] | None) -> 
 
 def _published_children(data_dir: Path) -> list[Path]:
     root = snapshot_root(data_dir)
+    published: list[Path] = []
     try:
         if not stat.S_ISDIR(root.stat().st_mode):
             return []
-        children = list(root.iterdir())
+        for child in root.iterdir():
+            if child.name.startswith("."):
+                continue
+            try:
+                status = child.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(status.st_mode) and not is_link_status(status):
+                published.append(child)
     except FileNotFoundError:
         return []
     except OSError as exc:
         raise DatabaseUnavailableError("snapshot inventory is unavailable") from exc
-    return [
-        child
-        for child in children
-        if child.is_dir() and not child.is_symlink() and not child.name.startswith(".")
-    ]
+    return published
 
 
 def read_retained_snapshot_members[Result](
@@ -716,11 +721,16 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
         for child in _published_children(data_dir):
             documents = child / DOCUMENTS_DIRECTORY_NAME
             try:
+                status = stat_or_none(documents, follow_symlinks=False)
+                if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                    continue
                 paths = json_documents.matching_data_paths(documents, selected)
             except OSError as exc:
                 raise DatabaseUnavailableError(f"snapshot {child.name} cannot be listed") from exc
             directories: set[Path] = set()
             for path in paths:
+                if json_documents.is_snapshot_document_path(path):
+                    continue
                 copy = documents.joinpath(*path.split("/"))
                 copy.unlink(missing_ok=True)
                 directories.add(copy.parent)

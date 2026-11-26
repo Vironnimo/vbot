@@ -23,7 +23,7 @@ import builtins
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_urlsafe
@@ -109,6 +109,10 @@ async def _release_nothing(_sessions: Sequence[SessionAddress]) -> None:
     return None
 
 
+def _keep_session_secrets(_revocation_id: str, _sessions: Sequence[SessionAddress]) -> bool:
+    return True
+
+
 def _in_scope(address: SessionAddress, scope: ArchiveScope) -> bool:
     return address.project_id == scope.project_id and (
         scope.agent_id is None or address.agent_id in (scope.agent_id, *scope.private_agent_ids)
@@ -128,7 +132,8 @@ class ArchiveServices:
     ``clock`` is the current UTC time retention compares with;
     ``close_session_transports`` closes what stays open for archived Sessions:
     Provider transports (such as a Codex WebSocket) and Portals; ``remove_session_secrets``
-    deletes the Agent Secrets bound to them, which a restore does not bring back.
+    revokes the Session Secrets and pass-through grants of committed members,
+    which a restore does not bring back. It blocks and repeats safely.
     Agent Secret grants that name an archived Identity Agent's id stay for its
     restore: ``move_agent_secrets(old, new)`` moves them to the id a restore
     gives it, ``release_agent_secrets`` drops them when its entry is purged.
@@ -157,9 +162,10 @@ class ArchiveServices:
     close_session_transports: Callable[[Sequence[SessionAddress]], Awaitable[None]] = (
         _release_nothing
     )
-    remove_session_secrets: Callable[[Sequence[SessionAddress]], Awaitable[None]] = _release_nothing
+    remove_session_secrets: Callable[[str, Sequence[SessionAddress]], bool] = _keep_session_secrets
     move_agent_secrets: Callable[[str, str], object] = _keep_agent_secrets
     release_agent_secrets: Callable[[str], object] = _keep_agent_secrets
+    session_secrets_cleanup_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 @dataclass(frozen=True)
@@ -458,10 +464,6 @@ class ArchiveService:
             await self._services.close_session_transports(addresses)
         except Exception:
             _LOGGER.exception("Could not close archived Sessions' Provider transports")
-        try:
-            await self._services.remove_session_secrets(addresses)
-        except Exception:
-            _LOGGER.exception("Could not remove archived Sessions' Secrets")
 
     async def _finish_scope_archive(
         self, entry_id: str, scope: ArchiveScope, prepared: Sequence[SessionAddress]
@@ -555,7 +557,10 @@ class ArchiveService:
             async with services.snapshot_barrier.compound_mutation_async():
                 ref = await sessions.archive(
                     address,
-                    facts={"ephemeral_expiry": True} if ephemeral_expiry else None,
+                    facts={
+                        _operations.SESSION_SECRETS_PENDING: True,
+                        **({"ephemeral_expiry": True} if ephemeral_expiry else {}),
+                    },
                     cleanup_pending=True,
                     ephemeral_idle_before=ephemeral_idle_before,
                 )

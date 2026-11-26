@@ -240,23 +240,34 @@ def test_failed_settings_seed_leaves_no_partial_document_and_can_retry(
     if existing_root:
         data_dir.mkdir()
 
-    def interrupted(staging: Path) -> None:
+    seeded = render_json_document(
+        {"defaults": {"agent": {"thinking_effort": "high"}}}, version=SETTINGS_FORMAT_VERSION
+    )
+
+    def interrupted(staging: Path, _document: str = INITIAL_SETTINGS_DOCUMENT) -> None:
         staging.write_text("{", encoding="utf-8")
         raise OSError("interrupted Settings write")
 
     with monkeypatch.context() as patch:
         patch.setattr(layout_module, "_write_initial_settings", interrupted)
         with pytest.raises(OSError):
-            initialize_data_directory(data_dir, require_new=not existing_root)
+            initialize_data_directory(
+                data_dir, require_new=not existing_root, new_root_settings=seeded
+            )
 
     assert data_dir.exists() is existing_root
     assert not (data_dir / "settings.json").exists()
     assert not list(tmp_path.glob(".data.initializing-*"))
     assert not list(data_dir.glob(".settings.initializing-*"))
 
-    result = initialize_data_directory(data_dir, require_new=not existing_root)
+    result = initialize_data_directory(
+        data_dir, require_new=not existing_root, new_root_settings=seeded
+    )
     assert result.layout.settings_file in result.created_files
     assert validate_settings_file(result.layout.settings_file).diagnostics == ()
+    assert result.layout.settings_file.read_text(encoding="utf-8") == (
+        INITIAL_SETTINGS_DOCUMENT if existing_root else seeded
+    )
 
 
 @pytest.mark.parametrize("concurrent", [False, True])

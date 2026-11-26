@@ -895,6 +895,7 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         ("alpha\u2003beta", "all_terms", {"phrase"}),
         ("\u2003alpha\u00a0beta\t", "phrase", {"phrase"}),
         ("first word second", "phrase", {"lines"}),
+        ("ab cd", "phrase", {"short-lines"}),
         ("Straße\u2003lang", "all_terms", {"unicode"}),
         ('"hello"', "all_terms", {"quoted"}),
         ("ai", "all_terms", {"short"}),
@@ -906,6 +907,7 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         "all-terms-whitespace",
         "phrase-whitespace",
         "phrase-through-line-break",
+        "short-phrase-through-line-break",
         "unicode-terms",
         "quoted-term",
         "short-token",
@@ -921,6 +923,7 @@ async def test_literal_search_honours_the_match_mode(
     for session_id, text in (
         ("phrase", "alpha beta"),
         ("lines", "first word\n\tsecond"),
+        ("short-lines", "ab\ncd"),
         ("term", "gamma"),
         ("unicode", "Die Straße ist lang"),
         ("quoted", 'Say "hello" now'),
@@ -1188,20 +1191,27 @@ async def test_index_damaged_during_a_search_is_rebuilt_once(
         nonlocal attempts
         attempts += 1
         if persistent or attempts == 1:
+            await self.read(lambda connection: None)
             raise sqlite3.DatabaseError("database disk image is malformed")
         await refresh(self, *args)
 
     monkeypatch.setattr(PassageCatalog, "refresh", damaged)
 
     if persistent:
-        with pytest.raises(RecallSearchError) as error:
+        with pytest.raises(RecallSearchError, match="unavailable"):
             await recall.search_page(request("needle"))
-        assert error.value.code == "hybrid_unavailable"
+        assert attempts == 2
+        rebuilt_identity = _identity(recall.index.path)
+        assert rebuilt_identity["database_id"] != old_identity["database_id"]
+        with pytest.raises(RecallSearchError, match="unavailable"):
+            await recall.search_page(request("needle"))
+        assert attempts == 3
+        assert _identity(recall.index.path) == rebuilt_identity
     else:
         page = await recall.search_page(request("needle"))
         assert [hit.session_id for hit in page.hits] == ["damaged"]
         assert _identity(recall.index.path)["database_id"] != old_identity["database_id"]
-    assert attempts == 2
+        assert attempts == 2
 
 
 async def test_busy_index_fails_the_search_without_discarding_it(

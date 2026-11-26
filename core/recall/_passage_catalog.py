@@ -915,11 +915,11 @@ class PassageCatalog:
         *,
         warning: Callable[[BaseException], None],
     ) -> T:
-        """Run *operation*; a damaged database is discarded and it runs once more.
+        """Run *operation* and retry once when damage caused a discard.
 
-        ``warning`` reports each damage before the discard. Contention and
-        unavailability never discard. A canonical read failure propagates
-        unchanged.
+        The kernel discards for each distinct failure once per index instance.
+        Contention and unavailability never discard. A canonical read failure
+        propagates unchanged.
         """
         for attempt in range(2):
             try:
@@ -927,23 +927,17 @@ class PassageCatalog:
             except SourceReadError as failure:
                 raise failure.error from failure.error.__cause__
             except Exception as error:
-                if projection_failure(error) != "rebuild":
+                if attempt or not await self.discard_if_damaged(error):
                     raise
                 warning(error)
-                await self.discard_quietly()
-                if attempt:
-                    raise
         raise AssertionError("unreachable")
 
-    async def discard_if_damaged(self, error: BaseException) -> None:
-        """Discard the database when *error* shows it is damaged, so it is rebuilt."""
+    async def discard_if_damaged(self, error: BaseException) -> bool:
+        """Discard for new damage. Return whether the database was discarded."""
         if projection_failure(error) == "rebuild":
-            await self.discard_quietly()
-
-    async def discard_quietly(self) -> None:
-        """Discard the database; one still open elsewhere is left for later."""
-        with contextlib.suppress(DatabaseError):
-            await self._database.discard_async()
+            with contextlib.suppress(DatabaseError):
+                return await self._database.run_async(self._database.discard_for, error)
+        return False
 
     def close(self) -> None:
         """Release the database; later operations fail as unavailable."""

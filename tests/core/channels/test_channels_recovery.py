@@ -506,6 +506,54 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
 
 
 @pytest.mark.asyncio
+async def test_service_close_waits_for_a_cancelled_restarts_config_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config(enabled=True)
+    ChannelStorage(tmp_path).save(config)
+    service = make_service(tmp_path)
+    reading, cancelling, finish_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    def fail_start(_config: ChannelConfig) -> ChannelAdapter:
+        raise ChannelConfigError("cannot connect")
+
+    async def read_config(_channel_id: str) -> ChannelConfig:
+        reading.set()
+        try:
+            await finish_read.wait()
+        except asyncio.CancelledError:
+            # A started file read takes time to finish after cancellation.
+            cancelling.set()
+            await finish_read.wait()
+            raise
+        return config
+
+    monkeypatch.setattr(service, "_create_adapter", fail_start)
+    monkeypatch.setattr(service._connections, "_restart_delay_seconds", lambda _: 0)
+    monkeypatch.setattr(service._connections, "_get_channel", read_config)
+    service.start()
+    closing = None
+    try:
+        await asyncio.wait_for(reading.wait(), timeout=1)
+        service.stop_channel(config.id)
+        await asyncio.wait_for(cancelling.wait(), timeout=1)
+        adapter_stop = service._connections.stopping(config.id)
+        if adapter_stop is not None:
+            await adapter_stop
+
+        closing = asyncio.create_task(service.aclose())
+        await asyncio.sleep(0)
+        assert not closing.done()
+    finally:
+        finish_read.set()
+        if closing is not None:
+            await closing
+        else:
+            await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fail_initial_construction", [False, True])
 async def test_construction_failure_does_not_end_automatic_recovery(
     tmp_path: Path,

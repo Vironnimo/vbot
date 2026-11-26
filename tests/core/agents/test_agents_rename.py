@@ -216,6 +216,26 @@ def test_rename_moves_complete_agent_tree_and_rebases_internal_workspace(
     assert not _record(store).exists()
 
 
+def test_rename_waits_for_pending_session_secret_cleanup(store: AgentStore) -> None:
+    store.create("coder", "Coder")
+    sessions = store._session_manager()
+    source = sessions.create("coder", session_id="one")
+    ref = asyncio.run(
+        sessions.archive(
+            source.address, facts={"session_secrets_pending": True}, cleanup_pending=True
+        )
+    )
+    with pytest.raises(AgentError, match="Secret cleanup"):
+        store.rename("coder", "researcher")
+    assert store.get("coder").id == "coder"
+    assert not _record(store).exists()
+    assert sessions.archive_ledger.session_secrets_reserved(source.address)
+
+    sessions.archive_ledger.update_facts(ref.entry_key, {"session_secrets_pending": False})
+    result = store.rename("coder", "researcher")
+    store.finish_rename(result.rename)
+
+
 def test_rename_preserves_external_workspace(store: AgentStore, tmp_path: Path) -> None:
     workspace = tmp_path / "external-workspace"
     store.create("coder", "Coder Agent", workspace=workspace)

@@ -85,6 +85,12 @@ class ArchiveNotRestorableError(ArchiveEntryError):
         self.blockers = tuple(blockers)
 
 
+class ArchivedSessionSecretsPendingError(ArchiveEntryError):
+    """The entry must keep its members until its Session Secret revocation succeeds."""
+
+    code = "session_secrets_pending"
+
+
 __all__ = [
     "ArchiveEntryBusyError",
     "ArchiveEntryError",

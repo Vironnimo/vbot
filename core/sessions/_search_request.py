@@ -67,19 +67,24 @@ class SessionSearchRequest:
 
     @cached_property
     def timeline_index_query(self) -> LiteralSearchQuery:
-        # Use a guaranteed substring of each term to find candidates; the
-        # original literal query still decides membership, including short terms.
+        # The original query checks membership. An OR requires an indexed
+        # anchor for every alternative, otherwise scan the addressed Session.
         expansions, left, right = _fold_boundaries()
+        any_term = self.match_mode == "any_term"
         anchors = []
         for term in self.literal_query.folded_values:
+            term_anchors = []
             for piece in expansions.split(term):
                 while piece.startswith(left):
                     piece = piece[1:]
                 while piece.endswith(right):
                     piece = piece[:-1]
                 if len(piece) >= 3:
-                    anchors.append(piece)
-        return LiteralSearchQuery(" ".join(anchors))
+                    term_anchors.append(piece)
+            if any_term and not term_anchors:
+                return LiteralSearchQuery("")
+            anchors.extend(term_anchors)
+        return LiteralSearchQuery(" ".join(anchors), "any_term" if any_term else "all_terms")
 
     @property
     def empty(self) -> bool:

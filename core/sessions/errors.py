@@ -96,11 +96,11 @@ class ArchiveMembersManagedError(ArchiveEntryError):
 
 
 class ArchiveAddressTakenError(ArchiveEntryError):
-    """Raised when live Sessions occupy addresses a restore would give back."""
+    """Raised when Session addresses a restore would give back are in use."""
 
     def __init__(self, entry_id: str, addresses: tuple[SessionAddress, ...]) -> None:
         super().__init__(
-            f"cannot restore archive entry {entry_id}: live Sessions already use "
+            f"cannot restore archive entry {entry_id}: Session addresses already in use: "
             + ", ".join(address.session_id for address in addresses)
         )
         self.entry_id = entry_id

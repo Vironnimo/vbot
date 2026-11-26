@@ -150,14 +150,21 @@ def test_a_damaged_json_document_is_marked_and_never_restored(
     assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
 
 
-@pytest.mark.parametrize("content", INVALID_JSON, ids=["torn-json", "integer-limit"])
+@pytest.mark.parametrize(
+    "content", [*INVALID_JSON, None], ids=["torn-json", "integer-limit", "newer-manifest"]
+)
 def test_unreadable_manifests_keep_their_objects_and_leave_purging_incomplete(
-    data_dir: Path, content: bytes
+    data_dir: Path, content: bytes | None
 ) -> None:
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     backup_id = _backup(data_dir)
     stored = _objects(data_dir)
     manifest = config_backup_root(data_dir) / "backups" / f"{backup_id}.json"
+    if content is None:
+        payload = json.loads(manifest.read_bytes())
+        payload["manifest_version"] = 2
+        payload["files"][".env"] = payload["files"]["settings.json"]
+        content = json.dumps(payload).encode("utf-8")
     manifest.write_bytes(content)
 
     with pytest.raises(DatabaseCorruptError):

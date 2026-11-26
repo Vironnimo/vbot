@@ -139,28 +139,32 @@ def search(
         if _store_fts._fts_health_from_connection(connection, verify_coverage=False).available:
             tool_inclusive = request.tool_inclusive
             # SQLite builds without the trigram tokenizer have no trigram index.
-            index_query = request.timeline_index_query if request.timeline_only else literal
-            trigram = (
-                request.roles is not None
-                and set(request.roles).issubset(FTS_TRIGRAM_ROLES)
-                and index_query.trigram_supported
-                and _store_fts._fts_table_exists(connection, FTS_TRIGRAM_TABLE)
-            )
-            if request.timeline_only and not trigram:
+            index_query = (
+                request.timeline_index_query if request.timeline_only else literal
+            ).trigram_candidates
+            if index_query is not None and (
+                request.roles is None
+                or not set(request.roles).issubset(FTS_TRIGRAM_ROLES)
+                or not _store_fts._fts_table_exists(connection, FTS_TRIGRAM_TABLE)
+            ):
+                index_query = None
+            if request.timeline_only and index_query is None:
                 hits, complete = check.run(
-                    _scan_candidates(connection, search_filter, request.order), ranked=False
+                    _scan_candidates(connection, search_filter, request.order)
                 )
                 return SessionSearchResult(tuple(hits), complete, "scan", "timeline_substring")
-            table = FTS_TRIGRAM_TABLE if trigram else FTS_TABLE
+            if index_query is not None:
+                table, expression = FTS_TRIGRAM_TABLE, index_query.fts_expression
+            else:
+                table, expression = FTS_TABLE, literal.fts_expression
             hits, complete = check.run(
                 _fts_candidates(
                     connection,
                     table,
-                    "{content search_text} : (" + index_query.fts_expression + ")",
+                    "{content search_text} : (" + expression + ")",
                     search_filter,
                     request.order,
-                ),
-                ranked=request.order == "relevance",
+                )
             )
             # The trigram index omits Tool rows, so a Tool-inclusive search uses
             # whole-token FTS; when that finds nothing, substrings are scanned.
@@ -169,9 +173,7 @@ def search(
             fallback_reason = "tool_inclusive"
         else:
             fallback_reason = "fts_unavailable"
-    hits, complete = check.run(
-        _scan_candidates(connection, search_filter, request.order), ranked=False
-    )
+    hits, complete = check.run(_scan_candidates(connection, search_filter, request.order))
     return SessionSearchResult(tuple(hits), complete, "scan", fallback_reason)
 
 
@@ -230,8 +232,8 @@ def _fts_candidates(
     """Enumerate eligible FTS hits by rank, or by Message time.
 
     One full ``MATCH`` scan ranks every hit, so bm25 statistics stay those of
-    the whole index; rank order breaks ties by key here and by recency when
-    the candidates are checked. Only the hits are checked for being current in
+    the whole index; rank order breaks ties by recency and then by key
+    before applying the candidate limit. Only the hits are checked for being current in
     an eligible Session, each by its key, so the cost follows the hits and not
     the size of the store.
     """
@@ -240,10 +242,11 @@ def _fts_candidates(
     if order == "relevance":
         return connection.execute(
             f"WITH {with_sql}, "
-            f"ranked (k, rank) AS MATERIALIZED (SELECT rowid, bm25({fts_table}) FROM {fts_table} "
-            f"WHERE {fts_table} MATCH ? AND EXISTS (SELECT 1 FROM entries AS e "
-            f"WHERE e.entry_key = {fts_table}.rowid AND {current_sql})) "
-            "SELECT k, rank FROM ranked ORDER BY rank, k LIMIT ?",
+            f"ranked (k, rank, created_at) AS MATERIALIZED ("
+            f"SELECT e.entry_key, bm25({fts_table}), e.created_at FROM {fts_table} "
+            f"JOIN entries AS e ON e.entry_key = {fts_table}.rowid "
+            f"WHERE {fts_table} MATCH ? AND {current_sql}) "
+            "SELECT k, rank FROM ranked ORDER BY rank, created_at DESC, k LIMIT ?",
             (*search_filter.eligible_params, expression, *current_params, budget),
         )
     direction = "ASC" if order == "oldest" else "DESC"
@@ -300,18 +303,14 @@ class _Check:
         self._roles = frozenset(SESSION_RECALL_CONVERSATION_ROLES)
         self._artifact_tools = RECALL_TOOL_RESULT_NAMES
 
-    def run(
-        self, cursor: sqlite3.Cursor, *, ranked: bool
-    ) -> tuple[builtins.list[SessionSearchHit], bool]:
+    def run(self, cursor: sqlite3.Cursor) -> tuple[builtins.list[SessionSearchHit], bool]:
         """Return the first ``limit`` matches and whether the budget covered them."""
         budget = _store_values._SEARCH_CANDIDATE_LIMIT
         hits: builtins.list[SessionSearchHit] = []
         with closing(cursor):
-            for batch in _batches(cursor, first=self._limit, keep_ties=ranked):
-                ranks = dict(batch)
-                rows = self._rows(ranks)
-                keys = _rank_order(ranks, rows) if ranked else builtins.list(ranks)
-                for key in keys:
+            for batch in _batches(cursor, first=self._limit):
+                rows = self._rows(key for key, _ in batch)
+                for key, rank in batch:
                     if budget == 0:
                         return hits, False
                     budget -= 1
@@ -328,7 +327,7 @@ class _Check:
                             role=str(row["role"]),
                             timestamp=str(row["created_at"]),
                             text=text,
-                            rank=ranks[key],
+                            rank=rank,
                             message_index=int(row["seq"]),
                             run_id=row["run_id"],
                         )
@@ -386,23 +385,14 @@ class _Check:
         return str(row["text"] or "")
 
 
-def _batches(rows: Iterable[Any], *, first: int, keep_ties: bool) -> Iterator[_Batch]:
-    """Group ordered ``(key, rank)`` rows; ranked batches never split a rank."""
+def _batches(rows: Iterable[Any], *, first: int) -> Iterator[_Batch]:
+    """Group ordered ``(key, rank)`` rows for keyed text reads."""
     size = min(max(first, _MIN_FIRST_BATCH), _CHECK_BATCH)
     batch: _Batch = []
     for key, rank in rows:
-        if len(batch) >= size and not (keep_ties and float(rank) == batch[-1][1]):
+        if len(batch) >= size:
             yield batch
             batch, size = [], _CHECK_BATCH
         batch.append((int(key), float(rank)))
     if batch:
         yield batch
-
-
-def _rank_order(ranks: dict[int, float], rows: dict[int, sqlite3.Row]) -> builtins.list[int]:
-    """Order keys like ``ORDER BY rank, created_at DESC, entry_key``."""
-    stamps = {key: rows[key]["created_at"] if key in rows else None for key in ranks}
-    ordered = sorted(ranks)
-    ordered.sort(key=lambda key: (stamps[key] is not None, stamps[key] or ""), reverse=True)
-    ordered.sort(key=ranks.__getitem__)
-    return ordered

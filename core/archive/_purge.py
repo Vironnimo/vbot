@@ -21,12 +21,14 @@ from typing import TYPE_CHECKING
 from core.archive._operations import (
     cleanup_agent,
     cleanup_currents,
+    cleanup_session_secrets,
     holds_agent_id_grants,
     private_agent_ids,
     prune_empty_parents,
     stored_path,
 )
 from core.archive._types import KeptEntry, PendingPurge, PurgedEntry, PurgeOutcome, SkippedPurge
+from core.archive.errors import ArchivedSessionSecretsPendingError
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_FILES,
@@ -159,6 +161,7 @@ def purge_entries(
         try:
             if should_claim is not None and not should_claim(entry):
                 continue
+            cleanup_session_secrets(services, entry)
             if bulk:
                 claimed.append(ledger.begin_purge(entry.entry_id, check=_check_bulk_claim))
             else:
@@ -176,6 +179,12 @@ def purge_entries(
                 error.state,
             )
             skipped.append(SkippedPurge(entry.entry_id, BUSY, error.state))
+        except ArchivedSessionSecretsPendingError as error:
+            _failed(entry.entry_id, error)
+            if entry.state == ARCHIVE_STATE_PURGING:
+                pending.append(PendingPurge(entry.entry_id, error.code))
+            else:
+                skipped.append(SkippedPurge(entry.entry_id, error.code, entry.state))
         except Exception as error:
             # The claim changed nothing; an entry already ``purging`` stays so.
             failure = _failed(entry.entry_id, error)

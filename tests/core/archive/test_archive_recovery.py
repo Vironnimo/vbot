@@ -7,12 +7,17 @@ import os
 import shutil
 import sys
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from core.agents import AgentError, AgentPlacement
+from core.archive import ArchiveNotRestorableError, ArchiveService
+from core.secrets._agent_secret_model import agent_address
+from core.secrets.agent_secrets import AgentSecrets, SecretRecordError
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_FILES,
@@ -24,6 +29,7 @@ from core.sessions import (
     ArchiveEntryBusyError,
     ArchiveEntryFilter,
     ArchiveTree,
+    ChatSessionError,
     SessionAddress,
 )
 from tests.core.archive.archive_test_support import (
@@ -32,10 +38,193 @@ from tests.core.archive.archive_test_support import (
     legacy_agent_entry,
 )
 from tests.core.archive.archive_test_support import world as world
+from tests.core.secrets.secrets_test_support import open_store
 
 
 def _fail(*_args: Any, **_kwargs: Any) -> Any:
     raise OSError("stopped here")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,retry", [("session", "restore"), ("agent", "startup"), ("project", "purge")]
+)
+async def test_failed_session_secret_cleanup_survives_the_archive_commit(
+    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, retry: str
+) -> None:
+    owner = agent_with_session(world, "coder")
+    project_id = "work" if kind == "project" else None
+    if project_id is not None:
+        world.projects.create(project_id, "Work", tmp_path / "repo")
+        world.sessions.create(owner.id, project_id=project_id, session_id=owner.current_session_id)
+    address = SessionAddress(project_id, owner.id, owner.current_session_id)
+    survivor = agent_with_session(world, "survivor")
+    recipient = SessionAddress(None, survivor.id, survivor.current_session_id)
+    local = world.secrets.create(
+        name="LOCAL_TOKEN",
+        kind="token",
+        values={"value": "local-fixture"},
+        actor="user",
+        lifetime="session",
+        agents=(agent_address(address),),
+        session_id=address.session_id,
+    )
+    shared = world.secrets.create(
+        name="SHARED_TOKEN",
+        kind="token",
+        values={"value": "shared-fixture"},
+        actor="user",
+        agents=(agent_address(address),),
+    )
+    world.secrets.pass_to_session(address, [shared.name], recipient)
+    granted = world.secrets.lookup(recipient, shared.name, passed_only=True)
+    assert granted is not None and granted.id == shared.id
+    with monkeypatch.context() as outage:
+        outage.setattr(world.secrets._store, "update", _fail)
+        if kind == "agent":
+            entry_id = (await world.service.archive_agent(owner.id)).entry_id
+        elif project_id is not None:
+            entry_id = (await world.service.archive_project(project_id)).entry_id
+        else:
+            entry_id = (await world.service.archive_session(address)).entry_id
+        entry = world.entry(entry_id)
+        assert (entry.state, entry.cleanup_pending, entry.facts.get("session_secrets_pending")) == (
+            "archived",
+            True,
+            True,
+        )
+        assert not world.sessions.exists(address)
+        assert world.secrets.lookup(recipient, shared.name, passed_only=True) is None
+        with pytest.raises(ChatSessionError):
+            world.sessions.create(
+                address.agent_id, project_id=address.project_id, session_id=address.session_id
+            )
+        with pytest.raises(SecretRecordError):
+            world.secrets.create(
+                name="NEW_TOKEN",
+                kind="token",
+                values={"value": "fresh-fixture"},
+                actor="user",
+                lifetime="once",
+                agents=(agent_address(address),),
+                session_id=address.session_id,
+            )
+        if retry == "restore":
+            preview = await world.service.restore_check(entry_id)
+            assert preview.possible
+            assert [warning.code for warning in preview.warnings] == ["session_secrets_pending"]
+            with pytest.raises(ArchiveNotRestorableError) as failure:
+                await world.service.restore(entry_id)
+            assert [blocker.code for blocker in failure.value.blockers] == [
+                "session_secrets_pending"
+            ]
+        elif retry == "purge":
+            rejected = await world.service.purge([entry_id])
+            assert [item.reason for item in rejected.skipped] == ["session_secrets_pending"]
+        else:
+            world.service.recover()
+        assert world.entry(entry_id).facts.get("session_secrets_pending") is True
+
+    secrets = world.secrets
+    if retry == "restore":
+        restored = await world.service.restore(entry_id)
+        assert restored.addresses == (address,)
+        assert "session_secrets_pending" not in [warning.code for warning in restored.warnings]
+    elif retry == "purge":
+        purged = await world.service.purge([entry_id])
+        assert [item.entry_id for item in purged.purged] == [entry_id]
+        assert not world.sessions.exists(address)
+    else:
+        secrets = AgentSecrets(
+            open_store(tmp_path, world.data_dir),
+            clock=lambda: datetime.now(UTC),
+            session_secrets_reserved=world.sessions.archive_ledger.session_secrets_reserved,
+        )
+        secrets.reload()
+        reopened = ArchiveService(
+            replace(world.services, remove_session_secrets=secrets.remove_archived_sessions)
+        )
+        reopened.recover()
+        assert not world.entry(entry_id).cleanup_pending
+        # Cleanup no longer reserves the old address, even though the entry is still archived.
+        world.sessions.create(address.agent_id, session_id=address.session_id)
+        reopened.recover()
+        assert world.sessions.exists(address)
+    assert secrets.get(local.id) is None
+    assert secrets.lookup(recipient, shared.name, passed_only=True) is None
+    assert secrets.get(shared.id) == shared
+
+
+@pytest.mark.asyncio
+async def test_pending_archive_cleanup_preserves_a_live_replacement(
+    world: ArchiveWorld,
+) -> None:
+    owner = agent_with_session(world, "coder")
+    address = SessionAddress(None, owner.id, owner.current_session_id)
+    outcome = await world.service.archive_session(address)
+    replacement = world.sessions.create(owner.id, session_id=address.session_id)
+    secret = world.secrets.create(
+        name="REPLACEMENT_TOKEN",
+        kind="token",
+        values={"value": "replacement-fixture"},
+        actor="user",
+        lifetime="session",
+        agents=(owner.id,),
+        session_id=address.session_id,
+    )
+    # Simulate a live namesake created by a writer that did not enforce the reservation.
+    entry = world.entry(outcome.entry_id)
+    world.sessions.archive_ledger.update_facts(entry.entry_key, {"session_secrets_pending": True})
+
+    check = await world.service.restore_check(outcome.entry_id, target_id="another-session")
+    assert [blocker.code for blocker in check.blockers] == ["session_secrets_pending"]
+    with pytest.raises(ArchiveNotRestorableError):
+        await world.service.restore(outcome.entry_id, target_id="another-session")
+    result = await world.service.purge([outcome.entry_id])
+    assert [item.reason for item in result.skipped] == ["session_secrets_pending"]
+    assert world.entry(outcome.entry_id).state == "archived"
+    assert world.sessions.get(address).generation_id == replacement.generation_id
+    assert world.secrets.get(secret.id) == secret
+
+
+@pytest.mark.asyncio
+async def test_pending_archive_from_a_data_snapshot_preserves_new_secret_bindings(
+    world: ArchiveWorld, tmp_path: Path
+) -> None:
+    owner = agent_with_session(world, "coder")
+    address = SessionAddress(None, owner.id, owner.current_session_id)
+    first_generation = world.sessions.get(address).generation_id
+    outcome = await world.service.archive_session(address)
+    # The first cleanup had no Session Secrets, but must leave a receipt.
+    world.sessions.create(owner.id, session_id=address.session_id)
+    secret = world.secrets.create(
+        name="NEW_TOKEN",
+        kind="token",
+        values={"value": "new-fixture"},
+        actor="user",
+        lifetime="session",
+        agents=(owner.id,),
+        session_id=address.session_id,
+    )
+    # Model a data snapshot taken with cleanup pending. Restoring it rolls
+    # Sessions back to that point, leaving the Secret Store as it is now.
+    world.sessions.delete(address)
+    entry = world.entry(outcome.entry_id)
+    world.sessions.archive_ledger.update_facts(entry.entry_key, {"session_secrets_pending": True})
+    secrets = AgentSecrets(open_store(tmp_path, world.data_dir), clock=lambda: datetime.now(UTC))
+    secrets.reload()
+    reopened = ArchiveService(
+        replace(world.services, remove_session_secrets=secrets.remove_archived_sessions)
+    )
+    with pytest.raises(ArchiveNotRestorableError) as rejected:
+        await reopened.restore(entry.entry_id)
+    assert [blocker.code for blocker in rejected.value.blockers] == ["session_secrets_pending"]
+    assert not world.sessions.exists(address)
+    assert secrets.get(secret.id) == secret
+    secrets.delete(secret.id, actor="user")
+    await reopened.restore(entry.entry_id)
+    assert world.sessions.get(address).generation_id == first_generation
+    assert secrets.lookup(address, "NEW_TOKEN") is None
 
 
 @pytest.mark.asyncio

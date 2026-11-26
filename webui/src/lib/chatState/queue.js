@@ -1,5 +1,5 @@
 import { t } from '../i18n.js';
-import { formatAgentAddress, parseAgentAddress } from '../agentAddress.js';
+import { formatAgentAddress } from '../agentAddress.js';
 import {
   sessionKey,
   supersedeRenamedSessionKey,
@@ -82,7 +82,7 @@ export function createChatQueue({
 
   async function removeQueued(sessionState, queuedMessageId) {
     if (!sessionState) {
-      return;
+      return false;
     }
     sessionState.actionError = '';
     try {
@@ -94,9 +94,12 @@ export function createChatQueue({
       removeQueuedMessage(sessionState, queuedMessageId);
       // Replace earlier reads while keeping changes made by other windows.
       await syncSessionQueue(sessionState);
+      return true;
     } catch (error) {
-      if (await reportQueueItemSteering(sessionState, error)) return;
+      if (await reportQueueItemSteering(sessionState, error)) return false;
+      await syncSessionQueue(sessionState);
       sessionState.actionError = `${t('queue.removeError')} ${errorMessage(error)}`;
+      return false;
     }
   }
 
@@ -189,15 +192,12 @@ export function createChatQueue({
     if (!scope.sessionId) {
       return true;
     }
-    for (const sessionState of Object.values(chatState.sessions)) {
-      const { agentId } = parseAgentAddress(sessionState.agentId);
-      if (
-        sessionState.sessionId === scope.sessionId &&
-        agentId === scope.agentId
-      ) {
-        void refreshSessionQueue(sessionState);
-      }
-    }
+    const key = sessionKey(
+      formatAgentAddress(scope.agentId, scope.projectId),
+      scope.sessionId,
+    );
+    const sessionState = chatState.sessions[key];
+    if (sessionState) void refreshSessionQueue(sessionState);
     return true;
   }
 

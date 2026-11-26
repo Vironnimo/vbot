@@ -14,6 +14,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +27,7 @@ from core.agents import (
     ArchivedAgent,
 )
 from core.archive._types import AgentArchiveOutcome, ProjectArchiveOutcome
+from core.archive.errors import ArchivedSessionSecretsPendingError
 from core.projects import PROJECT_FORMAT_VERSION, ProjectError
 from core.sessions import (
     ARCHIVE_ENTRIES_DIR,
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     from core.archive.archive import ArchiveServices
 
 _LOGGER = get_logger("archive")
+SESSION_SECRETS_PENDING = "session_secrets_pending"
 
 
 def payload_path(entry_id: str, name: str) -> str:
@@ -113,7 +116,7 @@ def archive_agent(
                 external_workspace = (
                     archived.agent.workspace if archived.workspace_external else None
                 )
-                facts = _agent_facts(archived)
+                facts = {**_agent_facts(archived), SESSION_SECRETS_PENDING: True}
                 if members:
                     facts["private_agents"] = [
                         {**_agent_facts(member), "agent_id": member.agent.id} for member in members
@@ -203,9 +206,48 @@ def cleanup_currents(services: ArchiveServices, entry: ArchiveEntry) -> dict[str
     scope = (
         ArchiveScope(project_id=entry.project_id) if entry.kind == ARCHIVE_KIND_PROJECT else None
     )
+    cleanup_session_secrets(services, entry)
     currents = _repair_review_currents(services, entry.entry_key, scope)
     services.sessions.archive_ledger.finish_cleanup(entry.entry_key)
     return currents
+
+
+def cleanup_session_secrets(services: ArchiveServices, entry: ArchiveEntry) -> None:
+    """Revoke the reserved generations' bindings before releasing their addresses."""
+    if entry.facts.get(SESSION_SECRETS_PENDING) is not True:
+        return
+    sessions = services.sessions
+    ledger = sessions.archive_ledger
+    with services.snapshot_barrier.compound_mutation(), services.session_secrets_cleanup_lock:
+        current = ledger.entry_by_key(entry.entry_key)
+        if (
+            current is None
+            or current.entry_id != entry.entry_id
+            or current.facts.get(SESSION_SECRETS_PENDING) is not True
+        ):
+            return
+        members = ledger.members(entry.entry_key, limit=None)
+        addresses = tuple(member.address for member in members)
+        if any(sessions.exists(address) for address in addresses):
+            raise ArchivedSessionSecretsPendingError(
+                "a live Session holds a reserved address; its Secret bindings cannot be "
+                "distinguished from the archived generation's bindings"
+            )
+        generations = "\0".join(sorted(member.generation_id for member in members))
+        revocation_id = f"{entry.entry_id}-{sha256(generations.encode()).hexdigest()}"
+        try:
+            removed = services.remove_session_secrets(revocation_id, addresses)
+        except Exception as error:
+            raise ArchivedSessionSecretsPendingError(
+                "archived Session Secrets could not be removed; restore access to the "
+                "Secret Store and retry"
+            ) from error
+        if not removed:
+            raise ArchivedSessionSecretsPendingError(
+                "Session Secret cleanup already finished, and the reserved addresses now have "
+                "new Secret bindings. Resolve them in Settings before retrying"
+            )
+        ledger.update_facts(entry.entry_key, {SESSION_SECRETS_PENDING: False})
 
 
 def _agent_facts(archived: ArchivedAgent) -> dict[str, Any]:
@@ -233,6 +275,7 @@ def cleanup_agent(services: ArchiveServices, entry: ArchiveEntry) -> tuple[str, 
     """
     ledger = services.sessions.archive_ledger
     members = private_agent_ids(entry)
+    cleanup_session_secrets(services, entry)
     _repair_review_currents(
         services, entry.entry_key, ArchiveScope(agent_id=entry.agent_id, private_agent_ids=members)
     )
@@ -326,7 +369,10 @@ def archive_project(
                 backed_up_files[agent.id] = tuple(result.backed_up_files)
             with services.projects.archive_files(project_id, tree):
                 session_count = ledger.commit_scope(
-                    ref.entry_key, ArchiveScope(project_id=project_id), cleanup_pending=True
+                    ref.entry_key,
+                    ArchiveScope(project_id=project_id),
+                    facts={SESSION_SECRETS_PENDING: True},
+                    cleanup_pending=True,
                 )
         except BaseException:
             if _undo_unroots(services, completed):

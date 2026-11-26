@@ -35,8 +35,10 @@ from core.secrets.agent_secrets import AgentSecrets
 from core.secrets.store import SecretStore
 from core.sessions import ChatSessionManager, SessionAddress
 from core.storage.temp_files import TemporaryFileManager, artifact_owner
+from core.tools import _command_checkpoint as command_checkpoint_module
 from core.tools import _command_decoding as command_decoding_module
 from core.tools import _command_output as command_output_module
+from core.tools import command_manager as command_manager_module
 from core.tools._command_cleaning import OutputCleaner, OutputUpdate
 from core.tools._command_record import CommandRecord
 from core.tools._interpreter_host import InterpreterHost
@@ -1427,6 +1429,50 @@ async def test_a_delivery_formatted_after_restart_names_only_paths_its_session_m
 
 
 @pytest.mark.asyncio
+async def test_new_command_ids_skip_checkpoints_still_recovering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "sessions"
+    write_bootstrap_marker(data)
+    sessions = ChatSessionManager(data)
+    sessions.create(OWNER.agent_id, OWNER.session_id, OWNER.project_id)
+    try:
+        async with command_harness(tmp_path, checkpoint_store=sessions) as previous:
+            retained_id, process = await previous.launch(command="old command")
+            await previous.manager.to_background_durably(retained_id, deliver=False)
+            process.exit(0)
+            await previous.finish(retained_id)
+
+        reading, release = asyncio.Event(), asyncio.Event()
+        read_unfinished_log = command_checkpoint_module._read_unfinished_log
+
+        async def delayed_read(*args: Any) -> Any:
+            reading.set()
+            await release.wait()
+            return await read_unfinished_log(*args)
+
+        new_id = command_manager_module.new_id
+
+        def colliding_id(prefix: str, *, claim: Callable[[str], bool]) -> str:
+            return retained_id if claim(retained_id) else new_id(prefix, claim=claim)
+
+        monkeypatch.setattr(command_checkpoint_module, "_read_unfinished_log", delayed_read)
+        monkeypatch.setattr(command_manager_module, "new_id", colliding_id)
+        async with command_harness(tmp_path, checkpoint_store=sessions) as restored:
+            try:
+                await reading.wait()
+                new_command, _ = await restored.launch(command="new command")
+                assert new_command != retained_id
+            finally:
+                release.set()
+            await restored.manager.wait_recovered()
+            assert restored.manager.report(retained_id).command == "old command"
+            assert restored.manager.report(new_command).command == "new command"
+    finally:
+        sessions.close()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_checkpoint_cannot_be_hidden_by_another_commands_write(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1468,6 +1514,10 @@ async def test_a_failed_checkpoint_cannot_be_hidden_by_another_commands_write(
             with pytest.raises(OSError, match="checkpoint disk unavailable"):
                 await harness.manager.flush()
             assert [row["command_id"] for row in sessions.background_command_read()] == [second]
+            assert await harness.manager.close_scope(OTHER) == 0
+            await harness.manager.close_execution_group(
+                GROUP.extension, GROUP.group_id, GROUP.epoch
+            )
             fail.clear()
             await harness.advance(2)
             await eventually(lambda: len(harness.sink.submissions) == 2)

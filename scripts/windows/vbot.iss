@@ -28,6 +28,7 @@ AppPublisher=The vBot Authors
 DefaultDirName={localappdata}\Programs\vBot
 DefaultGroupName=vBot
 PrivilegesRequired=lowest
+SetupMutex=vBotFirstInstall
 OutputDir={#BuildOutputDir}
 OutputBaseFilename=vBot-{#AppVersion}-windows-x86_64-{#InstallShape}
 Compression=lzma2/max
@@ -39,9 +40,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ChangesEnvironment=yes
 
 [Files]
-Source: "{#PayloadDir}\vBot.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\vBot.GUI.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\versions\{#VersionId}\*"; DestDir: "{tmp}\vbot-payload"; Flags: recursesubdirs createallsubdirs deleteafterinstall
+Source: "{#PayloadDir}\versions\{#VersionId}\*"; DestDir: "{tmp}\vbot-payload"; Flags: recursesubdirs dontcopy noencryption
 
 [Tasks]
 #if InstallShape != "desktop-client"
@@ -67,6 +66,7 @@ Type: filesandordirs; Name: "{app}"
 [Code]
 var
   RemovalReserved: Boolean;
+  PayloadExtracted: Boolean;
 
 function WithoutOwnedPath(CurrentValue: String; OwnedPath: String): String;
 var
@@ -167,10 +167,8 @@ begin
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function InstallParameters(): String;
 var
-  ExitCode: Integer;
-  Parameters: String;
   ServerHost: String;
   ServerPort: String;
   ServerData: String;
@@ -182,10 +180,8 @@ var
   TlsCert: String;
   TlsKey: String;
 begin
-  if CurStep <> ssPostInstall then
-    exit;
 #if InstallShape == "desktop-client"
-  Parameters := 'application install --root "' + ExpandConstant('{app}') +
+  Result := 'application install --root "' + ExpandConstant('{app}') +
     '" --payload "' + ExpandConstant('{tmp}\vbot-payload') +
     '" --shape {#InstallShape} --public-key "{#ReleasePublicKey}" --channel {#UpdateChannel}';
 #else
@@ -207,7 +203,7 @@ begin
     UnsafeParameter(PublicUrl) or UnsafeParameter(TrustedProxies) or
     UnsafeParameter(TlsCert) or UnsafeParameter(TlsKey) then
     RaiseException('vBot installer parameters contain unsupported characters.');
-  Parameters := 'application install --root "' + ExpandConstant('{app}') +
+  Result := 'application install --root "' + ExpandConstant('{app}') +
     '" --payload "' + ExpandConstant('{tmp}\vbot-payload') +
     '" --shape {#InstallShape} --port "' + ServerPort +
     '" --data-dir "' + ServerData + '" --public-key "{#ReleasePublicKey}" --channel {#UpdateChannel}' +
@@ -217,9 +213,47 @@ begin
     RepeatedOption('--trusted-proxy', TrustedProxies) + OptionalOption('--tls-cert', TlsCert) +
     OptionalOption('--tls-key', TlsKey);
 #endif
-  if not ExecAndLogOutput(ExpandConstant('{app}\vBot.exe'), Parameters, '', SW_HIDE,
-    ewWaitUntilTerminated, ExitCode, nil) or (ExitCode <> 0) then
-    RaiseException('vBot application configuration failed; setup cannot continue.');
+end;
+
+function RunPackageInstaller(const Phase: String): Boolean;
+var
+  ExitCode: Integer;
+begin
+  { Use the installer-bundled executable, even if the destination already has one. }
+  Result := ExecAndLogOutput(ExpandConstant('{tmp}\vbot-payload\runtime\vBot.exe'),
+    InstallParameters() + ' ' + Phase, '', SW_HIDE, ewWaitUntilTerminated, ExitCode, nil)
+    and (ExitCode = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if FileExists(ExpandConstant('{app}\application.json')) and
+    not DirExists(ExpandConstant('{app}\.install-pending')) then
+  begin
+    Result := 'vBot is already installed here. Use vbot update to update the existing application.';
+    exit;
+  end;
+  try
+    if not PayloadExtracted then
+    begin
+      ExtractTemporaryFiles('{tmp}\vbot-payload\*');
+      PayloadExtracted := True;
+    end;
+    { Validate and reserve the target before Setup registers the uninstaller. }
+    if not RunPackageInstaller('--defer-completion') then
+      Result := 'vBot could not prepare the selected installation. See the Setup log for details.';
+  except
+    Result := GetExceptionMessage;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExitCode: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    exit;
   if not AddApplicationPath() then
     RaiseException('vBot could not register its per-user command path; setup cannot continue.');
 #if InstallShape != "desktop-client"
@@ -228,36 +262,8 @@ begin
       ewWaitUntilTerminated, ExitCode, nil) or (ExitCode <> 0) then
       RaiseException('vBot Autostart registration failed; setup cannot continue.');
 #endif
-end;
-
-function DestinationHasEntries(): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := False;
-  if FindFirst(AddBackslash(ExpandConstant('{app}')) + '*', FindRec) then
-  begin
-    try
-      repeat
-        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
-        begin
-          Result := True;
-          exit;
-        end;
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-end;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-begin
-  Result := '';
-  if FileExists(ExpandConstant('{app}\application.json')) then
-    Result := 'vBot is already installed here. Use vbot update to update the existing application.'
-  else if DestinationHasEntries() then
-    Result := 'The selected vBot installation directory is not empty. Choose an empty directory.';
+  if not RunPackageInstaller('--finish') then
+    RaiseException('vBot could not finish the installation. See the Setup log for details.');
 end;
 
 function InitializeUninstall(): Boolean;

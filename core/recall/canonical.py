@@ -152,7 +152,6 @@ class CanonicalSessionRecallBackend:
         """
 
         scope = self._read_scope(request)
-        _check_snapshot(request, scope.snapshot_id)
         result = self.sessions.search_messages(
             request.query,
             project_id=request.project_id,
@@ -168,6 +167,8 @@ class CanonicalSessionRecallBackend:
             include_subagents=request.include_subagents,
             use_fts=use_fts,
         )
+        snapshot_id = f"{result.method}:{scope.snapshot_id}"
+        _check_snapshot(request, snapshot_id)
         selected = result.hits[request.offset : request.offset + request.limit]
         time_order = "newest" if request.order == "relevance" else request.order
         fts_failed = result.fallback_reason in {"fts_unavailable", "fts_error"}
@@ -181,7 +182,7 @@ class CanonicalSessionRecallBackend:
             hits=tuple(message_hit(hit, request) for hit in selected),
             result_type="message",
             ranking=ranking,
-            snapshot_id=scope.snapshot_id,
+            snapshot_id=snapshot_id,
             has_more=len(result.hits) > request.offset + request.limit,
             total_candidate_sessions=len(scope.candidates),
             degraded=fts_failed or not result.complete,

@@ -406,11 +406,14 @@ class AttachmentStore:
 
         normalized_id = _normalize_attachment_id(attachment_id)
         self._require_canonical_directory()
-        copies = session_files_for_ids(self._data_dir, {normalized_id})
-        remove_session_files(copies.get(normalized_id, ()))
-        blob_paths = (
+        blob_paths = tuple(
             self._attachments_dir / f"{normalized_id}{extension}"
             for extension in _CANONICAL_BLOB_EXTENSIONS
+        )
+        copy_names = {path.name for path in blob_paths}
+        copies = session_files_for_ids(self._data_dir, {normalized_id})
+        remove_session_files(
+            copy for copy in copies.get(normalized_id, ()) if copy.name in copy_names
         )
         for target_path in (*blob_paths, self._sidecar_path(normalized_id)):
             try:

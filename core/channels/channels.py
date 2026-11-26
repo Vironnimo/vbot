@@ -857,10 +857,15 @@ class ChannelService:
         config = await self.get_channel(channel_id)
         if config.platform != "whatsapp":
             raise ChannelConfigError("This operation requires a WhatsApp Channel")
-        adapter = self._connections.adapter(config.id)
+        installed = await channel_io(bridge_ready, self._channel_root / config.id)
+        # Configuration or the adapter can change during the filesystem check.
+        config = self._storage.cached(config.id)
+        if config.platform != "whatsapp":
+            raise ChannelConfigError("This operation requires a WhatsApp Channel")
+        adapter = self._connections.adapter(config.id) if config.enabled else None
         return {
             "id": config.id,
-            "installed": await channel_io(bridge_ready, self._channel_root / config.id),
+            "installed": installed,
             **self._whatsapp_setup_states.get(config.id, {}),
             **(
                 adapter.pairing_status()

@@ -268,10 +268,18 @@ def bootstrap(runtime: Runtime) -> None:
             tolerate_invalid=True,
         )
         runtime._token_store = TokenStore(runtime._storage.secrets)
+
+        def session_secrets_reserved(address: SessionAddress) -> bool:
+            sessions = runtime._chat_sessions
+            return sessions is not None and sessions.archive_ledger.session_secrets_reserved(
+                address
+            )
+
         runtime._agent_secrets = AgentSecrets(
             runtime._storage.secrets,
             clock=lambda: datetime.now(UTC),
             credential_names=lambda: tuple(runtime._fallback_environment),
+            session_secrets_reserved=session_secrets_reserved,
         )
         runtime._agent_secrets.reload()
         runtime._agent_secrets.sweep()

@@ -27,6 +27,21 @@ _LOGGER = logging.getLogger("vbot.sessions")
 _DESCRIPTOR_SOURCE_BATCH_SIZE = 900
 JsonObject = dict[str, Any]
 
+# Chat History display sources. Copied Runs retain a label but have neither
+# notification records nor Accessor receipts of their own. The caller aliases the Run r.
+RUN_HISTORY_SCHEDULE_ID = (
+    "COALESCE(r.history_schedule_id, (SELECT n.schedule_id FROM run_notifications AS n "
+    "WHERE n.run_key = r.run_key))"
+)
+RUN_HISTORY_TASK_INPUT_ID = (
+    "COALESCE(r.history_task_input_id, "
+    "(SELECT json_extract(s.metadata_json, '$.input_source_id') "
+    "FROM session_accessor_inputs AS i JOIN sessions AS s ON s.session_key = i.session_key "
+    "WHERE i.session_key = r.session_key AND i.run_key = r.run_key AND i.state = 'started' "
+    "AND substr(i.input_id, 1, instr(i.input_id, ':') - 1) "
+    "= json_extract(s.metadata_json, '$.input_source_id')))"
+)
+
 # The Session columns every state read selects; metadata facade reads add the
 # derived values in ``_SESSION_METADATA_SQL``.
 _SESSION_STATE_COLUMNS = """

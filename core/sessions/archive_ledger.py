@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from core.sessions import _store_archive, _store_archive_backfill
+from core.sessions import _store_archive, _store_archive_backfill, _store_mutations
 from core.sessions._archive_types import (
     ArchiveAdoption,
     ArchiveEntry,
@@ -129,6 +129,20 @@ class SessionArchiveLedger:
     def finish_cleanup(self, entry_key: int) -> None:
         self._store._execute_write(
             lambda connection: _store_archive.finish_cleanup(connection, entry_key)
+        )
+
+    def session_secrets_reserved(self, address: SessionAddress) -> bool:
+        """Whether an exact archived generation reserves this address for Secret cleanup."""
+        return self._store._read(
+            lambda connection: _store_mutations.session_secrets_reserved(connection, address)
+        )
+
+    def rename_session_secrets_reserved(self, old_agent_id: str, new_agent_id: str) -> bool:
+        """Whether an Identity Agent rename must wait for Session Secret cleanup."""
+        return self._store._read(
+            lambda connection: _store_mutations.rename_session_secrets_reserved(
+                connection, old_agent_id, new_agent_id
+            )
         )
 
     # -- Restore -----------------------------------------------------------------

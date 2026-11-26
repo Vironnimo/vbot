@@ -567,8 +567,7 @@ class ChannelReplies:
             except Exception:
                 # No transport send began. Release the known claims of a
                 # grouped notice so the retry can claim the whole group again.
-                for reply_id in claimed:
-                    await self._update_pending(self._pending_replies.release_reply, reply_id)
+                await settle_before_cancelling(self._release_claims(tuple(claimed)))
                 if attempt == 2:
                     raise
                 _LOGGER.debug(

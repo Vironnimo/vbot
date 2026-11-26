@@ -495,12 +495,26 @@ def test_archive_hides_session_until_its_entry_is_restored(manager) -> None:
     assert manager.exists(address) is True
 
 
-def test_archived_address_can_start_a_fresh_generation(manager) -> None:
+@pytest.mark.parametrize("pending", [False, True], ids=["available", "secret-cleanup-pending"])
+def test_archived_address_can_start_a_fresh_generation(manager, pending: bool) -> None:
     address = _address("coder", "session-one")
     original = manager.create("coder", session_id=address.session_id)
     original.append(ChatMessage.user("old"))
     original_cursor = original.load_since().cursor
-    asyncio.run(manager.archive(address))
+    ref = asyncio.run(
+        manager.archive(
+            address, facts={"session_secrets_pending": pending}, cleanup_pending=pending
+        )
+    )
+    assert manager.archive_ledger.session_secrets_reserved(address) is pending
+    if pending:
+        with pytest.raises(ChatSessionError, match="Secret cleanup is pending"):
+            manager.get_or_create(address)
+        source = manager.create("other")
+        with pytest.raises(ChatSessionError, match="Secret cleanup is pending"):
+            asyncio.run(manager.move(source.address, address))
+        assert manager.exists(source.address)
+        manager.archive_ledger.update_facts(ref.entry_key, {"session_secrets_pending": False})
 
     replacement = manager.get_or_create(address)
     replacement.append(ChatMessage.user("new"))

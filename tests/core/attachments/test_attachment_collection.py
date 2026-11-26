@@ -96,6 +96,10 @@ def test_previously_admitted_blobs_are_reclaimed_without_expiring_fresh_uploads(
     admitted = store.store("admitted.txt", b"admitted")
     pending = store.store("pending.txt", b"not admitted")
     session = sessions.create("coder")
+    assert session.generation_id is not None
+    copy = Path(store.get_for_session(admitted.id, session.generation_id).file_path)
+    sibling = copy.with_suffix(".png")
+    sibling.write_bytes(b"unrelated file with the same stem")
     if reference == "file":
         session.append(
             ChatMessage.user(
@@ -128,6 +132,8 @@ def test_previously_admitted_blobs_are_reclaimed_without_expiring_fresh_uploads(
     sessions.delete(session.address)
     assert store.collect_session_orphans(sessions) == 1
     assert not Path(admitted.file_path).exists()
+    assert not copy.exists()
+    assert sibling.read_bytes() == b"unrelated file with the same stem"
     assert store.get(pending.id) == pending
     assert sessions.unreferenced_attachment_ids() == ()
 

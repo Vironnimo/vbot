@@ -585,6 +585,44 @@ async def test_a_refused_native_spawn_is_a_definite_start_failure(
 
 
 @pytest.mark.asyncio
+async def test_native_launch_waits_only_for_the_same_process_id(
+    remote: tuple[TerminalManager, Link, AdapterFactory],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _manager, link, factory = remote
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    native_start = link.native._start
+
+    def delayed_start(params: dict[str, Any]) -> Any:
+        if params["process_id"] == "slow":
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(2)
+        return native_start(params)
+
+    monkeypatch.setattr(link.native, "_start", delayed_start)
+    slow_params = {"process_id": "slow", "command": "editor"}
+    slow = asyncio.create_task(link.native.execute("start", slow_params))
+    duplicate: asyncio.Task[dict[str, Any]] | None = None
+    try:
+        await entered.wait()
+        duplicate = asyncio.create_task(link.native.execute("start", slow_params))
+        fast = await asyncio.wait_for(
+            link.native.execute("start", {"process_id": "fast", "command": "editor"}), 1
+        )
+        assert fast["process_id"] == "fast"
+        assert not slow.done() and not duplicate.done()
+        assert len(factory.adapters) == 1
+    finally:
+        release.set()
+        pending = [slow] if duplicate is None else [slow, duplicate]
+        results = await asyncio.gather(*pending)
+    assert results[0] == results[1]
+    assert len(factory.adapters) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_close", [False, True])
 async def test_native_close_drains_a_cancelled_pending_launch(
     remote: tuple[TerminalManager, Link, AdapterFactory],

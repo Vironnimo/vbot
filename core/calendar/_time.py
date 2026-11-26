@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -14,6 +13,8 @@ from core.calendar.errors import (
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("calendar.service")
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_UTC_MAX = datetime.max.replace(tzinfo=UTC)
 
 
 def _default_timezone() -> ZoneInfo:
@@ -77,13 +78,11 @@ def _merge_intervals(
     return merged
 
 
-def _round_up_to_minutes(value: datetime, minutes: int) -> datetime:
-    step_seconds = minutes * 60
-    # Align against UTC explicitly; timestamp() on a naive datetime would
-    # silently use the host's local zone, drifting an ostensibly-UTC cursor.
-    epoch_seconds = _as_utc(value).timestamp()
-    rounded = math.ceil(epoch_seconds / step_seconds) * step_seconds
-    return datetime.fromtimestamp(rounded, tz=UTC)
+def _round_up_to_minutes(value: datetime, minutes: int) -> datetime | None:
+    """Align in UTC even outside the platform timestamp range."""
+    instant = _as_utc(value)
+    shift = (_UTC_EPOCH - instant) % timedelta(minutes=minutes)
+    return instant + shift if shift <= _UTC_MAX - instant else None
 
 
 def _utc_now() -> datetime:

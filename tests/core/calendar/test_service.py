@@ -748,8 +748,17 @@ def test_extreme_windows_remain_readable_with_a_repeating_event(service: Calenda
 
     early = datetime.min.replace(tzinfo=UTC)
     assert service.occurrences_in_window(early, early + timedelta(hours=1)) == []
+    (early_slot,) = service.find_free_slots(early, early + timedelta(hours=1), 60, now_utc=early)
+    assert (early_slot.start_utc, early_slot.end_utc) == (early, early + timedelta(hours=1))
     late = datetime.max.replace(tzinfo=UTC)
     assert service.occurrences_in_window(late - timedelta(hours=1), late) == []
+    aligned = datetime(9999, 12, 31, 23, 45, tzinfo=UTC)
+    (late_slot,) = service.find_free_slots(
+        aligned - timedelta(microseconds=1), late, 10, now_utc=aligned
+    )
+    assert (late_slot.start_utc, late_slot.end_utc) == (aligned, late)
+    assert service.find_free_slots(aligned, late, 15, now_utc=aligned) == []
+    assert service.find_free_slots(aligned, late, 1, now_utc=late - timedelta(minutes=2)) == []
     with pytest.raises(CalendarEventNotFoundError):
         service.get_occurrence(occurrence_id(event.id, "9999-12-31T23:00:00"))
 

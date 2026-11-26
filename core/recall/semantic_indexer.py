@@ -52,6 +52,7 @@ from core.model_tasks import (
 from core.models.pricing import TokenPricing
 from core.providers.errors import ProviderAuthError
 from core.providers.task_client import TaskRequestRoute
+from core.recall._passage_catalog import SourceReadError
 from core.recall.canonical import RecallScope
 from core.recall.passage_index import (
     IndexCounts,
@@ -599,7 +600,7 @@ class SemanticIndexer:
             raise _HaltError(_classify(error or EmbeddingConfigurationError("unusable binding")))
         binding = VectorHeader.for_space(identity)
         batch_size = await asyncio.to_thread(self._document_batch_size)
-        await self._refresh_catalog()
+        await self._refresh_catalog(revision)
         try:
             await self._drain(binding, batch_size, _PassTotals(revision, local=identity.local))
         finally:
@@ -611,22 +612,28 @@ class SemanticIndexer:
         preferred = self._embeddings.document_batch_size() if self._embeddings else None
         return min(self._batch_size, preferred) if preferred else self._batch_size
 
-    async def _refresh_catalog(self) -> None:
+    async def _refresh_catalog(self, revision: int) -> None:
         """Bring every live scope's Recall-visible Sessions into the catalog.
 
         One Session read lists them all and one stamp read compares them with
         the catalog, so only scopes that changed are reread and written.
         """
         sessions = self._sessions
-        await self._index.recovering(
-            functools.partial(
-                self._index.refresh_scopes,
-                sessions,
-                functools.partial(_index_scopes, sessions),
-                proceed=self._proceeding,
-            ),
-            warning=self._warn_index_failure,
-        )
+
+        async def refresh() -> None:
+            try:
+                await self._index.refresh_scopes(
+                    sessions,
+                    functools.partial(_index_scopes, sessions),
+                    proceed=self._proceeding,
+                )
+            except SourceReadError as failure:
+                self._require_current_pass(revision)
+                raise _HaltError(
+                    _Classified("transient", IndexFailure.of("index_unavailable"))
+                ) from failure.error
+
+        await self._index.recovering(refresh, warning=self._warn_index_failure)
 
     def _proceeding(self) -> bool:
         return self._enabled and not self._closed

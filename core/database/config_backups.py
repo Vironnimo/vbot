@@ -282,7 +282,7 @@ def _manifest_payload(backup: ConfigBackup) -> dict[str, Any]:
     }
 
 
-def _parse_manifest(raw: bytes, backup_id: str) -> ConfigBackup:
+def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str, Any]]:
     """Parse one manifest; malformed is corrupt.
 
     Unknown fields are ignored, and so is a well-formed path that this vBot does
@@ -328,7 +328,8 @@ def _parse_manifest(raw: bytes, backup_id: str) -> ConfigBackup:
             files[path] = ConfigFile(path, digest, size, mode, damaged)
         else:
             other_objects.add(digest)
-    return ConfigBackup(backup_id, created_at, reason, version, files, frozenset(other_objects))
+    backup = ConfigBackup(backup_id, created_at, reason, version, files, frozenset(other_objects))
+    return backup, payload
 
 
 def _is_count(value: object) -> bool:
@@ -351,7 +352,8 @@ def _scan(data_dir: Path) -> tuple[list[ConfigBackup], int]:
         if name == backup_id or _BACKUP_ID_PATTERN.fullmatch(backup_id) is None:
             continue
         try:
-            backups.append(_parse_manifest((directory / name).read_bytes(), backup_id))
+            backup, _payload = _parse_manifest((directory / name).read_bytes(), backup_id)
+            backups.append(backup)
         except FileNotFoundError:
             continue
         except (OSError, DatabaseCorruptError) as exc:
@@ -380,7 +382,8 @@ def read_config_backup(data_dir: Path, backup_id: str) -> ConfigBackup:
         raise ValueError(f"there is no configuration backup {backup_id}") from None
     except OSError as exc:
         raise DatabaseUnavailableError(f"configuration backup {backup_id} cannot be read") from exc
-    return _parse_manifest(raw, backup_id)
+    backup, _payload = _parse_manifest(raw, backup_id)
+    return backup
 
 
 def config_backup_summary(data_dir: Path) -> dict[str, Any]:
@@ -821,16 +824,13 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
             continue
         manifest = directory / name
         try:
-            payload = json.loads(manifest.read_bytes().decode("utf-8"))
+            _backup, payload = _parse_manifest(manifest.read_bytes(), backup_id)
         except FileNotFoundError:
             continue
-        except OSError, ValueError, RecursionError:
+        except OSError, DatabaseCorruptError:
             unreadable += 1
             continue
-        files = payload.get("files") if isinstance(payload, dict) else None
-        if not isinstance(files, dict):
-            unreadable += 1
-            continue
+        files = payload["files"]
         doomed = [
             path
             for path in files

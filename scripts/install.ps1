@@ -128,6 +128,21 @@ function Test-IsElevated {
     )
 }
 
+function Assert-InstallDestination {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    # The native installer validates the receipt and payload from its own
+    # temporary runtime. The presence test only routes that recovery attempt.
+    if (Test-Path -LiteralPath (Join-Path $Path ".install-pending") -PathType Container) { return }
+    if (Test-Path -LiteralPath (Join-Path $Path "application.json") -PathType Leaf) {
+        throw "$Path already holds vBot. To update the installation run 'vBot.exe update' there."
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Container) -or
+        @(Get-ChildItem -LiteralPath $Path -Force | Where-Object Name -ne ".operation.lock").Count) {
+        throw "$Path is not an empty application directory. Use -InstallDir to choose another location."
+    }
+}
+
 function Get-ReleaseDownloadBase {
     # Release assets download from <base>/<asset name>.
     param([string]$Tag, [bool]$MainBuild)
@@ -365,9 +380,7 @@ if (-not [string]::IsNullOrWhiteSpace($TlsKey)) {
     $TlsKey = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).ProviderPath, $TlsKey))
 }
 
-if (Test-Path -LiteralPath $InstallDir) {
-    throw "$InstallDir already exists. To update an existing installation run 'vBot.exe update' there; otherwise remove it or pass -InstallDir to choose another location."
-}
+Assert-InstallDestination -Path $InstallDir
 if ((Test-IsElevated) -and -not $AllowElevatedInstall) {
     throw "Refusing to install from an elevated PowerShell because the installation and its runtime files must belong to the normal user. Close this Administrator window and run the installer from a normal PowerShell. -AllowElevatedInstall is reserved for disposable automation."
 }

@@ -1224,6 +1224,40 @@ describe('HTTP media transfers', () => {
     },
   );
 
+  it('keeps the ticket retryable when a transient media lookup returns null JSON', async () => {
+    const { createMediaTransfer, interruptedTransfer } =
+      await import('../api/mediaTransfers.js');
+    const transfer = createMediaTransfer('attachment');
+    const result = {
+      attachment_id: 'att_1',
+      filename: 'a.txt',
+      media_type: 'text/plain',
+      size_bytes: 1,
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ ticket: 'ticket' }))
+      .mockRejectedValueOnce(new TypeError('answer lost'))
+      .mockResolvedValueOnce(new Response('null', { status: 502 }))
+      .mockResolvedValueOnce(jsonResponse(result))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const send = () =>
+      api.uploadAttachment(new File(['a'], 'a.txt'), { fetch, transfer });
+
+    await expect(send()).rejects.toHaveProperty('code', 'network_error');
+    const error = await send().catch((reason) => reason);
+    expect(error).toHaveProperty('status', 502);
+    expect(interruptedTransfer(error)).toBe(true);
+    await expect(send()).resolves.toEqual(result);
+    expect(fetch.mock.calls.map(([, request]) => request.method)).toEqual([
+      'POST',
+      'POST',
+      'GET',
+      'GET',
+      'DELETE',
+    ]);
+  });
+
   it('uploads recorded audio and returns the transcription', async () => {
     const fetchFunction = vi
       .fn()

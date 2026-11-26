@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import shutil
 import stat
 from collections.abc import Iterable
 from pathlib import Path
@@ -15,6 +14,8 @@ from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 
 if TYPE_CHECKING:
+    from typing import BinaryIO
+
     from core.attachments import AttachmentRecord
 
 
@@ -53,8 +54,20 @@ def publish(data_dir: Path, generation_id: str, record: AttachmentRecord) -> Pat
             raise OSError("Session attachment path is not a regular file")
         if status.st_size == record.size_bytes:
             return target
-    with source.open("rb") as blob:
-        atomic_write_stream(target, lambda output: shutil.copyfileobj(blob, output), mode=0o600)
+
+    def copy_exact_bytes(output: BinaryIO) -> None:
+        with source.open("rb") as blob:
+            remaining = record.size_bytes
+            while remaining:
+                chunk = blob.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise OSError("Attachment blob changed size during Session delivery")
+                output.write(chunk)
+                remaining -= len(chunk)
+            if blob.read(1):
+                raise OSError("Attachment blob changed size during Session delivery")
+
+    atomic_write_stream(target, copy_exact_bytes, mode=0o600)
     return target
 
 

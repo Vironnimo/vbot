@@ -566,9 +566,12 @@ def test_installer_bootstraps_application_and_stops_before_uninstall() -> None:
     assert "function PrepareToInstall(var NeedsRestart: Boolean): String;" in script
     assert "FileExists(ExpandConstant('{app}\\application.json'))" in script
     assert "Use vbot update" in script
-    assert "function DestinationHasEntries(): Boolean;" in script
-    assert "FindFirst(AddBackslash(ExpandConstant('{app}')) + '*'" in script
-    assert "Choose an empty directory" in script
+    assert "not DirExists(ExpandConstant('{app}\\.install-pending'))" in script
+    assert r"ExtractTemporaryFiles('{tmp}\vbot-payload\*')" in script
+    assert r"ExecAndLogOutput(ExpandConstant('{tmp}\vbot-payload\runtime\vBot.exe')" in script
+    assert "RunPackageInstaller('--defer-completion')" in script
+    assert "RunPackageInstaller('--finish')" in script
+    assert 'DestDir: "{app}"' not in script
     assert "function InitializeUninstall(): Boolean;" in script
     assert "'server stop'" in script
     assert "SuppressibleMsgBox(" in script

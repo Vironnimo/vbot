@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import shutil
+from contextlib import suppress
 from pathlib import Path
 
+from cli.application._install_recovery import FirstInstall
 from cli.application.packages import validate_release
 from cli.application.state import (
     CHANNEL_URLS,
@@ -16,7 +17,6 @@ from cli.application.state import (
     Installation,
     current_platform,
     exclusive,
-    load_installation,
 )
 from core.access.config import (
     ACCESS_MODES,
@@ -27,9 +27,8 @@ from core.access.config import (
     default_host,
     load_tls_context,
 )
-from core.utils.atomic import atomic_write_text
 from core.utils.config import DEFAULT_PORT
-from core.utils.file_status import exists_strict
+from core.utils.file_status import exists_strict, is_link_status, stat_or_none
 
 #: Global Agent defaults a new data directory starts with. An install-time seed,
 #: not a Runtime fallback: an existing data directory keeps its settings.
@@ -47,13 +46,19 @@ def install_payload(
     public_key: str = "",
     channel: str = "release",
     access: AccessConfig | None = None,
+    defer_completion: bool = False,
+    finish: bool = False,
 ) -> Installation:
     """Install ``payload`` at ``root``.
 
     A server installation records its access configuration (default ``local``);
     ``host`` defaults to the mode's bind address.
     """
-    root, payload = root.expanduser().resolve(), payload.expanduser().resolve()
+    root = root.expanduser()
+    root_status = stat_or_none(root, follow_symlinks=False)
+    if root_status is not None and is_link_status(root_status):
+        raise ApplicationError("Application root must not be a link or junction")
+    root, payload = root.resolve(), payload.expanduser().resolve()
     resolved_root = root
     if (
         resolved_root == resolved_root.parent
@@ -83,7 +88,6 @@ def install_payload(
             raise ApplicationError(
                 "Release public key must be base64 raw Ed25519 public key"
             ) from exc
-    _require_new_destination(root)
     resolved_data = (data_dir or Path.home() / ".vbot").expanduser().resolve()
     if shape != "desktop-client" and (
         resolved_data == root
@@ -101,45 +105,27 @@ def install_payload(
         release_public_key=public_key,
         server_access=server_access,
     )
-    root.mkdir(parents=True, exist_ok=True)
+    transaction = FirstInstall(install, payload, manifest, deferred=defer_completion or finish)
+    # Refuse a foreign root before creating a lock file inside it.
+    transaction.inspect()
     with exclusive(root):
-        # Another installer can finish after our preflight and before this lock.
-        _require_new_destination(root)
-        destination = install.version(manifest["version_id"])
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(payload, destination)
-        validate_release(destination, shape=shape)
-        # The stable root bootstraps; the Windows installer has already placed its own.
-        for name in (install.bootstrap.name, "vBot.GUI.exe"):
-            bootstrap = destination / "runtime" / name
-            if bootstrap.is_file() and not (root / name).exists():
-                shutil.copy2(bootstrap, root / name)
-        if install.owns_server and not resolved_data.exists():
-            _initialize_data(resolved_data)
-        install.save()
-        install.activate(manifest["version_id"])
+        # Another installer can finish after inspection and before this lock.
+        pending, active = transaction.inspect(verify_partial=True)
+        if finish and not (pending and active):
+            raise ApplicationError("First installation must activate its package before completion")
+        if active:
+            transaction.verify_destination()
+        else:
+            if not pending:
+                transaction.reserve()
+            transaction.publish_payload()
+            transaction.publish_bootstraps()
+            if install.owns_server and not exists_strict(resolved_data):
+                _initialize_data(resolved_data)
+            transaction.publish_controls()
+        if not defer_completion:
+            transaction.finish()
     return install
-
-
-def _require_new_destination(root: Path) -> None:
-    """Refuse existing content, including changes completed before admission."""
-    if exists_strict(root / "application.json"):
-        install = load_installation(root)
-        raise ApplicationError(
-            f"An application is already installed at {install.root}; "
-            "use vbot update --package to update it"
-        )
-    allowed = {"vBot.exe", "vBot.GUI.exe", "vbot", ".operation.lock"}
-    if exists_strict(root) and any(
-        path.name not in allowed
-        and not (
-            path.stem.startswith("unins")
-            and path.stem[5:].isdigit()
-            and path.suffix.lower() in {".exe", ".dat", ".msg"}
-        )
-        for path in root.iterdir()
-    ):
-        raise ApplicationError("The application destination is not empty")
 
 
 def _server_access(
@@ -214,14 +200,15 @@ def access_from_arguments(mode: str, args: argparse.Namespace) -> AccessConfig:
 
 
 def _initialize_data(data_dir: Path) -> None:
-    from core.storage import initialize_data_directory
+    from core.storage.layout import INITIAL_SETTINGS_DOCUMENT, initialize_data_directory
 
-    created = initialize_data_directory(data_dir)
-    settings = created.layout.settings_file
-    if settings in created.created_files:
-        document = json.loads(settings.read_text(encoding="utf-8"))
-        document["defaults"] = {"agent": dict(FRESH_AGENT_DEFAULTS)}
-        atomic_write_text(settings, json.dumps(document, indent=2) + "\n")
+    settings = json.loads(INITIAL_SETTINGS_DOCUMENT)
+    settings["defaults"] = {"agent": dict(FRESH_AGENT_DEFAULTS)}
+    # A directory that appeared after the existence check belongs to its creator.
+    with suppress(FileExistsError):
+        initialize_data_directory(
+            data_dir, require_new=True, new_root_settings=json.dumps(settings, indent=2) + "\n"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -240,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--public-key", default="")
     parser.add_argument("--channel", choices=sorted(CHANNEL_URLS), default="release")
     parser.add_argument("--access", choices=ACCESS_MODES, help="Server access mode (default local)")
+    phases = parser.add_mutually_exclusive_group()
+    phases.add_argument("--defer-completion", action="store_true", help=argparse.SUPPRESS)
+    phases.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
     add_access_arguments(parser)
     args = parser.parse_args(argv)
     given = args.access is not None or any(
@@ -262,9 +252,14 @@ def main(argv: list[str] | None = None) -> int:
         public_key=args.public_key,
         channel=args.channel,
         access=access_from_arguments(args.access or "local", args) if given else None,
+        defer_completion=args.defer_completion,
+        finish=args.finish,
     )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (ApplicationError, OSError) as error:
+        raise SystemExit(str(error)) from None

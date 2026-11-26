@@ -868,6 +868,93 @@ describe('ChatComposer', () => {
       },
     );
 
+    it('keeps an admitted draft and its attachments consumed through Agent rename', async () => {
+      const send = deferred();
+      const onSendMessage = vi.fn(() => send.promise);
+      const props = reactiveProps({
+        draftKey: 'alpha::session',
+        historyKey: 'alpha',
+        onSendMessage,
+      });
+      uploadAttachment.mockResolvedValue(
+        uploaded('uploaded', 'brief.pdf', 'application/pdf'),
+      );
+      composer.mount(props);
+      typeInComposer('send this once');
+      await selectFilesFromPicker(
+        new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
+      );
+      submitComposer();
+      await settle();
+
+      renameComposerAgent('alpha', 'gamma');
+      props.draftKey = 'gamma::session';
+      props.historyKey = 'gamma';
+      flushSync();
+      send.resolve(true);
+      await settle(2);
+
+      expect(composerInput().value).toBe('');
+      expect(getPendingAttachments('gamma::session')).toEqual([]);
+      expect(getHistory('alpha')).toEqual([]);
+      expect(getHistory('gamma')).toEqual(['send this once']);
+    });
+
+    it('waits for an upload started by the previous composer before submitting', async () => {
+      const upload = deferred();
+      const onSendMessage = vi.fn().mockResolvedValue(true);
+      uploadAttachment.mockReturnValue(upload.promise);
+      const props = { draftKey: 'alpha::session', onSendMessage };
+      composer.mount(props);
+      typeInComposer('Send with the file');
+      await selectFilesFromPicker(
+        new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
+      );
+      await composer.unmount();
+      composer.mount(props);
+
+      submitComposer();
+      await settle();
+      expect(onSendMessage).not.toHaveBeenCalled();
+
+      upload.resolve(uploaded('uploaded', 'brief.pdf', 'application/pdf'));
+      await settle(2);
+      submitComposer();
+      await settle();
+      expect(uploadAttachment).toHaveBeenCalledOnce();
+      expect(onSendMessage).toHaveBeenCalledWith([
+        { type: 'text', text: 'Send with the file' },
+        {
+          type: 'file',
+          attachment_id: 'uploaded',
+          filename: 'brief.pdf',
+          media_type: 'application/pdf',
+        },
+      ]);
+    });
+
+    it('settles an upload on the renamed draft after its composer unmounted', async () => {
+      const upload = deferred();
+      uploadAttachment.mockReturnValue(upload.promise);
+      composer.mount({ draftKey: 'alpha::session' });
+      await selectFilesFromPicker(
+        new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
+      );
+      await composer.unmount();
+      renameComposerAgent('alpha', 'gamma');
+      composer.mount({ draftKey: 'gamma::session' });
+      upload.resolve(
+        uploaded('renamed-upload', 'brief.pdf', 'application/pdf'),
+      );
+      await settle(2);
+
+      expect(getPendingAttachments('alpha::session')).toEqual([]);
+      expect(getPendingAttachments('gamma::session')).toMatchObject([
+        { attachment_id: 'renamed-upload' },
+      ]);
+      expect(attachments()).toHaveLength(1);
+    });
+
     it.each([false, true])(
       'keeps uploading attachments through an Agent rename (hidden: %s)',
       async (hidden) => {

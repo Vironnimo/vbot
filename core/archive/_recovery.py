@@ -19,6 +19,7 @@ from core.archive import _restore
 from core.archive._operations import (
     cleanup_agent,
     cleanup_currents,
+    cleanup_session_secrets,
     prune_empty_parents,
     reroot_agents,
     stored_path,
@@ -100,6 +101,7 @@ def _settle(services: ArchiveServices, entry: ArchiveEntry) -> bool:
         _LOGGER.info("Interrupted archive completed (entry=%s kind=%s)", entry.entry_id, entry.kind)
         return True
     if entry.state == ARCHIVE_STATE_RESTORING:
+        cleanup_session_secrets(services, entry)
         outcome = _restore.settle_interrupted(services, entry)
         if outcome == "stuck":
             settled = services.sessions.archive_ledger.entry_by_key(entry.entry_key)

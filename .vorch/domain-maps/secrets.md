@@ -41,6 +41,7 @@ The record of an unfinished plaintext conversion: which files it imported and th
 - `oauth_tokens`: token id (`<provider>-<connection>[--<account>]`) -> sealed token document text (the OAuth token JSON format stays owned by `token_store.py`).
 - `webhook_secrets`: Task input id (`automation/direct-inputs.md`) or Cron job id (`sha256-<hex digest>` for an id outside `ENTRY_NAME_PATTERN`) -> that webhook job's secret. A job's secret follows the job (`automation/cron-webhooks.md` -> Secrets); because restores keep the live store, a restored `jobs.json` whose webhook job has no entry refuses its requests until the secret is rotated.
 - `agent_secrets`: Secret id -> sealed Agent Secret record, metadata and values together (`secrets/agent-secrets.md` -> Records).
+- `archive_revocations`: cleanup receipts (`archive/recovery.md`).
 - `plaintext_import`: the Import record, only while a conversion is unfinished.
 
 A sealed entry is `base64(nonce || ciphertext || tag)`, AES-256-GCM with a fresh 96-bit nonce per write; the associated data is `vbot-secret-store/1`, store id, key id, section and name, so a ciphertext copied to another name, section, store or key does not open (`_crypto.py`). Entry names match `ENTRY_NAME_PATTERN`. Values are UTF-8 strings.

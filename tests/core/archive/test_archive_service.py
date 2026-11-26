@@ -5,7 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import shutil
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -603,14 +603,18 @@ async def test_a_failed_project_archive_preserves_the_project_and_its_agents(
             raise PermissionError(errno.EACCES, "Cannot return archive payload", str(source))
 
         def deny_payload_before_commit(
-            entry_key: int, scope: ArchiveScope, *, cleanup_pending: bool = False
+            entry_key: int,
+            scope: ArchiveScope,
+            *,
+            facts: Mapping[str, Any] | None = None,
+            cleanup_pending: bool = False,
         ) -> int:
             entry = ledger.entry_by_key(entry_key)
             assert entry is not None
             deny_access((world.data_dir / entry.trees[0].path).parent)
             # The fixture denies reads only; the rollback rename fails too.
             monkeypatch.setattr("core.projects.store.move_tree", refuse_return)
-            return commit_scope(entry_key, scope, cleanup_pending=cleanup_pending)
+            return commit_scope(entry_key, scope, facts=facts, cleanup_pending=cleanup_pending)
 
         monkeypatch.setattr(ledger, "commit_scope", deny_payload_before_commit)
 

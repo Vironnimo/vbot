@@ -77,6 +77,45 @@ def test_public_installers_parse_and_install_sh_help_is_side_effect_free() -> No
         assert result.returncode == 0, result.stderr
 
 
+def test_windows_installer_routes_pending_destination_to_native_validation(tmp_path: Path) -> None:
+    for name in ("empty", "lock", "pending", "complete", "foreign"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "lock" / ".operation.lock").touch()
+    (tmp_path / "pending" / ".install-pending").mkdir()
+    (tmp_path / "pending" / "application.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "complete" / "application.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "foreign" / "keep.txt").touch()
+    result = _run_powershell(
+        tmp_path,
+        r"""param($Source, $Root)
+$ErrorActionPreference = "Stop"
+$Functions = @("Assert-InstallDestination")
+"""
+        + _LOAD_INSTALLER_FUNCTIONS
+        + r"""
+$results = @{}
+foreach ($name in @("new", "empty", "lock", "pending", "complete", "foreign")) {
+    try {
+        Assert-InstallDestination -Path (Join-Path $Root $name)
+        $results[$name] = $true
+    }
+    catch { $results[$name] = $false }
+}
+$results | ConvertTo-Json -Compress
+""",
+        str(INSTALL_PS1),
+        str(tmp_path),
+    )
+    assert result == {
+        "new": True,
+        "empty": True,
+        "lock": True,
+        "pending": True,
+        "complete": False,
+        "foreign": False,
+    }
+
+
 def test_windows_installer_setup_selection_respects_terminal_and_explicit_modes(
     tmp_path: Path,
 ) -> None:

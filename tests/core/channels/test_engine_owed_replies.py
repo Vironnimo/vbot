@@ -16,7 +16,12 @@ import pytest
 import core.channels._conversation_content as content_module
 from core.channels import ChannelError
 from core.channels import _conversation_replies as replies_module
-from core.channels.adapter import RunButtonBinding, bound_run_callback_data
+from core.channels.adapter import (
+    PendingReply,
+    ReplyPlanFacts,
+    RunButtonBinding,
+    bound_run_callback_data,
+)
 from core.channels.engine import ChannelConversationEngine
 from core.chat import ChatMessage
 from core.database import DatabaseUnavailableError
@@ -530,6 +535,62 @@ async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
     assert restored.sent == [("12345", "answer")]
     assert channel_state(tmp_path).take_pending_replies("tg-assistant", "later") == ([], 0)
     await next_engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, _sessions, _trigger, transport = make_engine(tmp_path)
+    state = channel_state(tmp_path)
+    channel_id = "tg-assistant"
+    for reply_id in ("first", "second", "third"):
+        state.owe_reply(
+            channel_id,
+            PendingReply(
+                id=reply_id,
+                reply_plan=ReplyPlanFacts(channel_id=channel_id, platform_target="12345"),
+                owner="earlier-engine",
+                created_at=utc_now_timestamp(),
+            ),
+        )
+    releasing, resume = asyncio.Event(), asyncio.Event()
+    run_async = state.run_async
+
+    async def interrupt_recovery(operation: Any, *args: Any, **kwargs: Any) -> Any:
+        if operation == state.claim_reply and args[-1] == "third":
+            raise OSError("claim storage unavailable")
+        result = await run_async(operation, *args, **kwargs)
+        if operation == state.release_reply and args[-1] == "first":
+            releasing.set()
+            await resume.wait()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "run_async", interrupt_recovery)
+        engine.start()
+        stopping = None
+        try:
+            await asyncio.wait_for(releasing.wait(), timeout=1)
+            stopping = asyncio.create_task(engine.stop())
+            await asyncio.sleep(0)  # Deliver stop while the first release is returning.
+        finally:
+            resume.set()
+            if stopping is not None:
+                await stopping
+            else:
+                await engine.stop()
+    assert transport.sent == []
+    owed, dropped = state.take_pending_replies(channel_id, "replacement")
+    assert dropped == 0
+    assert {reply.id for reply in owed} == {"first", "second", "third"}
+
+    next_engine, _sessions, restored = await _next_engine(tmp_path)
+    try:
+        assert len(restored.sent) == 1
+        assert state.take_pending_replies(channel_id, "after") == ([], 0)
+    finally:
+        await next_engine.stop()
 
 
 @pytest.mark.asyncio

@@ -55,7 +55,7 @@ Open a normal, non-elevated PowerShell and run:
 irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
 ```
 
-The Installer reads the release identity `vbot-release.json` of the latest release, downloads the installer `vBot-<version>-windows-x86_64-<shape>.exe` of the version it names from that release's HTTPS `github.com` downloads, checks that it matches the SHA-256 digest the identity records and carries no invalid Authenticode signature, and runs it silently. vBot is installed for your user account into `%LOCALAPPDATA%\Programs\vBot`; no Windows service is installed. The Installer registers the logon Autostart task, starts vBot and waits until the server answers its health check. It refuses to run from an elevated PowerShell, and it refuses an installation directory that already exists: update an existing installation with `vbot update` (or `vBot.exe update` in its directory) instead.
+The Installer reads the release identity `vbot-release.json` of the latest release, downloads the installer `vBot-<version>-windows-x86_64-<shape>.exe` of the version it names from that release's HTTPS `github.com` downloads, checks that it matches the SHA-256 digest the identity records and carries no invalid Authenticode signature, and runs it silently. vBot is installed for your user account into `%LOCALAPPDATA%\Programs\vBot`; no Windows service is installed. The Installer registers the logon Autostart task, starts vBot and waits until the server answers its health check. It refuses to run from an elevated PowerShell. Update a completed installation with `vbot update` (or `vBot.exe update` in its directory).
 
 The application has its own `vBot.exe` tray. Click the tray icon to open vBot (Desktop, or the browser for the Server package) and right-click it for server, update and log actions. The icon shows whether the server is running, stopped or updating, or needs attention; **Status…** shows the version, server, data directory and update progress. Desktop is opened independently from the tray or with `vbot desktop`; closing it never stops the server. Open Desktop windows keep their version until reopened after an update. WebView may still use several Windows processes.
 
@@ -70,6 +70,8 @@ curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install
 The Installer needs only `curl` and `python3`; the package brings its own CPython 3.14. It downloads the server package `vbot-linux-<arch>-server.zip` of the latest release, checks it against the SHA-256 digest its release identity `vbot-release.json` records, installs it into `~/.local/share/vbot` and links the `vbot` command to `~/.local/bin/vbot`. It then registers the systemd user unit `vbot.service`, enables login lingering with `sudo loginctl enable-linger` so that the server starts at boot without anyone logging in, and starts the server. When lingering cannot be enabled, the Installer warns and prints the command; until then the server starts only once you log in. If vBot is already installed in the selected directory, the Installer says so and points to `vbot update`.
 
 Linux packages contain the server only. Use the WebUI in a browser, or connect a Windows Desktop Client from another computer.
+
+If a first installation is interrupted, repeat the same command with the original package, application directory and server settings. If the latest release moved on, select the original release explicitly. If the exact package is unavailable, choose another application directory. The installer preserves the pending directory when it cannot verify a match.
 
 Both Installers offer unfinished shared setup when run in an interactive terminal. Use `-Setup browser` on Windows or `--setup browser` on Linux to open it in the browser, or `-Setup later` / `--setup later` to leave it for your next WebUI or TUI visit. Deferring setup does not mark it as skipped. Automatic setup, including the Windows graphical Installer's browser action, stays closed when retained data already records completion or a skip; explicitly choosing terminal or browser setup reopens the guide. The first-run setup is described in [First-run setup](#first-run-setup).
 
@@ -104,7 +106,7 @@ Windows options are passed through the ScriptBlock form:
 
 | Option | Meaning |
 |---|---|
-| `-InstallDir <path>` | Installation directory; default `%LOCALAPPDATA%\Programs\vBot`. It must not exist yet |
+| `-InstallDir <path>` | Installation directory; default `%LOCALAPPDATA%\Programs\vBot`. Use a new, empty or matching pending directory |
 | `-Main` | Install the newest main build; updates then follow main |
 | `-Version <tag>` | Install a specific release, such as `v0.2.0` or `0.2.0`; cannot be combined with `-Main` |
 | `-DataDir <path>` | Server data directory; default `~\.vbot` |

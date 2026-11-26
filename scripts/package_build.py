@@ -255,13 +255,14 @@ def write_manifest(
     if committed_at is not None:
         manifest["committed_at"] = format_canonical_timestamp(parse_timestamp(committed_at))
     # --source can name an older checkout than the running builder. Only the
-    # staged source's declarations prove its authentication and switching contracts.
+    # staged source's declarations prove which deployment contracts it supports.
     with (version_root / "app" / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)
     declarations = project.get("tool", {}).get("vbot", {}).get("package", {})
     for source_name, manifest_name in (
         ("server-access-protocol", "server_access_protocol"),
         ("version-switch-protocol", "version_switch_protocol"),
+        ("first-install-recovery-protocol", "first_install_recovery_protocol"),
     ):
         if source_name == "server-access-protocol" and shape == "desktop-client":
             continue

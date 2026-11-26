@@ -234,6 +234,13 @@ def _merged_facts(row: sqlite3.Row, patch: Mapping[str, Any] | None) -> str:
     return _facts_json(facts)
 
 
+def _require_session_secrets_clean(entry: ArchiveEntry) -> None:
+    if entry.facts.get("session_secrets_pending") is True:
+        raise ArchiveEntryBusyError(
+            entry.entry_id, entry.state, reason="Session Secret cleanup is pending."
+        )
+
+
 def update_facts(connection: sqlite3.Connection, entry_key: int, patch: Mapping[str, Any]) -> None:
     """Merge ``patch`` into an entry's facts, keeping every other key."""
     row = connection.execute(
@@ -543,6 +550,7 @@ def begin_restore(
     if entry is None:
         raise ArchiveEntryNotFoundError(entry_id)
     row = _require_state(connection, entry.entry_key, ARCHIVE_STATE_ARCHIVED)
+    _require_session_secrets_clean(entry)
     connection.execute(
         "UPDATE archive_entries SET state = ?, facts_json = ? WHERE entry_key = ?",
         (
@@ -589,7 +597,7 @@ def _restore_targets(
     agent_id: str | None,
     session_id: str | None,
 ) -> tuple[list[tuple[int, SessionAddress]], tuple[SessionAddress, ...]]:
-    """Each member's key with its restored address, and the addresses a live Session holds.
+    """Each member's key and restored address, with the unavailable targets.
 
     A new ``session_id`` names the entry's one Session; its review forks keep theirs.
     """
@@ -627,7 +635,13 @@ def _restore_targets(
     seen: set[SessionAddress] = set()
     taken: list[SessionAddress] = []
     for _key, target in targets:
-        if target in seen or _store_values._find_live(connection, target) is not None:
+        if (
+            target in seen
+            or _store_values._find_live(connection, target) is not None
+            or _store_mutations.session_secrets_reserved(
+                connection, target, excluding_entry_key=entry_key
+            )
+        ):
             taken.append(target)
         seen.add(target)
     return targets, tuple(taken)
@@ -641,7 +655,7 @@ def taken_addresses(
     agent_id: str | None = None,
     session_id: str | None = None,
 ) -> tuple[SessionAddress, ...]:
-    """The addresses a restore with these replacements finds held by a live Session."""
+    """The addresses a restore finds already held or reserved for Secret cleanup."""
     return _restore_targets(
         connection, entry_key, project_id=project_id, agent_id=agent_id, session_id=session_id
     )[1]
@@ -776,6 +790,7 @@ def begin_purge(
     entry = entry_by_id(connection, entry_id)
     if entry is None:
         raise ArchiveEntryNotFoundError(entry_id)
+    _require_session_secrets_clean(entry)
     if entry.state == ARCHIVE_STATE_PURGING:
         return entry
     _require_state(connection, entry.entry_key, ARCHIVE_STATE_ARCHIVED)

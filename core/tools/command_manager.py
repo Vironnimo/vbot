@@ -768,8 +768,11 @@ class CommandManager:
         key = (extension, group_id, epoch)
         self._closed_execution_groups.add(key)
         try:
-            if self._checkpoints is not None:
+            recovered = (
                 self._checkpoints.withdraw_execution(extension, group_id, epoch)
+                if self._checkpoints is not None
+                else set()
+            )
             await _settle(
                 [
                     task
@@ -778,16 +781,13 @@ class CommandManager:
                     and _group_key(launch.execution_owner) == key
                 ]
             )
-            await self._stop_scope(
-                [
-                    record
-                    for record in self._records.values()
-                    if record.execution_owner is not None
-                    and _group_key(record.execution_owner) == key
-                    and not record.finished
-                ]
-            )
-            await self.flush()
+            matching = [
+                record
+                for record in self._records.values()
+                if record.execution_owner is not None and _group_key(record.execution_owner) == key
+            ]
+            await self._stop_scope([record for record in matching if not record.finished])
+            await self._flush_commands(recovered | {record.command_id for record in matching})
         finally:
             # Each epoch key is used once and its launches are drained above.
             self._closed_execution_groups.discard(key)
@@ -870,7 +870,13 @@ class CommandManager:
             if lease is not None:
                 lease.finish()
             raise
-        command_id = new_id("cmd", claim=lambda candidate: candidate not in self._records)
+        command_id = new_id(
+            "cmd",
+            claim=lambda candidate: (
+                candidate not in self._records
+                and (self._checkpoints is None or not self._checkpoints.reserves(candidate))
+            ),
+        )
         if self._checkpoints is not None and generation_id is not None:
             self._checkpoints.bind(command_id, generation_id, permissions=permissions)
         record = CommandRecord(
@@ -911,8 +917,7 @@ class CommandManager:
             )
 
     async def _close_matching(self, matches: Callable[[CommandOwner], bool]) -> int:
-        if self._checkpoints is not None:
-            self._checkpoints.withdraw(matches)
+        recovered = self._checkpoints.withdraw(matches) if self._checkpoints is not None else set()
         await _settle([task for task, launch in self._pending.items() if matches(launch.owner)])
         matching = [record for record in self._records.values() if matches(record.owner)]
         running = [record for record in matching if not record.finished]
@@ -920,8 +925,19 @@ class CommandManager:
             if record.finished:
                 record.withdraw_delivery()
         await self._stop_scope(running)
-        await self.flush()
+        await self._flush_commands(recovered | {record.command_id for record in matching})
         return len(running)
+
+    async def _flush_commands(self, command_ids: set[str]) -> None:
+        if self._checkpoints is not None:
+            results = await asyncio.gather(
+                *(self._checkpoints.flush(command_id) for command_id in command_ids),
+                return_exceptions=True,
+            )
+            if error := next(
+                (result for result in results if isinstance(result, BaseException)), None
+            ):
+                raise error
 
     async def _stop_scope(self, records: list[CommandRecord]) -> None:
         """Stop records for a lifecycle close; an unconfirmed kill is logged, not raised."""
