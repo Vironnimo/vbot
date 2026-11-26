@@ -894,8 +894,10 @@ old registration to start or mutate new execution.
 
 Explicit Resume may continue inactive peers in an open epoch while
 other peers run. A closed attempt opens a fresh epoch. Preparation failure closes
-that newly opened epoch so a later Resume can retry; existing Sessions and the
-initial-input receipt remain authoritative. Resume records every participant's
+that newly opened epoch and saves an admission outcome with `needs_attention`
+even when temporary-group cleanup fails. A later Resume can retry cleanup and
+admission. Existing Sessions and the initial-input receipt remain authoritative.
+Resume records every participant's
 Session binding again (idempotent), so a Session a failed or interrupted Start
 created without recording it still receives Board delivery afterwards
 (`test_resume_records_a_participant_session_whose_binding_start_lost`). Resume

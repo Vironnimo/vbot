@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from core.agents.temporary_execution import TemporaryRunInput
 from core.chat import CommandFeedback, CommandNavigation, CommandOutcome, ExtensionCommandContext
@@ -743,8 +743,7 @@ class SwarmExtension:
                 await self._store().set_swarm_state(snapshot["id"], "running")
                 admissions = await self._admit_initial(snapshot, handle, request_id, bindings)
             except BaseException:
-                await group.close_group(snapshot["id"])
-                await self._store().fail_startup(snapshot["id"], expected_epoch=snapshot["epoch"])
+                await self._fail_startup(group, snapshot, request_id=request_id, kind="start")
                 raise
             self._changed("swarms", snapshot["id"], snapshot["settings_revision"])
             result = await self._store().finish_admission(
@@ -815,8 +814,11 @@ class SwarmExtension:
             await self._store().set_swarm_state(swarm_id, "running")
         except BaseException:
             if not resumed.get("reused_epoch"):
-                await group.close_group(swarm_id)
-                await self._store().fail_startup(swarm_id, expected_epoch=snapshot["epoch"])
+                await self._fail_startup(group, snapshot, request_id=request_id, kind="resume")
+            else:
+                await self._store().finish_admission(
+                    swarm_id, request_id=request_id, kind="resume", runs=[]
+                )
             raise
         bindings = existing
         admissions: list[Json] = []
@@ -873,6 +875,20 @@ class SwarmExtension:
         return await self._store().finish_admission(
             swarm_id, request_id=request_id, kind="resume", runs=admissions
         )
+
+    async def _fail_startup(
+        self, group: Any, snapshot: Json, *, request_id: str, kind: Literal["start", "resume"]
+    ) -> None:
+        swarm_id = snapshot["id"]
+        try:
+            await group.close_group(swarm_id)
+        except Exception:
+            _LOGGER.exception("Swarm startup cleanup failed (swarm=%s)", swarm_id)
+        finally:
+            await self._store().fail_startup(
+                swarm_id, expected_epoch=snapshot["epoch"], request_id=request_id, kind=kind
+            )
+            self._changed("swarms", swarm_id, snapshot["settings_revision"])
 
     async def _admit_initial(
         self,
