@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from core.skills import skills as skills_module
-from core.skills.requirements import environment_requirement_names
+from core.skills.requirements import (
+    RequirementCheck,
+    RequirementGroup,
+    SkillRequirements,
+    environment_requirement_names,
+)
 from core.skills.skill_validator import (
     MAX_SKILL_DESCRIPTION_LENGTH,
     MAX_SKILL_NAME_LENGTH,
@@ -475,6 +480,142 @@ def test_shadowed_skill_checks_dependencies_against_the_active_package(tmp_path:
     alternative = SkillRegistry.load(shadowed).get("compile")
 
     assert registry.availability_for_package(alternative).state == "available"
+
+
+def test_deep_required_and_optional_skill_chains(tmp_path: Path) -> None:
+    depth = 1_050
+    skills = {
+        f"skill-{index}": SkillMetadata(
+            name=f"skill-{index}",
+            description="Test dependency.",
+            path=tmp_path / f"skill-{index}" / "SKILL.md",
+            requirements=SkillRequirements(
+                required=(
+                    RequirementCheck("skill", f"skill-{index + 1}")
+                    if index < depth
+                    else RequirementCheck("env", "LEAF_READY")
+                ),
+                optional=(RequirementCheck("skill", "skill-1"),) if index == 0 else (),
+            ),
+        )
+        for index in range(depth + 1)
+    }
+    registry = SkillRegistry(skills, environment={"LEAF_READY": "yes"})
+
+    available = registry.availability_for("skill-0")
+    assert available.state == "available"
+    assert available.missing == available.optional_missing == ()
+    assert len(registry.filter_allowed(["*"])) == depth + 1
+
+    registry.reload_environment({})
+    unavailable = registry.availability_for("skill-0")
+    assert unavailable.state == "unavailable"
+    [reason] = unavailable.missing
+    assert reason.startswith("skill 'skill-1' is unavailable: ")
+    assert reason.endswith(
+        f"skill 'skill-{depth}' is unavailable: missing environment variable 'LEAF_READY'"
+    )
+    assert unavailable.optional_missing == unavailable.missing
+
+
+def test_catalog_reuses_shared_branches_without_expanding_failure_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    branch: tuple[str, ...] = ("leaf",)
+    skills = {
+        "leaf": SkillMetadata(
+            "leaf",
+            "Test dependency.",
+            tmp_path / "leaf" / "SKILL.md",
+            requirements=SkillRequirements(required=RequirementCheck("binary", "vbot-fixture")),
+        )
+    }
+    for level in range(36):
+        requirements = SkillRequirements(
+            required=RequirementGroup(
+                "all", tuple(RequirementCheck("skill", name) for name in branch)
+            )
+        )
+        branch = (f"left-{level}", f"right-{level}")
+        for name in branch:
+            skills[name] = SkillMetadata(
+                name, "Test dependency.", tmp_path / name / "SKILL.md", requirements=requirements
+            )
+
+    probes: list[str] = []
+
+    def missing_binary(name: str, *, path: str) -> None:
+        probes.append(name)
+        assert len(probes) == 1  # Fail promptly if an acyclic subtree is re-evaluated.
+
+    monkeypatch.setattr("core.skills._availability.shutil.which", missing_binary)
+    registry = SkillRegistry(skills, environment={})
+
+    assert registry.filter_allowed(["*"]) == []
+    assert probes == ["vbot-fixture"]
+
+
+def test_dependency_cycle_evidence_follows_each_active_path(tmp_path: Path) -> None:
+    write_skill(tmp_path, "alpha", requirements_document("alpha", "{skill: beta}"))
+    write_skill(tmp_path, "beta", requirements_document("beta", "{skill: alpha}"))
+    registry = SkillRegistry.load(tmp_path)
+
+    for start, other in [("alpha", "beta"), ("beta", "alpha")]:
+        unavailable = registry.availability_for(start)
+        assert unavailable.state == "unavailable"
+        assert unavailable.missing == (
+            f"skill '{other}' is unavailable: skill '{start}' is unavailable: "
+            f"skill dependency cycle: {start} -> {other} -> {start}",
+        )
+
+
+def test_dependency_branch_results_with_cycles_are_not_reused_outside_their_path(
+    tmp_path: Path,
+) -> None:
+    write_skill(
+        tmp_path, "root", requirements_document("root", "{all: [{skill: alpha}, {skill: beta}]}")
+    )
+    write_skill(
+        tmp_path, "alpha", requirements_document("alpha", "{any: [{skill: beta}, {env: READY}]}")
+    )
+    write_skill(tmp_path, "beta", requirements_document("beta", "{skill: alpha}"))
+    registry = SkillRegistry.load(tmp_path, environment={"READY": "yes"})
+
+    assert registry.availability_for("root").state == "available"
+    assert {skill.name for skill in registry.filter_allowed(["*"])} == {"root", "alpha", "beta"}
+
+
+def test_shared_package_path_still_counts_as_an_active_ancestor(tmp_path: Path) -> None:
+    shared = tmp_path / "shared" / "SKILL.md"
+    registry = SkillRegistry(
+        {
+            "alpha": SkillMetadata("alpha", "First name.", shared),
+            "beta": SkillMetadata(
+                "beta",
+                "Second name.",
+                shared,
+                requirements=SkillRequirements(required=RequirementCheck("skill", "child")),
+            ),
+            "child": SkillMetadata(
+                "child",
+                "Shared dependency.",
+                tmp_path / "child" / "SKILL.md",
+                requirements=SkillRequirements(required=RequirementCheck("skill", "alpha")),
+            ),
+            "root": SkillMetadata(
+                "root",
+                "Optional checks.",
+                tmp_path / "root" / "SKILL.md",
+                requirements=SkillRequirements(
+                    optional=(RequirementCheck("skill", "child"), RequirementCheck("skill", "beta"))
+                ),
+            ),
+        }
+    )
+
+    assert registry.availability_for("child").state == "available"
+    [optional_reason] = registry.availability_for("root").optional_missing
+    assert optional_reason.endswith("skill dependency cycle: beta -> child -> alpha")
 
 
 @pytest.mark.parametrize(
