@@ -825,9 +825,11 @@ class ProviderRuntime:
         debug_settings = self._storage.load_debug_settings()
         if not debug_settings.get("enabled", False):
             return None
-        trace_limit = debug_settings.get("trace_limit", 50)
         return ProviderDebugRecorder(
-            store=DebugTraceStore(self._storage.data_dir, trace_limit=trace_limit),
+            store=DebugTraceStore(
+                self._storage.data_dir,
+                trace_limit=lambda: self._storage.load_debug_settings().get("trace_limit", 50),
+            ),
             body_limit=body_limit,
         )
 

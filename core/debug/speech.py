@@ -21,7 +21,7 @@ from core.debug._privacy import PRIVATE_FILE_MODE, ensure_debug_directory
 from core.debug.store import _TRACE_THREAD
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
-from core.utils.file_status import is_link_status
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id, write_id_file
 from core.utils.logging import get_logger
 from core.utils.surrogates import without_lone_surrogates
@@ -236,9 +236,13 @@ class SpeechDebugStore:
         except Exception:
             try:
                 if path is not None and not published:
-                    path.unlink(missing_ok=True)
-                    if audio_created:
-                        path.with_suffix(".audio").unlink(missing_ok=True)
+                    # Atomic replacement may have published the sidecar before
+                    # directory sync failed. Preserve it with the original audio.
+                    status = stat_or_none(path, follow_symlinks=False)
+                    if status is None or status.st_size == 0:
+                        path.unlink(missing_ok=True)
+                        if audio_created:
+                            path.with_suffix(".audio").unlink(missing_ok=True)
             except OSError:
                 _LOGGER.warning(
                     "Incomplete speech debug capture could not be removed", exc_info=True

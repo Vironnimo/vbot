@@ -104,12 +104,13 @@ class DebugTraceStore:
         data_dir: Absolute path to the vBot data directory
                   (e.g. ``~/.vbot``).  Traces live under
                   ``<data_dir>/artifacts/debug/``.
-        trace_limit: Maximum number of traces to retain.  Traces
+        trace_limit: Maximum number of traces to retain, or a callback to read
+                     the current limit on the trace thread. Traces
                      exceeding this limit are deleted (oldest first)
                      after every ``save_trace()`` call.
     """
 
-    def __init__(self, data_dir: str | Path, trace_limit: int) -> None:
+    def __init__(self, data_dir: str | Path, trace_limit: int | Callable[[], int]) -> None:
         self._debug_dir = DataDirectoryLayout(data_dir).debug
         self._traces_dir = self._debug_dir / _TRACES_DIR_NAME
         self._index_path = self._debug_dir / _INDEX_FILE_NAME
@@ -379,13 +380,12 @@ class DebugTraceStore:
 
         Files are removed only after the replacement index is published.
         """
-        if self._trace_limit <= 0:
-            return entries
-        if len(entries) <= self._trace_limit:
+        limit = self._trace_limit() if callable(self._trace_limit) else self._trace_limit
+        if limit <= 0 or len(entries) <= limit:
             return entries
 
         entries.sort(key=lambda entry: entry.get("timestamp", ""))
-        return entries[-self._trace_limit :]
+        return entries[-limit:]
 
     def _remove_unindexed_files(self, entries: list[dict[str, Any]]) -> None:
         """Remove orphan/pruned captures and interrupted atomic-write remnants."""
