@@ -279,6 +279,8 @@ class ExtensionDatabases:
 
     def _unregister_blocking(self, name: str) -> UnregisteredDatabase:
         with self._changed:
+            if name in self._unregistering:
+                raise DatabaseUnavailableError(f"the {name} database is already being unregistered")
             entry = self._open.get(name)
             if name in self._pending or (entry is not None and not entry.database.is_closed()):
                 raise DatabaseUnavailableError(
@@ -290,7 +292,7 @@ class ExtensionDatabases:
             return unregister_database(self._data_dir, name)
         finally:
             with self._changed:
-                self._unregistering.discard(name)
+                self._unregistering.remove(name)
                 self._changed.notify_all()
 
     def open_databases(self) -> tuple[Database, ...]:
