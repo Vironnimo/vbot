@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import stat
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -52,13 +53,27 @@ def test_a_token_this_account_cannot_open_signs_in_nothing(tmp_path: Path) -> No
     assert store.forget(ORIGIN)
 
 
-def test_a_damaged_file_is_reported_and_never_overwritten(tmp_path: Path) -> None:
+def test_settling_an_old_pairing_preserves_a_replacement(tmp_path: Path) -> None:
+    store = SignInStore(tmp_path / "sign-ins.json")
+    original = PendingPairing(ORIGIN, "pr_1", SECRET, "K7QM-4XPA", "CLI on desk", 1.8e9, 2.0)
+    replacement = replace(original, request_id="pr_2", code="3VJD-GYMA")
+    store.save_pending(original)
+    SignInStore(store.path).save_pending(replacement)
+
+    store.drop_pending(ORIGIN, original.request_id)
+    assert store.pending(ORIGIN) == replacement
+    store.drop_pending(ORIGIN, replacement.request_id)
+    assert store.pending(ORIGIN) is None
+
+
+@pytest.mark.parametrize("contents", [b"{not json", b"\xff\xfe\xff"])
+def test_a_damaged_file_is_reported_and_never_overwritten(tmp_path: Path, contents: bytes) -> None:
     path = tmp_path / "sign-ins.json"
-    path.write_text("{not json", encoding="utf-8")
+    path.write_bytes(contents)
     store = SignInStore(path)
 
     with pytest.raises(SignInStoreError, match="sign-ins.json"):
         store.sign_in(ORIGIN)
     with pytest.raises(SignInStoreError):
         store.save_sign_in(SignIn(ORIGIN, TOKEN, "dev7", "CLI on desk", "2026-10-17T10:00:00Z"))
-    assert path.read_text(encoding="utf-8") == "{not json"
+    assert path.read_bytes() == contents

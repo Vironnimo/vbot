@@ -175,13 +175,15 @@ class SignInStore:
             }
             servers[pairing.origin] = entry
 
-    def drop_pending(self, origin: str) -> None:
-        """Forget the stored pairing of ``origin``; its sign-in stays."""
+    def drop_pending(self, origin: str, request_id: str) -> None:
+        """Forget the settled pairing, leaving a later request and any sign-in in place."""
 
-        if "pairing" not in self._servers().get(origin, {}):
+        if not _matches_pending(self._servers().get(origin, {}), request_id):
             return
         with self._changing() as servers:
             entry = dict(servers.get(origin, {}))
+            if not _matches_pending(entry, request_id):
+                return
             entry.pop("pairing", None)
             if entry:
                 servers[origin] = entry
@@ -204,7 +206,7 @@ class SignInStore:
 
     def _read(self) -> dict[str, Any]:
         try:
-            text = self.path.read_text(encoding="utf-8")
+            contents = self.path.read_bytes()
         except FileNotFoundError:
             return {"format_version": FORMAT_VERSION, "servers": {}}
         except OSError as exc:
@@ -212,7 +214,7 @@ class SignInStore:
                 f"The sign-in file {self.path} cannot be read: {exc.strerror or exc}"
             ) from exc
         try:
-            document = json.loads(text)
+            document = json.loads(contents.decode("utf-8"))
         except ValueError:
             document = None
         if (
@@ -251,6 +253,11 @@ class SignInStore:
             raise SignInStoreError(
                 f"The sign-in file {self.path} cannot be written: {exc.strerror or exc}"
             ) from exc
+
+
+def _matches_pending(entry: Mapping[str, Any], request_id: str) -> bool:
+    pending = entry.get("pairing")
+    return isinstance(pending, Mapping) and pending.get("request_id") == request_id
 
 
 @contextmanager
