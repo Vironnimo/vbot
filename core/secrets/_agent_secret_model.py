@@ -192,28 +192,35 @@ class AgentSecret:
         return self.expires_at is not None and now >= self.expires_at
 
     def grant_for(
-        self, address: SessionAddress, *, passed_only: bool = False
+        self,
+        address: SessionAddress,
+        *,
+        passed_only: bool = False,
+        blocked_sessions: frozenset[SessionAddress] = frozenset(),
     ) -> SessionGrant | None:
         """The authority for this exact Session, including the root of a passed grant."""
         agent = agent_address(address)
         local = self.lifetime in ("session", "once")
         if agent in self.agents and (
-            self.session_id == address.session_id if local else not passed_only
+            self.session_id == address.session_id and address not in blocked_sessions
+            if local
+            else not passed_only
         ):
             return SessionGrant(agent, (address,))
         for grant in self.session_grants:
-            if grant.path[-1] != address or grant.agent not in self.agents:
+            if (
+                grant.path[-1] != address
+                or grant.agent not in self.agents
+                or not blocked_sessions.isdisjoint(grant.path)
+            ):
                 continue
             if local and grant.path[0] != session_address(grant.agent, self.session_id or ""):
                 continue
             return grant
         return None
 
-    def granted_to(self, address: SessionAddress, *, passed_only: bool = False) -> bool:
-        return self.grant_for(address, passed_only=passed_only) is not None
-
-    def without_grants_through(self, address: SessionAddress) -> AgentSecret:
-        grants = tuple(grant for grant in self.session_grants if address not in grant.path)
+    def without_grants_through(self, addresses: frozenset[SessionAddress]) -> AgentSecret:
+        grants = tuple(grant for grant in self.session_grants if addresses.isdisjoint(grant.path))
         if grants == self.session_grants:
             return self
         return replace(

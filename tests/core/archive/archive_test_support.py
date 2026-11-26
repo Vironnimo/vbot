@@ -179,7 +179,11 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
         shutil.copy2(current_session_store_template / name, data_dir)
     sessions = ChatSessionManager(data_dir)
     barrier = SnapshotBarrier()
-    secrets = AgentSecrets(open_store(tmp_path, data_dir), clock=lambda: datetime.now(UTC))
+    secrets = AgentSecrets(
+        open_store(tmp_path, data_dir),
+        clock=lambda: datetime.now(UTC),
+        session_secrets_reserved=sessions.archive_ledger.session_secrets_reserved,
+    )
     agents = AgentStore(
         data_dir,
         sessions=sessions,
@@ -244,6 +248,7 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
         invalidate_agent_skills=world.skill_invalidations.append,
         invalidate_project=lambda _project_id: None,
         close_session_transports=close_session_transports,
+        remove_session_secrets=secrets.remove_archived_sessions,
         move_agent_secrets=lambda agent_id, new_id: secrets.retarget_agent(agent_id, new_id),
         release_agent_secrets=secrets.remove_identity_agent,
     )

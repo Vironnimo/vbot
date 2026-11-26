@@ -226,6 +226,33 @@ async def test_entry_transitions_are_compare_and_set(manager: ChatSessionManager
 
 
 @pytest.mark.asyncio
+async def test_secret_cleanup_reserves_its_archived_members_until_settled(
+    manager: ChatSessionManager,
+) -> None:
+    ledger = manager.archive_ledger
+    pending = manager.create("coder", session_id="one").address
+    first = await manager.archive(
+        pending, facts={"session_secrets_pending": True}, cleanup_pending=True
+    )
+    assert ledger.taken_addresses(first.entry_key) == ()
+    with pytest.raises(ArchiveEntryBusyError) as restore:
+        ledger.begin_restore(first.entry_id, {})
+    assert restore.value.reason
+    with pytest.raises(ArchiveEntryBusyError):
+        ledger.begin_purge(first.entry_id)
+
+    other = await manager.archive(manager.create("coder", session_id="two").address)
+    assert ledger.taken_addresses(other.entry_key, session_id="one") == (pending,)
+    ledger.begin_restore(other.entry_id, {"target_id": "one"})
+    with pytest.raises(ArchiveAddressTakenError) as taken:
+        ledger.commit_restore(other.entry_key, session_id="one")
+    assert taken.value.addresses == (pending,)
+
+    ledger.update_facts(first.entry_key, {"session_secrets_pending": False})
+    assert ledger.commit_restore(other.entry_key, session_id="one") == (pending,)
+
+
+@pytest.mark.asyncio
 async def test_restore_rolls_back_whole_when_an_address_is_taken(
     manager: ChatSessionManager,
 ) -> None:

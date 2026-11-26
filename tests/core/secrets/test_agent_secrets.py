@@ -5,11 +5,10 @@ from __future__ import annotations
 import base64
 import json
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 from urllib.parse import quote, quote_plus
 
 import pytest
@@ -561,10 +560,10 @@ def test_reads_and_masking_never_wait_for_a_store_write(
     writing, release = threading.Event(), threading.Event()
     update = store.update
 
-    def slow_update(change: Any) -> None:
+    def slow_update[Result](change: Callable[[SecretTransaction], Result]) -> Result:
         writing.set()
         release.wait(5)
-        update(change)
+        return update(change)
 
     monkeypatch.setattr(store, "update", slow_update)
 

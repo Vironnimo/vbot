@@ -23,7 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 from core.agents import Agent, AgentError, default_workspace_dir
 from core.archive._operations import (
+    SESSION_SECRETS_PENDING,
     cleanup_currents,
+    cleanup_session_secrets,
     holds_agent_id_grants,
     private_agent_ids,
     prune_empty_parents,
@@ -36,7 +38,11 @@ from core.archive._types import (
     RestoreOutcome,
     RestoreProblem,
 )
-from core.archive.errors import ArchiveNotRestorableError, ArchiveRestoreConflictError
+from core.archive.errors import (
+    ArchivedSessionSecretsPendingError,
+    ArchiveNotRestorableError,
+    ArchiveRestoreConflictError,
+)
 from core.projects import Project, ProjectError
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
@@ -148,6 +154,12 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
     plan = _plan(services, _require_entry(services, entry_id), target_id)
     _raise_blockers(plan)
     entry = plan.entry
+    try:
+        cleanup_session_secrets(services, entry)
+    except ArchivedSessionSecretsPendingError as error:
+        raise ArchiveNotRestorableError(
+            entry_id, (RestoreProblem(error.code, str(error)),)
+        ) from error
     target = plan.check.target_id
     renamed = target != entry.subject_id
     restore_plan: dict[str, Any] = {"target_id": target, "strip_channel_keys": renamed}
@@ -200,7 +212,9 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
         subject_id=entry.subject_id,
         target_id=target,
         addresses=addresses,
-        warnings=plan.check.warnings,
+        warnings=tuple(
+            warning for warning in plan.check.warnings if warning.code != SESSION_SECRETS_PENDING
+        ),
         grant_agent_ids=grant_agent_ids,
         private_agent_ids=private_agent_ids(entry),
     )
@@ -468,6 +482,22 @@ def _plan(services: ArchiveServices, entry: ArchiveEntry, target_id: str | None)
         # Whatever else the check finds belongs to the operation that holds the entry.
         _block_busy(entry, findings)
         return _Plan(_checked(entry, target, findings), entry)
+    if entry.facts.get(SESSION_SECRETS_PENDING) is True:
+        if any(
+            services.sessions.exists(member.address)
+            for member in services.sessions.archive_ledger.members(entry.entry_key, limit=None)
+        ):
+            findings.block(
+                SESSION_SECRETS_PENDING,
+                "a live Session holds a reserved address; its Secret bindings cannot be "
+                "distinguished from the archived generation's bindings",
+            )
+        else:
+            findings.warn(
+                SESSION_SECRETS_PENDING,
+                "Session Secrets must be removed before the entry can be restored. "
+                "Restore retries the cleanup.",
+            )
     if target != entry.subject_id:
         unproven_children = services.sessions.archive_ledger.unproven_parent_link_count(
             entry.entry_key
@@ -566,7 +596,7 @@ def _check_addresses(
 def _addresses_taken(addresses: Sequence[SessionAddress]) -> RestoreProblem:
     return RestoreProblem(
         "session_address_taken",
-        "live Sessions already use "
+        "Session addresses are in use or reserved for cleanup: "
         + ", ".join(sorted({address.session_id for address in addresses})),
         {
             "addresses": [

@@ -121,6 +121,10 @@ class AgentRenames:
             if exists_strict(destination_dir) and not case_only:
                 raise AgentAlreadyExistsError(f"Agent already exists: {new_agent_id}")
             sessions = self._owner._session_manager()
+            if sessions.archive_ledger.rename_session_secrets_reserved(agent_id, new_agent_id):
+                raise AgentError(
+                    "Wait for the archived Session's Secret cleanup before renaming this Agent."
+                )
             # Rolling back renames the new id's Sessions back, so it must own none yet.
             if sessions.list_addresses(None, agent_id=new_agent_id):
                 raise AgentAlreadyExistsError(f"Sessions already exist for Agent: {new_agent_id}")

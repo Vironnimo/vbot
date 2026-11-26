@@ -61,12 +61,62 @@ def _new_working_project(address: SessionAddress, working_project_id: str | None
     return working_project_id
 
 
+def _pending_session_secrets(alias: str, *, exclude_entry: bool = False) -> str:
+    """SQL predicate for an archived generation holding its address for Secret cleanup."""
+    return (
+        f"{alias}.state = 'archived' AND EXISTS ("
+        "SELECT 1 FROM archive_entry_sessions AS m JOIN archive_entries AS e "
+        f"ON e.entry_key = m.entry_key WHERE m.session_key = {alias}.session_key "
+        "AND e.state IN ('archived', 'restoring', 'purging') "
+        "AND json_type(e.facts_json, '$.session_secrets_pending') = 'true'"
+        + (" AND e.entry_key IS NOT ?" if exclude_entry else "")
+        + ")"
+    )
+
+
+def session_secrets_reserved(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    excluding_entry_key: int | None = None,
+) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sessions AS s WHERE s.project_id = ? AND s.agent_id = ? "
+            f"AND s.session_id = ? AND {_pending_session_secrets('s', exclude_entry=True)} LIMIT 1",
+            (*_store_values._scope(address), excluding_entry_key),
+        ).fetchone()
+        is not None
+    )
+
+
+def rename_session_secrets_reserved(
+    connection: sqlite3.Connection, old_agent_id: str, new_agent_id: str
+) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sessions AS s WHERE s.project_id = '' AND s.agent_id IN (?, ?) "
+            f"AND {_pending_session_secrets('s')} LIMIT 1",
+            (old_agent_id, new_agent_id),
+        ).fetchone()
+        is not None
+    )
+
+
+def _require_secret_cleanup(connection: sqlite3.Connection, address: SessionAddress) -> None:
+    if session_secrets_reserved(connection, address):
+        raise ChatSessionError(
+            "This Session address is reserved while an archived Session's Secret cleanup is pending."
+        )
+
+
 def _insert_session(
     connection: sqlite3.Connection,
     address: SessionAddress,
     created_at: str,
     working_project_id: str | None = None,
 ) -> int:
+    _require_secret_cleanup(connection, address)
     cursor = connection.execute(
         "INSERT INTO sessions (generation_id, project_id, agent_id, session_id, state, "
         "created_at, last_activity_at, working_project_id) VALUES (?, ?, ?, ?, 'live', ?, ?, ?)",
@@ -427,6 +477,7 @@ def move(
     _store_values._reject_owner_managed_mutation(connection, state)
     if _store_values._find_live(connection, target) is not None:
         raise ChatSessionError(f"destination session already exists: {target.session_id}")
+    _require_secret_cleanup(connection, target)
     session_key = int(state["session_key"])
     if connection.execute(
         "SELECT 1 FROM session_takeovers WHERE session_key = ?", (session_key,)
@@ -862,6 +913,12 @@ def retarget_identity_agent(
     _store_values._reject_owner_managed_scope_mutation(
         connection, _GLOBAL_AGENT_SCOPE, (old_agent_id,)
     )
+    # Agent Secret retargeting moves address-based grants between these ids.
+    # Complete any generation-specific cleanup before either id is changed.
+    if rename_session_secrets_reserved(connection, old_agent_id, new_agent_id):
+        raise ChatSessionError(
+            "Cannot rename this Agent while an archived Session's Secret cleanup is pending."
+        )
     collision = connection.execute(
         "SELECT 1 FROM sessions AS s WHERE s.project_id = '' AND s.agent_id = ? "
         "AND s.state = 'live' AND EXISTS (SELECT 1 FROM sessions AS target "

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -178,12 +177,9 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
         resolver.invalidate_team_cache(project_id)
         runtime.invalidate_project_skills(project_id)
 
-    async def remove_session_secrets(addresses: Sequence[SessionAddress]) -> None:
+    def remove_session_secrets(revocation_id: str, addresses: Sequence[SessionAddress]) -> bool:
         secrets = runtime._agent_secrets
-        if secrets is None:
-            return
-        for address in addresses:
-            await asyncio.to_thread(secrets.remove_session, address)
+        return secrets is None or secrets.remove_archived_sessions(revocation_id, addresses)
 
     def move_agent_secrets(agent_id: str, new_agent_id: str) -> None:
         if runtime._agent_secrets is not None:

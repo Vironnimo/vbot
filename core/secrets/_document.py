@@ -20,7 +20,9 @@ from core.json_documents import (
     warn_unknown_fields,
 )
 
-Section = Literal["credentials", "oauth_tokens", "webhook_secrets", "agent_secrets"]
+Section = Literal[
+    "credentials", "oauth_tokens", "webhook_secrets", "agent_secrets", "archive_revocations"
+]
 
 SECRET_STORE_FILE_NAME = "secrets.json"
 
@@ -39,7 +41,16 @@ WEBHOOK_SECRETS: Final = "webhook_secrets"
 #: (``core.secrets.agent_secrets``) holding metadata and field values together.
 AGENT_SECRETS: Final = "agent_secrets"
 
-SECTIONS: tuple[Section, ...] = (CREDENTIALS, OAUTH_TOKENS, WEBHOOK_SECRETS, AGENT_SECRETS)
+#: Completion receipts for exact Session archive cleanup operations.
+ARCHIVE_REVOCATIONS: Final = "archive_revocations"
+
+SECTIONS: tuple[Section, ...] = (
+    CREDENTIALS,
+    OAUTH_TOKENS,
+    WEBHOOK_SECRETS,
+    AGENT_SECRETS,
+    ARCHIVE_REVOCATIONS,
+)
 
 #: The record of an import of plaintext credential files (``core.secrets.plaintext``).
 PLAINTEXT_IMPORT_FIELD = "plaintext_import"
@@ -64,6 +75,7 @@ SECRET_STORE_SHAPE = json_document(
         OAUTH_TOKENS,
         WEBHOOK_SECRETS,
         AGENT_SECRETS,
+        ARCHIVE_REVOCATIONS,
         PLAINTEXT_IMPORT_FIELD,
     },
     {
@@ -72,6 +84,7 @@ SECRET_STORE_SHAPE = json_document(
         OAUTH_TOKENS: json_map(),
         WEBHOOK_SECRETS: json_map(),
         AGENT_SECRETS: json_map(),
+        ARCHIVE_REVOCATIONS: json_map(),
         PLAINTEXT_IMPORT_FIELD: _IMPORT_SHAPE,
     },
 )
