@@ -175,6 +175,33 @@ def test_native_bridge_binds_calls_and_replies_to_the_selected_document() -> Non
     assert len(voice.calls) == len(replies) == 1
 
 
+def test_a_server_switch_does_not_activate_after_its_document_leaves(tmp_path: Path) -> None:
+    current = True
+    permissions = _page_permissions(lambda: OWN_SERVER)
+    destinations: list[str] = []
+
+    def probe(target: DesktopTarget) -> DesktopProbeResult:
+        nonlocal current
+        if target.url != OWN_SERVER + "/":
+            # The calling document leaves before the probe returns.
+            current = False
+        return DesktopProbeResult(status="webui_available", target=target)
+
+    controller = ConnectionController(settings_file=tmp_path / "settings.json", probe=probe)
+    controller.set_active_server_listener(destinations.append)
+    controller.prepare_connect(OWN_SERVER, None)
+    bridge, _ = _bridge(connection=controller, permissions=permissions)
+
+    with permissions.document(OWN_SERVER, lambda: current):
+        result = bridge.selectServer("pi.lan", 9000)
+
+    assert result["status"] == "server_switch_cancelled"
+    assert "url" not in result
+    assert [server.address.origin for server in controller.list_servers()] == [OWN_SERVER]
+    assert controller.active_server_url() == OWN_SERVER + "/"
+    assert destinations == [OWN_SERVER + "/"]
+
+
 def test_pywebview_reads_the_real_parameter_names() -> None:
     bridge, _ = _bridge()
 
@@ -666,7 +693,13 @@ class FakeSignInConnection:
         return True
 
     def prepare_connect(
-        self, host: str, port: Any, label: str | None = None, *, on_screen: bool = False
+        self,
+        host: str,
+        port: Any,
+        label: str | None = None,
+        *,
+        on_screen: bool = False,
+        document_is_current: Callable[[], bool] | None = None,
     ) -> SimpleNamespace:
         self.calls.append(("prepare_connect", host, port, on_screen))
         return SimpleNamespace(

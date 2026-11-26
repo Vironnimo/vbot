@@ -131,7 +131,13 @@ class ConnectionDelegate(Protocol):
     """The server-selection surface the bridge delegates to (``ConnectionController``)."""
 
     def prepare_connect(
-        self, host: str, port: Any, label: str | None = ..., *, on_screen: bool = ...
+        self,
+        host: str,
+        port: Any,
+        label: str | None = ...,
+        *,
+        on_screen: bool = ...,
+        document_is_current: Callable[[], bool] | None = ...,
     ) -> PreparedConnection:
         """Probe, sign in and persist a target without replacing the calling document."""
 
@@ -450,7 +456,12 @@ class DesktopBridge:
         """
         controller = self._require_screen(screen)
         with self._connection_lock:
-            prepared = controller.prepare_connect(host, _coerce_port(port), on_screen=True)
+            prepared = controller.prepare_connect(
+                host,
+                _coerce_port(port),
+                on_screen=True,
+                document_is_current=self._permissions.document_is_current,
+            )
         return prepared.to_bridge_payload()
 
     def startPairing(  # noqa: N802
@@ -519,7 +530,9 @@ class DesktopBridge:
         with self._connection_lock:
             if display is not None:
                 self._permissions.select_server(display)
-            prepared = controller.prepare_connect(host, port)
+            prepared = controller.prepare_connect(
+                host, port, document_is_current=self._permissions.document_is_current
+            )
         return prepared.to_bridge_payload()
 
     def cancelPairing(self, screen: Any = None) -> dict[str, bool]:  # noqa: N802
