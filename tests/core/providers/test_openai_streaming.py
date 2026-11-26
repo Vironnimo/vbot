@@ -156,6 +156,34 @@ class _TrackedStream(httpx.AsyncByteStream):
         self.closed = True
 
 
+class _DisconnectedStream(_TrackedStream):
+    @override
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in super().__aiter__():
+            yield chunk
+        raise httpx.ReadError("connection closed before EOF")
+
+
+@pytest.mark.asyncio
+async def test_codex_stream_finishes_and_closes_at_the_terminal_event() -> None:
+    body = _DisconnectedStream(
+        codex_sse(
+            {"type": "response.output_text.delta", "delta": "Hi"},
+            _completed({"id": "resp_1", "usage": {"input_tokens": 2, "output_tokens": 1}}),
+        ).encode()
+    )
+    async with codex_adapter() as adapter:
+        with respx.mock:
+            respx.post(OPENAI_SUBSCRIPTION_URL).mock(return_value=httpx.Response(200, stream=body))
+            deltas = await _collect(adapter)
+
+    assert deltas[-2:] == [
+        {"type": "usage", "input_tokens": 2, "output_tokens": 1},
+        {"type": "finish", "reason": "stop"},
+    ]
+    assert body.closed
+
+
 @pytest.mark.asyncio
 async def test_codex_send_times_out_and_closes_the_response_when_its_stream_stalls() -> None:
     """Non-streaming send() semantics bound the internally streamed Codex wire."""
