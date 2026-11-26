@@ -452,6 +452,7 @@ def _restore_member_locked(
     *,
     cause: str,
     failure_detected_at: str,
+    resuming: bool = False,
 ) -> dict[str, Any] | None:
     """Restore one verified member under the operation lock, with its incident.
 
@@ -468,6 +469,21 @@ def _restore_member_locked(
     except UNUSABLE_COPY_ERRORS:
         return None
     pending = read_incident(data_dir, name)
+    if (
+        resuming
+        and pending is not None
+        and pending["verification"] == "ok"
+        and pending["restored_snapshot_id"] == manifest.snapshot_id
+    ):
+        try:
+            # The main file can match while a sidecar holds additional changes.
+            if _bundle(target) == [target]:
+                verify_member(snapshot_dir, member, spec=spec, path=target)
+                return pending
+        except UNUSABLE_COPY_ERRORS:
+            pass
+        except OSError as exc:
+            raise DatabaseUnavailableError(f"the {name} database is unavailable") from exc
     if pending is not None and (
         pending["verification"] != "pending"
         or pending["restored_snapshot_id"] != manifest.snapshot_id
@@ -702,7 +718,7 @@ def _restore_data_snapshot_locked(
         "documents": documents,
         "retire_unlisted": retire_unlisted,
     }
-    require_maintenance_scope(data_dir, RESTORE_OPERATION, scope)
+    resuming = require_maintenance_scope(data_dir, RESTORE_OPERATION, scope)
     known_specs = {spec.name: spec for spec in specs}
     registered: list[str] = []
     for name in selected:
@@ -763,6 +779,7 @@ def _restore_data_snapshot_locked(
                 known_specs.get(name),
                 cause=cause,
                 failure_detected_at=detected_at,
+                resuming=resuming,
             ):
                 raise DatabaseUnavailableError(
                     f"the {name} member could not be restored; it is open or changed"

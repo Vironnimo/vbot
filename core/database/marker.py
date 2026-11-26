@@ -431,8 +431,8 @@ def begin_maintenance(
         return _begin_maintenance_locked(data_dir, operation, resume=resume, scope=scope)
 
 
-def require_maintenance_scope(data_dir: Path, operation: str, scope: Mapping[str, Any]) -> None:
-    """Validate a restore's retry scope without replacing or clearing its guard.
+def require_maintenance_scope(data_dir: Path, operation: str, scope: Mapping[str, Any]) -> bool:
+    """Validate the retry scope and report whether the restore is resuming.
 
     Restore planning calls this too, so a check-only request cannot approve a
     selection that the later mutation must refuse. The caller holds the
@@ -440,10 +440,11 @@ def require_maintenance_scope(data_dir: Path, operation: str, scope: Mapping[str
     """
     current = read_maintenance(data_dir)
     if current is None:
-        return
+        return False
     if current.operation != operation:
         require_no_maintenance(data_dir)
     _require_same_scope(data_dir, current, scope)
+    return True
 
 
 def _require_same_scope(

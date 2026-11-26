@@ -411,20 +411,24 @@ def test_retired_document_copies_leave_every_snapshot_usable(data_dir: Path) -> 
     retired = snapshot / "documents" / "oauth" / "provider.json"
     retired.parent.mkdir(parents=True)
     retired.write_text('{"format_version": 1, "access_token": "plaintext"}\n', encoding="utf-8")
+    old_document = snapshot / "documents" / "old-config.json"
+    old_document.write_text('{"format_version": 1}\n', encoding="utf-8")
 
     def older(payload: dict[str, Any]) -> None:
-        payload["documents"]["oauth/provider.json"] = {
-            "file_size": retired.stat().st_size,
-            "sha256": "0" * 64,
-        }
+        for path in (retired, old_document):
+            payload["documents"][path.relative_to(snapshot / "documents").as_posix()] = {
+                "file_size": path.stat().st_size,
+                "sha256": "0" * 64,
+            }
 
     rewrite_manifest(snapshot, older)
 
     with pytest.raises(ValueError, match="outside the snapshot document set"):
         remove_retired_document_copies(data_dir, ("secrets.json",))
-    assert remove_retired_document_copies(data_dir, ("oauth/*.json",)) == 1
+    assert remove_retired_document_copies(data_dir, ("oauth/*.json", "*.json")) == 2
 
     assert not (snapshot / "documents" / "oauth").exists()
+    assert not old_document.exists()
     # The manifest still names the purged copy; this vBot never reads it, so the
     # snapshot still verifies and restores.
     assert list_data_snapshots(data_dir) == [snapshot]

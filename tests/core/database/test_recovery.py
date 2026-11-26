@@ -352,6 +352,44 @@ def test_a_failed_restore_keeps_the_original_the_guard_and_its_pending_evidence(
     assert completed["possible_loss_interval"]["end"] == later_failure
 
 
+def test_resuming_a_snapshot_restore_keeps_completed_members_original_evidence(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes, tasks = notes_spec(data_dir), notes_spec(data_dir, name="tasks")
+    for spec in (notes, tasks):
+        database = open_database(spec)
+        add_note(database, "saved")
+        database.close()
+    snapshot = create_data_snapshot(data_dir, reason="test")
+    assert snapshot is not None
+    for spec in (notes, tasks):
+        database = open_database(spec)
+        add_note(database, "newer original")
+        database.close()
+    original = notes.path.read_bytes()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            os,
+            "replace",
+            _failing_replace(lambda _source, target: target == tasks.path, PermissionError),
+        )
+        with pytest.raises(DatabaseUnavailableError):
+            restore_data_snapshot(data_dir, snapshot)
+
+    notes_incident = read_incident(data_dir, notes.name)
+    assert notes_incident is not None and notes_incident["verification"] == "ok"
+    assert notes_incident["quarantine"] is not None
+    assert read_maintenance(data_dir) is not None
+    restore_data_snapshot(data_dir, snapshot)
+
+    assert read_incident(data_dir, notes.name) == notes_incident
+    assert (Path(notes_incident["quarantine"]) / notes.path.name).read_bytes() == original
+    assert len(_quarantine_batches(data_dir, notes.name)) == 1
+    assert read_maintenance(data_dir) is None
+    assert stored_bodies(notes) == stored_bodies(tasks) == ["saved"]
+
+
 def test_an_unscoped_snapshot_restore_requires_operator_recovery(data_dir: Path) -> None:
     snapshot = snapshot_with_notes(data_dir, "saved")
     guard = begin_maintenance(data_dir, "restore")
