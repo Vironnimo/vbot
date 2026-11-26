@@ -309,14 +309,14 @@ class SubmissionController:
             # The catalog behind the token is still being read; wait for it rather
             # than sending a half-typed `@path` or `/model` argument as text.
             return
-        if not view.available:
+        if not view.available and not view.uncertain:
             self.app._notice(
                 "This conversation is no longer available. Choose a live Session first."
             )
             return
         text = self.app.query_one("#composer", TextArea).text
         secret_argument = secret_command_argument(text)
-        if secret_argument == "":
+        if secret_argument == "" and view.available:
             # A bare `/secret` opens the masked form instead of sending.
             if await agent_secrets.give(self.app, view):
                 composer = self.app._composer()
@@ -525,6 +525,14 @@ class SubmissionController:
             self.changed(view)
             self.app._notice("Earlier message was accepted; its Session is no longer available.")
             return
+        if result.get("session_moved") is True:
+            generation = result["generation_id"]
+            if view.generation_id not in (None, generation):
+                self.changed(view)
+                return
+            self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
+            view.generation_id = generation
+            view.pending_session_id = None
         if not view.available:
             self.changed(view)
             return

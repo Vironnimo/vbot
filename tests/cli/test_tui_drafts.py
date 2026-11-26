@@ -104,6 +104,63 @@ async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() 
 
 
 @pytest.mark.asyncio
+async def test_exact_tui_retry_recovers_receipt_from_a_moved_session() -> None:
+    class MovingServer(Server):
+        moved = False
+
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "chat.stream":
+                assert params is not None
+                self.calls.append((method, copy.deepcopy(params)))
+                if not self.moved:
+                    raise ClientError("Lost response", state="unknown")
+                return {
+                    "accepted": True,
+                    "input_id": params["input_id"],
+                    "session_id": "session-one",
+                    "agent_id": "moved",
+                    "generation_id": "original",
+                    "session_moved": True,
+                    "session_available": True,
+                    "input_state": "started",
+                }
+            result = await super().rpc(method, params)
+            if method == "chat.timeline":
+                result["history_generation"] = (
+                    "replacement"
+                    if self.moved and (params or {}).get("agent_id") == "main"
+                    else "original"
+                )
+            return result
+
+    server = MovingServer()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None and view.generation_id == "original"
+        app.query_one("#composer", TextArea).load_text("Send exactly once")
+        await app.action_send().wait()
+        assert view.uncertain
+
+        server.moved = True
+        await app.navigation.refresh(view)
+        assert not view.available
+        retry = app.action_send()
+        await pilot.pause()
+        await pilot.press("down", "down", "down", "down", "enter")
+        await retry.wait()
+
+        first, second = [params for method, params in server.calls if method == "chat.stream"]
+        assert first == second
+        assert first["expected_generation_id"] == "original"
+        assert view.available and not view.uncertain
+        assert view.agent == "moved" and view.generation_id == "original"
+        assert app.query_one("#composer", TextArea).text == ""
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["retry", "restore", "edited", "retired"])
 async def test_restored_submission_retains_its_identity_until_the_input_changes(
     tmp_path: Path, recovery: str

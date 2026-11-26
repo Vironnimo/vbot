@@ -16,6 +16,7 @@ from core.projects import format_agent_address
 from core.runs import Run, RunKind
 from core.sessions import (
     SESSION_ID_PATTERN,
+    AccessorInputRecord,
     SessionAddress,
     new_session_id,
 )
@@ -182,15 +183,18 @@ async def _submit_chat(
                 previous is not None
                 and expected_generation is not None
                 and (
-                    not previous.record.live
-                    or previous.record.address != target
-                    or previous.record.generation_id != expected_generation
+                    not previous.record.live or previous.record.generation_id != expected_generation
                 )
             ):
                 raise SessionNotFoundError("The original Session is no longer at this address.")
         except Exception as exc:
             raise _map_expected_error(exc) from exc
         if previous is not None:
+            moved = _moved_accessor_receipt(
+                previous.record, agent_id, project_id, target.session_id
+            )
+            if moved is not None:
+                return moved
             return previous
     if isinstance(target, _NewSessionTarget):
         if prepared_command is not None:
@@ -263,6 +267,11 @@ async def _submit_chat(
                 project_id=project_id,
                 **run_options,
             )
+            moved = _moved_accessor_receipt(
+                submission.record, agent_id, project_id, address.session_id
+            )
+            if moved is not None:
+                return moved
             if project_id is None and ui_context is None:
                 await _mark_current_session(state, address)
     except Exception as exc:
@@ -318,7 +327,7 @@ async def _start_chat_in_new_session(
     reply_surface: ReplySurface,
     input_id: str,
     request_hash: str,
-) -> AccessorChatSubmission:
+) -> AccessorChatSubmission | JsonObject:
     """Create the Session of a new conversation with its first Run, or nothing.
 
     Chat core validates the target before it creates the Session, so a
@@ -360,6 +369,9 @@ async def _start_chat_in_new_session(
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+    moved = _moved_accessor_receipt(submission.record, agent_id, project_id, target.session_id)
+    if moved is not None:
+        return moved
     address = submission.record.address
     publish_session_changed(state, address)
     if project_id is None:
@@ -427,6 +439,28 @@ def _accessor_disposition(state: Any, submission: AccessorChatSubmission) -> Jso
         _bridge_queued_item_to_event_bus(state, item)
         _publish_queue_changed(state, record.address)
         return {**_queued_response(item, record.address.session_id), "input_id": record.input_id}
+    return _stored_accessor_receipt(record)
+
+
+def _moved_accessor_receipt(
+    record: AccessorInputRecord, agent_id: str, project_id: str | None, session_id: str | None
+) -> JsonObject | None:
+    address = record.address
+    if not record.live or (
+        (address.agent_id, address.project_id) == (agent_id, project_id)
+        and (session_id is None or address.session_id == session_id)
+    ):
+        return None
+    # A retained Run can still name the old address. Only the durable receipt
+    # describes where the accepted input belongs now.
+    return {
+        **_stored_accessor_receipt(record),
+        "session_moved": True,
+        "generation_id": record.generation_id,
+    }
+
+
+def _stored_accessor_receipt(record: AccessorInputRecord) -> JsonObject:
     response: JsonObject = {
         "accepted": True,
         "input_id": record.input_id,

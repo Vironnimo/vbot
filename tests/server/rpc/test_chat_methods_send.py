@@ -115,6 +115,35 @@ async def test_duplicate_submission_reports_live_queue_or_retained_receipt(busy:
 
 
 @pytest.mark.asyncio
+async def test_moved_queued_receipt_uses_canonical_address_but_no_queue_projection() -> None:
+    loop = _RecordingLoop(busy=True)
+    state = chat_state(loop)
+    params = {
+        "agent_id": "builder",
+        "session_id": "s1",
+        "content": "Once",
+        "input_id": "input-once",
+    }
+    first = await call(state, "chat.stream", **params)
+    assert first["result"]["queued"] is True
+    record = loop.submissions["input-once"].record
+    record.address = SessionAddress("project", "target", "s2")
+    record.generation_id = "first-generation"
+    replay = await call(state, "chat.send", **params)
+    assert replay["result"] == {
+        "accepted": True,
+        "input_id": "input-once",
+        "agent_id": "target@project",
+        "session_id": "s2",
+        "session_available": True,
+        "session_moved": True,
+        "generation_id": "first-generation",
+        "input_state": "queued",
+    }
+    assert len(loop.submission_calls) == len(loop.queue_calls) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "agent_address", "agent_id", "project_id", "surface"),
     [
@@ -533,6 +562,73 @@ async def test_edit_of_a_busy_session_is_rejected_without_queueing() -> None:
 # ---------------------------------------------------------------------------
 # Real stack: chat loops, Run manager, Sessions database
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True], ids=["retained-run", "after-restart"])
+async def test_exact_receipt_follows_the_same_generation_after_a_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    adapter = StubAdapter()
+    state = make_state(tmp_path, adapter)
+    sessions = state.runtime.chat_sessions
+    original = sessions.create("coder", session_id="session-one")
+    destination = SessionAddress("vbot", "writer", original.id)
+    request = {
+        "agent_id": "coder",
+        "session_id": original.id,
+        "expected_generation_id": original.generation_id,
+        "input_id": "send-once",
+        "content": "Keep this with the original Session.",
+    }
+    first = await call(state, "chat.stream", **request)
+    assert first["ok"], first
+    run_id = first["result"]["run_id"]
+    await state.chat_runs.get(run_id).wait()
+    moved = await sessions.move(original.address, destination)
+    replacement = sessions.create("coder", session_id=original.id)
+
+    if restart:
+        sessions.close()
+        state = make_state(tmp_path, StubAdapter())
+        sessions = state.runtime.chat_sessions
+    try:
+        for method in ("chat.stream", "chat.send"):
+            receipt = await call(state, method, **request)
+            assert receipt["ok"], receipt
+            assert receipt["result"] == {
+                "accepted": True,
+                "input_id": request["input_id"],
+                "agent_id": "writer@vbot",
+                "session_id": original.id,
+                "session_available": True,
+                "session_moved": True,
+                "generation_id": original.generation_id,
+                "input_state": "started",
+                "run_id": run_id,
+            }
+        changed_request = await call(
+            state, "chat.stream", **{**request, "content": "Changed content"}
+        )
+        assert changed_request["error"]["code"] == "input_conflict"
+        new_input = await call(state, "chat.stream", **{**request, "input_id": "not-accepted"})
+        assert not new_input["ok"]
+        assert new_input["error"]["code"] == "domain_error"
+        assert not sessions.get(replacement.address).load()
+        assert [
+            message.content
+            for message in sessions.get(destination).load()
+            if message.role == "user"
+        ] == [request["content"]]
+        assert len(adapter.requests) == 1
+        assert moved.generation_id == original.generation_id
+        await sessions.archive(destination)
+        unavailable = await call(state, "chat.stream", **request)
+        assert not unavailable["ok"]
+        assert unavailable["error"]["code"] == "domain_error"
+    finally:
+        sessions.close()
 
 
 @pytest.mark.asyncio
