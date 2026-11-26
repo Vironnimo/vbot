@@ -453,7 +453,7 @@ class _Speech:
     def preload_configured(self) -> None:
         return None
 
-    def get_artifact(self, artifact_id: str) -> Any:
+    async def get_artifact_async(self, artifact_id: str) -> Any:
         raise SpeechArtifactNotFoundError("Speech artifact not found")
 
     async def transcribe(

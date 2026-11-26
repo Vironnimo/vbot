@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 _ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -126,18 +127,36 @@ def has_id_entry(directory: Path, identifier: str) -> bool:
         return False
 
 
+def write_exclusive_bytes(path: Path, data: bytes) -> None:
+    """Create a file exclusively and remove our incomplete file on a write failure.
+
+    Uses ordinary close semantics for caller-owned folders that allow creation
+    without directory reads. Callers needing durable publication use write_new_bytes.
+    """
+    opened: os.stat_result | None = None
+    try:
+        with path.open("xb") as stream:
+            with suppress(OSError):
+                opened = os.fstat(stream.fileno())
+            stream.write(data)
+    except BaseException:
+        if opened is not None and opened.st_ino:
+            with suppress(OSError):
+                if os.path.samestat(path.lstat(), opened):
+                    path.unlink(missing_ok=True)
+        raise
+
+
 def write_id_file(directory: Path, prefix: str, suffix: str, data: bytes) -> Path:
     """Write a uniquely named file exclusively; a collision never replaces data.
 
     Callers own allowed suffixes, error translation, retention, and publication.
-    Interrupted writes may leave a partial file, whose name stays occupied.
     """
     directory.mkdir(parents=True, exist_ok=True)
 
     def claim(candidate: str) -> bool:
         try:
-            with (directory / f"{candidate}{suffix}").open("xb") as stream:
-                stream.write(data)
+            write_exclusive_bytes(directory / f"{candidate}{suffix}", data)
         except FileExistsError:
             return False
         return True

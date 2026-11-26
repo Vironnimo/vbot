@@ -12,6 +12,7 @@ as :class:`OutputWriteError`.
 from __future__ import annotations
 
 import errno
+import stat
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -37,8 +38,8 @@ from core.json_documents import (
 )
 from core.utils.atomic import atomic_write_text, write_new_bytes
 from core.utils.errors import TaskError
-from core.utils.file_status import is_file_strict
-from core.utils.ids import is_safe_id, new_id, write_id_file
+from core.utils.file_status import is_file_strict, is_link_status, stat_or_none
+from core.utils.ids import is_safe_id, new_id, write_exclusive_bytes, write_id_file
 from core.utils.workers import BoundedWorkerPool
 
 _PERSISTENCE_WORKERS = BoundedWorkerPool(name="task-artifacts", max_workers=2)
@@ -198,10 +199,18 @@ class TaskArtifactStore:
             "media_type": media_type,
             "size_bytes": len(payload),
         }
-        atomic_write_text(
-            metadata_path,
-            render_json_document(metadata, version=TASK_ARTIFACT_FORMAT_VERSION, sort_keys=True),
-        )
+        try:
+            atomic_write_text(
+                metadata_path,
+                render_json_document(
+                    metadata, version=TASK_ARTIFACT_FORMAT_VERSION, sort_keys=True
+                ),
+            )
+        except BaseException:
+            for path in (file_path, metadata_path):
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+            raise
         return StoredArtifact(
             id=artifact_id,
             filename=filename,
@@ -238,14 +247,18 @@ class TaskArtifactStore:
             raise self._error(f"{label} artifact metadata is invalid")
         file_path = self._artifact_dir / filename
         try:
+            status = stat_or_none(file_path, follow_symlinks=False)
             if (
-                file_path.is_symlink()
+                status is None
+                or is_link_status(status)
+                or not stat.S_ISREG(status.st_mode)
                 or file_path.resolve().parent != self._artifact_dir.resolve()
-                or not is_file_strict(file_path)
             ):
                 raise self._not_found_error(f"{label} artifact file not found")
         except OSError as exc:
             raise self._error(f"{label} artifact file is unreadable") from exc
+        if status.st_size != metadata["size_bytes"]:
+            raise self._error(f"{label} artifact file does not match its recorded size")
         return StoredArtifact(
             id=artifact_id,
             filename=filename,
@@ -388,8 +401,7 @@ def write_generated_media_artifact(
         if file_path is None:
             file_path = write_id_file(destination, prefix, f".{extension}", payload)
         else:
-            with file_path.open("xb") as stream:
-                stream.write(payload)
+            write_exclusive_bytes(file_path, payload)
     except FileExistsError:
         raise
     except OSError as exc:
