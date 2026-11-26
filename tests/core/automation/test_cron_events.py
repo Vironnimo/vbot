@@ -597,6 +597,9 @@ async def test_event_time_is_stored_as_edge_and_offset_and_shown_in_one_form(
         (None, "start", {"remaining_runs": 2}, "repeat is not available"),
         ("evt_missing", "start", {}, "Calendar event not found: evt_missing"),
         (None, "start - 32d", {}, "must not exceed 31 days"),
+        pytest.param(
+            None, f"start - {'1' * 4_301}m", {}, "must not exceed 31 days", id="large-offset"
+        ),
         (None, "noon", {}, "event time must be start or end"),
     ],
 )

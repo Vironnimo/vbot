@@ -83,7 +83,10 @@ def parse_event_time(value: object) -> tuple[EventEdge, int]:
     if match is None:
         raise CronJobValidationError(f"event time must be {EVENT_TIME_GRAMMAR}")
     edge, sign, count, unit = match.groups()
-    minutes = int(count) * _UNIT_MINUTES[unit] if count else 0
+    try:
+        minutes = int(count) * _UNIT_MINUTES[unit] if count else 0
+    except ValueError as error:
+        raise CronJobValidationError("event time offset must not exceed 31 days") from error
     if minutes > MAX_EVENT_OFFSET_MINUTES:
         raise CronJobValidationError("event time offset must not exceed 31 days")
     return cast(EventEdge, edge), -minutes if sign == "-" else minutes
