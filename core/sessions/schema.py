@@ -288,6 +288,8 @@ CREATE TABLE runs (
   timing_extra_json TEXT CHECK (timing_extra_json IS NULL OR (json_valid(timing_extra_json) AND json_type(timing_extra_json) = 'object')),
   change_stats_extra_json TEXT CHECK (change_stats_extra_json IS NULL OR (json_valid(change_stats_extra_json) AND json_type(change_stats_extra_json) = 'object')),
   history_edit INTEGER NOT NULL DEFAULT 0,
+  history_schedule_id TEXT,
+  history_task_input_id TEXT,
   UNIQUE (session_key, run_id),
   CHECK ((status = 'running') = (completed_at IS NULL))
 ) STRICT;

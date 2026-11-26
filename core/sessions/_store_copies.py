@@ -127,6 +127,8 @@ def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now
         "end_entry_key": "NULL",
         "status": "CASE WHEN status = 'running' THEN 'interrupted' ELSE status END",
         "completed_at": "CASE WHEN status = 'running' THEN ? ELSE completed_at END",
+        "history_schedule_id": _store_values.RUN_HISTORY_SCHEDULE_ID,
+        "history_task_input_id": _store_values.RUN_HISTORY_TASK_INPUT_ID,
     }
     columns = [column for column in _table_columns(connection, "runs") if column != "run_key"]
     expressions = [replaced.get(column, quote_identifier(column)) for column in columns]
@@ -139,7 +141,7 @@ def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now
     params.append(run_key)
     cursor = connection.execute(
         f"INSERT INTO runs ({_column_list(columns)}) SELECT {', '.join(expressions)} "
-        "FROM runs WHERE run_key = ?",
+        "FROM runs AS r WHERE r.run_key = ?",
         params,
     )
     assert cursor.lastrowid is not None

@@ -10,6 +10,7 @@ from core.chat import ChatMessage
 from core.chat.errors import ChatSessionError
 from core.chat.messages import ModelFallback
 from core.chat.usage import aggregate_session_usage
+from core.sessions._types import SessionRunAdmission
 from tests.core.sessions.history_fixtures import append_tool_fixture, complete_run
 
 
@@ -89,6 +90,55 @@ def test_historical_summary_segments_and_fork_keep_read_identity(manager):
     fork = asyncio.run(manager.fork(session.address))
     assert read(fork).page.record_run_ids == page.page.record_run_ids
     assert read(fork).generation_id != page.generation_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("schedule", {"kind": "schedule", "id": "schedule-a"}),
+        ("task_input", {"kind": "task_input", "id": "input-a"}),
+        ("manual", None),
+    ],
+)
+async def test_fork_retains_automation_display_after_repeated_materialization(
+    manager, kind, expected
+):
+    origin = manager.create("coder", metadata={"input_source_id": "input-a"})
+    schedule_id = "schedule-a" if kind == "schedule" else None
+    input_id = {"task_input": "input-a:request", "manual": "other-source:request"}.get(kind)
+    if input_id is not None:
+        await manager.accept_accessor_input_async(
+            origin.address, input_id, request_hash="hash", queue_id="queued", payload={}
+        )
+    run_id = "original"
+    origin._store.execution.admit_run(
+        origin.address,
+        SessionRunAdmission(
+            run_id=run_id,
+            run_kind="cron" if schedule_id is not None else "user",
+            started_at="2026-09-19T10:00:00Z",
+            schedule_id=schedule_id,
+            accessor_input_id=input_id,
+        ),
+    )
+    writer = origin.for_run(run_id)
+    writer.append(ChatMessage.user("question"))
+    complete_run(writer, summary(run_id))
+    fork = await manager.fork(origin.address)
+    assert read(fork).runs[0].get("automation") == expected
+
+    manager.delete(origin.address)
+    assert read(fork).runs[0].get("automation") == expected
+    descendant = await manager.fork(fork.address)
+    manager.delete(fork.address)
+
+    assert read(descendant).runs[0].get("automation") == expected
+    assert manager.metadata_value(descendant.address, "input_source_id") is None
+    if schedule_id is not None:
+        assert manager.notifications.schedule_runs(schedule_id)["runs"] == []
+    if input_id is not None:
+        assert await manager.lookup_accessor_input_async(input_id) is None
 
 
 def test_fork_run_completion_excludes_an_edited_away_summary_before_and_after_detachment(manager):

@@ -240,18 +240,6 @@ def _background_records(
     ]
 
 
-# The Automation that started a Run: its Schedule, or the Task input whose
-# request opened it (the input id is namespaced by the Session's source id).
-_RUN_SCHEDULE = "(SELECT n.schedule_id FROM run_notifications AS n WHERE n.run_key = r.run_key)"
-_RUN_TASK_INPUT = (
-    "(SELECT json_extract(s.metadata_json, '$.input_source_id') "
-    "FROM session_accessor_inputs AS i JOIN sessions AS s ON s.session_key = i.session_key "
-    "WHERE i.session_key = r.session_key AND i.run_key = r.run_key AND i.state = 'started' "
-    "AND substr(i.input_id, 1, instr(i.input_id, ':') - 1) "
-    "= json_extract(s.metadata_json, '$.input_source_id'))"
-)
-
-
 def _page_runs(
     connection: sqlite3.Connection,
     ranges: Sequence[ViewRange],
@@ -275,7 +263,8 @@ def _page_runs(
         "CASE WHEN r.inherited = 0 AND t.seq < ? THEN "
         "(SELECT COUNT(*) FROM tool_invocations AS i WHERE i.run_key = r.run_key) "
         "END AS tool_call_count, "
-        f"{_RUN_SCHEDULE} AS schedule_id, {_RUN_TASK_INPUT} AS task_input_id "
+        f"{_store_values.RUN_HISTORY_SCHEDULE_ID} AS schedule_id, "
+        f"{_store_values.RUN_HISTORY_TASK_INPUT_ID} AS task_input_id "
         "FROM runs AS r LEFT JOIN entries AS t ON t.entry_key = r.end_entry_key "
         f"AND ({visible_terminal}) "
         "WHERE r.run_key IN (SELECT value FROM json_each(?)) ORDER BY r.start_seq, r.run_key",
