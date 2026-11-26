@@ -12,7 +12,12 @@ import httpx
 import pytest
 
 from cli.application import availability
-from cli.application.state import CHANNEL_DOWNLOADS, CHANNEL_URLS, Installation
+from cli.application.state import (
+    CHANNEL_DOWNLOADS,
+    CHANNEL_URLS,
+    RELEASE_TAG_DOWNLOADS,
+    Installation,
+)
 
 _START = datetime(2026, 11, 2, 8, 0, tzinfo=UTC)
 
@@ -182,3 +187,41 @@ def test_offered_update_survives_optional_changelog_failures(tmp_path, case):
     assert requests == [f"{CHANNEL_DOWNLOADS[channel]}/vbot-release.json"] + (
         [] if channel == "main" else [f"{install.asset_base('0.4.37')}/vbot-changelog.json"]
     )
+
+
+def test_selected_release_review_reads_the_selected_tag_from_the_main_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = replace(
+        _install(tmp_path), release_url=CHANNEL_URLS["main"], release_public_key="configured"
+    )
+    release = {
+        "version": "0.4.36",
+        "date": "2026-11-20",
+        "before_update": "Update the companion client.",
+        "markdown": "## Fixes\n- Fixed.",
+    }
+    data = json.dumps({"schema_version": 1, "releases": [release]}).encode()
+    identity = {
+        **_Channel().identity,
+        "version_switch_protocol": 1,
+        "assets": {"vbot-changelog.json": hashlib.sha256(data).hexdigest()},
+    }
+    base = f"{RELEASE_TAG_DOWNLOADS}/v0.4.36"
+    requests: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requests.append(url)
+        if url == f"{base}/vbot-release.json":
+            return httpx.Response(200, json=identity)
+        assert url == f"{base}/vbot-changelog.json"
+        return httpx.Response(200, content=data)
+
+    client = httpx.Client(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(httpx, "Client", lambda **_kwargs: client)
+
+    notes, _ = availability.review(install, selected=release["version"])
+
+    assert notes == [release]
+    assert requests == [f"{base}/vbot-release.json", f"{base}/vbot-changelog.json"]

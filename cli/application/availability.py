@@ -21,7 +21,11 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from cli.application.packages import newer_published_release, version_label
+from cli.application.packages import (
+    newer_published_release,
+    selected_published_release,
+    version_label,
+)
 from cli.application.state import (
     ApplicationError,
     Installation,
@@ -185,7 +189,7 @@ def review(
     install: Installation, *, selected: str | None = None, prepared: str | None = None
 ) -> tuple[list[changelog.Release], str | None]:
     """Pre-install notes and the channel identity the worker must still see."""
-    if install.channel != "release" or not install.release_public_key:
+    if not install.release_public_key:
         return [], None
     try:
         if prepared:
@@ -202,6 +206,8 @@ def review(
             ], None
         if selected:
             return _notes_for_version(install, selected), None
+        if install.channel != "release":
+            return [], None
         # An operator requested an update: an earlier "up to date" answer cannot
         # identify the release the worker will install or its new warnings.
         cached = read(install)
@@ -219,7 +225,7 @@ def review(
 
 
 def _notes_for_version(install: Installation, version: str) -> list[changelog.Release]:
-    """Notes through an explicitly chosen release, including older pinned targets."""
+    """Notes through the explicitly chosen release."""
     cached = read(install)
     if (
         cached
@@ -246,16 +252,20 @@ def _check_channel(
             timeout=_TIMEOUT_SECONDS, follow_redirects=True, trust_env=False
         ) as owned:
             return _check_channel(install, owned, version=version)
-    identity = newer_published_release(install, client, version=version)
-    if install.channel != "release" or not identity:
-        return identity, None
+    base: str | None = None
+    if version is None:
+        identity = newer_published_release(install, client)
+        if install.channel != "release" or not identity:
+            return identity, None
+    else:
+        base, identity = selected_published_release(client, version)
     try:
         digests = identity.get("assets") or {}
         expected = digests.get(changelog.ASSET)
         if not expected:
             return identity, None
         offered = identity["version"]
-        url = f"{install.asset_base(offered)}/{changelog.ASSET}"
+        url = f"{base or install.asset_base(offered)}/{changelog.ASSET}"
         data = bytearray()
         with client.stream("GET", url) as response:
             response.raise_for_status()
