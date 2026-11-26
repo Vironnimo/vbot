@@ -15,12 +15,13 @@ from core.chat.messages import ToolCall
 class FakeSession:
     run_id = "run_1"
 
-    def __init__(self, *, failures: int = 0) -> None:
+    def __init__(self, *, failures: int = 0, discard_failures: int = 0) -> None:
         self.chunks: list[tuple[str, str]] = []
         self.tool_calls: list[dict[str, Any]] = []
         self.discards = 0
         self.attempts = 0
         self.failures = failures
+        self.discard_failures = discard_failures
         self.gate = asyncio.Event()
         self.gate.set()
         self.writing = asyncio.Event()
@@ -44,6 +45,11 @@ class FakeSession:
 
     async def discard_stream_draft_async(self) -> None:
         self.discards += 1
+        if self.discard_failures:
+            self.discard_failures -= 1
+            raise OSError("disk busy")
+        self.chunks.clear()
+        self.tool_calls.clear()
 
 
 async def _idle() -> None:
@@ -69,6 +75,22 @@ async def test_a_failed_draft_write_keeps_its_text_in_order_for_the_next() -> No
     assert "".join(content for _, content in session.chunks) == "C1C2"
     await draft.discard()
     assert session.discards == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_discard_cannot_mix_stream_attempts_in_the_recoverable_draft() -> None:
+    session = FakeSession(discard_failures=2)
+    draft = _draft(session)
+
+    draft.record(model="openai/test", reasoning="previous attempt", content="")
+    await _idle()
+    await draft.discard()
+    assert session.chunks == [("previous attempt", "")]
+
+    draft.record(model="openai/test", reasoning="", content="current attempt")
+    await _idle()
+
+    assert session.chunks == [("", "current attempt")]
 
 
 @pytest.mark.asyncio

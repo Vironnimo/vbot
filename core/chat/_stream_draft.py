@@ -63,6 +63,7 @@ class StreamDraft:
         self._last_write = clock()
         # Whether stored chunks may exist that no Assistant entry deleted yet.
         self._stored = False
+        self._discard_pending = False
         self._draining = False
         self._failed_writes = 0
         # Whether this stream attempt stopped storing after failed writes.
@@ -100,6 +101,7 @@ class StreamDraft:
         await self._drain()
         self._end_attempt()
         self._stored = False
+        self._discard_pending = False
 
     async def discard(self) -> None:
         """Delete the draft of a stream attempt whose output will not be persisted."""
@@ -107,11 +109,16 @@ class StreamDraft:
         self._end_attempt()
         if not self._stored:
             return
+        self._discard_pending = True
         try:
-            await self._session.discard_stream_draft_async()
-            self._stored = False
+            await self._discard_stored()
         except Exception:
             _LOGGER.warning("Failed to discard the stream draft", exc_info=True)
+
+    async def _discard_stored(self) -> None:
+        await self._session.discard_stream_draft_async()
+        self._stored = False
+        self._discard_pending = False
 
     def _schedule(self) -> None:
         if self._timer is None and self._write is None and not self._draining:
@@ -139,6 +146,9 @@ class StreamDraft:
         self, model: str, reasoning: str, content: str, tool_calls: list[dict[str, Any]]
     ) -> None:
         try:
+            if self._discard_pending:
+                # A failed discard left a different attempt on disk.
+                await self._discard_stored()
             await self._session.append_stream_draft_async(
                 model=model,
                 reasoning_delta=reasoning,
