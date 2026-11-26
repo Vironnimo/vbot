@@ -348,6 +348,27 @@ describe('createNavigator', () => {
     expect(gate).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps a renamed displayed place when dropping a pending Back', async () => {
+    let hold = false;
+    const { navigator, browser } = setup({
+      gate: (action) => (hold ? false : action()),
+    });
+    navigator.navigate('agents', ['alpha']);
+    hold = true;
+    browser.history.back();
+    await settle();
+
+    navigator.remapAll((location) =>
+      location.view === 'agents' ? { ...location, place: ['beta'] } : location,
+    );
+    expect(shown(navigator).place).toEqual(['beta']);
+    expect(browser.location.hash).toBe('#chat');
+
+    navigator.cancelPendingMove();
+    await settle();
+    expect(browser.location.hash).toBe('#agents/beta');
+  });
+
   it('keeps the Desktop app open when Back reaches its first entry', async () => {
     const { navigator, browser } = setup({ guardExit: true });
     expect(navigator.back()).toBe(false);
@@ -471,7 +492,9 @@ describe('createNavigator', () => {
       ...location,
       place: location.place.map((part) => (part === from ? to : part)),
     });
-    const { navigator } = setup({
+    const storage = createStorage();
+    const { navigator, browser } = setup({
+      storage,
       resolveView: (view) => (view === 'debug' ? 'settings' : view),
     });
     navigator.navigate('agents', ['alpha']);
@@ -492,6 +515,9 @@ describe('createNavigator', () => {
     navigator.back();
     await settle();
     expect(shown(navigator).place).toEqual(['beta']);
+    expect(browser.location.hash).toBe('#agents/beta');
+    const reloaded = setup({ browser: browser.reloaded(), storage });
+    expect(shown(reloaded.navigator).place).toEqual(['beta']);
     navigator.forward();
     await settle();
     navigator.forward();

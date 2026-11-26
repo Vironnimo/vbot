@@ -309,6 +309,11 @@ export function createNavigator({
     }
   }
 
+  function syncBrowserEntry(state, location, index) {
+    const stored = createLocation(state?.view, state?.place, state?.extra);
+    if (!sameLocation(location, stored)) writeEntry(location, index, true);
+  }
+
   function display(location, origin) {
     revision += 1;
     displayed = { ...location, origin, revision };
@@ -441,6 +446,8 @@ export function createNavigator({
       if (isOwnState(state) && state.index === expected) {
         if (settle !== null && settle !== expected) {
           bounce(settle, settle - expected);
+        } else if (synced && expected === shownIndex) {
+          syncBrowserEntry(state, entries[shownIndex], shownIndex);
         }
         return;
       }
@@ -492,9 +499,9 @@ export function createNavigator({
     const location = resolvable(target);
     if (!sameLocation(location, target)) {
       entries[index] = location;
-      writeEntry(location, index, true);
       persistStack();
     }
+    syncBrowserEntry(browserHistory?.state, location, index);
     synced = true;
     shownIndex = index;
     display(location, 'history');
@@ -663,9 +670,10 @@ export function createNavigator({
       displayed.extra,
     );
     const next = remapped(current);
-    if (synced && !sameLocation(next, current)) {
-      entries[entryIndex] = next;
-      writeEntry(next, entryIndex, true);
+    if (!sameLocation(next, current)) {
+      entries[shownIndex] = next;
+      if (synced && expectedPopIndex === null)
+        writeEntry(next, shownIndex, true);
       display(next, displayed.origin);
     }
     persistStack();
