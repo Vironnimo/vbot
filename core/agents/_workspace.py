@@ -17,6 +17,7 @@ from core.agents._types import (
     AgentError,
     AgentRename,
 )
+from core.utils.atomic import write_new_bytes
 from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 from core.utils.ids import has_id_entry
 from core.utils.logging import get_logger
@@ -118,7 +119,7 @@ class _WorkspaceRelocation:
         for filename in self.backed_up_files:
             if self.backup_dir is not None:
                 backup = self.backup_dir / filename
-                shutil.copy2(backup, self.destination / filename)
+                _replace_workspace_file(backup, self.destination / filename, follow_symlinks=False)
         for filename in self.created_files:
             if filename not in self.backed_up_files:
                 (self.destination / filename).unlink(missing_ok=True)
@@ -131,22 +132,33 @@ def seed_workspace(template_dir: Path, workspace_path: Path) -> None:
     """Add the template files a Workspace lacks; an existing file is never replaced."""
     workspace_path.mkdir(parents=True, exist_ok=True)
     for filename in WORKSPACE_TEMPLATE_FILES:
-        target = workspace_path / filename
-        if exists_strict(target):
-            continue
-        template = template_dir / filename
-        try:
-            template_content = template.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as error:
-            get_logger("agents").warning(
-                "Skipping unreadable Workspace template %s: %s", template, error
-            )
-            continue
-        try:
-            with target.open("x", encoding="utf-8", newline="\n") as stream:
-                stream.write(template_content)
-        except FileExistsError:
-            continue
+        _seed_template_file(template_dir / filename, workspace_path / filename)
+
+
+def _seed_template_file(template: Path, target: Path) -> bool:
+    if exists_strict(target):
+        return False
+    try:
+        template_content = template.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        get_logger("agents").warning(
+            "Skipping unreadable Workspace template %s: %s", template, error
+        )
+        return False
+    try:
+        write_new_bytes(target, template_content.encode("utf-8"))
+    except FileExistsError:
+        return False
+    return True
+
+
+def _replace_workspace_file(source: Path, destination: Path, *, follow_symlinks: bool) -> None:
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(source, temporary, follow_symlinks=follow_symlinks)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def relocate_workspace(
@@ -173,23 +185,18 @@ def relocate_workspace(
                 if not is_file_strict(source_file):
                     continue
                 destination_file = destination / filename
-                if exists_strict(destination_file):
+                backed_up = exists_strict(destination_file, follow_symlinks=False)
+                if backed_up:
                     backup_dir = relocation.ensure_backup_dir(agent_dir)
-                    shutil.copy2(destination_file, backup_dir / filename)
+                    shutil.copy2(destination_file, backup_dir / filename, follow_symlinks=False)
+                _replace_workspace_file(source_file, destination_file, follow_symlinks=True)
+                if backed_up:
                     relocation.backed_up_files += (filename,)
                 else:
                     relocation.created_files += (filename,)
-                temporary = destination / f".{filename}.{uuid.uuid4().hex}.tmp"
-                try:
-                    shutil.copy2(source_file, temporary)
-                    os.replace(temporary, destination_file)
-                finally:
-                    temporary.unlink(missing_ok=True)
                 relocation.copied_files += (filename,)
 
-        soul_path = destination / "SOUL.md"
-        if not exists_strict(soul_path):
-            seed_workspace(template_dir, destination)
+        if _seed_template_file(template_dir / "SOUL.md", destination / "SOUL.md"):
             relocation.created_files += ("SOUL.md",)
         return relocation
     except Exception:
