@@ -92,6 +92,7 @@ class RemoteTerminalAdapter:
         )
 
     def read(self, size: int) -> str:
+        """Return empty text while replay is pending, even after the program exits."""
         if self._closed.is_set() or not self._same_instance():
             self._alive = False
             raise EOFError
@@ -103,7 +104,7 @@ class RemoteTerminalAdapter:
             raise EOFError
         if not self.online:
             self._closed.wait(0.25)
-            raise TimeoutError
+            return ""
         try:
             result = self._call("read", offset=self._offset, size=min(size, 64 * 1024))
         except ComputerError as error:
@@ -114,7 +115,7 @@ class RemoteTerminalAdapter:
             # Never use this recovery path for a start, write, resize or kill.
             if error.code in _RECONNECT_ERRORS or not self.online:
                 self._closed.wait(0.25)
-                raise TimeoutError from None
+                return ""
             raise
         offset = result.get("offset")
         if isinstance(result.get("process"), dict):
@@ -143,7 +144,7 @@ class RemoteTerminalAdapter:
                     f"The Desktop could not read terminal output: {self._read_error}"
                 )
             raise EOFError
-        raise TimeoutError
+        return ""
 
     def write(self, text: str) -> None:
         self._call("write", data=text)
