@@ -110,23 +110,30 @@ def test_missing_workspace_template_does_not_block_agent_creation(
     assert str(missing_templates / "SOUL.md") in caplog.text
 
 
-@pytest.mark.parametrize("stage", ["workspace", "delegation"])
+@pytest.mark.parametrize("stage", ["workspace", "delegation", "config"])
 def test_create_rolls_back_when_setup_fails(
-    store: AgentStore, monkeypatch: pytest.MonkeyPatch, stage: str
+    store: AgentStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
     def fail(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("disk full")
 
     if stage == "workspace":
         monkeypatch.setattr(store, "_seed_workspace", fail)
+    elif stage == "config":
+        monkeypatch.setattr(store, "_write_agent", fail)
     else:
         monkeypatch.setattr("core.agents._delegation.write_json_document", fail)
 
+    workspace = tmp_path / "external-workspace"
+    workspace.mkdir()
     with pytest.raises(OSError, match="disk full"):
-        store.create("coder", tools={"subagent": {"allowed_agents": ["future"]}})
+        store.create(
+            "coder", workspace=workspace, tools={"subagent": {"allowed_agents": ["future"]}}
+        )
 
     assert store._session_manager().list("coder") == []
     assert not (store.data_dir / "agents" / "coder").exists()
+    assert list(workspace.iterdir()) == []
 
 
 def test_agent_roster_scan_failure_returns_empty_roster(

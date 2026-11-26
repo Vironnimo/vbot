@@ -75,6 +75,7 @@ class SessionRunPersistence:
             notification_eligible=bool(
                 run.completion_activity and run.completion_activity(RunStatus.INTERRUPTED, None)
             ),
+            history_edit=run.history_edit,
         )
         await self._store.run_async(self._admit, address, admission)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -55,6 +56,36 @@ def _with_documents(data_dir: Path) -> Path:
 def _status_snapshot_ids(data_dir: Path) -> list[str]:
     """The snapshots the status lists from their manifests, without rehashing."""
     return [item["snapshot_id"] for item in data_store_status(data_dir)["snapshots"]]
+
+
+@pytest.mark.parametrize("conflict", ["destination-directory", "parent-file"])
+def test_restore_checks_document_destinations_before_replacing_database_members(
+    data_dir: Path, conflict: str
+) -> None:
+    snapshot = _with_documents(data_dir)
+    database = open_database(notes_spec(data_dir))
+    try:
+        add_note(database, "later")
+    finally:
+        database.close()
+    if conflict == "destination-directory":
+        settings = data_dir / "settings.json"
+        settings.unlink()
+        settings.mkdir()
+        blocker = settings / "keep.txt"
+    else:
+        blocker = data_dir / "agents" / "main"
+        (blocker / "agent.json").unlink()
+        blocker.rmdir()
+    blocker.write_text("unrelated", encoding="utf-8")
+
+    for check_only in (True, False):
+        with pytest.raises(DatabaseUnavailableError):
+            restore_data_snapshot(data_dir, snapshot, documents=True, check_only=check_only)
+        assert read_maintenance(data_dir) is None
+        assert read_incident(data_dir, "notes") is None
+        assert stored_bodies(notes_spec(data_dir)) == ["saved", "later"]
+        assert blocker.read_text(encoding="utf-8") == "unrelated"
 
 
 def test_a_snapshot_holds_every_durable_document_and_nothing_else(data_dir: Path) -> None:
@@ -246,7 +277,7 @@ def test_an_older_vbot_ignores_documents_and_fields_a_newer_one_added(data_dir: 
 
 @pytest.mark.durable
 def test_the_document_set_is_restored_as_one_unit(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, deny_access: Callable[[Path], None]
 ) -> None:
     snapshot = _with_documents(data_dir)
     database = open_database(notes_spec(data_dir))
@@ -258,7 +289,8 @@ def test_the_document_set_is_restored_as_one_unit(
     extra = write_document(data_dir, "channels/new/channel.json", '{"format_version": 1}\n')
     # A credential set after the snapshot: the Secret Store is never rolled back.
     secrets = '{"format_version": 1, "credentials": {"KEY": "newer"}}\n'
-    write_document(data_dir, "secrets.json", secrets)
+    kept_secret = write_document(data_dir, "secrets.json", secrets)
+    deny_access(kept_secret)
 
     plan = restore_data_snapshot(data_dir, snapshot, names=(), documents=True, check_only=True)
     assert plan.databases == ()
@@ -288,6 +320,7 @@ def test_the_document_set_is_restored_as_one_unit(
         patched.setattr(os, "replace", check_replace)
         result = restore_data_snapshot(data_dir, snapshot, names=(), documents=True)
 
+    monkeypatch.undo()
     for relative, text in _DOCUMENTS.items():
         if relative != "secrets.json":
             assert data_dir.joinpath(*relative.split("/")).read_text(encoding="utf-8") == text

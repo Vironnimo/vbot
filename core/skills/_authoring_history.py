@@ -23,8 +23,8 @@ from core.skills._history import (
     SkillRecord,
     SkillRevision,
     SkillRevisionKind,
+    existing_package,
 )
-from core.skills._packages import is_redirect
 from core.skills._restore_journal import read_intent, require_idle
 from core.skills._revert import (
     RevertActor,
@@ -35,7 +35,6 @@ from core.skills._revert import (
     revert_revisions,
 )
 from core.skills._revert_journal import read_journal, require_revert_idle, revert_pending
-from core.skills.skills import SKILL_FILENAME
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -139,11 +138,11 @@ class SkillRevisions:
         """Return the record of one Skill in a writable home, if it exists there."""
         with self._owner._write_lock:
             root = self._owner._resolve(target_root)
-            package = _live_package(root, skill_name)
-            if package is None:
-                return None
             history = SkillHistory(root)
             try:
+                package = _live_package(root, skill_name)
+                if package is None:
+                    return None
                 if revert_pending(root):
                     return None
                 intent = read_intent(root)
@@ -330,11 +329,15 @@ class SkillRevisions:
 
 def _settled_revisions(history: SkillHistory, skill_name: str | None = None) -> list[SkillRevision]:
     journal = read_journal(history.home)
+    restore = read_intent(history.home)
     revisions = history.revisions(skill_name)
-    if journal is None:
+    if journal is None and restore is None:
         return revisions
     return [
-        revision for revision in revisions if revision.revert_transaction != journal.transaction
+        revision
+        for revision in revisions
+        if (journal is None or revision.revert_transaction != journal.transaction)
+        and (restore is None or revision.restore_transaction != restore.transaction)
     ]
 
 
@@ -371,16 +374,7 @@ def _live_package(root: Path, skill_name: str) -> Path | None:
         _validate_skill_name(skill_name)
     except SkillAuthoringError:
         return None
-    package = root / skill_name
-    try:
-        if is_redirect(package) or not package.is_dir():
-            return None
-        document = package / SKILL_FILENAME
-        if is_redirect(document) or not document.is_file():
-            return None
-    except OSError:
-        return None
-    return package
+    return existing_package(root / skill_name)
 
 
 def _live_packages(root: Path) -> list[Path]:
@@ -388,7 +382,16 @@ def _live_packages(root: Path) -> list[Path]:
         names = sorted(entry.name for entry in root.iterdir())
     except OSError:
         return []
-    return [package for name in names if (package := _live_package(root, name)) is not None]
+    packages: list[Path] = []
+    for name in names:
+        try:
+            if (package := _live_package(root, name)) is not None:
+                packages.append(package)
+        except OSError:
+            # This list discovers names. History verifies every recorded name
+            # separately before inferring that its package has disappeared.
+            continue
+    return packages
 
 
 _LOGGER = get_logger("skills.authoring")

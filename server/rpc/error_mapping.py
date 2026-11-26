@@ -23,6 +23,7 @@ from core.archive import (
 )
 from core.channels import ChannelConfigError, ChannelNotFoundError
 from core.chat import ChatError, ChatSessionError
+from core.chat.errors import QueueItemSteeringError
 from core.computers import ComputerError
 from core.database import DatabaseError, IncidentConflictError
 from core.extensions.extensions import SessionCapabilityExpiredError
@@ -41,7 +42,7 @@ from core.projects import (
 )
 from core.runs import ActiveRunError, RunCancelledError, RunError, RunNotFoundError
 from core.sessions import SessionPageCursorError
-from core.sessions.errors import AccessorInputConflictError
+from core.sessions.errors import AccessorInputConflictError, HistoryEditForkBlockedError
 from core.storage import SettingsConflictError
 from core.tools.terminal_manager import (
     TerminalCapacityError,
@@ -79,6 +80,7 @@ from server.rpc.errors import (
     RPC_ERROR_PROJECT_ALREADY_EXISTS,
     RPC_ERROR_PROJECT_NOT_FOUND,
     RPC_ERROR_PROJECT_ORDER_CONFLICT,
+    RPC_ERROR_QUEUE_ITEM_STEERING,
     RPC_ERROR_RUN_NOT_FOUND,
     RPC_ERROR_SESSION_CAPABILITY_EXPIRED,
     RPC_ERROR_SETTINGS_CONFLICT,
@@ -151,6 +153,8 @@ def _map_expected_error(error: Exception) -> RpcError:
         return RpcError(error.code, error.message)
     if isinstance(error, AccessorInputConflictError):
         return RpcError(RPC_ERROR_INPUT_CONFLICT, str(error))
+    if isinstance(error, QueueItemSteeringError):
+        return RpcError(RPC_ERROR_QUEUE_ITEM_STEERING, str(error))
     if isinstance(error, ArchiveEntryError):
         return _map_archive_error(error)
     if isinstance(error, SessionCapabilityExpiredError):
@@ -165,7 +169,7 @@ def _map_expected_error(error: Exception) -> RpcError:
         if message.startswith("Channel already exists"):
             return RpcError(RPC_ERROR_CHANNEL_ALREADY_EXISTS, message)
         return RpcError(RPC_ERROR_CHANNEL_CONFIG, message)
-    if isinstance(error, ActiveRunError):
+    if isinstance(error, (ActiveRunError, HistoryEditForkBlockedError)):
         return RpcError(RPC_ERROR_ACTIVE_RUN, str(error))
     if isinstance(error, RunNotFoundError):
         return RpcError(RPC_ERROR_RUN_NOT_FOUND, str(error))

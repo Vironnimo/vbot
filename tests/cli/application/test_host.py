@@ -740,8 +740,20 @@ def test_extension_page_links_open_on_the_observed_server_only(
     assert len(opened) == 1
 
 
+@pytest.mark.parametrize(
+    ("https_host", "https_port", "origin"),
+    [
+        ("vbot.example.com", 443, "https://vbot.example.com"),
+        ("2001:db8::2", 9443, "https://[2001:db8::2]:9443"),
+    ],
+    ids=["hostname", "ipv6"],
+)
 def test_a_desktop_client_tray_follows_the_desktop_server_and_sign_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    https_host: str,
+    https_port: int,
+    origin: str,
 ):
     from cli.sign_ins import SignIn, SignInStore
     from desktop.credentials import DEVICE_TOKENS_FILE_NAME, DeviceTokenStore
@@ -758,16 +770,14 @@ def test_a_desktop_client_tray_follows_the_desktop_server_and_sign_in(
     facade, monitor, _sink = _watched(install, monkeypatch)
     assert monitor.target() is None
 
-    write_last_used("vbot.example.com", 443, scheme="https")
+    write_last_used(https_host, https_port, scheme="https")
     facade.open_session("coder@site", "ses_1")
 
-    assert monitor.target().url == "https://vbot.example.com"
+    assert monitor.target().url == origin
     assert launches == [
-        ["--host", "https://vbot.example.com", "--port", "443", "--open-session", "coder@site"]
-        + ["ses_1"]
+        ["--host", origin, "--port", str(https_port), "--open-session", "coder@site", "ses_1"]
     ]
     # The tray signs in as the Desktop; the CLI's own sign-in is the fallback.
-    origin = "https://vbot.example.com"
     sign_in = monitor.device_sign_in
     assert sign_in is not None
     assert sign_in(origin) is None

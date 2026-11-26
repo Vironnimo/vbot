@@ -416,6 +416,24 @@ class SessionStore:
             lambda connection: _store_mutations.discard_unused(connection, address, generation_id)
         )
 
+    def runs_moving_with_identity_agent(
+        self, agent_id: str, session_runs: Sequence[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        def read(connection: sqlite3.Connection) -> set[tuple[str, str]]:
+            return {
+                (session_id, run_id)
+                for session_id, run_id in session_runs
+                if connection.execute(
+                    "SELECT 1 FROM sessions AS s JOIN runs AS r ON r.session_key = s.session_key "
+                    f"WHERE {_store_mutations._renamed_session('s')} AND s.session_id = ? "
+                    "AND r.run_id = ? AND r.inherited = 0 LIMIT 1",
+                    (agent_id, session_id, run_id),
+                ).fetchone()
+                is not None
+            }
+
+        return self._read(read)
+
     def retarget_identity_agent(self, old_agent_id: str, new_agent_id: str) -> int:
         return self._execute_write(
             lambda connection: _store_mutations.retarget_identity_agent(

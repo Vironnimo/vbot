@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -518,6 +519,32 @@ def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     assert read_profile(repo, sources, "reviewer", selected=selected) == fallback
 
 
+def test_profile_fallback_isolates_an_unavailable_independent_source(
+    repo: Path, deny_access: Callable[[Path], None]
+) -> None:
+    first = write(repo, ".opencode/agents/reviewer.md", "First definition.")
+    write(repo, ".claude/agents/builder.md", "---\nname: builder\n---\nBuilder.")
+    write(repo, ".gemini/agents/reviewer.md", "---\nname: reviewer\n---\nBackup.")
+    sources = [
+        SourceSelection("opencode.agents"),
+        SourceSelection("claude.agents"),
+        SourceSelection("gemini.agents"),
+    ]
+    selected = next(
+        agent for agent in scan_project(repo, sources=sources).team if agent.agent_id == "reviewer"
+    )
+    assert selected.source == "opencode"
+
+    first.unlink()
+    deny_access(repo / ".claude" / "agents")
+
+    scan = scan_project(repo, sources=sources)
+    [fallback] = scan.team
+    assert fallback.source == "gemini"
+    assert scan.report.findings_of(FindingType.INVALID_SOURCE)
+    assert read_profile(repo, sources, "reviewer", selected=selected) == fallback
+
+
 @pytest.mark.parametrize("source", ["claude", "opencode", "codex"])
 def test_selected_profile_reloads_inherited_rules_and_only_its_definition(
     repo, monkeypatch, source
@@ -1019,6 +1046,22 @@ def test_unavailable_skill_folder_does_not_break_a_different_linked_source(repo,
     assert scanned.sources[0]["skills"] == 1
     assert scanned.sources[0]["problem"] is None
     assert alias in skill_roots(repo, sources)
+
+
+def test_custom_skill_source_deduplicated_as_a_link_is_still_detected(repo: Path) -> None:
+    write(
+        repo, ".agents/skills/review/SKILL.md", "---\nname: review\ndescription: Review.\n---\nR."
+    )
+    link_directory(repo / "extra-skills", repo / ".agents" / "skills")
+    sources = [SourceSelection("folder:extra-skills"), SourceSelection("shared.skills")]
+
+    scan = scan_project(repo, sources=sources)
+
+    linked, real = scan.sources
+    assert linked["detected"] is True and linked["skills"] == 0
+    assert real["skills"] == 1
+    assert not scan.report.findings
+    assert skill_roots(repo, sources) == [repo / ".agents" / "skills"]
 
 
 def test_skill_folder_sources_load_in_source_order_wherever_they_live(repo, tmp_path):

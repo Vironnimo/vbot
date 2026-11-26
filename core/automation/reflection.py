@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -42,8 +42,13 @@ from weakref import WeakValueDictionary
 from core.agents import is_builtin_agent
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.prompts.briefs import ReflectionScope, reflection_brief
-from core.runs import RunKind
-from core.sessions import SESSION_EPHEMERAL_META_KEY, SUBAGENT_SESSION_META_KEY, SessionAddress
+from core.runs import RunKind, RunNotFoundError
+from core.sessions import (
+    SESSION_EPHEMERAL_META_KEY,
+    SUBAGENT_SESSION_META_KEY,
+    SessionAddress,
+    SessionNotFoundError,
+)
 from core.tools.availability import MEMORY_TOOL_NAME, SKILL_MANAGE_TOOL_NAME, resolve_tool_access
 from core.tools.model_names import model_tool_name
 from core.utils.logging import get_logger
@@ -219,6 +224,7 @@ class ReflectionService:
                 agent_id=run.agent_id,
                 session_id=run.session_id,
                 project_id=run.project_id,
+                session_generation_id=run.expected_session_generation_id,
                 iteration_count=run.iteration_count,
                 memory_available=memory_available,
                 skill_available=skill_available,
@@ -256,6 +262,7 @@ class ReflectionService:
         agent_id: str,
         session_id: str,
         project_id: str | None,
+        session_generation_id: str | None,
         iteration_count: int,
         memory_available: bool,
         skill_available: bool,
@@ -270,6 +277,7 @@ class ReflectionService:
             counters = await _REFLECTION_WORKERS.run(
                 self._advance_counters,
                 SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id),
+                expected_generation_id=session_generation_id,
                 iteration_count=iteration_count,
                 memory_available=memory_available,
                 skill_available=skill_available,
@@ -306,6 +314,7 @@ class ReflectionService:
                 session_id,
                 project_id=project_id,
                 review_scope=scope,
+                expected_session_generation_id=session_generation_id,
             )
             # The review may have narrowed to the Tools callable when it started;
             # only the dimensions it reviewed consume their counts.
@@ -317,6 +326,7 @@ class ReflectionService:
                 agent_id,
                 session_id,
                 project_id=project_id,
+                expected_generation_id=session_generation_id,
                 counter_generation=counters.generation,
                 reviewed_turns=reviewed_turns,
                 reviewed_iterations=reviewed_iterations,
@@ -332,7 +342,7 @@ class ReflectionService:
                 reviewed_turns,
                 reviewed_iterations,
             )
-        except ReflectionUnavailableError as error:
+        except (ReflectionUnavailableError, SessionNotFoundError) as error:
             # Tool access changed after the Run ended; the counts stay due.
             _LOGGER.debug(
                 "Reflection review skipped (agent=%s session=%s): %s",
@@ -354,6 +364,7 @@ class ReflectionService:
         self,
         address: SessionAddress,
         *,
+        expected_generation_id: str | None,
         iteration_count: int,
         memory_available: bool,
         skill_available: bool,
@@ -409,7 +420,12 @@ class ReflectionService:
                 COUNTER_GENERATION_KEY: counter_generation,
             }
 
-        self._runtime.chat_sessions.mutate_metadata(address, update)
+        try:
+            self._runtime.chat_sessions.mutate_metadata(
+                address, update, expected_generation_id=expected_generation_id
+            )
+        except SessionNotFoundError:
+            return None
         if state["skip"]:
             return None
         return _AdvancedCounters(
@@ -427,6 +443,7 @@ class ReflectionService:
         session_id: str,
         *,
         project_id: str | None,
+        expected_generation_id: str | None,
         counter_generation: int,
         reviewed_turns: int,
         reviewed_iterations: int,
@@ -449,7 +466,8 @@ class ReflectionService:
                 COUNTER_GENERATION_KEY: current_generation + 1,
             }
 
-        sessions.mutate_metadata(address, update)
+        with suppress(SessionNotFoundError):
+            sessions.mutate_metadata(address, update, expected_generation_id=expected_generation_id)
 
     # -- shared review orchestration --------------------------------------------
 
@@ -464,6 +482,7 @@ class ReflectionService:
         on_fork_created: Callable[[str], None] | None = None,
         reply_surface: ReplySurface | None = None,
         consume_counters: bool = False,
+        expected_session_generation_id: str | None = None,
     ) -> ReflectionResult:
         """Fork the session and run the reflection brief inside the fork.
 
@@ -497,6 +516,9 @@ class ReflectionService:
             source_address = SessionAddress(
                 project_id=project_id, agent_id=agent_id, session_id=session_id
             )
+            source = await sessions.get_async(source_address)
+            if expected_session_generation_id not in (None, source.generation_id):
+                raise SessionNotFoundError(f"session generation changed: {session_id}")
             source_title = str(
                 await sessions.metadata_value_async(source_address, "title") or ""
             ).strip()
@@ -514,11 +536,13 @@ class ReflectionService:
                     target_project_id=project_id,
                     title=f"{agent.name}: {source_title}" if source_title else agent.name,
                     run_kind=run_kind,
+                    expected_source_generation_id=source.generation_id,
                 )
             if on_fork_created is not None:
                 on_fork_created(fork.id)
             # The fork is fresh and never busy — start directly, no queueing needed.
             # Streaming loop so an accessor watching the fork sees the live timeline.
+            run_manager = self._runtime.chat_run_manager
             review_run = await self._runtime.chat_loop.start_run(
                 agent_id,
                 instruction,
@@ -531,6 +555,7 @@ class ReflectionService:
                 run_kind=run_kind,
                 contributes_to_agent_activity=False,
                 source_session_id=session_id,
+                expected_session_generation_id=fork.generation_id,
             )
             try:
                 final_message = await review_run.wait()
@@ -538,13 +563,14 @@ class ReflectionService:
                 # The waiter does not own Run.wait's execution task. Keep the
                 # Skill reservation until the admitted Run has actually stopped,
                 # even if shutdown or another cancellation interrupts this drain.
-                await finish_despite_cancel(
-                    self._runtime.chat_run_manager.cancel(
-                        review_run.id,
-                        reason="shutdown" if self._closed else "user",
-                        initiator="reflection",
+                with suppress(RunNotFoundError):
+                    await finish_despite_cancel(
+                        run_manager.cancel(
+                            review_run.id,
+                            reason="shutdown" if self._closed else "user",
+                            initiator="reflection",
+                        )
                     )
-                )
                 raise
             if counters is not None:
                 reviewed_memory, reviewed_skill = _scope_dimensions(scope)
@@ -553,6 +579,7 @@ class ReflectionService:
                     agent_id,
                     session_id,
                     project_id=project_id,
+                    expected_generation_id=source.generation_id,
                     counter_generation=counters.generation,
                     reviewed_turns=counters.turns if reviewed_memory else 0,
                     reviewed_iterations=counters.iterations if reviewed_skill else 0,

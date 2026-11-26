@@ -15,7 +15,7 @@ from core.chat._secret_capture import capture_user_input
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.app_view import app_view_note
 from core.chat.content_blocks import ContentBlock, masked_content
-from core.chat.errors import ChatError
+from core.chat.errors import ChatError, QueueItemSteeringError
 from core.chat.messages import (
     ChatMessage,
     InputOrigin,
@@ -433,8 +433,13 @@ class AccessorInputs:
 
             async def change() -> bool:
                 item = self._item(address, item_id)
-                if item is None or item.steering_in_flight:
+                if item is None:
                     return False
+                if item.steering_in_flight:
+                    raise QueueItemSteeringError(
+                        "queued item is being delivered into the running Run "
+                        "and can no longer be removed"
+                    )
                 if item.admission.accessor_input_id is not None:
                     await self.loop._dependencies.sessions.remove_accessor_input_async(
                         address, item.admission.accessor_input_id
@@ -473,6 +478,7 @@ class AccessorInputs:
         *,
         input_origin: InputOrigin | None,
         reply_surface: ReplySurface | None,
+        file_reads: Sequence[FileRead],
     ) -> bool:
         item = self._item(address, item_id)
         if item is None:
@@ -493,7 +499,13 @@ class AccessorInputs:
 
             async def change() -> bool:
                 current = self._item(address, item_id)
-                if current is not item or current.steering or not current.editable:
+                if current is not item:
+                    return False
+                if current.steering:
+                    raise QueueItemSteeringError(
+                        "queued item is selected for steering and can no longer be edited"
+                    )
+                if not current.editable:
                     return False
                 current_executor = current.executor
                 if not isinstance(current_executor, QueuedChatInput):
@@ -512,7 +524,7 @@ class AccessorInputs:
                         fallback_input=ChatMessage.from_dict(payload["message"]),
                         fallback_notes=_fallback_notes(payload),
                     )
-                return manager.update_queued(
+                updated = manager.update_queued(
                     address.agent_id,
                     address.session_id,
                     item_id,
@@ -521,6 +533,12 @@ class AccessorInputs:
                     project_id=address.project_id,
                     editable=queue_content_is_editable(safe_content),
                 )
+                if updated:
+                    for path, stamp in file_reads:
+                        self.loop._dependencies.file_read_state.record_stamp(
+                            current.admission.expected_session_generation_id, path, stamp
+                        )
+                return updated
 
             return await settle_before_cancelling(change())
 

@@ -32,6 +32,7 @@ from core.database import (
 from core.database import _config_restore as config_restore_module
 from core.database import config_backups as config_backups_module
 from core.database.marker import acquire_operation_lock, begin_maintenance
+from core.utils import atomic
 from tests.core.database.database_test_support import write_document
 from tests.directory_links import link_directory
 
@@ -300,8 +301,9 @@ def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replac
 
 
 def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_folders_alone(
-    data_dir: Path, tmp_path: Path
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    settings = _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova"}\n')
     _write(data_dir, "agents/gone/agent.json", '{"format_version": 1, "id": "gone"}\n')
     _write(data_dir, "agents/linked/agent.json", '{"format_version": 1, "id": "linked"}\n')
@@ -319,11 +321,27 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
     outside.mkdir()
     (outside / "agent.json").write_text("outside\n", encoding="utf-8")
     link_directory(linked, outside)
-    _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova", "x": 1}\n')
+    newer_agent = '{"format_version": 1, "id": "nova", "x": 1}\n'
+    _write(data_dir, "agents/nova/agent.json", newer_agent)
+    settings.unlink()
+    settings.mkdir()
+    note = settings / "notes.txt"
+    note.write_text("unrelated", encoding="utf-8")
     for path in sorted(data_dir.joinpath("agents", "gone").rglob("*"), reverse=True):
         path.unlink()
     data_dir.joinpath("agents", "gone").rmdir()
     _write(data_dir, "agents/new/agent.json", '{"format_version": 1, "id": "new"}\n')
+
+    for check_only in (True, False):
+        with pytest.raises(ValueError):
+            restore_config_backup(
+                data_dir,
+                backup_id,
+                paths=["agents/nova/agent.json", "settings.json"],
+                check_only=check_only,
+            )
+        assert read_maintenance(data_dir) is None
+        assert _read(data_dir, "agents/nova/agent.json") == newer_agent
 
     restored = restore_config_backup(data_dir, backup_id)
 
@@ -332,6 +350,7 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
         "agents/gone/agent.json",
         "agents/linked/agent.json",
         "secrets.json",
+        "settings.json",
     }
     assert "name this file" in restored.skipped["secrets.json"]
     assert _read(data_dir, "secrets.json") == newer_secrets
@@ -339,12 +358,25 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
     assert not data_dir.joinpath("agents", "gone").exists()
     assert data_dir.joinpath("agents", "new", "agent.json").exists()
     assert (outside / "agent.json").read_text(encoding="utf-8") == "outside\n"
+    assert note.read_text(encoding="utf-8") == "unrelated"
     with pytest.raises(ValueError, match="folder no longer exists"):
         restore_config_backup(data_dir, backup_id, paths=["agents/gone/agent.json"])
     with pytest.raises(ValueError, match="is a link"):
         restore_config_backup(data_dir, backup_id, paths=["agents/linked/agent.json"])
+    protected: list[Path] = []
+    restrict = atomic.restrict_to_owner
+
+    def protect_staging_file(path: Path) -> None:
+        # The staged file must have these permissions before it gets any content.
+        assert path.stat().st_size == 0
+        restrict(path)
+        protected.append(path)
+
+    monkeypatch.setattr(atomic, "restrict_to_owner", protect_staging_file)
     named = restore_config_backup(data_dir, backup_id, paths=["secrets.json"])
     assert named.restored == ("secrets.json",)
+    [secret_write] = protected
+    assert secret_write.parent == data_dir and secret_write.name.startswith(".secrets.json.")
     assert "old" in _read(data_dir, "secrets.json")
 
 

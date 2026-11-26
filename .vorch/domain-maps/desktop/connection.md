@@ -29,6 +29,8 @@ Every launch connect (a restart successor's server, explicit `--host`/`--port`, 
 
 User-started connects and pairing starts capture the same connection revision that newer choices and shutdown invalidate. After their network work, they recheck it under the controller lock before remembering, activating or polling; a superseded result returns `server_switch_cancelled` without a navigation URL or pairing code. A lost-sign-in recovery captures this revision with its active origin before dispatching its background thread and admits its launch atomically against it, so a delayed recovery cannot replace a newer user choice or reopen a closed window.
 
+A bridge connect also rechecks its originating document after probing and before activation. Navigation during the attempt cancels the switch, so the native target continues to match the window.
+
 ## Voice and dictation follow the active server
 
 The effective launch target seeds their server URL; every successful in-window connect calls `VoiceController.set_server_url` and `DictationController.set_server_url` through the connection controller's active-server listener. For Voice a different URL rebuilds an enabled listener, an unchanged URL is a no-op, and an empty target fails the listener with `no_server` before any engine or microphone opens; dictation uses the URL from its next take on (an empty one fails that take with `server_unreachable`).

@@ -375,12 +375,14 @@
 
     try {
       const nextSettings = await getSettings();
-      applySettings(nextSettings);
+      if (!disposed) applySettings(nextSettings);
     } catch (error) {
-      loadError = `${t('settings.loadError')} ${error.message}`;
+      if (!disposed) loadError = `${t('settings.loadError')} ${error.message}`;
     } finally {
-      loading = false;
-      void refreshOpenEditors();
+      if (!disposed) {
+        loading = false;
+        void refreshOpenEditors();
+      }
     }
   }
 

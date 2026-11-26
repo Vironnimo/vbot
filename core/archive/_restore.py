@@ -983,8 +983,10 @@ def _move_and_commit(
 def _abort(services: ArchiveServices, plan: _Plan) -> None:
     """Return a failed restore's entry to ``archived`` once its files are back in the payload."""
     try:
-        source_returned = (plan.source is None or is_dir_strict(plan.source)) and all(
-            is_dir_strict(member.source) for member in plan.private_agents
+        source_returned = (
+            (plan.source is None or is_dir_strict(plan.source))
+            and all(is_dir_strict(member.source) for member in plan.private_agents)
+            and (plan.workspace_move is None or is_dir_strict(plan.workspace_move[0]))
         )
     except OSError:
         source_returned = False

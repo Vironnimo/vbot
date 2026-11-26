@@ -407,20 +407,12 @@ async def run_permission_boundary(
     """
     documents = documents_written()
     data_dir = Path(dependencies.storage.data_dir)
-    folders: tuple[str, ...] = ()
-    if overrides.read_folders:
-        from core.computers import normalize_execution
-
-        execution = normalize_execution(
-            await dependencies.sessions.metadata_value_async(address, "execution")
-        )
-        folders = overrides.read_folders.get(execution["computer_id"], ())
     permissions = session_permissions(
         agent,
         data_dir=data_dir,
         project_root=project_root,
         ceiling=overrides.ceiling(),
-        read_folders=folders,
+        read_folders=overrides.read_folders.get("server", ()),
     )
     if not permissions.restricted:
         sources = PermissionInputs.files(data_dir, address, permissions.rule_files)

@@ -21,6 +21,8 @@ An editor opened for a specific Identity Agent may include `expected_incarnation
 
 `session.set_fast_mode {agent_id, session_id, enabled}` accepts a Boolean and atomically changes only the Session's `fast_mode` metadata, then publishes a scoped Session invalidation. It never remembers an Agent default; `session.get` and lists expose the preference when true. Chat applies it at the next Model request (`chat/run-execution.md` -> Fast mode).
 
+`session.fork` returns `active_run` with retry guidance during an admitted History Edit Run. A successful retry forks the settled history. Side Chat launch keeps its own snapshot rules (`sessions/lineage.md` -> Fork).
+
 ## Session computer selection
 
 `session.create` accepts optional `execution: {computer_id, allowed_computer_ids}` and stores it with the creating transaction. `session.get` always exposes `session.execution`, defaulting to server-only for older Sessions. `session.set_execution {agent_id, session_id, execution}` returns `{execution}` and publishes the scoped Session invalidation. These explicit grants require an admitted operator request (`current_principal()`); internal Agent RPC calls cannot create or change them. Every id must be a known computer and the default must be included. Offline computers and disabled capabilities remain valid choices; dispatch checks the requested capability when a Tool runs.

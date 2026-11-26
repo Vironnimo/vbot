@@ -22,7 +22,11 @@ Cron notifications keep their own durable messages in the existing Cron job reco
 
 Cron also passes an expected platform to outbound sends and mirror notes. Both validate the active engine's immutable config without yielding after selecting the adapter, so a platform change during claim persistence or a completed send cannot redirect either operation (`automation/cron.md` -> Delivery).
 
+The Channel send Tool passes both the Agent and platform it selected to the outbound send and the mirror note. An origin-bound Run button requires durable preparation. If that step overlaps replacement of the selected adapter, the attempt drops its unused binding and reports that no message was sent.
+
 ## Owed replies
+
+A Run-backed reply follows its Session through an Identity Agent rename while keeping the recorded Channel and platform destination. Recovery rereads that reply's history address by its durable key after waiting for any retry deadline. The address and history are read under the Channel route lock through the Session's move (`runtime/agent-rename.md`).
 
 While following a live Run, `ChannelReplies` also watches its pending approvals independently of bounded event replay. Each pending request can claim one Channel notice, retaining the inbound reply/thread destination and directing the user to vBot's central approval requests. The notice grants nothing and does not consume the owed final answer. Disconnection delays the notice; resolved/cancelled requests and terminal Runs suppress stale notices. The claim lives on the Run across adapter/engine replacement, and the watcher ends with the relay. Pending approvals do not survive a server restart.
 

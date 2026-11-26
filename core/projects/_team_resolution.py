@@ -40,21 +40,18 @@ class TeamResolution:
         return replace(profile, body="\n\n".join(part for part in body if part))
 
     def scan_project_report(self, project: Project) -> ScanResult:
-        """Scan a project into Team + a **complete** report (incl. model + pointer findings).
+        """Scan the repository and add its current configuration and pointer findings."""
+        return self._with_live_report(project, self._scan_structure(project))
 
-        This is the project-scoped scan the open/re-scan path uses: it runs the
-        structural scan, then appends one ``BAD_MODEL`` finding per config agent
-        whose declared model is not configured in this instance and one ``ORPHAN``
-        finding per anchor pointer — the project's ``default_agent`` and every
-        session-owning agent under the anchor — that names an agent the scan did
-        not produce (both via :meth:`ScanReport.with_findings`). Both checks happen
-        **here, at scan time** — not lazily at first run.
-        """
-        result = scan_project(
+    def _scan_structure(self, project: Project) -> ScanResult:
+        return scan_project(
             _project_root(project),
             adapters=self._owner._source_adapters,
             sources=project.sources,
         )
+
+    def _with_live_report(self, project: Project, result: ScanResult) -> ScanResult:
+        """Project changing inputs onto a scan of the repository's definitions."""
         translated = [self.translated_profile(project, member) for member in result.team]
         model_findings = self._model_findings(project, translated)
         pointer_findings = self._pointer_findings(project, result.team)
@@ -66,18 +63,15 @@ class TeamResolution:
         return list(self._project_team(self._owner._load_project(project_id)))
 
     def rescan_project(self, project: Project) -> ScanResult:
-        """Re-run the project scan and refresh the cached Team for this project.
+        """Re-scan the repository and serve the report on its new Team."""
+        return self._with_live_report(project, self._refresh_structure(project))
 
-        Called at project-open and on an explicit re-scan. Returns the same
-        Team + complete report as :meth:`scan_project_report` and updates the
-        Team-membership cache so subsequent ``resolve_agent`` calls see the new
-        Team without re-walking the repo.
-        """
+    def _refresh_structure(self, project: Project) -> ScanResult:
         token = object()
         with self._cache_lock:
             self._pending_scans[project.project_id] = token
         try:
-            result = self.scan_project_report(project)
+            result = self._scan_structure(project)
             with self._cache_lock:
                 # Scans run on workers. An older read must not undo a newer
                 # refresh or repopulate a cache invalidated while it read files.
@@ -100,12 +94,10 @@ class TeamResolution:
             self._pending_scans.pop(project_id, None)
 
     def cached_scan(self, project: Project) -> ScanResult:
-        """Return the cached Team + complete report, scanning only on first use.
+        """Use cached Team membership with a report that reflects current configuration."""
+        return self._with_live_report(project, self._cached_structure(project))
 
-        Unlike :meth:`rescan_project` this never re-walks a repository that was
-        already scanned, so listing every Project's Team stays cheap; an open or an
-        explicit re-scan refreshes the cache.
-        """
+    def _cached_structure(self, project: Project) -> ScanResult:
         with self._cache_lock:
             cached = self._owner._team_cache.get(project.project_id)
         # A changed Source list, location or Model mapping (a background Source
@@ -114,10 +106,10 @@ class TeamResolution:
             return cached[1]
         # Lazy first scan: a resolve before any explicit open still works, and the
         # result is cached so the next turn does not re-walk the repo.
-        return self.rescan_project(project)
+        return self._refresh_structure(project)
 
     def _project_team(self, project: Project) -> list[AgentProfile]:
-        return self.cached_scan(project).team
+        return self._cached_structure(project).team
 
     def _read_agent_fresh(self, project: Project, agent_id: str) -> AgentProfile:
         """Reload the selected repository definition and its inherited settings.

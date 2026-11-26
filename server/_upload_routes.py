@@ -13,8 +13,11 @@ from core.attachments.attachments import (
 )
 from core.skills import SKILL_ARCHIVE_MAX_BYTES
 from server._http_dependencies import FastAPIType, FileResponse, HTTPException, Request
-from server._media_transfers import until_disconnect
-from server._request_bodies import _parse_upload_file_with_limit, _read_upload_file_with_limit
+from server._request_bodies import (
+    _parse_upload_file_with_limit,
+    _read_upload_file_with_limit,
+    until_disconnect,
+)
 from server.rpc.errors import RpcError
 from server.rpc.skill_methods import install_skill_upload
 

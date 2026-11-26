@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from core.automation import _cron_timing as cron_timing
+from core.automation import _cron_watcher as cron_watcher
 from core.automation._cron_watch import WATCH_STATE_DIR_NAME, baseline_path
 from core.automation.cron import (
     CronDelivery,
@@ -122,6 +123,45 @@ async def test_a_watching_job_runs_only_when_its_check_output_changed(
     await fire()
     assert trigger_service.trigger_run.await_count == 2
     assert checks.calls[0] == ("command", "Get-Content status.txt", "agent-one", "")
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_watch_does_not_report_the_previous_checks_change(
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, trigger = make_service(tmp_path)
+    job_id = await _watching_job(service, FakeChecks(["before", "after"]))
+    await service._watcher.fire(service.get_job(job_id))
+    scripted_runs(trigger, (RunStatus.COMPLETED, "Changed"))
+    written, release = asyncio.Event(), asyncio.Event()
+    call_async = service._writer.call_async
+
+    async def hold_baseline_save(operation: Any) -> Any:
+        result = await call_async(operation)
+        if getattr(operation, "func", None) is cron_watcher.write_baseline:
+            written.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(service._writer, "call_async", hold_baseline_save)
+    clock.now += timedelta(hours=1)
+    fire = asyncio.create_task(service._watcher.fire(service.get_job(job_id)))
+    try:
+        await asyncio.wait_for(written.wait(), timeout=5)
+        replacement = CronWatch.parse("command", "Get-Content release.txt")
+        await service.update_job(job_id, watch=replacement)
+        release.set()
+        await fire
+        restarted, _ = make_service(tmp_path)
+        job = restarted.get_job(job_id)
+        assert job.watch == replacement
+        assert job.last_checked_at is None
+        assert job.last_changed_at is None
+        assert job.last_outcome == "success"
+    finally:
+        release.set()
+        await fire
+        await service.aclose()
 
 
 @pytest.mark.asyncio

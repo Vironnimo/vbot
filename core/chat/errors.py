@@ -34,6 +34,10 @@ class ChatSessionError(ChatError):
     """Raised when a chat session operation cannot be completed."""
 
 
+class QueueItemSteeringError(ChatError):
+    """A queued input cannot change while selected or being delivered."""
+
+
 class CompactionUnavailableError(ChatError):
     """Raised when manual Compaction has no configured execution service."""
 

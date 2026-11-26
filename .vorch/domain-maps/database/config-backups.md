@@ -28,6 +28,8 @@ A restore is offline (the CLI stops and restarts the server) and holds the opera
 
 It never removes a file: files created after the backup stay, and a file whose folder no longer exists (a deleted or renamed Agent, Project or Channel), that is damaged, or that is a link or lies below a linked folder (symbolic link or junction) is refused when named and skipped by a full restore; a full restore (no `paths`) also skips a differing `secrets.json` (`DOCUMENTS_KEPT_BY_RESTORES`), which is restored only when named; the link rule mirrors capture, which reads only regular files reached through real directories, so a restore never writes where its before-restore backup could not look (`tests/core/database/test_config_backups.py`).
 
+A named destination occupied by a directory or another non-regular entry refuses the restore during planning. A full restore reports that destination as skipped. An explicit restore of `secrets.json` applies the Secret Store's owner-only permissions to its staging file before writing.
+
 The guard records the normalized selected file set and whether the request restored all files or named files. A retry of the same backup requires that same selection, in both check-only planning and mutation; a smaller selection cannot clear an unfinished restore. A guard without that scope evidence cannot resume, but a full restore of another backup can still replace it as above.
 
 JSON decoder limits are handled like malformed JSON: configuration bytes are preserved and marked damaged, unreadable manifests block object collection and make purging incomplete, and malformed reservations are ignored.

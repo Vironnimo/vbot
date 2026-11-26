@@ -12,13 +12,20 @@ from typing import Any
 import pytest
 
 import core.agents._workspace as workspace_ops
+import core.channels._conversation_replies as replies_module
 from core.agents import AgentReferencedError
 from core.automation.cron import CronDelivery
+from core.channels import ChannelConfig
+from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts
+from core.chat import ChatMessage
 from core.runtime.runtime import Runtime
 from core.secrets.agent_secrets import Lifetime
 from core.sessions import SessionAddress
+from core.sessions._types import SessionRunCompletion
 from core.skills.policy import SkillPackageRef
 from core.utils.config import Config
+from core.utils.timestamps import utc_now_timestamp
+from tests.core.channels.engine_test_support import FakeTransport, connect, settle_replies
 from tests.core.runtime.runtime_test_support import write_agent_skill
 
 
@@ -118,7 +125,9 @@ def _assert_agent_is(runtime: Runtime, agent_id: str, current_session_id: str) -
     assert sorted(agent.id for agent in runtime.agents.list()) == sorted(["main", agent_id])
     assert runtime.agents.get(agent_id).current_session_id == current_session_id
     assert runtime.chat_sessions.exists(SessionAddress(None, agent_id, "kept"))
-    assert [channel.agent_id for channel in runtime.channel_service.list_channels()] == [agent_id]
+    assert {
+        channel.id: channel.agent_id for channel in runtime.channel_service.list_channels()
+    } == {"tg-coder": agent_id, "tg-previous": "main"}
     jobs = runtime.cron_service.list_jobs()
     assert [job.agent_id for job in jobs if job.status == "active"] == [agent_id]
     assert [job.agent_id for job in jobs if job.status == "completed"] == ["coder"]
@@ -242,6 +251,7 @@ async def test_a_live_rename_moves_every_reference_or_none(
         # A stopped Channel service (the test startup mode never starts it) must
         # not start the adapter of an enabled Channel it retargets.
         current_session_id = await _seed(runtime, channel_enabled=not channels_running)
+        await _seed_owed_replies(runtime)
         if channels_running:
             runtime.channel_service.start()
         channel_loops, started_adapters = _record_channel_changes(runtime, monkeypatch)
@@ -302,6 +312,7 @@ async def test_a_live_rename_moves_every_reference_or_none(
             assert len(outcome.cron_job_ids) == len(outcome.bootstrap_job_ids) == 1
 
         _assert_agent_is(runtime, "coder" if fails else "researcher", current_session_id)
+        await _assert_owed_replies(runtime, "coder" if fails else "researcher")
         # Every change of a running Channel, forward and back, runs on this Event
         # Loop, which owns the Channel adapters.
         changes = (2 if fails else 1) if channels_running else 0
@@ -414,6 +425,25 @@ def _kill_reverting_bootstrap_jobs(runtime: Runtime, patch: pytest.MonkeyPatch) 
     _fail_when_retargeted_to(runtime.bootstrap_service, "retarget_agent", "coder", _Killed(), patch)
 
 
+def _kill_reverting_owed_replies(runtime: Runtime, patch: pytest.MonkeyPatch) -> None:
+    _fail_when_retargeted_to(
+        runtime.command_manager,
+        "transfer_agent_scope",
+        "researcher",
+        OSError("command scope is read-only"),
+        patch,
+    )
+    service = runtime.channel_service
+    retarget = service.retarget_owed_run_replies_async
+
+    async def interrupt(source: str, target: str, keys: tuple[tuple[str, str], ...]) -> None:
+        if target == "coder":
+            raise _Killed
+        await retarget(source, target, keys)
+
+    patch.setattr(service, "retarget_owed_run_replies_async", interrupt)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kill", "expected"),
@@ -423,6 +453,7 @@ def _kill_reverting_bootstrap_jobs(runtime: Runtime, patch: pytest.MonkeyPatch) 
         pytest.param(_kill_moving_agent_files, "researcher", id="agent-files"),
         pytest.param(_kill_moving_bootstrap_jobs, "researcher", id="references"),
         pytest.param(_kill_reverting_bootstrap_jobs, "coder", id="reverting"),
+        pytest.param(_kill_reverting_owed_replies, "coder", id="reverting-owed-replies"),
     ],
 )
 async def test_a_rename_killed_at_any_step_ends_on_the_next_start(
@@ -434,6 +465,7 @@ async def test_a_rename_killed_at_any_step_ends_on_the_next_start(
     runtime = _started(config)
     try:
         current_session_id = await _seed(runtime)
+        await _seed_owed_replies(runtime)
         with monkeypatch.context() as patch:
             kill(runtime, patch)
             with pytest.raises(_Killed):
@@ -445,5 +477,133 @@ async def test_a_rename_killed_at_any_step_ends_on_the_next_start(
     restarted = _started(config)
     try:
         _assert_agent_is(restarted, expected, current_session_id)
+        await _assert_owed_replies(restarted, expected)
     finally:
         await restarted.aclose()
+
+
+async def _seed_owed_replies(runtime: Runtime) -> None:
+    """Give the moving Session an owed reply, including on a now-reassigned Channel."""
+    sessions = runtime.chat_sessions
+    address = SessionAddress(None, "coder", "kept")
+    session = sessions.get(address)
+    state = runtime.channel_service._state
+    await state.run_async(state.adopt, {"tg-coder": "telegram"})
+    await runtime.channel_service.create_channel(
+        ChannelConfig(
+            id="tg-previous",
+            platform="telegram",
+            agent_id="main",
+            token_env_var="TELEGRAM_BOT_TOKEN_TG_PREVIOUS",
+            enabled=False,
+        )
+    )
+    run_id = "rename-owned-run"
+    session.start_run(run_id)
+    session.for_run(run_id).append(ChatMessage.assistant(model="model", content="Complete answer"))
+    now = utc_now_timestamp()
+    session._store.execution.finish_run(
+        address,
+        SessionRunCompletion(
+            run_id=run_id,
+            status="completed",
+            timing={"started_at": now, "completed_at": now, "duration_ms": 0},
+            iteration_count=1,
+        ),
+    )
+    for channel_id, reply_id, agent_id, recorded_run_id in (
+        ("tg-coder", "owned", "coder", run_id),
+        ("tg-coder", "stale-source", "coder", "an-older-run"),
+        # This row already names the new id. Its reply id is never in the manifest.
+        ("tg-coder", "stale-destination", "researcher", run_id),
+        ("tg-previous", "historical", "coder", run_id),
+    ):
+        reply = PendingReply(
+            id=reply_id,
+            reply_plan=ReplyPlanFacts(
+                channel_id=channel_id, platform_target="12345", thread_id="topic"
+            ),
+            owner="previous-engine",
+            created_at=now,
+            route=RouteFacts(agent_id=agent_id, session_id="kept"),
+            run_id=recorded_run_id,
+        )
+        await state.run_async(state.owe_reply, channel_id, reply)
+
+
+async def _assert_owed_replies(runtime: Runtime, agent_id: str) -> None:
+    service = runtime.channel_service
+    assert (await service.get_channel("tg-previous")).agent_id == "main"
+    for channel_id, reply_id, expected in (
+        ("tg-coder", "owned", agent_id),
+        ("tg-coder", "stale-source", "coder"),
+        ("tg-coder", "stale-destination", "researcher"),
+        ("tg-previous", "historical", agent_id),
+    ):
+        assert await service._state.owed_run_reply_route(channel_id, reply_id) == RouteFacts(
+            agent_id=expected, session_id="kept"
+        )
+
+
+@pytest.mark.asyncio
+async def test_owed_reply_reads_renamed_history_in_its_existing_channel_engine(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _started(config)
+    await _seed(runtime)
+    await _seed_owed_replies(runtime)
+    service = runtime.channel_service
+    state = service._state
+    channel_id = "tg-previous"
+    await state.run_async(state.release_reply, channel_id, "historical", "2099-01-01T00:00:00Z")
+    retry_waiting, allow_retry, retry_due = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sessions_moved, allow_retarget = asyncio.Event(), asyncio.Event()
+    read_route = state.owed_run_reply_route
+    retarget = service.retarget_owed_run_replies_async
+    route_reads: list[tuple[str, str]] = []
+
+    async def delayed_retry(_delay: float) -> None:
+        retry_waiting.set()
+        await allow_retry.wait()
+        retry_due.set()
+
+    async def record_route_read(channel_id: str, reply_id: str) -> RouteFacts | None:
+        route_reads.append((channel_id, reply_id))
+        return await read_route(channel_id, reply_id)
+
+    async def hold_channel_retarget(
+        agent_id: str, new_agent_id: str, keys: tuple[tuple[str, str], ...]
+    ) -> None:
+        sessions_moved.set()
+        await allow_retarget.wait()
+        await retarget(agent_id, new_agent_id, keys)
+
+    monkeypatch.setattr(replies_module, "_retry_sleep", delayed_retry)
+    monkeypatch.setattr(state, "owed_run_reply_route", record_route_read)
+    monkeypatch.setattr(service, "retarget_owed_run_replies_async", hold_channel_retarget)
+    engine = service._new_engine(await service.get_channel(channel_id))
+    transport = FakeTransport()
+    connect(engine, transport)
+    engine.start()
+    rename: asyncio.Task[Any] | None = None
+    try:
+        await retry_waiting.wait()
+        rename = asyncio.create_task(runtime.rename_agent("coder", "researcher"))
+        await sessions_moved.wait()
+        assert runtime.chat_sessions.exists(SessionAddress(None, "researcher", "kept"))
+        allow_retry.set()
+        await retry_due.wait()
+        assert route_reads == []
+        allow_retarget.set()
+        await rename
+        await settle_replies(engine)
+        assert route_reads == [(channel_id, "historical")]
+        assert transport.sent == [("12345", "Complete answer")]
+        assert transport.sent_thread_ids == ["topic"]
+    finally:
+        allow_retry.set()
+        allow_retarget.set()
+        if rename is not None:
+            await asyncio.gather(rename, return_exceptions=True)
+        await engine.stop()
+        await runtime.aclose()

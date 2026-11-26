@@ -274,6 +274,43 @@ def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access) -> N
     assert ExternalHistory().list("codex", path=str(tmp_path))["items"] == []
 
 
+def test_discovery_keeps_readable_peers_when_an_enumerated_file_disappears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readable = tmp_path / "readable.json"
+    readable.write_text(
+        '{"info":{"id":"wanted"},"messages":[{"type":"user","text":"available"}]}',
+        encoding="utf-8",
+    )
+    vanished = tmp_path / "retired.json"
+    vanished.touch()
+    iterdir = Path.iterdir
+
+    def list_with_removal(directory: Path):
+        for entry in iterdir(directory):
+            if entry == vanished:
+                entry.unlink()
+            yield entry
+
+    monkeypatch.setattr(Path, "iterdir", list_with_removal)
+    result = ExternalHistory().list("opencode", path=str(tmp_path))
+    assert [item["id"] for item in result["items"]] == ["wanted"]
+
+
+def test_import_fingerprints_an_escaped_lone_surrogate_in_source_provenance(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "conversation.json"
+    path.write_text(
+        r'{"info":{"id":"s"},"messages":[{"type":"user","text":"before\ud800after"}]}',
+        encoding="utf-8",
+    )
+    reader = ExternalHistory()
+    session = reader.read("opencode", "s", path=str(path))
+    assert session.entries[0].content == "before\ufffdafter"
+    assert import_metadata(session) == import_metadata(reader.read("opencode", "s", path=str(path)))
+
+
 def test_directory_session_lookup_isolates_malformed_exports_and_rejects_duplicates(
     tmp_path: Path,
 ) -> None:

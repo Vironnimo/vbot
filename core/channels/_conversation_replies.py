@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Coroutine
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -87,6 +88,7 @@ class ChannelReplies:
         chat_sessions: ChatSessionManager,
         *,
         pending_replies: PendingReplyStore,
+        owed_reply_route_lock: asyncio.Lock,
         run_button_binding_registry: RunButtonBindingRegistry | None,
         access: ChannelAccessPolicy,
         owner: str,
@@ -95,6 +97,7 @@ class ChannelReplies:
         self._trigger_service = trigger_service
         self._chat_sessions = chat_sessions
         self._pending_replies = pending_replies
+        self._owed_reply_route_lock = owed_reply_route_lock
         self._run_button_binding_registry = run_button_binding_registry
         self._access = access
         self._owner = owner
@@ -204,7 +207,7 @@ class ChannelReplies:
     ) -> None:
         """Owe the Run's answer durably, wait for it, and send it once."""
         reply_id = await self._owe_run_reply(run, reply_plan, pending)
-        reply = await self._await_run_reply(run, reply_plan)
+        reply = await self._await_run_reply(run, reply_plan, reply_id=reply_id)
         await self._deliver((reply_id,), reply_plan, reply, run_answer=True)
 
     async def relay_background(self, run: Run, reply_plan: ReplyPlanFacts) -> None:
@@ -214,7 +217,7 @@ class ChannelReplies:
         the chat once the Channel is connected, by this engine or its successor.
         """
         reply_id = await self._owe_run_reply(run, reply_plan, None)
-        reply = await self._await_run_reply(run, reply_plan)
+        reply = await self._await_run_reply(run, reply_plan, reply_id=reply_id)
         if not self.spawn(self._deliver((reply_id,), reply_plan, reply, run_answer=True)):
             _LOGGER.debug(
                 "Channel engine ended before a background reply; its next engine sends it "
@@ -223,7 +226,9 @@ class ChannelReplies:
                 run.id,
             )
 
-    async def _await_run_reply(self, run: Run, reply_plan: ReplyPlanFacts) -> str | None:
+    async def _await_run_reply(
+        self, run: Run, reply_plan: ReplyPlanFacts, *, reply_id: str | None
+    ) -> str | None:
         """Follow the Run to its end, then project its complete durable history."""
         projection = RunReply()
         async with self.activity(reply_plan), self._approval_notices(run, reply_plan):
@@ -242,6 +247,7 @@ class ChannelReplies:
         return await self._history_reply(
             RouteFacts(agent_id=run.agent_id, session_id=run.session_id),
             run.id,
+            reply_id=reply_id,
             fallback=projection.settle(status, reason),
             status=status,
             reason=reason,
@@ -268,6 +274,7 @@ class ChannelReplies:
         route: RouteFacts | None,
         run_id: str | None,
         *,
+        reply_id: str | None,
         fallback: str | None = _INTERRUPTED_REPLY,
         retry_unavailable: bool = False,
         status: str = "interrupted",
@@ -277,13 +284,22 @@ class ChannelReplies:
 
         None when the Run ended with the silent answer.
         """
-        if route is None or run_id is None:
+        if run_id is None:
             return fallback
         try:
-            session = await self._chat_sessions.get_async(
-                _session_address(route.agent_id, route.session_id)
-            )
-            messages = await session.load_run_messages_async(run_id)
+            async with self._owed_reply_route_lock:
+                # A reply may have waited through an Agent rename in another
+                # Channel's unchanged engine. Read its journaled address now.
+                if reply_id is not None:
+                    route = await self._pending_replies.owed_run_reply_route(
+                        self._config.id, reply_id
+                    )
+                if route is None:
+                    return fallback
+                session = await self._chat_sessions.get_async(
+                    _session_address(route.agent_id, route.session_id)
+                )
+                messages = await session.load_run_messages_async(run_id)
         except Exception as error:
             if retry_unavailable and isinstance(error, (DatabaseUnavailableError, OSError)):
                 raise
@@ -344,26 +360,51 @@ class ChannelReplies:
             route=RouteFacts(agent_id=run.agent_id, session_id=run.session_id),
             run_id=run.id,
         )
-        recorded = self._record_reply(reply, after=pending.recorded if pending else None)
+        recorded = self._record_reply(
+            reply,
+            after=pending.recorded if pending else None,
+            generation_id=run.expected_session_generation_id,
+        )
         return reply_id if await asyncio.shield(recorded) else None
 
     def _record_reply(
-        self, reply: PendingReply, *, after: asyncio.Task[bool] | None = None
+        self,
+        reply: PendingReply,
+        *,
+        after: asyncio.Task[bool] | None = None,
+        generation_id: str | None = None,
     ) -> asyncio.Task[bool]:
         """Keep admission and Run writes ordered and alive until stop drains them."""
 
         async def record() -> bool:
             if after is not None and not await after:
                 return False
-            return await self._owe(reply)
+            scope = (
+                self._owed_reply_route_lock
+                if reply.run_id is not None
+                else contextlib.nullcontext()
+            )
+            async with scope:
+                return await self._owe(reply, generation_id)
 
         recorded = asyncio.create_task(record(), name=f"channel:{self._config.id}:owe-reply")
         self._recordings.add(recorded)
         recorded.add_done_callback(self._recordings.discard)
         return recorded
 
-    async def _owe(self, reply: PendingReply) -> bool:
+    async def _owe(self, reply: PendingReply, generation_id: str | None) -> bool:
         try:
+            if generation_id is not None:
+                # A late relay of a finished Run can still hold its pre-rename address.
+                address = await self._chat_sessions.run_async(
+                    self._chat_sessions.generation_address, generation_id
+                )
+                if address is None or address.project_id is not None:
+                    return False
+                reply = replace(
+                    reply,
+                    route=RouteFacts(agent_id=address.agent_id, session_id=address.session_id),
+                )
             await self._pending_replies.run_async(
                 self._pending_replies.owe_reply, self._config.id, reply
             )
@@ -424,13 +465,16 @@ class ChannelReplies:
                 await _retry_sleep(delay)
         run = self._trigger_service.running_run(run_id)
         if run is not None:
-            text = await self._await_run_reply(run, reply.reply_plan)
+            text = await self._await_run_reply(run, reply.reply_plan, reply_id=reply.id)
         else:
             attempt = 0
             while True:
                 try:
                     text = await self._history_reply(
-                        reply.route, run_id, retry_unavailable=bool(reply.retry_at)
+                        reply.route,
+                        run_id,
+                        reply_id=reply.id,
+                        retry_unavailable=bool(reply.retry_at),
                     )
                     break
                 except DatabaseUnavailableError, OSError:

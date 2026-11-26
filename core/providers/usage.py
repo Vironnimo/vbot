@@ -275,7 +275,9 @@ class ProviderUsageService:
 
     def observations(self) -> list[dict[str, Any]]:
         """Last known limits per Connection and Account. Reading never starts a probe."""
-        return deepcopy(list(self._observations.values()))
+        return deepcopy(
+            [snapshot for snapshot in self._observations.values() if _has_limits(snapshot)]
+        )
 
     def subscribe_observations(
         self, listener: Callable[[dict[str, Any]], None]
@@ -289,14 +291,22 @@ class ProviderUsageService:
             return  # A failed probe supplies no new measurement.
         key = (snapshot["connection"], snapshot["account"])
         observation = {**snapshot, "observed_at": observed_at}
-        if snapshot["windows"] or snapshot["credits"]:
-            if observation == self._observations.get(key):
-                return
-            self._observations[key] = observation
-        elif self._observations.pop(key, None) is None:
+        previous = self._observations.get(key)
+        if observation == previous:
+            return
+        # Even an empty live measurement supersedes an older stored sample.
+        self._observations[key] = observation
+        if not _has_limits(observation) and (previous is None or not _has_limits(previous)):
             return
         for listener in tuple(self._observation_listeners):
-            listener(deepcopy(observation))
+            try:
+                listener(deepcopy(observation))
+            except Exception as error:
+                _LOGGER.error(
+                    "Provider Usage observation listener failed (connection=%s error=%s)",
+                    snapshot["connection"],
+                    type(error).__name__,
+                )
 
     async def report(self, connections: list[str] | None = None) -> UsageReport:
         """Return usage snapshots for every supported, logged-in connection.
@@ -310,7 +320,11 @@ class ProviderUsageService:
         requested = set(connections) if connections is not None else None
         targets = self._select_targets(requested)
         snapshots = await asyncio.gather(*(self._snapshot_for(target) for target in targets))
-        meaningful = [snapshot for snapshot in snapshots if _is_meaningful(snapshot)]
+        meaningful = [
+            replace(snapshot, windows=list(snapshot.windows))
+            for snapshot in snapshots
+            if _is_meaningful(snapshot)
+        ]
         return UsageReport(generated_at=self._now_iso(), providers=meaningful)
 
     async def history_report(
@@ -368,8 +382,9 @@ class ProviderUsageService:
                 if self._history_started:
                     await asyncio.sleep(self._history_interval)
         finally:
-            self._history_started = False
-            self._history_task = None
+            if self._history_task is asyncio.current_task():
+                self._history_started = False
+                self._history_task = None
 
     async def _initial_history_delay(self) -> float:
         if self._history is None:
@@ -699,6 +714,10 @@ def _is_meaningful(snapshot: ProviderUsageSnapshot) -> bool:
     # cap (or with a failed /key probe) still report a credits balance.
     credits_meaningful = snapshot.credits is not None and snapshot.credits.enabled
     return bool(snapshot.windows) or credits_meaningful or bool(snapshot.error)
+
+
+def _has_limits(observation: dict[str, Any]) -> bool:
+    return bool(observation["windows"] or observation["credits"])
 
 
 def _join_url(base_url: str, path: str) -> str:

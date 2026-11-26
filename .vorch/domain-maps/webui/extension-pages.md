@@ -12,7 +12,7 @@ Extension pages use generic shell routes and `ExtensionPage.svelte`; the opaque 
 
 A bridge addition that is optional on either side keeps `BRIDGE_VERSION` and the Extension `API_VERSION` unchanged; a method a page relies on raises the Extension API version (`extensions.md`).
 
-App applies the Page catalog as soon as it arrives, so a pending Contribution read cannot delay resolving a Page link.
+App applies the Page catalog as soon as it arrives, independently of the Contribution catalog. Each server hello replaces the previous connection's pending catalog reads. A retired response cannot overwrite either catalog or send a late invalidation.
 
 ## Contribution surfaces
 

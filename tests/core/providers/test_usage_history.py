@@ -419,14 +419,16 @@ async def test_an_injected_history_store_stays_open_with_its_owner(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live_empty", [False, True], ids=["seed-history", "keep-live-empty"])
 async def test_history_sampler_delays_until_one_hour_after_latest_sample(
-    store: ProviderUsageHistoryStore,
+    store: ProviderUsageHistoryStore, live_empty: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     observed_at = datetime(2026, 7, 25, 12, tzinfo=UTC)
     service = ProviderUsageService(
         usage_runtime("openai"),
         history_store=store,
         clock=lambda: observed_at,
+        transport=FakeTransport(FakeResponse(payload={"plan_type": "Plus"})),
     )
 
     empty_delay = await service._initial_history_delay()  # noqa: SLF001
@@ -435,13 +437,27 @@ async def test_history_sampler_delays_until_one_hour_after_latest_sample(
             (observed_at - timedelta(minutes=minutes_ago)).isoformat(),
             [_snapshot(), _snapshot(connection="retired:subscription")],
         )
-    delay = await service._initial_history_delay()  # noqa: SLF001
+    original_samples = store.samples
+
+    async def samples_after_live_report(**kwargs: Any) -> Any:
+        samples = await original_samples(**kwargs)
+        report = await service.report()
+        assert report.providers == []
+        return samples
+
+    with monkeypatch.context() as patch:
+        if live_empty:
+            patch.setattr(store, "samples", samples_after_live_report)
+        delay = await service._initial_history_delay()  # noqa: SLF001
 
     assert empty_delay == 0.0
     assert delay == 45 * 60
-    [restored] = service.observations()
-    assert restored["observed_at"] == "2026-07-25T11:45:00.000000Z"
-    assert restored["credits"] == _snapshot()["credits"]
+    if live_empty:
+        assert service.observations() == []
+    else:
+        [restored] = service.observations()
+        assert restored["observed_at"] == "2026-07-25T11:45:00.000000Z"
+        assert restored["credits"] == _snapshot()["credits"]
     history = await service.history_report()
     assert history.samples[-1].providers[1]["connection"] == "retired:subscription"
 
@@ -479,6 +495,34 @@ async def test_history_sampler_continues_after_unexpected_sample_failure(
     assert attempts >= 2
     assert service._history_started is False  # noqa: SLF001
     assert caplog.records
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_sampler_cannot_clear_its_replacement(
+    store: ProviderUsageHistoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProviderUsageService(usage_runtime("openai"), history_store=store)
+    first_started = asyncio.Event()
+    replacement_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def sample() -> bool:
+        if first_started.is_set():
+            replacement_started.set()
+        else:
+            first_started.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(service, "collect_history_sample", sample)
+    try:
+        service.start()
+        await first_started.wait()
+        service.stop()
+        service.start()
+        await asyncio.wait_for(replacement_started.wait(), timeout=1)
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio

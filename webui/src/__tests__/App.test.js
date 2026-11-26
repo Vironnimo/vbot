@@ -681,6 +681,63 @@ describe('App', () => {
     expect(document.querySelector('.toast.error')).toBe(toast);
   });
 
+  it('refreshes Extension catalogs on reconnect while the prior reads are pending', async () => {
+    const firstPages = Promise.withResolvers();
+    const firstContributions = Promise.withResolvers();
+    const descriptor = {
+      extension: 'fixture',
+      page: 'main',
+      icon: 'workflow',
+      route: 'extension:fixture:main',
+      entry_url: '/api/files/fixture',
+    };
+    const pages = (title, epoch) => ({
+      pages: [{ ...descriptor, title, epoch }],
+    });
+    const listPages = vi
+      .fn()
+      .mockReturnValueOnce(firstPages.promise)
+      .mockResolvedValue(pages('Reconnected page', 'current'));
+    const listContributions = vi
+      .fn()
+      .mockReturnValueOnce(firstContributions.promise)
+      .mockResolvedValue({ contributions: [] });
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        methods: {
+          'extensions.pages': listPages,
+          'extensions.contributions': listContributions,
+        },
+      }),
+    );
+    const connection = mountApp();
+    const first = sendConnectionReady();
+    await waitForCondition(() => {
+      expect(listPages).toHaveBeenCalledOnce();
+      expect(listContributions).toHaveBeenCalledOnce();
+    });
+    const reconnect = connection.onEvent({
+      type: 'connection_ready',
+      replay_status: 'epoch_changed',
+      active_runs: [],
+    });
+    const navigation = () => document.querySelector('.app-shell__navigation');
+    try {
+      await waitForCondition(() => {
+        expect(listPages).toHaveBeenCalledTimes(2);
+        expect(listContributions).toHaveBeenCalledTimes(2);
+        expect(navigation().textContent).toContain('Reconnected page');
+      });
+    } finally {
+      firstPages.resolve(pages('Retired page', 'old'));
+      firstContributions.resolve({ contributions: [] });
+      await Promise.all([first, reconnect]);
+    }
+    flushSync();
+    expect(navigation().textContent).toContain('Reconnected page');
+    expect(navigation().textContent).not.toContain('Retired page');
+  });
+
   it('shows one global server notice across tabs and refreshes after reconnect', async () => {
     vi.useFakeTimers();
     const initialConnection = mountApp();

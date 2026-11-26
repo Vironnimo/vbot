@@ -211,7 +211,8 @@ def _parse(
         if usage is not None:
             payload["usage"] = usage
         feedback = payload.get("prompt_feedback")
-        if isinstance(feedback, dict) and feedback.get("block_reason") in _GOOGLE_BLOCK_REASONS:
+        block_reason = feedback.get("block_reason") if isinstance(feedback, dict) else None
+        if isinstance(block_reason, str) and block_reason in _GOOGLE_BLOCK_REASONS:
             return _refused(questions, model_id, usage, profile)
     if isinstance(payload, dict):
         payload = dict(payload)

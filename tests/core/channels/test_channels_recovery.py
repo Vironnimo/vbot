@@ -134,6 +134,44 @@ async def test_platform_factory_failure_is_supervised_without_blocking_other_cha
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True], ids=["returned", "cancelled"])
+async def test_an_adapter_that_ends_while_enabled_is_restarted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    ChannelStorage(tmp_path).save(make_config())
+    service = make_service(tmp_path)
+    original, replacement = BlockingAdapter(), BlockingAdapter()
+    ended = asyncio.Event()
+
+    async def connection() -> None:
+        original._report_connected()
+        original.started.set()
+        await ended.wait()
+        if cancelled:
+            raise asyncio.CancelledError
+
+    adapters = iter((original, replacement))
+    monkeypatch.setattr(original, "start", connection)
+    monkeypatch.setattr(service, "_create_adapter", lambda _config: next(adapters))
+    delays = _record_restart_delays(service, monkeypatch)
+    service.start()
+    try:
+        engine = service._connections.active_engine("tg-assistant")
+        async with asyncio.timeout(2):
+            await original.started.wait()
+            ended.set()
+            await replacement.started.wait()
+        assert original.stopped.is_set()
+        assert delays == [1.0]
+        assert service._connections.active_engine("tg-assistant") is engine
+        assert service.is_running("tg-assistant")
+        assert service.failure_reason("tg-assistant") is None
+    finally:
+        await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failures", "expected_delays", "failed_while_retrying", "warnings"),
     [

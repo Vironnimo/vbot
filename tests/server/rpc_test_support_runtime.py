@@ -433,6 +433,9 @@ class StubJobService:
 class StubChannelService:
     """Channel service double that holds no Channels."""
 
+    def __init__(self) -> None:
+        self.owed_reply_route_lock = asyncio.Lock()
+
     def setup_activities(self) -> list[Any]:
         return []
 
@@ -444,6 +447,16 @@ class StubChannelService:
 
     async def retarget_agent_async(self, _agent_id: str, _new_agent_id: str) -> tuple[str, ...]:
         return ()
+
+    async def owed_reply_keys_moving_with_agent(
+        self, _agent_id: str
+    ) -> tuple[tuple[str, str], ...]:
+        return ()
+
+    async def retarget_owed_run_replies_async(
+        self, _agent_id: str, _new_agent_id: str, keys: Sequence[tuple[str, str]]
+    ) -> None:
+        assert not keys
 
 
 class StubCalendarService:

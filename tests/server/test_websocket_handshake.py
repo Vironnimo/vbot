@@ -186,12 +186,13 @@ def test_websocket_handshake_reports_replay_gap_without_partial_replay(tmp_path:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("overflow", ["count", "bytes"])
 async def test_websocket_reconnects_if_retention_overflows_during_hello(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: bool, overflow: str
 ) -> None:
     import server.app as server_app
 
-    bus = ServerEventBus(event_retention_limit=2)
+    bus = ServerEventBus(event_retention_limit=2, byte_limit=4096)
     _set_bus_epoch(bus, "epoch-abc")
     bus.publish("run_started", {"id": "before-connect"})
     app = _stub_app(tmp_path)
@@ -217,8 +218,12 @@ async def test_websocket_reconnects_if_retention_overflows_during_hello(
         frame = json.loads(text)
         frames.append(frame)
         if frame["type"] == "connection_ready":
-            for index in range(3):
-                bus.publish("run_started", {"id": str(index)})
+            if overflow == "bytes":
+                bus.publish("run_output", {"content": "x" * 8192})
+                assert bus.oldest_sequence is None
+            else:
+                for index in range(3):
+                    bus.publish("run_started", {"id": str(index)})
 
     async def close(*, code: int, reason: str) -> None:
         closes.append(code)

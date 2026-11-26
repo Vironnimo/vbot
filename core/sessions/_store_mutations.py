@@ -36,6 +36,7 @@ from core.sessions._types import (
 )
 from core.sessions.errors import (
     AccessorInputConflictError,
+    HistoryEditForkBlockedError,
     SessionNotFoundError,
     SessionStoreCorruptError,
 )
@@ -450,13 +451,17 @@ def move(connection: sqlite3.Connection, source: SessionAddress, target: Session
     )
 
 
-def fork_point(connection: sqlite3.Connection, state: sqlite3.Row) -> int:
+def _fork_point(connection: sqlite3.Connection, state: sqlite3.Row, *, side_chat: bool) -> int:
     """Return where a fork of *state* ends: before its running Run, else at its end."""
     row = connection.execute(
-        "SELECT MIN(start_seq) FROM runs WHERE session_key = ? AND status = 'running' "
-        "AND inherited = 0",
+        "SELECT MIN(start_seq), MAX(history_edit) FROM runs "
+        "WHERE session_key = ? AND status = 'running' AND inherited = 0",
         (state["session_key"],),
     ).fetchone()
+    if not side_chat and row[1]:
+        raise HistoryEditForkBlockedError(
+            "Wait for the History Edit Run to finish, then try the fork again."
+        )
     return int(state["next_seq"]) if row[0] is None else int(row[0])
 
 
@@ -535,8 +540,8 @@ def fork(
             raise SessionNotFoundError(
                 "The source of the original side conversation is no longer available."
             )
+    settled = _fork_point(connection, state, side_chat=side_chat)
     target = _store_values._allocate_address(connection, target_scope)
-    settled = fork_point(connection, state)
     point = int(state["next_seq"]) if side_chat else settled
     now = utc_now_timestamp()
     metadata = _store_values._session_metadata_from_state(state)

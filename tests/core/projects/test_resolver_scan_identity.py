@@ -81,6 +81,34 @@ def test_scan_reports_model_and_default_agent_findings(
     assert [member.agent_id for member in result.team] == ["builder"]
 
 
+def test_cached_team_recomputes_findings_after_project_configuration_changes(
+    agents: AgentStore, projects: ProjectStore, repo: Path
+) -> None:
+    _write_agent(repo, "builder.md", model="openai/ghost-model")
+    project = _project(projects, repo)
+    resolver = _resolver(agents, projects, _openai_configured())
+    initial = resolver.cached_scan(project)
+    assert initial.report.findings_of(FindingType.BAD_MODEL)
+
+    # Configuration and diagnostics can change without discovering new members.
+    _write_agent(repo, "later.md", model="openai/gpt-5.2")
+    projects.set_override("vbot", "builder", "model", "openai/gpt-5.2")
+    updated = projects.update("vbot", default_agent="missing")
+    current = resolver.cached_scan(updated)
+    [builder] = current.team
+    assert builder.agent_id == "builder"
+    assert any(
+        entry.setting == "model" and entry.status == "overridden" for entry in builder.translations
+    )
+    assert not current.report.findings_of(FindingType.BAD_MODEL)
+    assert [finding.agent_id for finding in current.report.findings_of(FindingType.ORPHAN)] == [
+        "missing"
+    ]
+
+    cleared = projects.clear_override("vbot", "builder", "model")
+    assert resolver.cached_scan(cleared).report.findings_of(FindingType.BAD_MODEL)
+
+
 def test_scan_honors_project_sources(
     agents: AgentStore, projects: ProjectStore, repo: Path
 ) -> None:
@@ -384,7 +412,7 @@ def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo
     resolver.rescan_project(project)
 
     captured, release = threading.Event(), threading.Event()
-    scan = resolver._team_resolution.scan_project_report
+    scan = resolver._team_resolution._scan_structure
 
     def paused_scan(project: Any) -> Any:
         result = scan(project)
@@ -393,7 +421,7 @@ def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo
             assert release.wait(2)
         return result
 
-    monkeypatch.setattr(resolver._team_resolution, "scan_project_report", paused_scan)
+    monkeypatch.setattr(resolver._team_resolution, "_scan_structure", paused_scan)
     with ThreadPoolExecutor(max_workers=1) as worker:
         old_scan = worker.submit(resolver.rescan_project, project)
         try:

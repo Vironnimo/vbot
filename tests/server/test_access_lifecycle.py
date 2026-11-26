@@ -13,6 +13,8 @@ import pytest
 from core.access.config import access_config
 from core.access.devices import DeviceStore, new_device
 from server.access import AccessError, AccessService, Principal
+from server.access._connections import LiveConnections
+from server.access._guard import Message, Receive, Scope, Send, track_device_request
 from server.access._rules import RequestFacts
 
 _HOST = Principal("host")
@@ -55,6 +57,49 @@ def _principal(service: AccessService, token: str) -> Principal:
     ).principal
     assert principal is not None
     return principal
+
+
+@pytest.mark.asyncio
+async def test_revocation_sends_its_close_when_it_interrupts_an_ordinary_socket_close() -> None:
+    connections = LiveConnections()
+    sending_close = asyncio.Event()
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "websocket.connect"}
+
+    async def send(message: Message) -> None:
+        if message.get("code") == 1013:
+            sending_close.set()
+            await asyncio.Event().wait()
+        sent.append(message)
+
+    async def app(_scope: Scope, incoming: Receive, outgoing: Send) -> None:
+        await incoming()
+        await outgoing({"type": "websocket.accept"})
+        await outgoing({"type": "websocket.close", "code": 1013})
+
+    request = asyncio.create_task(
+        track_device_request(
+            {"type": "websocket"},
+            receive,
+            send,
+            connections=connections,
+            device_id="paired",
+            app=app,
+        )
+    )
+    try:
+        async with asyncio.timeout(2):
+            await sending_close.wait()
+            assert connections.revoke({"paired"}) == 1
+            await request
+        assert [event["type"] for event in sent] == ["websocket.accept", "websocket.close"]
+        assert sent[-1]["code"] == 4401
+        assert connections.count("paired") == 0
+    finally:
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
 
 
 @pytest.mark.parametrize("recovery", ["retry", "close"])

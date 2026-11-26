@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -21,6 +23,7 @@ from core.chat.content_blocks import TextBlock
 from core.chat.messages import ReplySurface
 from core.runs import ChatRunManager, QueuedRunItem, Run
 from core.sessions import SessionAddress
+from core.tools.file_state import FileReadState, StaleReason
 from tests.server.rpc.chat_methods_test_support import (
     _RecordingLoop,
     call,
@@ -234,6 +237,35 @@ async def test_queue_update_refuses_content_that_cannot_be_edited_losslessly() -
     assert response["ok"] is False
     assert response["error"]["code"] == "invalid_request"
     assert runs.update_calls == []
+
+
+@pytest.mark.asyncio
+async def test_rejected_queue_edit_leaves_mentioned_files_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = (tmp_path / "notes.md").resolve()
+    target.write_text("file until the edit was rejected", encoding="utf-8")
+    runs = _QueueRuns(_item("queue-1"))
+    state = _queue_state(runs)
+    file_state = state.runtime.file_read_state = FileReadState()
+    state.runtime.chat_sessions.get_async = AsyncMock(
+        return_value=SimpleNamespace(generation_id="generation")
+    )
+    monkeypatch.setattr("server.rpc._chat_input.resolve_mention_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr(runs, "update_queued", lambda *a, **kw: False)
+
+    response = await call(
+        state,
+        "chat.queue_update",
+        agent_id="builder",
+        session_id="s1",
+        item_id="queue-1",
+        content="Read @notes.md",
+        file_mentions=["notes.md"],
+    )
+
+    assert response["error"]["code"] == "queue_item_not_found"
+    assert file_state.check_stale("generation", target) is StaleReason.NEVER_READ
 
 
 @dataclass

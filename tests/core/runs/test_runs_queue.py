@@ -71,6 +71,7 @@ async def test_busy_session_queues_input_and_drains_it_with_its_admission() -> N
         parent_source=active_run.capture_continuation_source(),
         expected_session_generation_id="generation-one",
         prepare_executor=prepare,
+        history_edit=True,
     )
     item = await manager.enqueue(
         SESSION, queued_execute, display_content="Queued next", admission=admission
@@ -94,6 +95,7 @@ async def test_busy_session_queues_input_and_drains_it_with_its_admission() -> N
     assert queued_run.source_session_id == "source"
     assert queued_run.parent_source == admission.parent_source
     assert queued_run.expected_session_generation_id == "generation-one"
+    assert queued_run.history_edit
     assert manager.list_queued("coder", "session-one", project_id=None) == []
     [started] = [event for event in queued_run.events if event.type == RUN_STARTED_EVENT]
     assert started.payload == {"status": RunStatus.RUNNING.value, "queue_item_id": item.item_id}

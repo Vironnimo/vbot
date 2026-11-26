@@ -773,17 +773,25 @@ class GoalService:
             if current is None or current["status"] != "active":
                 return
             turns = int(current.get("turns", 0)) + 1
-            metadata[SESSION_GOAL_META_KEY] = {**current, "turns": turns, "updated_at": _now()}
-            turn["turns"] = turns
-            turn["max_turns"] = int(current.get("max_turns", DEFAULT_GOAL_TURN_LIMIT))
-            turn["objective"] = current["objective"]
+            turn.update(current, turns=turns, updated_at=_now())
+            metadata[SESSION_GOAL_META_KEY] = turn
 
-        await self._sessions.run_async(self._sessions.mutate_metadata, address, count)
+        try:
+            await self._sessions.run_async(self._sessions.mutate_metadata, address, count)
+        except asyncio.CancelledError:
+            if turn:
+                await settle_before_cancelling(self._uncount(address, turn))
+            raise
         if not turn:
             return None, None
         message = goal_continuation_text(turn)
         row = ChatMessage.note(
-            "", goal_event=GoalEvent("turn", turn=turn["turns"], max_turns=turn["max_turns"])
+            "",
+            goal_event=GoalEvent(
+                "turn",
+                turn=turn["turns"],
+                max_turns=int(turn.get("max_turns", DEFAULT_GOAL_TURN_LIMIT)),
+            ),
         )
         run = None
         while run is None:
@@ -796,6 +804,9 @@ class GoalService:
                     internal=True,
                     context_note=row,
                 )
+            except asyncio.CancelledError:
+                await settle_before_cancelling(self._uncount(address, turn))
+                raise
             except ActiveRunError:
                 active = self._run_manager.active_run(
                     agent_id=address.agent_id,
@@ -807,7 +818,7 @@ class GoalService:
                     await asyncio.sleep(0)
                     continue
                 # Another Run won the Session; its end decides again.
-                await self._uncount(address)
+                await self._uncount(address, turn)
                 return None, None
             except Exception:
                 _LOGGER.warning(
@@ -816,7 +827,7 @@ class GoalService:
                     address.session_id,
                     exc_info=True,
                 )
-                await self._uncount(address)
+                await self._uncount(address, turn)
                 previous = await self._sessions.run_async(
                     self._pause_metadata, address, "run_failed"
                 )
@@ -824,13 +835,12 @@ class GoalService:
         self._automatic_runs[address] = run
         return run, None
 
-    async def _uncount(self, address: SessionAddress) -> None:
+    async def _uncount(self, address: SessionAddress, counted: dict[str, Any]) -> None:
         def mutate(metadata: dict[str, Any]) -> None:
-            current = _goal(metadata.get(SESSION_GOAL_META_KEY))
-            if current is not None and int(current.get("turns", 0)) > 0:
+            if metadata.get(SESSION_GOAL_META_KEY) == counted:
                 metadata[SESSION_GOAL_META_KEY] = {
-                    **current,
-                    "turns": int(current["turns"]) - 1,
+                    **counted,
+                    "turns": int(counted["turns"]) - 1,
                 }
 
         await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
@@ -843,9 +853,14 @@ class GoalService:
         async def fallback() -> None:
             try:
                 await _sleep(GOAL_WAIT_FALLBACK_SECONDS)
-                if self._deferred.get(address) is not asyncio.current_task():
+                task = asyncio.current_task()
+                if task is None or self._deferred.get(address) is not task:
                     return
                 del self._deferred[address]
+                # It is now deciding and may be preparing a Run. Shutdown
+                # still owns it after it leaves the waiting-work index.
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
                 goal = await self.goal(address)
                 if goal is None or goal["status"] != "active" or self._busy(address):
                     return

@@ -668,12 +668,9 @@ def create_app(
                 subscribe_after_sequence = client_after_sequence
             else:
                 subscribe_after_sequence = last_sequence_at_hello
-            async with (
-                aclosing(event_bus.subscribe(after_sequence=subscribe_after_sequence)) as stream,
-                aclosing(
-                    _contiguous_server_events(stream, after_sequence=subscribe_after_sequence)
-                ) as contiguous,
-            ):
+            async with aclosing(
+                _contiguous_server_events(event_bus, after_sequence=subscribe_after_sequence)
+            ) as contiguous:
                 await _stream_websocket_events(
                     websocket,
                     contiguous,

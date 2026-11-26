@@ -22,6 +22,10 @@ class SessionNotFoundError(ChatSessionError):
     """Raised when a requested live Session generation does not exist."""
 
 
+class HistoryEditForkBlockedError(ChatSessionError):
+    """An ordinary fork must wait for a History Edit Run to settle."""
+
+
 class EphemeralSessionNotExpiredError(ChatSessionError):
     """An expiry candidate is still live and no longer eligible for deletion."""
 

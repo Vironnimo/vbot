@@ -29,6 +29,7 @@ class VideoJob:
     media_type: str | None
     digest: str | None
     owner: RunExecutionOwner | None
+    usage_call_id: str | None = None
 
 
 class SessionVideoJobs:
@@ -46,12 +47,14 @@ class SessionVideoJobs:
         origin: str,
         directory: str,
         original_root: str,
+        usage_call_id: str | None = None,
     ) -> None:
         def insert(connection: sqlite3.Connection) -> None:
             added = connection.execute(
                 """INSERT INTO session_video_jobs
-                       (id,run_key,invocation_key,job_id,target,origin,directory,original_root)
-                   SELECT ?,r.run_key,i.invocation_key,?,?,?,?,?
+                       (id,run_key,invocation_key,job_id,target,origin,directory,original_root,
+                        usage_call_id)
+                   SELECT ?,r.run_key,i.invocation_key,?,?,?,?,?,?
                    FROM runs r JOIN sessions s USING(session_key)
                        JOIN tool_invocations i USING(run_key)
                    WHERE s.generation_id=? AND s.state='live' AND r.run_id=?
@@ -65,6 +68,7 @@ class SessionVideoJobs:
                     origin,
                     directory,
                     original_root,
+                    usage_call_id,
                     generation,
                     run_id,
                     call_id,
@@ -79,7 +83,8 @@ class SessionVideoJobs:
         def read(connection: sqlite3.Connection) -> list[VideoJob]:
             rows = connection.execute(
                 """SELECT j.id,j.job_id,j.target,j.origin,j.directory,j.original_root,j.media_type,
-                      j.digest,s.generation_id,s.project_id,s.agent_id,s.session_id,r.run_id,
+                      j.digest,j.usage_call_id,s.generation_id,s.project_id,s.agent_id,
+                      s.session_id,r.run_id,
                       o.owner_name, o.group_id, o.participant_id,
                       o.participant_generation_id, o.epoch,
                       CASE
@@ -129,6 +134,7 @@ class SessionVideoJobs:
                     )
                     if row["owner_name"]
                     else None,
+                    row["usage_call_id"],
                 )
                 for row in rows
             ]

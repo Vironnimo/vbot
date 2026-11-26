@@ -35,6 +35,7 @@ from typing import Any
 
 from core.sessions import SessionAddress
 from core.storage.temp_files import TemporaryFileLease, TemporaryFileManager, artifact_owner
+from core.utils.workers import settle_before_cancelling
 
 from . import _command_cleaning, _command_decoding
 from ._command_cleaning import OutputCleaner, OutputLines
@@ -324,27 +325,30 @@ async def _clean_range(
     """The transcript of *length* bytes of *path* from *start* on."""
     await run_blocking(host.prepare)
     output = CommandOutput.open(host, None, run_blocking)
-    try:
-        fd = await run_blocking(os.open, path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
-        try:
-            offset, end = start, start + length
-            while offset < end:
-                data = await run_blocking(
-                    _read_at, fd, offset, min(_RECOVERY_CHUNK_BYTES, end - offset)
-                )
-                if not data:
-                    raise OSError("Command log ended before its recorded size")
-                offset += len(data)
-                # When cleaning fails, these bytes and the rest enter uncleaned.
-                with contextlib.suppress(Exception):
-                    await output.feed(data)
+    with contextlib.ExitStack() as resources:
+        resources.callback(output.close)
+
+        def open_log_reader() -> int:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            # Register ownership before the worker's result crosses the await.
+            resources.callback(os.close, fd)
+            return fd
+
+        fd = await settle_before_cancelling(run_blocking(open_log_reader))
+        offset, end = start, start + length
+        while offset < end:
+            data = await settle_before_cancelling(
+                run_blocking(_read_at, fd, offset, min(_RECOVERY_CHUNK_BYTES, end - offset))
+            )
+            if not data:
+                raise OSError("Command log ended before its recorded size")
+            offset += len(data)
+            # When cleaning fails, these bytes and the rest enter uncleaned.
             with contextlib.suppress(Exception):
-                await output.end()
-        finally:
-            os.close(fd)
+                await output.feed(data)
+        with contextlib.suppress(Exception):
+            await output.end()
         return output.transcript()
-    finally:
-        output.close()
 
 
 def _read_at(fd: int, offset: int, size: int) -> bytes:

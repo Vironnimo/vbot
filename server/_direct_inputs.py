@@ -12,7 +12,7 @@ from core.sessions.errors import AccessorInputConflictError, SessionNotFoundErro
 from core.utils.errors import VBotError
 from core.utils.ids import new_id
 from server._http_dependencies import FastAPIType, HTTPException, Request, Response
-from server._request_bodies import _read_json_payload_with_limit
+from server._request_bodies import _read_json_payload_with_limit, until_disconnect
 from server.access import AccessService
 from server.access._service import WEBHOOK_REFUSED
 
@@ -78,7 +78,7 @@ def register_input_routes(app: FastAPIType, access: AccessService) -> None:
                     return _error(404, "not_found", "Not found")
                 result = await inputs.submit(input_id, body, request_id=request_id)
             if wait:
-                result = await inputs.wait(input_id, request_id, timeout)
+                result = await until_disconnect(request, inputs.wait(input_id, request_id, timeout))
             status = (
                 200
                 if result["status"]

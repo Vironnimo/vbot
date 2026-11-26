@@ -837,9 +837,11 @@ Every parsed source and destination is preflighted together before the first ope
   Entry renames recheck both paths after creating the destination's parent and
   before renaming, so a changed source or a newly occupied destination stays untouched.
   A move that wrote its destination but could not delete its source reports
-  completed/pending paths and blocks follow-up entries on both. An observation
-  failure after writing also retains the completed effect in a partial result,
-  including when another writer replaced the file with a non-file entry.
+  completed/pending paths and blocks follow-up entries on both. Its destination
+  is reported as a creation alongside any earlier changes to the source.
+  An observation failure after writing retains the completed effect in a partial
+  result, including when another writer replaced the file with a directory or
+  created a link at a path the patch deleted.
   No rollback is claimed. Locks cannot exclude unrelated external writers;
   checks plus atomic replace are not a portable filesystem compare-and-swap.
   Filesystem failures name their reason in English without the absolute path

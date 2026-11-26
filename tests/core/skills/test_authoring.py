@@ -69,6 +69,11 @@ def test_create_writes_an_lf_document_the_registry_loads(
     assert SkillRegistry.load(root).get("demo").description == "Do a demo task."
     with pytest.raises(SkillAuthoringError):
         service.create(root, "demo", skill_document(), writer=AGENT)
+    renamed_folder = (root / "demo").rename(root / "renamed-folder")
+    with pytest.raises(SkillAuthoringError):
+        service.create(root, "demo", skill_document(), writer=AGENT)
+    assert not skill_file.exists()
+    assert SkillRegistry.load(root).get("demo").path == renamed_folder / "SKILL.md"
 
 
 @pytest.mark.parametrize("outside_file", [False, True])
@@ -80,7 +85,8 @@ def test_failed_create_removes_only_its_empty_directory(
 ) -> None:
     package = root / "demo"
 
-    def fail_write(path: Path, _text: str, _ending: str) -> None:
+    def fail_write(path: Path, _text: str, _ending: str, *, replace_existing: bool) -> None:
+        assert not replace_existing
         if outside_file:
             (path.parent / "user-notes.txt").write_bytes(b"Later user data.\n")
         raise OSError("controlled creation failure")
@@ -94,6 +100,27 @@ def test_failed_create_removes_only_its_empty_directory(
         assert (package / "user-notes.txt").read_bytes() == b"Later user data.\n"
     else:
         assert not package.exists()
+
+
+def test_create_keeps_a_document_created_by_another_writer(
+    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside_document = skill_document(body="Written outside vBot.")
+    write = authoring_module._atomic_write_styled
+
+    def write_after_outside_creation(
+        path: Path, text: str, ending: str, *, replace_existing: bool = True
+    ) -> None:
+        path.write_text(outside_document, encoding="utf-8")
+        write(path, text, ending, replace_existing=replace_existing)
+
+    monkeypatch.setattr(authoring_module, "_atomic_write_styled", write_after_outside_creation)
+
+    with pytest.raises(SkillAuthoringError):
+        service.create(root, "demo", skill_document(), writer=AGENT)
+
+    assert (root / "demo" / "SKILL.md").read_text(encoding="utf-8") == outside_document
+    assert service.recorded_revisions(root) == []
 
 
 def test_provenance_is_stamped_into_vbot_metadata_beside_requirements(
@@ -359,8 +386,8 @@ def test_mutations_refuse_conflicting_package_identities(
 ) -> None:
     service.create(root, "demo", skill_document(), writer=AGENT)
     (root / "demo").rename(root / "package")
-    service.create(root, "demo", skill_document(name="demo"), writer=AGENT)
     conflicting = root / "demo" / "SKILL.md"
+    conflicting.parent.mkdir()
     conflicting.write_text(skill_document(name=declared_name), encoding="utf-8")
     before = conflicting.read_bytes()
 

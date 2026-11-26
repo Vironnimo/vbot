@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.tools._patch_syntax import _PatchError
@@ -24,6 +24,7 @@ class _Snapshot:
     payload: bytes | None
     mode: int | None = None
     link: str | None = None
+    stamp: tuple[float, int] | None = field(default=None, compare=False)
 
     @property
     def exists(self) -> bool:
@@ -49,7 +50,8 @@ def _snapshot(path: Path) -> _Snapshot:
         if error.filename is None:
             error.filename = str(path)
         raise
-    return _Snapshot(payload, stat.S_IMODE(info.st_mode))
+    # Capture the stamp before the read, just as the read Tool does.
+    return _Snapshot(payload, stat.S_IMODE(info.st_mode), stamp=(info.st_mtime, info.st_size))
 
 
 def _resolve(

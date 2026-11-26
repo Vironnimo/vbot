@@ -375,6 +375,7 @@ class ConnectionController:
         label: str | None = None,
         *,
         on_screen: bool = False,
+        document_is_current: Callable[[], bool] | None = None,
     ) -> state.PreparedConnection:
         """Probe, sign in and persist a target the user chose, without replacing the document.
 
@@ -395,9 +396,13 @@ class ConnectionController:
         target = self._build_target(host, port)
         attempt = self._attempt(target, self._app_path(None))
         with self._lock:
-            if self._closed or revision != self._connect_revision:
+            if (
+                self._closed
+                or revision != self._connect_revision
+                or (document_is_current is not None and not document_is_current())
+            ):
                 return state._failed(attempt.result, STATUS_SWITCH_CANCELLED)
-            prepared = self._settle(target, attempt, label)
+            prepared = self._settle(target, attempt, label, document_is_current=document_is_current)
             if prepared.offer is None or on_screen:
                 return prepared
             with self._window_lock:
@@ -727,6 +732,7 @@ class ConnectionController:
         open_session: SessionLink | None = None,
         location: str | None = None,
         waited: float | None = None,
+        document_is_current: Callable[[], bool] | None = None,
     ) -> state.PreparedConnection:
         """Remember and announce a successful connect, or describe the failure inline."""
 
@@ -780,7 +786,7 @@ class ConnectionController:
                 address, ticket_url, app_url, self._clock() + SIGN_IN_LANDING_SECONDS
             )
         )
-        if not self._activate(address, landing):
+        if not self._activate(address, landing, document_is_current=document_is_current):
             return state._failed(result, STATUS_SWITCH_CANCELLED)
         logger.info(
             "Desktop connecting to %s%s%s",
@@ -808,7 +814,13 @@ class ConnectionController:
             label = next((entry.label for entry in self.list_servers() if entry.key == key), None)
         self.add_server(address.bridge_host, address.port, label)
 
-    def _activate(self, address: ServerAddress, landing: state._Landing | None) -> bool:
+    def _activate(
+        self,
+        address: ServerAddress,
+        landing: state._Landing | None,
+        *,
+        document_is_current: Callable[[], bool] | None = None,
+    ) -> bool:
         """Make ``address`` the window's server: last-used, active, and announced."""
 
         guard = (
@@ -817,7 +829,7 @@ class ConnectionController:
             else nullcontext(True)
         )
         with guard as allowed:
-            if not allowed:
+            if not allowed or (document_is_current is not None and not document_is_current()):
                 return False
             servers.select_server(
                 address.bridge_host, address.port, settings_file=self._settings_file

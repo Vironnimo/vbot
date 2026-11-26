@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -37,7 +39,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest_asyncio.fixture
-async def setup(tmp_path: Path):
+async def setup(tmp_path: Path, published_changes):
     settings = LiveSettings(token=TOKEN)
     registry, _ = load(settings)
     judge = AsyncMock()
@@ -51,6 +53,7 @@ async def setup(tmp_path: Path):
         resolve_credential=settings.resolve_credential,
         set_credential=lambda *_: None,
         decide=judge,
+        publish_change=lambda *change: published_changes.append(change),
     )
     registry.bind_host(host)
     await registry.fire_startup()
@@ -58,6 +61,11 @@ async def setup(tmp_path: Path):
         yield registry.management(EXTENSION_NAME).invoke, settings, judge
     finally:
         await registry.fire_shutdown()
+
+
+@pytest.fixture
+def published_changes() -> list[tuple[Any, ...]]:
+    return []
 
 
 async def test_saved_command_exact_semantic_and_no_match_routes(setup) -> None:
@@ -166,6 +174,40 @@ async def test_command_edits_preserve_configuration_and_reject_stale_or_ambiguou
         "commands": [],
         "decision_command_limit": 254,
     }
+
+
+async def test_cancelled_editor_request_still_publishes_a_committed_change(
+    setup, published_changes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoke, _, _ = setup
+    module = sys.modules["vbot_ext.homeassistant._wakeword"]
+    edit = module.edit_command
+    loop = asyncio.get_running_loop()
+    committed = asyncio.Event()
+    release = threading.Event()
+
+    def hold_committed_edit(*args: Any) -> list[dict[str, Any]]:
+        commands = cast(list[dict[str, Any]], edit(*args))
+        loop.call_soon_threadsafe(committed.set)
+        assert release.wait(2)
+        return commands
+
+    monkeypatch.setattr(module, "edit_command", hold_committed_edit)
+    operation = asyncio.create_task(
+        invoke("set_wakeword_command", {"previous": None, "command": COMMAND})
+    )
+    try:
+        await asyncio.wait_for(committed.wait(), 2)
+        operation.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+    finally:
+        release.set()
+        await asyncio.gather(operation, return_exceptions=True)
+
+    assert (await invoke("wakeword_commands", {}))["commands"] == [COMMAND]
+    assert published_changes == [("wakeword_commands", [], 1)]
 
 
 async def test_inflight_choice_cannot_authorize_a_changed_command(setup) -> None:

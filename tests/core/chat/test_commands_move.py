@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast, override
 from unittest.mock import AsyncMock
 
 import pytest
@@ -167,6 +167,18 @@ class _References:
         return self._pinned
 
 
+class _ContendedReferencesLock(asyncio.Lock):
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting = asyncio.Event()
+
+    @override
+    async def acquire(self) -> Literal[True]:
+        if self.locked():
+            self.waiting.set()
+        return await super().acquire()
+
+
 class _MoveHarness:
     """The move's collaborators plus what the dispatcher reported to them."""
 
@@ -178,11 +190,13 @@ class _MoveHarness:
         resolver_error: Exception | None = None,
         pinned: tuple[AutomationReference, ...] = (),
         source_agent: str = "builder",
+        goals: Any = None,
     ) -> None:
         self.source_agent = source_agent
         self.references = _References(pinned)
         self.sessions = _MoveSessions(metadata)
         self.agents = _MoveAgents()
+        self.goals = goals
         self.runs: Any = runs if runs is not None else _MoveRuns()
         self.resolver = _Resolver(resolver_error)
         self.trigger_calls: list[dict[str, Any]] = []
@@ -201,6 +215,7 @@ class _MoveHarness:
             sessions=cast(Any, self.sessions),
             agents=cast(Any, self.agents),
             automation_references=cast(Any, self.references),
+            goals=self.goals,
             trigger_service=SimpleNamespace(trigger_run=self._trigger_run),
             terminal_manager=cast(
                 Any,
@@ -406,6 +421,30 @@ async def test_move_of_a_session_an_automation_selects_is_refused_naming_it() ->
     ]
 
 
+@pytest.mark.parametrize("cancel", [False, True], ids=["target-removed", "accessor-cancelled"])
+async def test_move_waiting_for_lifecycle_lock_has_not_started(cancel: bool) -> None:
+    harness = _MoveHarness()
+    lock = _ContendedReferencesLock()
+    harness.references.lock = lock
+
+    async with lock:
+        move = asyncio.create_task(harness.move("/agent planner"))
+        await asyncio.wait_for(lock.waiting.wait(), timeout=1)
+        if cancel:
+            move.cancel()
+        else:
+            harness.resolver._error = AgentResolutionError("target removed")
+
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(move, timeout=1)
+    else:
+        outcome = await asyncio.wait_for(move, timeout=1)
+        assert outcome.navigation is None
+    assert harness.sessions.move_calls == []
+    assert harness.changes == []
+
+
 @pytest.mark.parametrize("cancel_accessor", [False, True])
 async def test_move_guard_rejects_source_and_destination_runs_during_storage_wait(
     cancel_accessor: bool,
@@ -475,6 +514,23 @@ async def test_move_with_task_starts_it_as_the_targets_first_visible_turn(
     ]
     assert [(run.role, run.run.id) for run in outcome.runs] == [("follow_up", "task-run")]
     assert outcome.feedback is not None
+
+
+async def test_takeover_pauses_the_goal_before_reopening_destination_admission() -> None:
+    runs = ChatRunManager()
+    observed: list[SessionAddress] = []
+
+    async def pause(address: SessionAddress) -> None:
+        observed.append(address)
+        with pytest.raises(RunAdmissionBlockedError):
+            await runs.start(address, lambda _run: asyncio.sleep(0))
+
+    harness = _MoveHarness(runs=runs, goals=SimpleNamespace(pause_for_takeover=pause))
+    try:
+        await harness.move("/agent planner")
+        assert observed == [SessionAddress(None, "planner", "s1")]
+    finally:
+        await runs.aclose()
 
 
 async def test_move_divider_and_note_carry_both_addresses() -> None:

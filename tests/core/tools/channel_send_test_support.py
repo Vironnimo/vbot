@@ -167,7 +167,14 @@ def channel_send(
 
 def options(**values: Any) -> dict[str, Any]:
     """The keyword arguments of a ``ChannelService.send`` call."""
-    return {"files": None, "thread_id": None, "buttons": None, **values}
+    return {
+        "files": None,
+        "thread_id": None,
+        "buttons": None,
+        "expected_agent_id": "agent-1",
+        "expected_platform": "telegram",
+        **values,
+    }
 
 
 def model_text(envelope: dict[str, Any]) -> str:

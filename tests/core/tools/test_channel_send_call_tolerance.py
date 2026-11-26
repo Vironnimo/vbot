@@ -98,7 +98,8 @@ def test_the_call_selects_one_channel(
     data = delivered(envelope)
     assert set(data) == {"content"}
     assert channel in data["content"] and chat in data["content"]
-    assert tool.sent() == [(channel, "Hi", chat, options())]
+    platform = "email" if channels == "email" else "telegram"
+    assert tool.sent() == [(channel, "Hi", chat, options(expected_platform=platform))]
 
 
 @pytest.mark.parametrize(

@@ -56,7 +56,12 @@ class AgentRenames:
         self._owner = owner
 
     def rename(
-        self, agent_id: str, new_agent_id: str, *, external_references: Iterable[str] = ()
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        *,
+        external_references: Iterable[str] = (),
+        channel_reply_keys: tuple[tuple[str, str], ...] = (),
     ) -> AgentRenameResult:
         """Start renaming one Identity Agent and apply the Agent-owned half.
 
@@ -143,6 +148,7 @@ class AgentRenames:
                 source_id=agent_id,
                 target_id=new_agent_id,
                 staging_name=f".{agent_id}.rename-{uuid.uuid4().hex}.tmp" if case_only else None,
+                channel_reply_keys=channel_reply_keys,
             )
             self._write_rename_record(rename)
             try:

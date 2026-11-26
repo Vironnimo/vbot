@@ -241,8 +241,6 @@ async def track_device_request(
             raise asyncio.CancelledError
         if kind == "websocket.accept":
             state["accepted"] = True
-        elif kind == "websocket.close":
-            state["closed"] = True
         elif kind == "http.response.start":
             state["started"] = True
             if (
@@ -252,7 +250,10 @@ async def track_device_request(
             ):
                 remaining_bytes = _content_length(message)
         await send(message)
-        if kind == "http.response.body":
+        if kind == "websocket.close":
+            # Revocation may cancel a normal close before its frame reaches the client.
+            state["closed"] = True
+        elif kind == "http.response.body":
             state["finished"] = not message.get("more_body", False)
             if remaining_bytes is not None:
                 remaining_bytes -= len(message.get("body", b""))

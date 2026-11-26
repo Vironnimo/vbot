@@ -20,6 +20,8 @@ Extension service calls enter these same handlers under trusted integration cont
 
 Ordinary submissions accept an opaque `input_id` of at most 128 non-whitespace characters; omission mints an id for clients without retry support. The server hashes the original parameters except `input_id`, with canonical JSON object ordering and no method name, before file expansion or Session creation. The Chat owner resolves a matching durable receipt first; changing the original request under an accepted id returns `input_conflict`. A retry must keep the exact original target, content, mentions and overrides. Commands use their own execution path. A side question binds the input id to its fork and submits the question through ordinary Accessor admission. This lets an explicit retry recover both the destination and the accepted input.
 
+A durable ordinary receipt also takes precedence if the text now matches a newly registered Extension Command.
+
 Live Run and Queue dispositions retain their existing shapes and add `input_id`. A retained input without a current-process execution returns `accepted: true`, its `input_id`, addressed `agent_id`, `session_id`, `input_state`, `session_available`, and `run_id` when known. This proves acceptance, not completion. Clients reconcile History and Queue rather than creating another Run; `session_available: false` prevents navigation to an archived or deleted Session. Durable input/Queue ownership and restart recovery: `sessions/owned-execution.md` and `chat/run-execution.md`.
 
 A new Session target may also carry Boolean `fast_mode` (default false), captured before its first Run. Existing Sessions change it through `session.set_fast_mode`; see `chat/run-execution.md` -> Fast mode.
@@ -51,7 +53,11 @@ Its `last_usage` preserves the newest public Assistant Usage before child window
 
 `chat.queue_update` accepts an optional `reply_surface` when an accessor edits queued input. Omission preserves the original surface; an explicit terminal/WebUI surface replaces it with the edited input. Listing or selecting a Steer does not change the captured surface.
 
+A Queue edit snapshots file mentions from the replacement text. Chat records the file read stamps against the Queue item's Session generation after the edit succeeds.
+
 Public Queue mutations await Chat-owned persistence before acknowledging removal, steering selection or edited content. Public Queue mutations publish `resource_changed(kind="queue")` with the full Session scope (`project_id`, bare `agent_id`, `session_id`); the TUI refreshes the addressed conversation when another accessor changes it.
+
+The mutation checks for steering again under the Queue lock so a concurrent selection or delivery reports `queue_item_steering`.
 
 `chat.work {agent_id, session_id}` serves the Sub-Agent coordinator's live work snapshot of the Session's subtree (`subagents.md` -> Interfaces, `work_snapshot`), independently of paged History. Accessors refresh it from existing Run, command, Queue and Terminal events and reconnects.
 

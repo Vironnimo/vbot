@@ -33,7 +33,7 @@ async def authorize_accesses(
     """Check all explicit paths and URLs together before asking or performing effects."""
     if not context.permissions.restricted:
         return
-    computer = str(context.execution.get("computer_id", "server"))
+    computer = context.permission_access.computer_id
 
     def prepare() -> tuple[
         list[tuple[Path, PathAccess, dict[str, Any], ApprovalRequirement]],
@@ -154,7 +154,7 @@ async def authorize_command(
         raise ValueError("provide a shell command or argv")
     if not context.permissions.restricted:
         return None
-    computer = str(context.execution.get("computer_id", "server"))
+    computer = context.permission_access.computer_id
 
     async def assess() -> tuple[
         CommandPlan | None,

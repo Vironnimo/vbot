@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from core.skills._authoring_documents import _change_text, _declared_name, _reject_redirect
+from core.skills._authoring_documents import (
+    _change_text,
+    _declared_name,
+    _occupied_skill_name,
+    _reject_redirect,
+)
 from core.skills._authoring_history import _check_writer
 from core.skills._authoring_types import (
     ArchivedSkill,
@@ -31,7 +36,7 @@ from core.skills._history import (
 from core.skills._packages import is_redirect
 from core.skills._restore_journal import RestoreIntent, intent_path, read_intent, write_intent
 from core.skills._revert_journal import require_revert_idle
-from core.skills.skills import SKILL_FILENAME, SkillRegistry
+from core.skills.skills import SKILL_FILENAME
 from core.utils.atomic import sync_directory
 from core.utils.file_status import exists_strict
 from core.utils.ids import has_id_entry, new_id
@@ -270,9 +275,7 @@ class SkillArchives:
     @staticmethod
     def _check_restore_destination(destination: Path, *, archive_id: str | None = None) -> None:
         name = destination.name
-        if exists_strict(destination, follow_symlinks=False) or any(
-            skill.name == name for skill in SkillRegistry.load(destination.parent).list_all()
-        ):
+        if _occupied_skill_name(destination):
             if archive_id is not None:
                 raise SkillAuthoringError(
                     f"A Skill named '{name}' appeared during the restore. Move the conflicting "

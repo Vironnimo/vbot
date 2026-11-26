@@ -59,14 +59,6 @@ class SkillRequirements:
 
 
 @dataclass(frozen=True)
-class RequirementEvaluation:
-    """Runtime result of evaluating one requirement node."""
-
-    satisfied: bool
-    missing: tuple[str, ...] = field(default_factory=tuple)
-
-
-@dataclass(frozen=True)
 class SkillAvailability:
     """Runtime availability state for a loadable skill."""
 

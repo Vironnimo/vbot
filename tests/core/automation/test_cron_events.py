@@ -732,7 +732,9 @@ async def test_projection_shows_each_due_time_with_its_event_and_occurrence(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("current_format_data_directory")
-@pytest.mark.parametrize("change", ["remove", "later", "expire", "disable", "context"])
+@pytest.mark.parametrize(
+    "change", ["remove", "later", "expire", "disable", "context", "shutdown", "admitted-shutdown"]
+)
 async def test_queued_event_is_revalidated_at_actual_run_start(
     services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -765,11 +767,37 @@ async def test_queued_event_is_revalidated_at_actual_run_start(
         return item
 
     monkeypatch.setattr(loop, "queue_run", observe_queue)
+    admission = asyncio.get_running_loop().create_future()
+    if change == "admitted-shutdown":
+        trigger_run = trigger.trigger_run
+
+        async def hold_admission_result(*args: Any, **kwargs: Any) -> Any:
+            run = await trigger_run(*args, **kwargs)
+            admission.set_result(run)
+            await asyncio.Future()
+
+        monkeypatch.setattr(trigger, "trigger_run", hold_admission_result)
     task = asyncio.create_task(services.cron._execution._trigger_job_run(job, event_due=due))
     try:
         await queued.wait()
         occurrence_id = f"{event.id}_20300110T0900"
-        if change == "remove":
+        if change == "shutdown":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif change == "admitted-shutdown":
+            released.set()
+            installed = await asyncio.wait_for(admission, timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await installed.wait()
+            stored = make_service(tmp_path, tz=_ZONE)[0].get_job(job.id)
+            assert stored.event_progress is not None
+            assert stored.event_progress.occurrence_ids == (occurrence_id,)
+            assert len(adapter.requests) == 1
+            return
+        elif change == "remove":
             await services.calendar.delete_occurrence(occurrence_id)
         elif change == "later":
             await services.calendar.update_occurrence(occurrence_id, start="2030-01-10T11:00")
@@ -782,8 +810,9 @@ async def test_queued_event_is_revalidated_at_actual_run_start(
             services.clock.now = _local("2030-01-10T09:05")
         released.set()
         await active.wait()
-        outcome = await task
-        assert outcome.admitted is (change == "context")
+        if change != "shutdown":
+            outcome = await task
+            assert outcome.admitted is (change == "context")
         stored = make_service(tmp_path, tz=_ZONE)[0].get_job(job.id)
         assert stored.consecutive_failures == 0
         if change == "context":
@@ -795,10 +824,11 @@ async def test_queued_event_is_revalidated_at_actual_run_start(
         else:
             assert adapter.requests == []
             assert stored.event_progress is None
-            if change == "later":
-                # Withdrawal does not consume the moved occurrence, including on restart.
+            if change in ("later", "shutdown"):
+                # An occurrence never admitted remains owed, including on restart.
                 restarted, _ = make_service(tmp_path, tz=_ZONE, calendar=services.calendar)
-                services.clock.now = _local("2030-01-10T11:00")
+                if change == "later":
+                    services.clock.now = _local("2030-01-10T11:00")
                 moved = cron_events.owed_occurrence(
                     services.calendar,
                     services.calendar.get_event(event.id),

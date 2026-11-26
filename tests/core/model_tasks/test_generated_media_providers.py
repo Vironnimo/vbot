@@ -627,6 +627,13 @@ async def test_google_video_runs_a_background_interaction_and_reads_its_inline_v
     assert result.usage == canonical
     assert result.raw is not None
     assert "data" not in result.raw["steps"][0]["content"][1]
+    recovered_usage = AsyncMock()
+    recovered = await _google_video_client().collect_existing(
+        "int-1", GOOGLE_BASE, on_usage=recovered_usage
+    )
+    assert recovered is not None and recovered.data == result.data
+    recovered_usage.assert_awaited_once_with(canonical)
+    assert (create.call_count, poll.call_count) == (1, 2)
 
 
 @pytest.mark.parametrize(

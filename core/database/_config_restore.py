@@ -210,11 +210,17 @@ def _restore_config_backup_locked(
         scope=scope,
     ):
         for path, (content, item) in restored.items():
+            owner_only = path == json_documents.SNAPSHOT_DOCUMENTS["secrets"]
             atomic_write_bytes(
                 _data_path(data_dir, path),
                 content,
                 # A read-only file could not be written through its own bits.
-                mode=item.mode if os.name == "posix" and item.mode & stat.S_IWUSR else None,
+                mode=(
+                    item.mode
+                    if not owner_only and os.name == "posix" and item.mode & stat.S_IWUSR
+                    else None
+                ),
+                owner_only=owner_only,
             )
     _LOGGER.info(
         "Restored configuration backup (backup=%s files=%d before_restore=%s replaced=%s)",
@@ -312,6 +318,8 @@ def _restore_problem(data_dir: Path, item: ConfigFile) -> str | None:
                 return (
                     "its folder no longer exists (a deleted or renamed Agent, Project or Channel)"
                 )
+            if depth == len(parts) and status is not None and not stat.S_ISREG(status.st_mode):
+                return "its destination is occupied by an entry other than a regular file"
     except OSError as exc:
         raise DatabaseUnavailableError(f"the folder of {item.path} cannot be checked") from exc
     return None

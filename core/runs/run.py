@@ -263,6 +263,8 @@ class RunAdmission:
     # Synchronous, in-memory preparation at the actual start, including Queue
     # drain. May refuse before a Run exists; never retained by the created Run.
     prepare_executor: Callable[[RunExecutor], RunExecutor] | None = None
+    # Sessions uses this to serialize ordinary forks against the whole edit Run.
+    history_edit: bool = False
 
 
 # Module-level singleton so ``admission`` can default without a call at the
@@ -385,6 +387,7 @@ class Run:
         notification_policy: Callable[[], str] | None = None,
         event_retention_limit: int = DEFAULT_RUN_EVENT_RETENTION_LIMIT,
         subscriber_queue_limit: int = DEFAULT_RUN_SUBSCRIBER_QUEUE_LIMIT,
+        history_edit: bool = False,
     ) -> None:
         self.id = run_id
         self.agent_id = agent_id
@@ -415,6 +418,7 @@ class Run:
         self.source_session_id = source_session_id
         self.parent_source = parent_source
         self.expected_session_generation_id = expected_session_generation_id
+        self.history_edit = history_edit
         self.status = RunStatus.RUNNING
         self.created_at = datetime.now(UTC).isoformat()
         # The current semantic output must survive bounded raw-event replay.

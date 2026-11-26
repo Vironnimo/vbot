@@ -116,6 +116,8 @@ class ChannelService:
             raise
         self._observations = ChannelObservationInbox(self._state, chat_sessions, self._storage.get)
         self._observation_tasks: set[asyncio.Task[None]] = set()
+        # Owed Run replies and their Session histories move together during an Agent rename.
+        self.owed_reply_route_lock = asyncio.Lock()
         self._retention_tasks: set[asyncio.Task[None]] = set()
         self._retention_conditions = LoggedConditions()
         self._whatsapp_setup_tasks: dict[str, asyncio.Task[None]] = {}
@@ -570,6 +572,34 @@ class ChannelService:
             self._preflight_adapter_start(updated)
             await self._change_config(config, updated)
 
+    async def owed_reply_keys_moving_with_agent(self, agent_id: str) -> tuple[tuple[str, str], ...]:
+        """Identify replies to this Agent's own Sessions for the rename journal."""
+        candidates = await self._state.owed_run_reply_keys(agent_id)
+        if not candidates:
+            return ()
+        owned_runs = await self._chat_sessions.runs_moving_with_identity_agent(
+            agent_id, list({(session_id, run_id) for _, _, session_id, run_id in candidates})
+        )
+        return tuple(
+            (channel_id, reply_id)
+            for channel_id, reply_id, session_id, run_id in candidates
+            if (session_id, run_id) in owned_runs
+        )
+
+    def retarget_owed_run_replies(
+        self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
+    ) -> None:
+        """Rewrite only history routes recorded in the Agent rename journal."""
+        self._state.retarget_owed_run_replies(agent_id, new_agent_id, keys)
+
+    async def retarget_owed_run_replies_async(
+        self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
+    ) -> None:
+        if keys:
+            await self._state.run_async(
+                self.retarget_owed_run_replies, agent_id, new_agent_id, keys
+            )
+
     def retarget_agent(self, agent_id: str, new_agent_id: str) -> tuple[str, ...]:
         """Point every Channel that answers as ``agent_id`` at ``new_agent_id``.
 
@@ -774,6 +804,7 @@ class ChannelService:
             command_dispatcher=self._command_dispatcher,
             conversation_pointers=self._state,
             pending_replies=self._state,
+            owed_reply_route_lock=self.owed_reply_route_lock,
             observation_inbox=self._observations,
             attachment_store=self._attachment_store,
             previous_observations=tuple(self._observation_tasks),

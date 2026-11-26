@@ -1067,12 +1067,7 @@ class AgentResolver:
         await _RESOLUTION_WORKERS.run(self._model_checker.require_configured, model)
 
     def cached_scan(self, project: Project) -> ScanResult:
-        """Return the cached Team + complete report, scanning only on first use.
-
-        Unlike :meth:`rescan_project` this never re-walks a repository that was
-        already scanned, so listing every Project's Team stays cheap; an open or an
-        explicit re-scan refreshes the cache.
-        """
+        """Return a report on cached repository definitions and current Project state."""
         return self._team_resolution.cached_scan(project)
 
     def _load_project(self, project_id: str) -> Project:

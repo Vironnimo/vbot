@@ -11,6 +11,7 @@ import pytest
 
 from core.chat import ChatMessage, ChatSessionError
 from core.prompts.pinned_context import PINNED_SKILL_CATALOG_SLOT
+from core.runs import Run
 from core.sessions import FORK_SOURCE_META_KEY, SeenSkillsUpdate, SessionAddress
 from tests.server.rpc.session_methods_test_support import FakeSessions, stub_session_state
 from tests.server.rpc_test_support import (
@@ -144,6 +145,53 @@ async def test_fork_same_agent_returns_new_id_with_provenance() -> None:
     assert sessions.forked[0]["title"] is None
     assert sessions.forked[0]["run_kind"] is None
     assert resolver.resolved == [(None, "builder")]
+
+
+@pytest.mark.asyncio
+async def test_fork_refuses_from_history_edit_admission_until_the_run_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    adapter = StubAdapter(block=True)
+    state = make_state(tmp_path, adapter)
+    sessions = state.runtime.chat_sessions
+    source = sessions.create("coder", session_id="s1")
+    original = ChatMessage.user("Original question")
+    source.append(original)
+    admitted, release_admission = asyncio.Event(), asyncio.Event()
+    start_run = sessions.start_run
+
+    async def hold_admitted_run(run: Run) -> None:
+        await start_run(run)
+        admitted.set()
+        await release_admission.wait()
+
+    monkeypatch.setattr(sessions, "start_run", hold_admitted_run)
+    params = {"agent_id": "coder", "session_id": "s1"}
+    response = await rpc_result(
+        state, "chat.edit", **params, message_id=original.id, content="Edited question"
+    )
+    run = state.chat_runs.get(response["run_id"])
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        assert [m.id for m in source.load_active()] == [original.id]
+        changes = resource_changes(state, "sessions")
+        refusal = await rpc_error(state, "session.fork", **params)
+        assert refusal["code"] == "active_run"
+        assert resource_changes(state, "sessions") == changes
+
+        release_admission.set()
+        await asyncio.wait_for(adapter.request_started.wait(), timeout=5)
+        assert [m.content for m in source.load_active() if m.role == "user"] == ["Edited question"]
+        assert await rpc_error(state, "session.fork", **params) == refusal
+    finally:
+        release_admission.set()
+        adapter.release.set()
+        await run.wait()
+
+    result = await rpc_result(state, "session.fork", **params)
+    forked = sessions.get(SessionAddress(None, "coder", result["session"]["id"]))
+    assert forked.load_active() == source.load_active()
 
 
 @pytest.mark.asyncio

@@ -367,17 +367,29 @@ class ChatSessionManager:
         self._store.replace_metadata(address, data)
 
     def mutate_metadata(
-        self, address: SessionAddress, mutation: Callable[[JsonObject], None]
+        self,
+        address: SessionAddress,
+        mutation: Callable[[JsonObject], None],
+        *,
+        expected_generation_id: str | None = None,
     ) -> JsonObject:
         """Atomically mutate metadata without overwriting concurrent domain fields."""
-        _previous, updated = self.mutate_metadata_with_previous(address, mutation)
+        _previous, updated = self.mutate_metadata_with_previous(
+            address, mutation, expected_generation_id=expected_generation_id
+        )
         return updated
 
     def mutate_metadata_with_previous(
-        self, address: SessionAddress, mutation: Callable[[JsonObject], None]
+        self,
+        address: SessionAddress,
+        mutation: Callable[[JsonObject], None],
+        *,
+        expected_generation_id: str | None = None,
     ) -> tuple[JsonObject, JsonObject]:
         """Atomically mutate metadata and return exact before/after snapshots."""
-        return self._store.mutate_metadata(address, mutation)
+        return self._store.mutate_metadata(
+            address, mutation, expected_generation_id=expected_generation_id
+        )
 
     def working_project(self, address: SessionAddress) -> SessionWorkingProject:
         """Read the Working Project binding, including an archived original incarnation."""
@@ -1209,6 +1221,14 @@ class ChatSessionManager:
         """
         _validate_session_id(address.session_id)
         return self._store.review_forks(address, recursive=recursive)
+
+    async def runs_moving_with_identity_agent(
+        self, agent_id: str, session_runs: Sequence[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Which exact Session/Run pairs belong to the Identity Agent's rename."""
+        return await self._store.run_async(
+            self._store.runs_moving_with_identity_agent, agent_id, session_runs
+        )
 
     def retarget_identity_agent_sessions(self, old_agent_id: str, new_agent_id: str) -> None:
         """Move every global Session of an Identity Agent to its new id, live and archived.

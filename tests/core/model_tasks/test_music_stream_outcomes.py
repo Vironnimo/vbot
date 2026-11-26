@@ -193,11 +193,15 @@ async def test_failed_or_cancelled_body_read_closes_response(
 @pytest.mark.parametrize("failure", ["read-timeout", "write-error", "http-500", "http-503"])
 @respx.mock
 async def test_ambiguous_music_start_never_replays_across_fallbacks(
-    client: ProviderMusicClient, failure: str
+    client: ProviderMusicClient, failure: str, recorder: UsageRecorder
 ) -> None:
     route = respx.post("https://openrouter.ai/api/v1/chat/completions")
-    if failure.startswith("http-"):
-        route.respond(int(failure[5:]), json={"error": {"message": "upstream failed"}})
+    has_response = failure.startswith("http-")
+    if has_response:
+        route.respond(
+            int(failure[5:]),
+            json={"error": {"message": "upstream failed"}, "usage": {"cost": 0.04}},
+        )
     else:
         route.mock(
             side_effect=(
@@ -219,3 +223,6 @@ async def test_ambiguous_music_start_never_replays_across_fallbacks(
             "music_generation", lambda attempt: client.generate("Music", options={})
         )
     assert route.call_count == 1
+    _, (record,) = read_ledger(recorder)
+    assert record.status == "failed"
+    assert record.usage.get("reported_cost_usd") == (0.04 if has_response else None)

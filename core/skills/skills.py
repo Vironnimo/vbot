@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import copy
 import os
-import shutil
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -19,13 +18,9 @@ from html import escape
 from pathlib import Path
 from typing import Any, Protocol
 
+from core.skills._availability import RequirementEvaluator
 from core.skills.policy import SkillPackageRef
 from core.skills.requirements import (
-    AVAILABLE,
-    RequirementCheck,
-    RequirementEvaluation,
-    RequirementGroup,
-    RequirementNode,
     RequirementParseError,
     SkillAvailability,
     SkillRequirements,
@@ -480,11 +475,11 @@ class SkillRegistry:
         for prompt/tool visibility.
         """
         allowed_names = self._allowed_names(allowed_skills)
+        evaluator = self._requirement_evaluator(allowed_names)
         return [
             skill
             for skill in self.list_all()
-            if skill.name in allowed_names
-            and self.availability_for(skill.name, allowed_skills).state == "available"
+            if skill.name in allowed_names and evaluator.is_available(skill)
         ]
 
     def is_allowed(self, name: str, allowed_skills: Sequence[str] | None) -> bool:
@@ -516,19 +511,13 @@ class SkillRegistry:
         its own requirements must still determine its displayed availability.
         """
         allowed_names = self._allowed_names(allowed_skills)
-        missing = self._missing_required(skill, allowed_names, stack=())
-        # Optional edges do not affect availability, even when a dependency
-        # in turn requires this Skill.
-        optional_missing = tuple(
-            reason
-            for optional in skill.requirements.optional
-            for reason in self._evaluate_requirement(optional, allowed_names, stack=()).missing
+        return self._requirement_evaluator(allowed_names).availability(skill)
+
+    def _requirement_evaluator(self, allowed_names: set[str]) -> RequirementEvaluator:
+        environment = (self._environment_source or self)._environment
+        return RequirementEvaluator(
+            self._skills, allowed_names, lambda name: environment.get(_environment_key(name))
         )
-        if missing:
-            return SkillAvailability("unavailable", missing, optional_missing)
-        if optional_missing:
-            return SkillAvailability("available", (), optional_missing)
-        return AVAILABLE
 
     def _allowed_names(self, allowed_skills: Sequence[str] | None) -> set[str]:
         if allowed_skills is None or WILDCARD_ALLOWLIST in allowed_skills:
@@ -540,91 +529,6 @@ class SkillRegistry:
         if self._selection_ceiling is not None:
             allowed &= self._selection_ceiling
         return allowed
-
-    def _missing_required(
-        self,
-        skill: SkillMetadata,
-        allowed_names: set[str],
-        *,
-        stack: tuple[SkillMetadata, ...],
-    ) -> tuple[str, ...]:
-        if any(ancestor.path == skill.path for ancestor in stack):
-            cycle = " -> ".join(ancestor.name for ancestor in (*stack, skill))
-            return (f"skill dependency cycle: {cycle}",)
-        if skill.requirements.required is None:
-            return ()
-        return self._evaluate_requirement(
-            skill.requirements.required, allowed_names, (*stack, skill)
-        ).missing
-
-    def _evaluate_requirement(
-        self,
-        requirement: RequirementNode,
-        allowed_names: set[str],
-        stack: tuple[SkillMetadata, ...],
-    ) -> RequirementEvaluation:
-        if isinstance(requirement, RequirementCheck):
-            return self._evaluate_requirement_check(requirement, allowed_names, stack)
-        return self._evaluate_requirement_group(requirement, allowed_names, stack)
-
-    def _evaluate_requirement_check(
-        self,
-        requirement: RequirementCheck,
-        allowed_names: set[str],
-        stack: tuple[SkillMetadata, ...],
-    ) -> RequirementEvaluation:
-        if requirement.kind == "binary":
-            search_path = (self._environment_source or self)._environment.get(
-                _environment_key("PATH"), os.defpath
-            )
-            if shutil.which(requirement.name, path=search_path) is not None:
-                return RequirementEvaluation(True)
-            return RequirementEvaluation(False, (f"missing binary '{requirement.name}'",))
-
-        if requirement.kind == "env":
-            if (self._environment_source or self)._environment.get(
-                _environment_key(requirement.name)
-            ):
-                return RequirementEvaluation(True)
-            return RequirementEvaluation(
-                False,
-                (f"missing environment variable '{requirement.name}'",),
-            )
-
-        dependency = self._skills.get(requirement.name)
-        if dependency is None:
-            return RequirementEvaluation(False, (f"missing skill '{requirement.name}'",))
-        if requirement.name not in allowed_names:
-            return RequirementEvaluation(
-                False,
-                (f"skill '{requirement.name}' is not allowed for this agent",),
-            )
-        missing = self._missing_required(dependency, allowed_names, stack=stack)
-        if not missing:
-            return RequirementEvaluation(True)
-        details = "; ".join(missing)
-        return RequirementEvaluation(
-            False, (f"skill '{requirement.name}' is unavailable: {details}",)
-        )
-
-    def _evaluate_requirement_group(
-        self,
-        requirement: RequirementGroup,
-        allowed_names: set[str],
-        stack: tuple[SkillMetadata, ...],
-    ) -> RequirementEvaluation:
-        evaluations = [
-            self._evaluate_requirement(child, allowed_names, stack)
-            for child in requirement.children
-        ]
-        if requirement.operator == "all":
-            missing = tuple(missing for evaluation in evaluations for missing in evaluation.missing)
-            return RequirementEvaluation(not missing, missing)
-
-        if any(evaluation.satisfied for evaluation in evaluations):
-            return RequirementEvaluation(True)
-        alternatives = ", ".join(child.describe() for child in requirement.children)
-        return RequirementEvaluation(False, (f"requires one of: {alternatives}",))
 
 
 @dataclass

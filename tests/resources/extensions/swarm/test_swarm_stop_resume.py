@@ -425,25 +425,35 @@ async def test_human_post_after_stop_continues_same_session_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("drain_failed", [False, True])
 async def test_resume_records_a_participant_session_whose_binding_start_lost(
-    lifecycle, tmp_path, monkeypatch
+    lifecycle, tmp_path, monkeypatch, drain_failed
 ):
     """A participant Session a failed or interrupted Start created is bound again on Resume."""
     profile = await single_participant_profile(lifecycle, tmp_path)
     store = lifecycle.service.store
+    arguments = {"profile_id": profile["id"], "prompt": "goal", "request_id": "start"}
+    close_group = lifecycle.groups.close_group
 
     async def lost_binding(binding: Any) -> None:
         raise OSError("the binding was not recorded")
 
+    async def failed_drain(group_id: str) -> None:
+        await close_group(group_id)
+        raise RuntimeError("test-owned cleanup failure")
+
     with monkeypatch.context() as patch:
         patch.setattr(store, "bind_participant_session", lost_binding)
+        if drain_failed:
+            patch.setattr(lifecycle.groups, "close_group", failed_drain)
         with pytest.raises(OSError):
-            await lifecycle.service.management.operation(
-                "swarms.start",
-                {"profile_id": profile["id"], "prompt": "goal", "request_id": "start"},
-            )
+            await lifecycle.service.management.operation("swarms.start", arguments)
     swarm_id = (await store.list_swarms()).entries[0]["id"]
     assert len(await lifecycle.groups.list(swarm_id)) == 1
+    assert (await store.get_swarm(swarm_id))["state"] == "needs_attention"
+    replay = await lifecycle.service.management.operation("swarms.start", arguments)
+    assert replay["swarm_id"] == swarm_id
+    assert replay["replayed"] and replay["state"] == "needs_attention" and replay["runs"] == []
 
     resumed = await lifecycle.service.management.operation(
         "swarms.resume", {"swarm_id": swarm_id, "request_id": "resume"}
@@ -457,3 +467,4 @@ async def test_resume_records_a_participant_session_whose_binding_start_lost(
     )
     await lifecycle.runtime.chat_run_manager.get(posted["runs"][0]["run_id"]).wait()
     assert "continue-sentinel" in str(lifecycle.runtime.adapter.requests[-1]["messages"])
+    assert await lifecycle.service.management.operation("swarms.start", arguments) == replay

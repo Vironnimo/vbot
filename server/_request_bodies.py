@@ -1,11 +1,13 @@
-"""Bounded JSON and multipart ingress shared by the HTTP routes."""
+"""Bounded HTTP ingress and request-lifetime helpers shared by routes."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable
 from json import JSONDecodeError, loads
 from typing import Any, cast, override
 
+from core.utils.workers import finish_despite_cancel
 from server._http_dependencies import (
     HTTPException,
     MultiPartException,
@@ -117,6 +119,30 @@ async def _read_json_payload_with_limit(request: Request) -> object:
         return loads(body)
     except (JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise ValueError("Request body must be valid JSON") from exc
+
+
+async def until_disconnect[Result](request: Request, operation: Awaitable[Result]) -> Result:
+    """Observe an operation after the body, cancelling its waiter when the client leaves."""
+
+    async def disconnected() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    task = asyncio.ensure_future(operation)
+    disconnect = asyncio.create_task(disconnected(), name="http-disconnect")
+    try:
+        done, _ = await asyncio.wait({task, disconnect}, return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            return task.result()
+        disconnect.result()
+        # The response cannot reach the departed client. End the waiter without
+        # an unhandled cancellation or an internal-error log.
+        raise HTTPException(status_code=499, detail="Client disconnected")
+    finally:
+        if not task.done():
+            task.cancel()
+        disconnect.cancel()
+        await finish_despite_cancel(asyncio.gather(task, disconnect, return_exceptions=True))
 
 
 async def _read_upload_file_with_limit(

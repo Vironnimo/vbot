@@ -36,7 +36,7 @@ import core.json_documents as json_documents
 from core.database._files import directory_sync_order, fsync_dir, fsync_file, sha256_file
 from core.database._staging import restore_staging_path
 from core.database.errors import DatabaseCorruptError, DatabaseUnavailableError
-from core.utils.file_status import exists_strict, is_link_status
+from core.utils.file_status import exists_strict, is_link_status, stat_or_none
 from core.utils.tree_move import remove_tree
 
 DOCUMENTS_DIRECTORY_NAME = "documents"
@@ -114,19 +114,30 @@ def document_copy_path(snapshot_dir: Path, path: str) -> Path | None:
 
 
 def _data_path(data_dir: Path, path: str) -> Path:
-    """The live location of a validated document path, through real directories only."""
+    """The live destination, allowing missing components and regular entries only."""
     parts = _parts(path)
     current = Path(data_dir)
-    for part in parts[:-1]:
-        current = current / part
-        try:
-            if _is_link(current):
+    try:
+        for depth, part in enumerate(parts, start=1):
+            current = current / part
+            status = stat_or_none(current, follow_symlinks=False)
+            if status is None:
+                return current.joinpath(*parts[depth:])
+            if is_link_status(status):
                 raise DatabaseUnavailableError(
-                    f"the directory of document {path} is a link; it is not restored"
+                    f"the destination of snapshot document {path} contains a link"
                 )
-        except FileNotFoundError, NotADirectoryError:
-            break
-    return Path(data_dir).joinpath(*parts)
+            expected = stat.S_ISREG if depth == len(parts) else stat.S_ISDIR
+            if not expected(status.st_mode):
+                raise DatabaseUnavailableError(
+                    f"the destination of snapshot document {path} has a conflicting entry: "
+                    f"{current}"
+                )
+    except OSError as exc:
+        raise DatabaseUnavailableError(
+            f"the destination of snapshot document {path} cannot be checked"
+        ) from exc
+    return current
 
 
 # ---------------------------------------------------------------------------
@@ -269,11 +280,18 @@ def documents_size(data_dir: Path) -> int:
     return total
 
 
-def live_documents(data_dir: Path) -> dict[str, str]:
-    """The SHA-256 of every current document in ``data_dir`` by relative path."""
+def live_documents(
+    data_dir: Path, *, excluded_kinds: frozenset[str] = frozenset()
+) -> dict[str, str]:
+    """Hash current documents by path, without accessing excluded kinds."""
+    patterns = (
+        pattern
+        for kind, pattern in json_documents.SNAPSHOT_DOCUMENTS.items()
+        if kind not in excluded_kinds
+    )
     hashes: dict[str, str] = {}
     try:
-        for path in json_documents.snapshot_document_paths(data_dir):
+        for path in json_documents.matching_data_paths(data_dir, patterns):
             try:
                 hashes[path] = sha256_file(Path(data_dir).joinpath(*_parts(path)))
             except FileNotFoundError:
@@ -295,23 +313,19 @@ def plan_document_restore(data_dir: Path, members: Mapping[str, DocumentMember])
     ``core.json_documents.DOCUMENTS_KEPT_BY_RESTORES``) are neither installed
     nor removed.
     """
-    current = live_documents(data_dir)
+    current = live_documents(data_dir, excluded_kinds=json_documents.DOCUMENTS_KEPT_BY_RESTORES)
+    restored = tuple(
+        sorted(
+            path
+            for path, member in members.items()
+            if current.get(path) != member.sha256 and not json_documents.is_kept_by_restores(path)
+        )
+    )
+    for path in restored:
+        _data_path(data_dir, path)
     return DocumentRestore(
-        restored=tuple(
-            sorted(
-                path
-                for path, member in members.items()
-                if current.get(path) != member.sha256
-                and not json_documents.is_kept_by_restores(path)
-            )
-        ),
-        removed=tuple(
-            sorted(
-                path
-                for path in current
-                if path not in members and not json_documents.is_kept_by_restores(path)
-            )
-        ),
+        restored=restored,
+        removed=tuple(sorted(current.keys() - members.keys())),
     )
 
 

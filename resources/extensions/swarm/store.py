@@ -220,11 +220,18 @@ class SwarmStore:
             raise SwarmStoreError("invalid_arguments", field="state")
         return await self._run(_set_swarm_state, swarm_id, state)
 
-    async def fail_startup(self, swarm_id: str, *, expected_epoch: int) -> Json:
+    async def fail_startup(
+        self,
+        swarm_id: str,
+        *,
+        expected_epoch: int,
+        request_id: str,
+        kind: Literal["start", "resume"],
+    ) -> Json:
         """Close a partially prepared epoch while preserving the Swarm for Resume."""
         if type(expected_epoch) is not int or expected_epoch < 0:
             raise SwarmStoreError("invalid_arguments", field="expected_epoch")
-        return await self._run(_fail_startup, swarm_id, expected_epoch)
+        return await self._run(_fail_startup, swarm_id, expected_epoch, request_id, kind)
 
     async def set_participant_state(
         self, swarm_id: str, participant_id: str, state: str, *, idle_boundary: int | None = None

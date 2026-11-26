@@ -521,14 +521,11 @@ class ChannelConnections:
         self._adapters.pop(channel_id, None)
         created_at = self._adapter_task_created.pop(channel_id, None)
 
-        if task.cancelled():
-            return
-        error = task.exception()
+        error = None if task.cancelled() else task.exception()
         if error is None:
-            self._adapter_restart_attempts.pop(channel_id, None)
-            self._failed_channels.discard(channel_id)
-            self._failure_reasons.pop(channel_id, None)
-            return
+            # stop_channel removes its task before cancelling it. An adapter
+            # that ended while still supervised has left the Channel offline.
+            error = ChannelError("Channel adapter ended while still enabled")
 
         if created_at is not None:
             runtime_seconds = time.monotonic() - created_at
@@ -558,7 +555,7 @@ class ChannelConnections:
                 "Channel adapter failed; restart scheduled (channel=%s error=%s)",
                 channel_id,
                 error,
-                exc_info=(type(error), error, error.__traceback__),
+                exc_info=error if error.__traceback__ is not None else None,
             )
         self.schedule_restart(channel_id)
 

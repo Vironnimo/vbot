@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -219,6 +221,11 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
         finally:
             await service.aclose()
             manager.close()
+        if outcome == "recover":
+            # Older databases had these receipts before the nullable Usage column.
+            with closing(sqlite3.connect(data / "sessions.db")) as database:
+                database.execute("ALTER TABLE session_video_jobs DROP COLUMN usage_call_id")
+                database.commit()
         manager = runtime.chat_sessions = ChatSessionManager(data)
         try:
             if outcome != "active":
@@ -256,6 +263,7 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
 
             runtime.trigger_service.submit_completion.side_effect = deliver
             (job,) = manager.video_jobs.pending()
+            assert job.usage_call_id is None
             if outcome == "published":
                 runtime.trigger_service.submit_completion.side_effect = OSError(
                     "shutdown before input"
@@ -280,7 +288,9 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                 assert not manager.video_jobs.pending()
                 assert [p.read_bytes() for p in directory.iterdir()] == [result.data]
                 runtime.trigger_service.submit_completion.assert_awaited_once()
-                client.collect_existing.assert_awaited_once_with("paid-job", "provider-origin")
+                client.collect_existing.assert_awaited_once_with(
+                    "paid-job", "provider-origin", on_usage=None
+                )
                 assert make_client.await_args is not None
                 assert make_client.await_args.args[1].account_id == "second"
             else:

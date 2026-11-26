@@ -142,6 +142,24 @@ async def test_non_json_answer_points_at_the_server_url() -> None:
 # Service calls repeat only requests that cannot have acted
 @respx.mock
 @pytest.mark.asyncio
+async def test_json_redirect_does_not_confirm_or_retry_a_service_call() -> None:
+    request = respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(
+        return_value=httpx.Response(
+            302, headers={"Location": "/login"}, json={"message": "login required"}
+        )
+    )
+    readback = respx.get(f"{HASS_URL}/api/states/light.kitchen").mock(
+        return_value=httpx.Response(200, json={"entity_id": "light.kitchen", "state": "off"})
+    )
+    result = await dispatch(tools_with_token(), HA_CALL_SERVICE_NAME, _TURN_ON)
+
+    assert assert_failure_envelope(result, "home_assistant_error")["retryable"] is False
+    assert len(request.calls) == 1
+    assert not readback.called
+
+
+@respx.mock
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status_code", [500, 502])
 async def test_service_call_failing_while_running_is_not_repeated(status_code: int) -> None:
     # A POST service call may already have acted, so these statuses never repeat it.
@@ -218,15 +236,25 @@ async def test_service_call_repeats_only_connections_that_never_opened(
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_token_never_appears_in_logs(caplog: pytest.LogCaptureFixture) -> None:
-    respx.get(f"{HASS_URL}/api/states").mock(
-        return_value=httpx.Response(401, json={"message": "Unauthorized"})
-    )
-    secret_token = "super-secret-ha-token-value"
+@pytest.mark.parametrize("body_type", ["json", "text", "transport_error"])
+async def test_token_never_appears_in_request_failures(
+    caplog: pytest.LogCaptureFixture, body_type: str
+) -> None:
+    secret_prefix = "fixture-long-ha-token-"
+    secret_token = secret_prefix + "a" * 350
+    echoed = f"Proxy refused Bearer {secret_token}"
+    responses: dict[str, httpx.Response | httpx.ReadError] = {
+        "json": httpx.Response(502, json={"message": echoed}),
+        "text": httpx.Response(502, text=echoed),
+        "transport_error": httpx.ReadError(echoed),
+    }
+    respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(side_effect=[responses[body_type]])
     _, tools = load(LiveSettings(token=secret_token))
 
     with caplog.at_level(logging.DEBUG):
-        await dispatch(tools, HA_LIST_ENTITIES_NAME, {})
+        result = await dispatch(tools, HA_CALL_SERVICE_NAME, _TURN_ON)
 
+    error = assert_failure_envelope(result, "home_assistant_error")
+    assert secret_prefix not in error["message"]
     for record in caplog.records:
-        assert secret_token not in record.getMessage()
+        assert secret_prefix not in record.getMessage()

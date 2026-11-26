@@ -14,7 +14,7 @@ Mutating an existing package requires its `SKILL.md`, including delete and suppo
 
 `write_file(create_only=True)` uses the same package validation and write lock but refuses every existing target with `SkillFileExistsError`, including identical or empty files. `atomic_write_bytes(replace_existing=False)` publishes the completed temporary file exclusively, so a file created by an external writer after the check also survives unchanged. Other support-file writes keep their replacement behavior.
 
-When a create's atomic document write fails, cleanup removes only the empty directory it created. Files added there by an outside writer survive the failure; no creation revision is recorded.
+Create and publish refuse a name already declared by a package in the destination home, including one in a differently named folder. Create publishes `SKILL.md` exclusively. On failure it removes only its own empty directory, preserves files added there by an outside writer and records no creation revision.
 
 ## Shared-owner invalidation
 

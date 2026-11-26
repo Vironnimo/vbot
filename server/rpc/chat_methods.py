@@ -173,7 +173,9 @@ async def _submit_chat(
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.ui_context requires an existing app chat")
     input_id = _accessor_input_id(params)
     request_hash = _accessor_request_hash(params)
-    if prepared_command is None:
+    # An Extension may register a command after this text was accepted as chat.
+    # A durable plain-input receipt wins even if the current catalog matches it.
+    if prepared_command is None or prepared_command.registration_id is not None:
         try:
             previous = await chat_loop.lookup_accessor_input(input_id, request_hash=request_hash)
             if (

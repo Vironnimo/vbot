@@ -9,6 +9,7 @@ from core.runs import ChatRunManager, QueuedRunItem
 from core.sessions import (
     SessionAddress,
 )
+from core.tools.file_state import FileRead
 from server.events import RESOURCE_KIND_QUEUE
 from server.rpc._chat_input import _expand_content_file_mentions
 from server.rpc.error_mapping import _map_expected_error
@@ -130,11 +131,7 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
     content = _parse_chat_content(params, "content")
     input_origin = _optional_chat_input_origin(params)
     reply_surface = _chat_reply_surface(params) if "reply_surface" in params else None
-    # An edit replaces the queued content wholesale, so mentions are re-expanded
-    # against the edited text — a fresh snapshot at edit time.
-    content = await _expand_content_file_mentions(
-        state, address, content, _optional_file_mentions(params)
-    )
+    file_mentions = _optional_file_mentions(params)
 
     try:
         chat_runs: ChatRunManager = state.chat_runs
@@ -157,12 +154,17 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
         # the same anchor; otherwise a project session is looked up in the identity
         # anchor and the rebuild fails with session-not-found.
         chat_loop: ChatLoop = state.chat_loop
+        file_reads: list[FileRead] = []
+        content = await _expand_content_file_mentions(
+            state, address, content, file_mentions, file_reads=file_reads
+        )
         updated = await chat_loop.update_accessor_queued(
             address,
             item_id,
             content,
             input_origin=input_origin,
             reply_surface=reply_surface,
+            file_reads=file_reads,
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc

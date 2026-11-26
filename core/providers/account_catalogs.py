@@ -11,6 +11,7 @@ from typing import cast
 
 from core.providers.accounts import Account
 from core.utils.atomic import atomic_write_text
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 OAUTH_CATALOG_GRANT = "opencode_catalog_grant"
@@ -64,6 +65,7 @@ class AccountCatalogs:
         self.directory = directory
         self._lock = Lock()
         self._entries: dict[Account, tuple[str, frozenset[str]] | None] = {}
+        self._read_failures = LoggedConditions()
 
     def _path(self, account: Account) -> Path:
         return (
@@ -85,10 +87,19 @@ class AccountCatalogs:
                             entry = (data["credential"], frozenset(ids))
                 except FileNotFoundError:
                     pass
-                except (ValueError, OSError) as exc:
-                    _LOGGER.warning(
-                        "Could not read Model access for %s: %s", account.connection_id, exc
-                    )
+                except (ValueError, OSError) as error:
+                    kind = type(error).__name__
+                    if self._read_failures.started(account, kind):
+                        _LOGGER.warning(
+                            "Model access catalog could not be read (connection=%s:%s error=%s)",
+                            account.provider_id,
+                            account.local_connection_id,
+                            kind,
+                        )
+                    if isinstance(error, OSError):
+                        return None
+                else:
+                    self._catalog_readable(account)
                 self._entries[account] = entry
             cached = self._entries[account]
             return cached[1] if cached is not None and cached[0] == fingerprint else None
@@ -105,4 +116,13 @@ class AccountCatalogs:
                 owner_only=True,
             )
             self._entries[account] = (fingerprint, model_ids)
+            self._catalog_readable(account)
         return True
+
+    def _catalog_readable(self, account: Account) -> None:
+        if self._read_failures.ended(account):
+            _LOGGER.info(
+                "Model access catalog became readable (connection=%s:%s)",
+                account.provider_id,
+                account.local_connection_id,
+            )

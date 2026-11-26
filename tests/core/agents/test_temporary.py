@@ -1032,20 +1032,45 @@ class _SettlementProbe:
 
 
 @pytest.mark.asyncio
-async def test_group_close_cancels_exact_descendant_and_queued_work(tmp_path, sessions):
+@pytest.mark.parametrize("retry_close", [False, True])
+async def test_group_close_cancels_exact_descendant_and_queued_work(
+    tmp_path, sessions, retry_close, monkeypatch
+):
     identity = SimpleNamespace(name="fixture", epoch="registration")
     groups = None
     manager = ChatRunManager(
         admission_validator=lambda address, admission: groups.validate(address, admission)
     )
     probe = _SettlementProbe()
+    failed = asyncio.Event()
+    draining = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+    healthy = _SettlementProbe()
+    original_close = probe.close_execution_group
+
+    async def fail_once(extension: str, group_id: str, epoch: str) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            failed.set()
+            raise OSError("fixture resource close failed")
+        await original_close(extension, group_id, epoch)
+
+    async def wait_for_release(*_scope) -> None:
+        draining.set()
+        await release.wait()
+
+    if retry_close:
+        monkeypatch.setattr(probe, "close_execution_group", fail_once)
+        monkeypatch.setattr(healthy, "close_execution_group", wait_for_release)
     groups = TemporaryExecutionGroups(
         TemporaryAgentRegistry(sessions),
         object(),
         lambda _identity: True,
         identity,
         run_manager=manager,
-        resources=(probe,),
+        resources=(probe, healthy),
     )
     binding = await groups.create("group", "peer", group_config(tmp_path))
     handle = await groups.open_group("group")
@@ -1063,8 +1088,24 @@ async def test_group_close_cancels_exact_descendant_and_queued_work(tmp_path, se
     queued = await manager.enqueue(target, pending, admission=RunAdmission(owner=owner))
     unrelated = await manager.start(SessionAddress(None, "ordinary", "other"), pending)
     assert groups.has_descendants("group", "peer", "parent", handle.epoch)
+    if retry_close:
+        closing = asyncio.create_task(groups.close_group("group", reason="swarm_stop"))
+        try:
+            async with asyncio.timeout(1):
+                await asyncio.gather(failed.wait(), draining.wait())
+                assert not closing.done()
+                release.set()
+                with pytest.raises(OSError):
+                    await closing
+        finally:
+            release.set()
+            await asyncio.gather(closing, return_exceptions=True)
     report = await groups.close_group("group")
     assert active.id in report["run_ids"]
+    if retry_close:
+        assert calls == 2
+        assert await groups.close_group("group") == report
+        assert calls == 2
     # Resources close only after the group's Runs settled; TerminalManager relies
     # on this to release its admission marker at the end of its group close.
     assert probe.statuses_at_close == ["cancelled"]

@@ -13,7 +13,7 @@ from core.extensions import ExtensionAPI
 from core.extensions.operations import ExtensionHost
 from core.model_tasks.decision_types import CHOICE_OPTION_LIMIT, DecisionError
 from core.tools.call_syntax import same_json_value
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 from ._wakeword_store import COMMAND_SCHEMA, FILENAME, Command, edit_command, read_commands, wording
 
@@ -74,6 +74,7 @@ class WakewordCommands:
         self.api = api
         self.host: ExtensionHost | None = None
         self.io = BoundedWorkerPool(name="homeassistant-commands", max_workers=1)
+        self._edits = asyncio.Lock()
         self.revision = 0
 
     async def start(self, host: ExtensionHost) -> None:
@@ -143,6 +144,10 @@ class WakewordCommands:
         }
 
     async def set_command(self, request: dict[str, Any]) -> dict[str, Any]:
+        async with self._edits:
+            return await settle_before_cancelling(self._save_command(request))
+
+    async def _save_command(self, request: dict[str, Any]) -> dict[str, Any]:
         previous, command = request["previous"], request["command"]
         if command is not None:
             registry = self.api.operations.tool_registry

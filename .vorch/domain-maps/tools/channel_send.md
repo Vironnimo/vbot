@@ -108,6 +108,7 @@ The checklist is a `channel_send` feature (user decision, 2026-10-11), not an Ex
 | Success: `Sent to chat <target> on <channel>[, thread <thread>].` and `Files: <names>` | Reports the completed effect and makes MEDIA-to-file interpretation visible without repeating message content (F4). |
 | Result note: `done_label had no effect because no checklist was sent.` | Prevents the Agent believing a done button exists when only a label was supplied (F4). |
 | Send failure: `Nothing was sent.` plus the Channel's user-facing cause | Separates known-unsent from unconfirmed delivery without leaking adapter diagnostics (F4). |
+| Send failure cause: `The Channel connection changed while preparing delivery` | Marks a send refused before it could use a stopped or replacement adapter after saving a Run-button binding (F3, F4). The caller can confirm the Channel and target before retrying. |
 | Send failure: `Check the destination and the Channel's connection before trying again.` | Gives a concrete recovery step for a known-unsent failure (F5). |
 | Explicit-target failure: `Check that platform_target ... is the intended chat and the Channel can reach it.` with configured chats and `Use another target only if that is the intended recipient.` | Offers known targets without guessing or implying the inbound allowlist restricts outbound delivery (F3, F5). |
 | Unconfirmed send: `Check the destination chat before sending again; repeating the message can show it twice.` | Gives a check before replaying an effect whose outcome is unknown (F3, F5). |

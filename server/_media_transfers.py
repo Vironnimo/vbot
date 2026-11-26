@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from secrets import token_urlsafe
 from typing import Any
 
-from core.utils.workers import finish_despite_cancel
 from server._http_dependencies import FastAPIType, HTTPException, Request, Response
+from server._request_bodies import until_disconnect
 from server.access import scope_principal
 
 _HEADER = "x-vbot-media-transfer"
@@ -140,31 +140,6 @@ class MediaTransfers:
         for key in list(self._entries):
             self.release(key)
         await asyncio.gather(*self._settling, return_exceptions=True)
-
-
-async def until_disconnect[Result](request: Request, operation: Awaitable[Result]) -> Result:
-    """Observe an operation after the body, cancelling its waiter when the client leaves."""
-
-    async def disconnected() -> None:
-        while True:
-            if (await request.receive())["type"] == "http.disconnect":
-                return
-
-    task = asyncio.ensure_future(operation)
-    disconnect = asyncio.create_task(disconnected(), name="media-disconnect")
-    try:
-        done, _pending = await asyncio.wait({task, disconnect}, return_when=asyncio.FIRST_COMPLETED)
-        if task in done:
-            return task.result()
-        disconnect.result()
-        # Nothing reaches the departed client; finish the request without an
-        # unhandled cancellation or an internal-error log.
-        raise HTTPException(status_code=499, detail="Client disconnected")
-    finally:
-        if not task.done():
-            task.cancel()
-        disconnect.cancel()
-        await finish_despite_cancel(asyncio.gather(task, disconnect, return_exceptions=True))
 
 
 def register_transfer_routes(app: FastAPIType) -> None:

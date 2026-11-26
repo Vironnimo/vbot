@@ -119,7 +119,12 @@ def desktop_server() -> DesktopServer | None:
     """Read the Desktop's last-used server from its settings; ``None`` without one."""
 
     try:
-        from desktop.server_address import parse_server_address
+        from desktop.server_address import (
+            ServerAddress,
+            parse_server_address,
+            validate_host,
+            validate_port,
+        )
         from desktop.settings import read_last_used
     except ImportError:
         return None
@@ -128,9 +133,10 @@ def desktop_server() -> DesktopServer | None:
         return None
     host, port = reference["host"], reference["port"]
     try:
-        address = parse_server_address(
-            f"https://{host}:{port}" if reference.get("scheme") == "https" else host, port
-        )
+        if reference.get("scheme") == "https":
+            address = ServerAddress("https", validate_host(host).lower(), validate_port(port))
+        else:
+            address = parse_server_address(host, port)
     except ValueError:
         return None
     return DesktopServer(address.bridge_host, address.port, address.origin)

@@ -45,7 +45,9 @@ def _set_swarm_state(db: SwarmDatabase, swarm_id: str, state: str) -> Json:
     return db._write(operation)
 
 
-def _fail_startup(db: SwarmDatabase, swarm_id: str, expected_epoch: int) -> Json:
+def _fail_startup(
+    db: SwarmDatabase, swarm_id: str, expected_epoch: int, request_id: str, kind: str
+) -> Json:
     def operation(connection: sqlite3.Connection) -> Json:
         _assert_epoch(connection, swarm_id, expected_epoch)
         row = connection.execute("SELECT state FROM swarms WHERE id=?", (swarm_id,)).fetchone()
@@ -54,7 +56,7 @@ def _fail_startup(db: SwarmDatabase, swarm_id: str, expected_epoch: int) -> Json
         connection.execute("UPDATE swarm_epochs SET is_open=0 WHERE swarm_id=?", (swarm_id,))
         connection.execute("DELETE FROM swarm_execution_epochs WHERE swarm_id=?", (swarm_id,))
         connection.execute("UPDATE swarms SET state='needs_attention' WHERE id=?", (swarm_id,))
-        return {"swarm_id": swarm_id, "state": "needs_attention"}
+        return _retain_admission(connection, swarm_id, request_id, kind, [])
 
     return db._write(operation)
 
@@ -465,29 +467,34 @@ def _begin_resume(
 def _finish_admission(
     db: SwarmDatabase, swarm_id: str, request_id: str, kind: str, runs: list[Json]
 ) -> Json:
-    def operation(connection: sqlite3.Connection) -> Json:
-        scope = "start" if kind == "start" else f"resume:{swarm_id}"
-        row = connection.execute(
-            "SELECT outcome FROM requests WHERE scope=? AND request_id=?",
-            (scope, request_id),
-        ).fetchone()
-        if row is None:
-            raise SwarmStoreError("request_conflict")
-        outcome = _load(row["outcome"])
-        if outcome["swarm_id"] != swarm_id:
-            raise SwarmStoreError("request_conflict")
-        if "runs" not in outcome:
-            outcome["runs"] = runs
-            outcome["state"] = connection.execute(
-                "SELECT state FROM swarms WHERE id=?", (swarm_id,)
-            ).fetchone()[0]
-            connection.execute(
-                "UPDATE requests SET outcome=? WHERE scope=? AND request_id=?",
-                (_dump(outcome), scope, request_id),
-            )
-        return outcome
+    return db._write(
+        lambda connection: _retain_admission(connection, swarm_id, request_id, kind, runs)
+    )
 
-    return db._write(operation)
+
+def _retain_admission(
+    connection: sqlite3.Connection, swarm_id: str, request_id: str, kind: str, runs: list[Json]
+) -> Json:
+    scope = "start" if kind == "start" else f"resume:{swarm_id}"
+    row = connection.execute(
+        "SELECT outcome FROM requests WHERE scope=? AND request_id=?",
+        (scope, request_id),
+    ).fetchone()
+    if row is None:
+        raise SwarmStoreError("request_conflict")
+    outcome = _load(row["outcome"])
+    if outcome["swarm_id"] != swarm_id:
+        raise SwarmStoreError("request_conflict")
+    if "runs" not in outcome:
+        outcome["runs"] = runs
+        outcome["state"] = connection.execute(
+            "SELECT state FROM swarms WHERE id=?", (swarm_id,)
+        ).fetchone()[0]
+        connection.execute(
+            "UPDATE requests SET outcome=? WHERE scope=? AND request_id=?",
+            (_dump(outcome), scope, request_id),
+        )
+    return outcome
 
 
 def _bind_execution_epoch(

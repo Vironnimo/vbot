@@ -74,6 +74,11 @@ class PagePermissions:
     def origin(self) -> str | None:
         return self._page_origin()
 
+    def document_is_current(self) -> bool:
+        """Whether the document that started the bridge call still owns it."""
+        document = self._document.get()
+        return document is None or document[1]()
+
     def list_servers(self) -> None:
         self._ask_once(
             self._server_list_origins,

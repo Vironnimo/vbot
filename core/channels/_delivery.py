@@ -186,6 +186,10 @@ async def send(
                 run_origin=run_origin,
                 saved=saved,
             )
+            if service._connections.active_adapter(normalized_id) is not adapter:
+                # The platform/account behind an explicit target may have changed.
+                # The binding belongs to this attempt and is discarded below.
+                raise ChannelError("The Channel connection changed while preparing delivery")
         sending = True
         await adapter.send(
             normalized_message,

@@ -8,6 +8,10 @@ import {
   createAgentsRpcMock,
 } from '../components/__tests__/AgentsView.support.js';
 import { AUTOSAVE_STILL_SAVING_MS } from '../lib/autosave.js';
+import {
+  dateTimePrefs,
+  setApplicationTimeZone,
+} from '../lib/dateTimePrefs.svelte.js';
 import { t } from '../lib/i18n.js';
 import * as lazyContent from '../lib/lazyContent.js';
 import * as liveUiActions from '../app/liveUiActions.js';
@@ -136,6 +140,88 @@ describe('App navigation', () => {
       expect(document.body.textContent).toContain('Sub-agent response');
     });
   }
+
+  it('keeps the interrupted Settings editor mounted through a visible offline recovery', async () => {
+    const backend = createSettingsRpcMock();
+    let firstSave = true;
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'settings.update' && firstSave) {
+        firstSave = false;
+        return Promise.reject(
+          Object.assign(new Error('offline'), { code: 'network_error' }),
+        );
+      }
+      return backend(method, params);
+    });
+    mountApp();
+    const connection = subscribeServerEventsMock.mock.calls[0][0];
+    connection.onOpen();
+    sendConnectionReady();
+    await openSettingsTools();
+    const editor = depthInput();
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    typeInto(editor, '6');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(settingsUpdates()).toHaveLength(1);
+
+    connection.onClose();
+    await vi.advanceTimersByTimeAsync(1000);
+    flushSync();
+    expect(document.querySelector('.server-availability-notice')).toBeTruthy();
+    const recovered = subscribeServerEventsMock.mock.calls.at(-1)[0];
+    expect(recovered).not.toBe(connection);
+    recovered.onOpen();
+    flushSync();
+    expect(depthInput()).toBe(editor);
+    recovered.onEvent({
+      type: 'connection_ready',
+      replay_status: 'resumed',
+      active_runs: [],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(settingsUpdates()).toHaveLength(2);
+    expect(depthInput().value).toBe('6');
+  });
+
+  it('ignores an App startup settings reply overtaken by an editor commit', async () => {
+    const startup = Promise.withResolvers();
+    const backend = createSettingsRpcMock();
+    let sawSetupRead = false;
+    let heldStartupSettings = false;
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'setup.get') sawSetupRead = true;
+      if (method === 'settings.get' && sawSetupRead && !heldStartupSettings) {
+        heldStartupSettings = true;
+        return startup.promise;
+      }
+      const result = await backend(method, params);
+      if (method.startsWith('settings.')) {
+        return {
+          ...result,
+          general: { ...result.general, timezone: 'Europe/Berlin' },
+        };
+      }
+      return result;
+    });
+    mountApp();
+    expect(heldStartupSettings).toBe(true);
+    await openSettingsTools();
+    try {
+      typeInto(depthInput(), '6');
+      sidebarNavButton('chat').click();
+      await waitForCondition(() => expect(isCurrent('chat')).toBe(true));
+      expect(settingsUpdates()).toHaveLength(1);
+      expect(dateTimePrefs.timeZone).toBe('Europe/Berlin');
+
+      startup.resolve({ general: { timezone: 'America/New_York' } });
+      for (let pass = 0; pass < 5; pass++) await Promise.resolve();
+      expect(dateTimePrefs.timeZone).toBe('Europe/Berlin');
+    } finally {
+      setApplicationTimeZone('UTC');
+    }
+  });
 
   it('routes a Settings search result to shared Agent defaults', async () => {
     rpcMock.mockImplementation(createSettingsRpcMock());

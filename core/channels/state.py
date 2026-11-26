@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -808,6 +808,53 @@ class ChannelStateStore:
         await self._database.write_async(record)
 
     # -- Pending replies ---------------------------------------------------------------
+
+    async def owed_run_reply_keys(self, agent_id: str) -> list[tuple[str, str, str, str]]:
+        """Return the Channel/reply key and Session/Run identity of each candidate."""
+
+        def read(connection: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
+            return [
+                (row["channel_id"], row["reply_id"], row["session_id"], row["run_id"])
+                for row in connection.execute(
+                    "SELECT channel_id, reply_id, session_id, run_id FROM channel_pending_replies "
+                    "WHERE agent_id = ? AND session_id IS NOT NULL AND run_id IS NOT NULL "
+                    "ORDER BY channel_id, reply_id",
+                    (agent_id,),
+                )
+            ]
+
+        return await self._database.read_async(read)
+
+    def retarget_owed_run_replies(
+        self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
+    ) -> None:
+        """Apply one direction of the rename to its journaled reply keys only."""
+        if not keys:
+            return
+
+        def retarget(connection: sqlite3.Connection) -> None:
+            connection.executemany(
+                "UPDATE channel_pending_replies SET agent_id = ? "
+                "WHERE channel_id = ? AND reply_id = ? AND agent_id = ? AND run_id IS NOT NULL",
+                ((new_agent_id, channel_id, reply_id, agent_id) for channel_id, reply_id in keys),
+            )
+
+        self._database.write(retarget)
+
+    async def owed_run_reply_route(self, channel_id: str, reply_id: str) -> RouteFacts | None:
+        """Read a recovering Run reply's current Session scope by durable key."""
+
+        def read(connection: sqlite3.Connection) -> RouteFacts | None:
+            row = connection.execute(
+                "SELECT agent_id, session_id FROM channel_pending_replies "
+                "WHERE channel_id = ? AND reply_id = ? AND run_id IS NOT NULL",
+                (channel_id, reply_id),
+            ).fetchone()
+            if row is None or row["agent_id"] is None or row["session_id"] is None:
+                return None
+            return RouteFacts(agent_id=row["agent_id"], session_id=row["session_id"])
+
+        return await self._database.read_async(read)
 
     def owe_reply(self, channel_id: str, reply: PendingReply) -> None:
         """Record a reply the Channel owes, or replace the one recorded under its id."""

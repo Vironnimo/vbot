@@ -18,7 +18,8 @@ def _request(identifier: str) -> dict[str, object]:
         "session_id": "ses_example",
         "tool_call_id": "call_1",
         "tool_name": "bash",
-        "execution": {"computer_id": "server"},
+        "computer_id": "server",
+        "execution": {"computer_id": "pc_laptop"},
         "cwd": "/work",
         "reason": "Read notes\x1b]0;untrusted\x07",
         "requirements": [{"kind": "path", "access": "read", "target": "/notes.txt"}],
@@ -32,14 +33,16 @@ def test_pending_pages_and_exact_call_details(rpc: FakeRpc, run_cli: RunCli) -> 
         {"revision": 3, "requests": [_request("apr_first"), _request("apr_second")]},
     )
     listed = run_cli("approvals", "list", "--limit", "1")
+    details = run_cli("approvals", "show", "apr_second")
     shown = run_cli("approvals", "show", "apr_second", "--json")
     missing = run_cli("approvals", "show", "apr_stale", "--json")
-    assert listed[0] == shown[0] == 0
+    assert listed[0] == details[0] == shown[0] == 0
+    assert "Computer: server" in details[1]
     assert "apr_first" in listed[1] and "apr_second" not in listed[1]
     assert "--offset 1" in listed[1] and "\x1b" not in listed[1]
     assert json.loads(shown[1])["arguments"] == {"command": "cat /notes.txt"}
     assert missing[0] == 1 and json.loads(missing[1])["error"]["code"] == "approval_not_found"
-    assert rpc.methods == ["permissions.pending"] * 3
+    assert rpc.methods == ["permissions.pending"] * 4
 
 
 @pytest.mark.parametrize("decision", ["allow", "reject"])

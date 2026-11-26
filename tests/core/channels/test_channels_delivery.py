@@ -12,6 +12,7 @@ import pytest
 from telegram.error import ChatMigrated
 
 from core.channels import ChannelConfigError, ChannelError, ChannelNotFoundError, ChannelStorage
+from core.channels import _delivery as delivery_module
 from core.channels.adapter import RouteFacts, parse_bound_run_callback_data
 from core.channels.channels import ChannelService
 from core.channels.state import ChannelStateStore
@@ -347,6 +348,40 @@ async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboar
             -100500,
             -100500,
         ]
+    finally:
+        await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_replacing_the_adapter_after_binding_refuses_the_prepared_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original, replacement = BlockingAdapter(), BlockingAdapter()
+    service = await start_with_adapter(
+        tmp_path, monkeypatch, original, chat_sessions=_origin_sessions(tmp_path)
+    )
+    service.start()
+    run_async = service._state.run_async
+
+    async def replace_after_binding(function: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await run_async(function, *args, **kwargs)
+        if function is delivery_module._bind_run_buttons:
+            assert _saved_run_button_ids(service, "tg-assistant")
+            monkeypatch.setattr(service, "_create_adapter", lambda _config: replacement)
+            assert await service.restart_channel("tg-assistant")
+            await replacement.started.wait()
+        return result
+
+    monkeypatch.setattr(service._state, "run_async", replace_after_binding)
+    try:
+        with pytest.raises(ChannelError) as refused:
+            async with asyncio.timeout(2):
+                await _send_run_button(service)
+        assert not refused.value.possibly_delivered
+        assert original.stopped.is_set()
+        assert original.sent_messages == replacement.sent_messages == []
+        assert _saved_run_button_ids(service, "tg-assistant") == []
     finally:
         await service.aclose()
         service.close()

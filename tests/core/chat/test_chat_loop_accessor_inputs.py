@@ -10,7 +10,7 @@ from typing import Any, cast, override
 import pytest
 
 from core.activity import SessionActivity
-from core.chat.errors import ChatError
+from core.chat.errors import ChatError, QueueItemSteeringError
 from core.chat.messages import ChatMessage, ReplySurface
 from core.chat.session_peers import SessionPeers
 from core.projects import AgentOverrides
@@ -280,6 +280,41 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_queue_edit_records_the_accepted_file_snapshot(tmp_path):
+    from core.chat.file_mentions import expand_file_mentions
+    from core.tools.file_state import StaleReason
+
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        active = await _submit(loop, "active", "active", new_session=True)
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        address = active.record.address
+        queued = await _submit(loop, "queue", "original", session_id=address.session_id)
+        target = tmp_path / "notes.md"
+        target.write_text("captured", encoding="utf-8")
+        file_reads = []
+        content = expand_file_mentions(
+            "Edited @notes.md",
+            ["notes.md"],
+            root=tmp_path,
+            generation_id=None,
+            file_state=runtime.file_read_state,
+            on_read=file_reads.append,
+        )
+        target.write_text("changed since capture", encoding="utf-8")
+
+        assert await loop.update_accessor_queued(
+            address, queued.record.queue_id, content, file_reads=file_reads
+        )
+        assert (
+            runtime.file_read_state.check_stale(active.record.generation_id, target)
+            is StaleReason.MODIFIED
+        )
+        record = await runtime.chat_sessions.lookup_accessor_input_async("queue")
+        assert record.payload["message"]["content"][1]["text"] == "captured"
+
+
+@pytest.mark.asyncio
 async def test_cancelled_submission_keeps_committed_queue_work_and_retry_identity(
     tmp_path, monkeypatch
 ):
@@ -416,6 +451,42 @@ async def test_stop_all_withdraws_durable_queue_before_restart(tmp_path, monkeyp
             retry = await _submit(loop, input_id, content, session_id=address.session_id)
             assert retry.record.state == "removed" and retry.queued_item is None
         assert unused.requests == [] and runtime.chat_runs.active_runs() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["edit", "remove"])
+async def test_in_flight_queue_mutation_reports_a_steering_conflict(
+    tmp_path, monkeypatch, operation
+):
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        active = await _submit(loop, "active", "original", new_session=True)
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        address = active.record.address
+        queued = await _submit(loop, "queued", "selected", session_id=address.session_id)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def prepare(content):
+            entered.set()
+            await release.wait()
+            return content
+
+        monkeypatch.setattr(loop._requests.media, "transcribe_user_audio", prepare)  # noqa: SLF001
+        await loop.steer_accessor_queued(address, queued.record.queue_id)
+        adapter.release.set()
+        await asyncio.wait_for(entered.wait(), 3)
+        try:
+            with pytest.raises(QueueItemSteeringError):
+                if operation == "edit":
+                    await loop.update_accessor_queued(address, queued.record.queue_id, "edited")
+                else:
+                    await loop.remove_accessor_queued(address, queued.record.queue_id)
+            record = await runtime.chat_sessions.lookup_accessor_input_async("queued")
+            assert record.state == "queued" and record.payload["message"]["content"] == "selected"
+        finally:
+            release.set()
+            await active.run.wait()
 
 
 @pytest.mark.asyncio

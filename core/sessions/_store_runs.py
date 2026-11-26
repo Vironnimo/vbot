@@ -150,7 +150,7 @@ def admit_run(
             raise ChatSessionError(_OWNER_MISMATCH_ERROR)
     cursor = connection.execute(
         "INSERT INTO runs (session_key, run_id, work_id, run_kind, contributes_to_activity, "
-        "status, started_at, start_seq) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)",
+        "status, started_at, start_seq, history_edit) VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?)",
         (
             session_key,
             admission.run_id,
@@ -159,6 +159,7 @@ def admit_run(
             int(admission.contributes_to_activity),
             started_at,
             int(state["next_seq"]),
+            int(admission.history_edit),
         ),
     )
     run_key = int(cursor.lastrowid or 0)

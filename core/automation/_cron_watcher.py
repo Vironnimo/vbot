@@ -417,7 +417,11 @@ class CronWatcher:
             )
             return
         latest = self._owner._jobs.get(job_id)
-        if latest is None or change.execution_target != watch_execution_target(latest):
+        if (
+            latest is None
+            or not change.watch.same_check(latest.watch)
+            or change.execution_target != watch_execution_target(latest)
+        ):
             return
         latest.last_changed_at = change.checked_at
         await self._owner._execution._save_jobs_after_fire(job_id)

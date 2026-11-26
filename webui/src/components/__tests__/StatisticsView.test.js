@@ -437,6 +437,27 @@ describe('StatisticsView', () => {
     expect(buttonNamed('statistics.period.clear')).toBeUndefined();
   });
 
+  it('refreshes visible reports on invalidation with an unchanged period', async () => {
+    rpcMock.mockImplementation(routedRpc());
+    const props = reactiveProps({ refreshToken: 0 });
+    suite.mountedComponent = mount(StatisticsView, {
+      target: document.body,
+      props,
+    });
+    await waitForOverview();
+    await waitForCondition(() =>
+      reportCalls().some((params) => params.sections.includes('extensions')),
+    );
+    expect(overviewCalls()).toHaveLength(1);
+
+    props.refreshToken += 1;
+    flushSync();
+    expect(overviewCalls()).toHaveLength(2);
+    expect(
+      reportCalls().filter(({ sections }) => sections.includes('activity')),
+    ).toHaveLength(2);
+  });
+
   it('shows the reports in their ordinary ranges when the period cannot be read', async () => {
     let fail = true;
     const routed = routedRpc();
