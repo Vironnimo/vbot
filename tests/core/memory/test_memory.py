@@ -75,15 +75,16 @@ def test_add_entry_owns_the_file_as_bare_bullets(
     )
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_hand_written_bullets_are_entries_and_other_lines_are_ignored(
-    service: MemoryService, workspace: Path
+    service: MemoryService, workspace: Path, encoding: str
 ) -> None:
     # There is no origin tracking: a bullet typed into the file by hand is a real entry.
     workspace.mkdir()
     memory_file = workspace / "MEMORY.md"
     memory_file.write_text(
         "- sonne ist toll\n  - eingerueckt bleibt\n\t- tab bleibt\nloose prose\n",
-        encoding="utf-8",
+        encoding=encoding,
     )
 
     assert _contents(service, workspace, "agent") == [
