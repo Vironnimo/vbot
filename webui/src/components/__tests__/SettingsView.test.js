@@ -6,6 +6,10 @@ import { flushSync, mount } from 'svelte';
 import { t } from '../../lib/i18n.js';
 import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 import {
+  dateTimePrefs,
+  setApplicationTimeZone,
+} from '../../lib/dateTimePrefs.svelte.js';
+import {
   applyAppearanceSettings,
   appearancePrefs,
 } from '../../lib/appearancePrefs.svelte.js';
@@ -108,6 +112,24 @@ describe('SettingsView', () => {
     flushSync();
     await settleSettingsPanels();
   }
+
+  it('leaves the App timezone alone when its initial load settles after unmount', async () => {
+    const pending = Promise.withResolvers();
+    rpcMock.mockImplementation(() => pending.promise);
+    mountedComponent = mount(SettingsView, { target: document.body });
+    flushSync();
+    expect(rpcMock).toHaveBeenCalledExactlyOnceWith('settings.get');
+    mountedComponent = await cleanupSettingsViewHarness(mountedComponent);
+
+    setApplicationTimeZone('Europe/Berlin');
+    try {
+      pending.resolve({ general: { timezone: 'America/New_York' } });
+      await flushAsyncUpdates();
+      expect(dateTimePrefs.timeZone).toBe('Europe/Berlin');
+    } finally {
+      setApplicationTimeZone('UTC');
+    }
+  });
 
   describe('layout and navigation', () => {
     it('retains editors but polls speech memory only on the visible Voice page', async () => {

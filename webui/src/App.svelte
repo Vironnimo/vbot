@@ -637,6 +637,7 @@
       });
     },
     onLoadProjects: selection.loadProjects,
+    canRemountViews: () => !autosave.hasPending(),
     onAgentIdChanged: (oldAgentId, newAgentId) => {
       renameComposerAgent(oldAgentId, newAgentId);
       appChats.renameAgent(oldAgentId, newAgentId);
@@ -1045,8 +1046,7 @@
             <Component
               bind:this={settingsView}
               navigation={navigator.view('settings')}
-              onSettingsCommit={(nextSettings) =>
-                (setup.settings = nextSettings)}
+              onSettingsCommit={setup.acceptEditorSettings}
               onNavigateToAgentDefaults={navigateToAgentDefaults}
               {providerAuthEvent}
               onToast={desktop.showToast}

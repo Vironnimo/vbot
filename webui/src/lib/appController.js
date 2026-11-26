@@ -158,6 +158,7 @@ export function createAppController({
   state,
   onAppError,
   onLoadProjects,
+  canRemountViews = () => true,
   onAgentIdChanged = () => {},
   onReloadAgents,
   onRecoverInitialAgents = () => {},
@@ -303,7 +304,7 @@ export function createAppController({
       state.serverNoticeState === SERVER_NOTICE_OFFLINE
     ) {
       state.serverNoticeState = SERVER_NOTICE_RESTORED;
-      state.serverRecoveryGeneration += 1;
+      if (canRemountViews()) state.serverRecoveryGeneration += 1;
       refreshRosterOnHello = true;
       restoredNoticeTimer = setTimeout(() => {
         restoredNoticeTimer = null;
@@ -366,7 +367,7 @@ export function createAppController({
         loadApplicationUpdate,
         loadModelFavorites,
         loadBackgroundActivity,
-        onReloadExtensionPages,
+        () => onReloadExtensionPages({ replacePending: true }),
         onCheckWebuiBuild,
         onComputersChanged,
         refreshPermissionProfiles,

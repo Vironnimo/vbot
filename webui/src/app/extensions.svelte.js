@@ -1,5 +1,5 @@
 import { listExtensionPages, listExtensionContributions } from '$lib/api.js';
-import { onMount, tick } from 'svelte';
+import { onDestroy, onMount, tick } from 'svelte';
 import { t } from '$lib/i18n.js';
 import { EXTENSION_THEME_TOKENS } from '$lib/extensionTheme.js';
 
@@ -8,11 +8,12 @@ export function createAppExtensions(context) {
   let contributions = $state([]);
   let apiCapabilities = $state({ version: null, features: [] });
 
-  let extensionPagesLoadInFlight = null;
+  let pageLoad = null;
+  let contributionLoad = null;
+  let disposed = false;
 
   let extensionPagesRefreshQueued = false;
   let extensionInvalidationQueued = false;
-  let contributionDeclarationsLoading = false;
   let contributionDeclarationsQueued = false;
 
   // Whether descriptors were requested before. The first load finds every
@@ -118,10 +119,12 @@ export function createAppExtensions(context) {
     );
   }
 
-  async function loadPageDescriptors() {
-    const result = await listExtensionPages();
+  async function loadPageDescriptors(signal) {
+    const result = await listExtensionPages({ signal });
+    if (signal.aborted) return false;
     extensionPages = Array.isArray(result?.pages) ? result.pages : [];
     context.onPagesLoaded?.();
+    return true;
   }
 
   function applyUiDeclarations(result) {
@@ -137,39 +140,49 @@ export function createAppExtensions(context) {
   }
 
   // A slow Contribution read cannot delay a Page reload or its invalidation.
-  async function loadContributionDeclarations() {
+  async function loadContributionDeclarations(replacePending) {
+    if (disposed) return;
+    if (replacePending) contributionLoad?.abort();
     contributionDeclarationsQueued = true;
-    if (contributionDeclarationsLoading) return;
-    contributionDeclarationsLoading = true;
-    while (contributionDeclarationsQueued) {
+    if (contributionLoad && !contributionLoad.signal.aborted) return;
+    const controller = new AbortController();
+    contributionLoad = controller;
+    const { signal } = controller;
+    while (contributionDeclarationsQueued && !signal.aborted) {
       contributionDeclarationsQueued = false;
       try {
-        const declarations = await listExtensionContributions();
+        const declarations = await listExtensionContributions({ signal });
         // Let the shell apply the snapshots that arrived with this read
         // before mounting source controls for the new declarations.
         await tick();
-        applyUiDeclarations(declarations);
+        if (!signal.aborted) applyUiDeclarations(declarations);
       } catch {
-        applyUiDeclarations(null);
+        if (!signal.aborted) applyUiDeclarations(null);
       }
     }
-    contributionDeclarationsLoading = false;
+    if (contributionLoad === controller) contributionLoad = null;
   }
 
   // Page descriptors load on every `connection_ready`, the first included,
-  // and after an Extension reload. At most one request runs at once, with one
-  // follow-up request coalescing any burst. This fetches descriptors only; it
-  // never repeats page mutations.
+  // and after an Extension reload. A connection replaces retired reads;
+  // changes on the same connection coalesce into one follow-up request.
   const loadExtensionPages = async ({
     invalidate: shouldInvalidate = true,
+    replacePending = false,
   } = {}) => {
+    if (disposed) return false;
+    if (replacePending) pageLoad?.controller.abort();
     if (shouldInvalidate)
-      void Promise.resolve().then(loadContributionDeclarations);
+      void Promise.resolve().then(() =>
+        loadContributionDeclarations(replacePending),
+      );
     extensionInvalidationQueued ||= shouldInvalidate;
-    if (extensionPagesLoadInFlight) {
+    if (pageLoad && !pageLoad.controller.signal.aborted) {
       extensionPagesRefreshQueued = true;
-      return extensionPagesLoadInFlight;
+      return pageLoad.promise;
     }
+    const request = { controller: new AbortController(), promise: null };
+    const { signal } = request.controller;
     const load = async () => {
       let updated = false;
       do {
@@ -179,26 +192,34 @@ export function createAppExtensions(context) {
         const reload = extensionPagesRequested;
         extensionPagesRequested = true;
         try {
-          await loadPageDescriptors();
-          updated = true;
+          updated = (await loadPageDescriptors(signal)) || updated;
         } catch {
           // Keep the last usable Page catalog until a later read succeeds.
         }
+        if (signal.aborted) return false;
         if (reload && invalidateSubscribers) {
           // A replaced descriptor reloads its page first. Independently of
           // catalog success, retained pages and the other Extension surfaces
           // must catch up after a reconnect or an Extension reload.
           await tick();
+          if (signal.aborted) return false;
           invalidate(null);
         }
       } while (extensionPagesRefreshQueued);
       return updated;
     };
-    extensionPagesLoadInFlight = load().finally(() => {
-      extensionPagesLoadInFlight = null;
+    pageLoad = request;
+    request.promise = load().finally(() => {
+      if (pageLoad === request) pageLoad = null;
     });
-    return extensionPagesLoadInFlight;
+    return request.promise;
   };
+
+  onDestroy(() => {
+    disposed = true;
+    pageLoad?.controller.abort();
+    contributionLoad?.abort();
+  });
 
   const pageIndicators = $derived(
     Object.fromEntries(

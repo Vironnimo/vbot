@@ -8,6 +8,8 @@ Task Model editors include a `SortableList` of fallback targets with independent
 
 ## Settings shell
 
+Initial Settings replies belong to the mounted editor. Leaving the view retires their App-wide preference updates, including timezone and appearance. A snapshot supplied by an editor also supersedes the App setup's pending Settings read.
+
 The Settings chat button opens the shared App Agent and resumes its Settings conversation within this browser window. On each send, `SettingsView.svelte` supplies the bundled `references/configuration.md` guide, the current page and section and, when the user has interacted with a still-visible field declaring `data-setting-path`, its public catalog path. Controls can declare a small list of nonsecret option ids in `data-setting-options`. Search supplies the search page with the same guide. Context never reads form values, DOM text or search input.
 
 Client-presence refreshes apply only the newest response. Provider connection dialogs retire their completion callbacks on close or destruction, so a delayed OAuth refresh cannot close a later dialog (`SettingsGeneralPanel.test.js`, `SettingsView.provider-credentials.test.js`).

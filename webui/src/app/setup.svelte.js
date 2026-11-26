@@ -91,6 +91,12 @@ export function createAppSetup(context) {
     set settings(value) {
       settings = value;
     },
+    acceptEditorSettings(value) {
+      // Settings editors can publish a newer snapshot while this owner is
+      // still loading. Its earlier reply must not restore global preferences.
+      settingsRequest += 1;
+      settings = value;
+    },
     get state() {
       return setupState;
     },
