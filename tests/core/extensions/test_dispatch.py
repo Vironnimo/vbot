@@ -22,7 +22,9 @@ import pytest
 
 import core.extensions._callbacks as extension_callbacks
 from core.extensions import Deny, ExtensionRegistry, HookContext, Modify, Replace
+from core.extensions._declarations import ExtensionUnavailableError
 from core.tools import ToolRegistry
+from core.utils.workers import BoundedWorkerPool
 from tests.core.extensions.extension_test_support import (
     RecordingResponder,
     tap,
@@ -167,6 +169,64 @@ async def test_blocked_sync_callbacks_reserve_worker_capacity_for_other_owners()
         release.set()
         await asyncio.gather(*tasks)
     assert started == limit
+
+
+@pytest.mark.asyncio
+async def test_shared_worker_admission_rechecks_detached_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workers = BoundedWorkerPool(name="test-extension", max_workers=1)
+    monkeypatch.setattr(extension_callbacks, "_EXTENSION_WORKERS", workers)
+    loop = asyncio.get_running_loop()
+    worker_entered, callback_entered, settle_callback = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    release_worker = threading.Event()
+    effects: list[str] = []
+
+    def hold_worker() -> None:
+        loop.call_soon_threadsafe(worker_entered.set)
+        release_worker.wait()
+
+    async def callback() -> None:
+        callback_entered.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await settle_callback.wait()
+
+    held = asyncio.create_task(
+        extension_callbacks.invoke_extension_handler(hold_worker, extension_name="other")
+    )
+    await worker_entered.wait()
+    queued = asyncio.create_task(
+        extension_callbacks.invoke_extension_handler(
+            lambda: effects.append("started"), extension_name="queued"
+        )
+    )
+    await asyncio.sleep(0)
+    running = asyncio.create_task(
+        extension_callbacks.invoke_isolated_handler(
+            callback, extension_name="queued", description="test observer"
+        )
+    )
+    try:
+        await callback_entered.wait()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        release_worker.set()
+        with pytest.raises(ExtensionUnavailableError):
+            await queued
+        assert effects == []
+    finally:
+        release_worker.set()
+        settle_callback.set()
+        await asyncio.gather(held, queued, running, return_exceptions=True)
+        await extension_callbacks.wait_for_extension_callbacks("queued")
+        workers.shutdown()
 
 
 @pytest.mark.asyncio
