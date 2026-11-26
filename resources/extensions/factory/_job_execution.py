@@ -13,6 +13,7 @@ from core.runs import RunNotFoundError, is_silent_answer
 from core.tools.availability import ToolAccess
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
+from core.utils.workers import settle_before_cancelling
 
 from . import _native_agent_text
 from ._job_agent_text import (
@@ -472,22 +473,48 @@ class FactoryJobExecution:
         )
         return updated, handle, run_input
 
-    async def cancel_run(self, run_id: str, *, close_inline: bool = True) -> Json:
+    async def cancel_requested_run(
+        self,
+        run_id: str,
+        *,
+        read_authorized: Callable[[str], Awaitable[Json]] | None = None,
+    ) -> Json:
+        async with self.service.lock:
+            read_run = read_authorized or self.jobs.get_run
+            run = await read_run(run_id)
+            updated, closing = await settle_before_cancelling(self._cancel_and_close_soon(run))
+        if closing is not None:
+            await asyncio.shield(closing)
+        return updated
+
+    async def _cancel_and_close_soon(self, run: Json) -> tuple[Json, asyncio.Task[None] | None]:
+        updated = await self._cancel(run)
+        closing = None
+        if run["state"] in {"running", "needs_attention"}:
+            # Own the cleanup before the caller can stop waiting. The host may
+            # wait for a Run completion callback that needs the state lock.
+            closing = self.service.spawn(self.close_group_safe(run["group_id"], "cancelled"))
+        return updated, closing
+
+    async def cancel_run(self, run_id: str) -> Json:
         run = await self.jobs.get_run(run_id)
+        if self.service.lock.locked():
+            updated, _closing = await self._cancel_and_close_soon(run)
+        else:
+            updated = await self._cancel(run)
+            if run["state"] in {"running", "needs_attention"}:
+                await self.close_group_safe(run["group_id"], "cancelled")
+        return updated
+
+    async def _cancel(self, run: Json) -> Json:
         if run["state"] in FINAL_JOB_RUN_STATES:
             return run
-        prev_state = run["state"]
         group_id = run["group_id"]
-        self._active_run_ids.pop(group_id, None)
         updated = await self.jobs.transition_run(run["id"], "cancelled")
+        self._active_run_ids.pop(group_id, None)
         await self.publish_run(updated)
         self.service.request_schedule()
-        _LOGGER.info("Factory job run cancelled (run=%s, prev=%s)", updated["id"], prev_state)
-        if prev_state in {"running", "needs_attention"}:
-            if close_inline and not self.service.lock.locked():
-                await self.close_group_safe(group_id, reason="cancelled")
-            elif close_inline:
-                self.service.spawn(self.close_group_safe(group_id, reason="cancelled"))
+        _LOGGER.info("Factory job run cancelled (run=%s, prev=%s)", updated["id"], run["state"])
         return updated
 
     async def reconcile(self) -> None:

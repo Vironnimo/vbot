@@ -465,6 +465,44 @@ async def test_webhook_fire_condenses_limits_to_20_and_deduplicates() -> None:
     assert len(service.jobs_store.runs) == 20
 
 
+@pytest.mark.asyncio
+async def test_partial_webhook_fire_schedules_committed_runs_before_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _FakeService([_job()])
+    assert service.host is not None and service.host.triggers is not None
+    triggers = FactoryJobTriggers(service)  # type: ignore[arg-type]
+    await triggers.sync()
+    key = "job:fac1:job1:hook1"
+    trigger_id = service.host.triggers.items[key]["id"]
+    fire_event = {
+        "key": key,
+        "trigger_id": trigger_id,
+        "requests": [{"seq": 1}, {"seq": 2}],
+    }
+    create_run = service.jobs_store.create_triggered_run
+
+    async def fail_second(*args: Any, **kwargs: Any) -> Json | None:
+        if kwargs["receipt"] == f"{trigger_id}:request:2":
+            raise OSError("test storage failure")
+        return await create_run(*args, **kwargs)
+
+    with monkeypatch.context() as patch, pytest.raises(OSError):
+        patch.setattr(service.jobs_store, "create_triggered_run", fail_second)
+        await triggers.fire(fire_event)
+    assert len(service.jobs_store.runs) == 1
+    assert service.schedule_requests == 1
+    (first,) = service.jobs_store.runs
+    assert service.host.published == [("job_runs", [first["id"]], 1)]
+
+    await triggers.fire(fire_event)
+    assert len(service.jobs_store.runs) == 2
+    assert service.schedule_requests == 2
+    assert service.host.published == [
+        ("job_runs", [run["id"]], 1) for run in service.jobs_store.runs
+    ]
+
+
 def test_condense_non_dict_and_unknown_dict_body() -> None:
     assert condense({"x-custom-event": "ping"}, "hello") == {"event": "ping", "body": "hello"}
     assert condense({}, {"foo": "bar"}) == {"body": '{"foo": "bar"}'}

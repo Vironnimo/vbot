@@ -375,7 +375,7 @@ class FactoryJobTriggers:
                         receipt,
                     )
                 )
-            created_runs: list[Json] = []
+            created = 0
             for event, receipt in events:
                 run = await jobs.create_triggered_run(
                     factory_id,
@@ -385,18 +385,20 @@ class FactoryJobTriggers:
                     receipt=receipt,
                     trigger_event=event,
                 )
-                if run is not None:
-                    created_runs.append(run)
-            if created_runs:
+                if run is None:
+                    continue
+                created += 1
+                if created == 1:
+                    # A later delivery can fail after earlier Runs are committed.
+                    service.request_schedule()
                 host = service.host
                 if host is not None and host.publish_change is not None:
-                    for run in created_runs:
-                        host.publish_change("job_runs", [run["id"]], run.get("revision", 1))
-                service.request_schedule()
+                    host.publish_change("job_runs", [run["id"]], run.get("revision", 1))
+            if created:
                 _LOGGER.info(
                     "Factory job trigger fired (factory=%s job=%s trigger=%s runs=%d)",
                     factory_id,
                     job_id,
                     trigger_id,
-                    len(created_runs),
+                    created,
                 )
