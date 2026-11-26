@@ -26,7 +26,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from desktop._windows import win32_library
-from desktop.system_actions import read_windows_clipboard, write_windows_clipboard
+from desktop.system_actions import read_windows_clipboard_snapshot, write_windows_clipboard
 
 logger = logging.getLogger("vbot.desktop.dictation.insertion")
 
@@ -75,9 +75,9 @@ class WindowsHost(Protocol):
 
     def clipboard_sequence(self) -> int: ...
 
-    def read_clipboard_text(self) -> str: ...
+    def read_clipboard_snapshot(self) -> tuple[str, int]: ...
 
-    def write_clipboard_text(self, text: str) -> None: ...
+    def write_clipboard_text(self, text: str, *, expected_sequence: int) -> int | None: ...
 
 
 class ClipboardTextInserter:
@@ -112,22 +112,27 @@ class ClipboardTextInserter:
         if cancel.is_set():
             return INSERT_CANCELLED
         try:
-            previous = self._host.read_clipboard_text()
+            previous, before = self._host.read_clipboard_snapshot()
         except Exception:
             logger.info("The clipboard text could not be read; it will not be restored")
-            previous = ""
+            previous = None
+            before = self._host.clipboard_sequence()
         if cancel.is_set():
             return INSERT_CANCELLED
         try:
-            self._host.write_clipboard_text(text)
-            written = self._host.clipboard_sequence()
+            written = self._host.write_clipboard_text(text, expected_sequence=before)
         except Exception:
             logger.warning("Dictation could not write the clipboard", exc_info=True)
             return INSERT_FAILED
+        if written is None:
+            return INSERT_CANCELLED if cancel.is_set() else INSERT_FAILED
         may_paste = may_paste and self._target_focused(target_window)
         if cancel.is_set():
-            self._restore(previous, written)
+            if previous is not None:
+                self._restore(previous, written)
             return INSERT_CANCELLED
+        if self._host.clipboard_sequence() != written:
+            return INSERT_FAILED
         if not may_paste:
             return INSERT_CLIPBOARD
         try:
@@ -172,9 +177,7 @@ class ClipboardTextInserter:
 
     def _restore(self, previous: str, written: int) -> None:
         try:
-            if self._host.clipboard_sequence() != written:
-                return  # the user or an app copied something new meanwhile
-            self._host.write_clipboard_text(previous)
+            self._host.write_clipboard_text(previous, expected_sequence=written)
         except Exception:
             logger.warning("The previous clipboard text could not be restored", exc_info=True)
 
@@ -317,11 +320,11 @@ class _Win32Host:
     def clipboard_sequence(self) -> int:
         return int(self._get_clipboard_sequence_number())
 
-    def read_clipboard_text(self) -> str:
-        return read_windows_clipboard()
+    def read_clipboard_snapshot(self) -> tuple[str, int]:
+        return read_windows_clipboard_snapshot()
 
-    def write_clipboard_text(self, text: str) -> None:
-        write_windows_clipboard(text)
+    def write_clipboard_text(self, text: str, *, expected_sequence: int) -> int | None:
+        return write_windows_clipboard(text, expected_sequence=expected_sequence)
 
 
 def _keyboard_input_type(ctypes: Any, wintypes: Any) -> Any:
