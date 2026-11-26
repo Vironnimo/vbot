@@ -252,6 +252,8 @@ class SkillArchiveInfo:
     created_at: str
     pinned: bool
     package_name: str
+    lineage_id: int
+    absorbed_into_lineage_id: int | None
     restored: bool = False
 
 
@@ -265,6 +267,7 @@ class FileState:
 
 @dataclass
 class _Lineage:
+    id: int
     live: bool
     origin: str
     created_at: str
@@ -341,6 +344,13 @@ class SkillHistory:
     def archives(self) -> list[SkillArchiveInfo]:
         with self._lock():
             return list(self._load().archives.values())
+
+    def live_lineage_ids(self) -> dict[str, int]:
+        """The start revision of each live package; restores resume their old lineage."""
+        with self._lock():
+            return {
+                name: lineage.id for name, lineage in self._load().lineages.items() if lineage.live
+            }
 
     def text(self, skill: str, path: str, digest: str) -> str | None:
         """Return the stored text of *path* whose bytes hash to *digest*, if any.
@@ -759,6 +769,7 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
     lineage = log.lineages.get(package_name)
     if revision.kind in ("baseline", "create") or lineage is None:
         lineage = _Lineage(
+            id=revision.id,
             live=revision.live is not False,
             origin=revision.origin or "human",
             created_at=revision.created_at or revision.at,
@@ -776,7 +787,10 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
         lineage.live = True
         archived = log.archives.get(revision.archive_id or "")
         if archived is not None:
+            lineage.id = archived.lineage_id
             log.archives[archived.archive_id] = replace(archived, restored=True)
+        else:
+            lineage.id = revision.id
         if revision.origin is not None and revision.kind != "create":
             lineage.origin = revision.origin
             lineage.created_at = revision.created_at or lineage.created_at
@@ -784,6 +798,15 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
         lineage.pinned = revision.pinned
     if revision.live is False:
         if revision.archive_id is not None:
+            previous_archive = log.archives.get(revision.archive_id)
+            holder = log.lineages.get(revision.absorbed_into or "")
+            if (
+                previous_archive is not None
+                and previous_archive.absorbed_into == revision.absorbed_into
+            ):
+                holder_id = previous_archive.absorbed_into_lineage_id
+            else:
+                holder_id = holder.id if holder is not None and holder.live else None
             log.archives[revision.archive_id] = SkillArchiveInfo(
                 archive_id=revision.archive_id,
                 skill=revision.skill,
@@ -796,6 +819,8 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
                 created_at=lineage.created_at,
                 pinned=lineage.pinned,
                 package_name=package_name,
+                lineage_id=lineage.id,
+                absorbed_into_lineage_id=holder_id,
             )
         lineage.live = False
         lineage.files = {}

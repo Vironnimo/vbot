@@ -35,9 +35,15 @@ from core.skills._history import (
     document_fields,
 )
 from core.skills._packages import is_redirect
-from core.skills._restore_journal import RestoreIntent, intent_path, read_intent, write_intent
+from core.skills._restore_journal import (
+    RestoreIntent,
+    intent_path,
+    read_intent,
+    require_idle,
+    write_intent,
+)
 from core.skills._revert_journal import require_revert_idle
-from core.skills.skills import SKILL_FILENAME
+from core.skills.skills import SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import sync_directory
 from core.utils.file_status import exists_strict
 from core.utils.ids import has_id_entry, is_reserved_name, new_id, reserved_name_message
@@ -81,6 +87,12 @@ class SkillArchives:
                 raise SkillAuthoringError("followed is only valid with absorbed_into.")
             history = SkillHistory(root)
             self._owner._revisions._observe(history, skill_name, skill_dir, writer)
+            if absorbed_into is not None:
+                require_idle(root, absorbed_into)
+                try:
+                    history.observe(absorbed_into, root / absorbed_into)
+                except OSError as error:
+                    _LOGGER.warning("Skill merge target history could not be read: %s", error)
             # Path.walk never enters a link, Windows junctions included, so files
             # behind one are neither reported nor read; the move keeps the link.
             entries = (base / name for base, _, names in skill_dir.walk() for name in names)
@@ -129,8 +141,8 @@ class SkillArchives:
             history = SkillHistory(root)
             infos = self._archive_infos(history)
             packages = self._archived(history, infos)
-            newest = _newest_archives([*packages, *self._purged_absorbed(history, infos)])
-            return [self._with_holder(root, newest, entry) for entry in packages]
+            holders = _SkillHolders(history, infos)
+            return [holders.resolve(entry) for entry in packages]
 
     def archived_skill(self, target_root: Path, skill_name: str) -> ArchivedSkill | None:
         """Return the newest archive entry of *skill_name* in a home, if any.
@@ -146,7 +158,9 @@ class SkillArchives:
                 [*self._archived(history, infos), *self._purged_absorbed(history, infos)]
             )
             entry = newest.get(skill_name)
-            return None if entry is None else self._with_holder(root, newest, entry)
+            if entry is None or entry.absorbed_into is None:
+                return entry
+            return _SkillHolders(history, infos).resolve(entry)
 
     def restore(
         self, target_root: Path, archive_id: str, *, writer: SkillWriter
@@ -413,28 +427,45 @@ class SkillArchives:
             and not (history.archive_root / info.archive_id).exists()
         ]
 
-    def _with_holder(
-        self, root: Path, newest: dict[str, ArchivedSkill], entry: ArchivedSkill
-    ) -> ArchivedSkill:
-        """Follow the merges from an absorbed *entry* to the Skill that holds it now."""
-        target, since = entry.absorbed_into, entry.archived_at
-        passed = {entry.name}
-        while target is not None and target not in passed:
-            if self._is_live(root, target):
-                return replace(entry, holder=target, holder_since=since)
-            passed.add(target)
-            later = newest.get(target)
+
+class _SkillHolders:
+    """Resolve redirects by the package lineage at each recorded merge."""
+
+    def __init__(self, history: SkillHistory, infos: dict[str, SkillArchiveInfo]) -> None:
+        self._infos = infos
+        self._archives: dict[int, SkillArchiveInfo] = {}
+        self._live: dict[int, str] = {}
+        if not any(info.absorbed_into_lineage_id is not None for info in infos.values()):
+            return
+        for info in sorted(infos.values(), key=lambda item: item.revision):
+            if not info.restored:
+                self._archives[info.lineage_id] = info
+        root = history.home
+        try:
+            lineages = history.live_lineage_ids()
+        except OSError as error:
+            _LOGGER.warning("Skill merge holders could not be checked: %s", error)
+            return
+        for skill in SkillRegistry.load(root).list_all():
+            folder = skill.path.parent
+            if folder.parent == root and (identity := lineages.get(folder.name)) is not None:
+                self._live[identity] = skill.name
+
+    def resolve(self, entry: ArchivedSkill) -> ArchivedSkill:
+        info = self._infos.get(entry.archive_id)
+        if info is None:
+            return entry
+        seen = {info.lineage_id}
+        while (target := info.absorbed_into_lineage_id) is not None and target not in seen:
+            holder = self._live.get(target)
+            if holder is not None:
+                return replace(entry, holder=holder, holder_since=info.at)
+            seen.add(target)
+            later = self._archives.get(target)
             if later is None:
                 break
-            target, since = later.absorbed_into, later.archived_at
+            info = later
         return entry
-
-    def _is_live(self, root: Path, skill_name: str) -> bool:
-        try:
-            self._owner._existing_skill_dir(root, skill_name)
-        except SkillAuthoringError:
-            return False
-        return True
 
 
 def _archived_entry(package: Path, info: SkillArchiveInfo | None) -> ArchivedSkill:

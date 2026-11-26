@@ -804,6 +804,57 @@ def test_archived_skill_follows_later_merges_to_the_skill_holding_it(
     ]
 
 
+def test_archived_holder_follows_the_original_package_when_its_name_is_reused(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    for name in ("notes", "guide"):
+        service.create(root, name, skill_document(name), writer=HUMAN_WRITER)
+    # A merge target written outside vBot has no history yet.
+    target = root / "original"
+    target.mkdir()
+    document = target / "SKILL.md"
+    document.write_text(skill_document("original"), encoding="utf-8")
+    service.delete(root, "notes", writer=HUMAN_WRITER, absorbed_into="original")
+
+    document.write_text(skill_document("renamed"), encoding="utf-8")
+    reopened = SkillAuthoringService()
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and (entry.absorbed_into, entry.holder) == ("original", "renamed")
+    moved = reopened.delete(root, "renamed", writer=HUMAN_WRITER, absorbed_into="guide")
+    reopened.purge(root, str(moved.archive_id))
+    reopened.create(root, "original", skill_document("original"), writer=HUMAN_WRITER)
+
+    SkillHistory._logs.clear()
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and entry.holder == "guide"
+    removed = reopened.delete(root, "guide", writer=HUMAN_WRITER)
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and entry.holder is None
+    reopened.restore(root, str(removed.archive_id), writer=HUMAN_WRITER)
+    entry = reopened.archived_skill(root, "notes")
+    assert entry is not None and entry.holder == "guide"
+
+
+def test_legacy_archive_without_target_history_does_not_guess_a_holder(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    service.create(root, "notes", skill_document("notes"), writer=HUMAN_WRITER)
+    service.create(root, "guide", skill_document("guide"), writer=HUMAN_WRITER)
+    service.delete(root, "notes", writer=HUMAN_WRITER, absorbed_into="guide")
+    history = root.parent / "skill-history.jsonl"
+    # An old merge may have archived the source without observing the target.
+    history.write_text(
+        "".join(
+            json.dumps(line) + "\n" for line in history_lines(root) if line["skill"] != "guide"
+        ),
+        encoding="utf-8",
+    )
+
+    entry = service.archived_skill(root, "notes")
+    assert entry is not None and (entry.absorbed_into, entry.holder) == ("guide", None)
+    assert (root / "guide" / "SKILL.md").is_file()
+
+
 def test_revert_returns_files_to_their_earlier_text(
     service: SkillAuthoringService, root: Path
 ) -> None:
