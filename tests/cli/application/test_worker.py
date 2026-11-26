@@ -1005,7 +1005,7 @@ def test_a_completed_update_deletes_retired_versions_after_releasing_the_lock(
         events.append(f"retire:{lock_state()}")
         return retired
 
-    def remove(paths: list[Path]) -> None:
+    def remove(_install: Installation, paths: list[Path]) -> None:
         events.append(f"remove:{lock_state()}:{[path.name for path in paths]}")
         assert load_operation(install, operation.id).phase == "completed"
 

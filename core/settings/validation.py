@@ -168,6 +168,13 @@ def load_runtime_settings_json(
     except OSError as error:
         raise SettingsValidationError(f"{path}: error $: Cannot read file: {error}") from error
 
+    return decode_runtime_settings_json(raw, path)
+
+
+def decode_runtime_settings_json(
+    raw: str, path: Path
+) -> tuple[JsonObject, tuple[JsonDiagnostic, ...]]:
+    """Use the same tolerant Settings view for read or newly committed JSON."""
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as error:

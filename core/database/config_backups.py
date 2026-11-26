@@ -225,15 +225,20 @@ def is_configuration_path(path: str) -> bool:
     return json_documents.path_matches_patterns(path, _patterns())
 
 
-def configuration_fingerprint(data_dir: Path) -> tuple[tuple[str, int, int], ...]:
-    """Path, size and modification time of every configuration file: a cheap change check."""
-    stamps: list[tuple[str, int, int]] = []
+type ConfigurationFingerprint = tuple[tuple[str, int, int, int, int, int], ...]
+
+
+def configuration_fingerprint(data_dir: Path) -> ConfigurationFingerprint:
+    """Check the identity, modification time, length and mode of each configuration file."""
+    stamps: list[tuple[str, int, int, int, int, int]] = []
     for path in configuration_paths(data_dir):
         try:
             status = _data_path(data_dir, path).stat()
         except FileNotFoundError:
             continue
-        stamps.append((path, status.st_size, status.st_mtime_ns))
+        stamps.append(
+            (path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_mode)
+        )
     return tuple(stamps)
 
 
@@ -777,7 +782,8 @@ def purge_config_backup_files(data_dir: Path, patterns: Iterable[str]) -> Config
     For files this vBot no longer backs up, such as the plaintext credential
     files the Secret Store replaced: each readable manifest that names one is
     rewritten without it, and every stored content no manifest references any
-    more is deleted. A pattern of the current configuration set is refused.
+    more is deleted. A pattern of the current configuration set is refused;
+    active configuration paths stay protected even if a broader pattern matches.
     Raises ``DatabaseFormatError`` while data maintenance is incomplete,
     :class:`OperationLockBusyError` while another data-store operation runs,
     and ``DatabaseUnavailableError`` when the backups cannot be listed.
@@ -801,6 +807,7 @@ def purge_config_backup_files(data_dir: Path, patterns: Iterable[str]) -> Config
 def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurge:
     root = config_backup_root(data_dir)
     directory = root / _BACKUPS_DIRECTORY
+    current = _patterns()
     try:
         names = sorted(entry.name for entry in os.scandir(directory) if entry.is_file())
     except FileNotFoundError:
@@ -827,7 +834,9 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
         doomed = [
             path
             for path in files
-            if isinstance(path, str) and json_documents.path_matches_patterns(path, patterns)
+            if isinstance(path, str)
+            and json_documents.path_matches_patterns(path, patterns)
+            and not json_documents.path_matches_patterns(path, current)
         ]
         if not doomed:
             continue

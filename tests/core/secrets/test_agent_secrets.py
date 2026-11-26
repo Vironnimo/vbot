@@ -14,9 +14,11 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
+from core.secrets import SecretStoreError
 from core.secrets.agent_secrets import (
     AgentSecrets,
     Lifetime,
+    SecretChange,
     SecretMasker,
     SecretRecordError,
     SecretUse,
@@ -24,6 +26,7 @@ from core.secrets.agent_secrets import (
     SourceBinding,
 )
 from core.secrets.sources import SecretSourceError, SourceEntry, SourceStatus, UnlockField
+from core.secrets.store import SecretTransaction
 from core.sessions import SessionAddress
 from tests.core.secrets.secrets_test_support import data_directory, open_store
 
@@ -333,6 +336,47 @@ def test_a_parent_passes_only_its_own_secrets_and_the_grant_ends_with_the_child(
     assert [item.name for item in secrets.usable(SessionAddress(None, "main", "s1"))] == [
         "GITHUB",
         "STRIPE",
+    ]
+
+
+def test_session_cleanup_commits_bound_secret_deletions_and_grant_revocations_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = open_store(tmp_path, data_directory(tmp_path))
+    secrets = AgentSecrets(store, clock=Clock())
+    child = SessionAddress(None, "helper", "child")
+    local = secrets.create(
+        name="LOCAL",
+        kind="token",
+        values={"value": TOKEN},
+        lifetime="session",
+        actor="user",
+        agents=["helper"],
+        session_id=child.session_id,
+    )
+    _login(secrets)
+    secrets.pass_to_session(SessionAddress(None, "main", "parent"), ["GITHUB"], child)
+    original = store.path.read_bytes()
+    events: list[SecretChange] = []
+    secrets.add_change_listener(events.append)
+
+    def fail_update(*args: object, **kwargs: object) -> None:
+        raise SecretStoreError("test blocked the grant update")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SecretTransaction, "set", fail_update)
+        with pytest.raises(SecretStoreError, match="test blocked"):
+            secrets.remove_session(child)
+
+    assert store.path.read_bytes() == original
+    assert secrets.get(local.id) == local
+    assert events == []
+    secrets.remove_session(child)
+    assert secrets.usable(child, passed_only=True) == []
+    assert [secret.name for secret in _secrets(tmp_path).all()] == ["GITHUB"]
+    assert [(event.kind, event.secret.name) for event in events] == [
+        ("deleted", "LOCAL"),
+        ("changed", "GITHUB"),
     ]
 
 

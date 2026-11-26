@@ -260,15 +260,27 @@ async def test_tool_loading_override_is_stored_as_given_until_cleared(
 
 
 @pytest.mark.asyncio
-async def test_clearing_an_absent_override_is_a_no_op(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stored", [False, True], ids=["clear-absent", "set-unchanged"])
+async def test_a_no_op_override_keeps_the_project_and_its_sessions_unchanged(
+    tmp_path: Path, stored: bool
+) -> None:
     state = await _vbot_state(tmp_path)
+    target = {"project_id": "vbot", "agent_id": "builder", "field": "model"}
+    if stored:
+        state.runtime.projects.set_override("vbot", "builder", "model", "openai/gpt-mini")
+    stored_project = state.runtime.projects.get("vbot")
+    session = state.runtime.sessions.create("builder", project_id="vbot", session_id="legacy")
+    stored_metadata = state.runtime.sessions.get_metadata(session.address)
 
-    result = await rpc_result(
-        state, "project.clear_override", project_id="vbot", agent_id="builder", field="model"
+    result = (
+        await rpc_result(state, "project.set_override", **target, value="openai/gpt-mini")
+        if stored
+        else await rpc_result(state, "project.clear_override", **target)
     )
 
     assert result["project"]["project_id"] == "vbot"
-    assert state.runtime.projects.get("vbot").overrides == {}
+    assert state.runtime.projects.get("vbot") == stored_project
+    assert state.runtime.sessions.get_metadata(session.address) == stored_metadata
     assert resource_changes(state, "agents") == []
 
 

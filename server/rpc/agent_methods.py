@@ -288,8 +288,11 @@ def _update_agent_record(state: Any, params: JsonObject) -> tuple[JsonObject, li
                 f"unknown Project: {root_project_id}",
             )
         _ensure_agent_model_connections(state, changes)
-        if {"model", "thinking_effort"}.intersection(changes):
-            state.runtime.agent_resolver.preserve_agent_sessions(None, agent_id)
+        start_fields = {"model", "thinking_effort"}.intersection(changes)
+        if start_fields:
+            raw_agent = state.runtime.agents.get_raw(agent_id)
+            if any(changes[field] != getattr(raw_agent, field) for field in start_fields):
+                state.runtime.agent_resolver.preserve_agent_sessions(None, agent_id)
         previous_agent = state.runtime.agents.get(agent_id)
         observe_configuration(state)
         if (

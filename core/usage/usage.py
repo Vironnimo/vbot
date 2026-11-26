@@ -14,7 +14,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
@@ -31,6 +31,7 @@ from core.models.pricing import (
 from core.sessions import SessionAddress
 from core.usage import _execution_totals
 from core.usage._calibration import InputEstimateCalibration, LearnedSample
+from core.usage._chat_origin import ChatOrigin, classify_chat_origin
 from core.usage._failures import classify_failure
 from core.usage._request_usage import bounded_usage_count, last_request_usage
 from core.usage._schema import usage_database_spec
@@ -41,7 +42,7 @@ from core.utils.timestamps import utc_now_timestamp
 _COLUMNS = (
     "id,revision,timestamp,model,kind,status,usage_json,agent_id,project_id,"
     "session_id,run_id,connection_id,session_title,owner_name,group_id,session_generation_id,"
-    "duration_ms,failure_class,http_status"
+    "duration_ms,failure_class,http_status,chat_origin"
 )
 _PLACEHOLDERS = ",".join("?" for _ in _COLUMNS.split(","))
 _COUNTERS = (
@@ -53,6 +54,7 @@ _COUNTERS = (
 )
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated", "estimated")
 _IMPORT_NAME = "session-history-v2"
+_CHAT_ORIGIN_IMPORT = "retained-chat-origins"
 READ_PAGE_SIZE = 1000
 
 
@@ -63,6 +65,10 @@ class UsageHistorySource(Protocol):
     def usage_history(
         self, after_entry_key: int = 0, *, limit: int = 1000
     ) -> tuple[dict[str, Any], ...]: ...
+
+    def retained_usage_origins(
+        self, requests: Sequence[tuple[str, str | None]]
+    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]: ...
 
 
 class UsageSessionSource(Protocol):
@@ -98,6 +104,7 @@ class UsageRecord:
     duration_ms: int | None = None
     failure_class: str | None = None
     http_status: int | None = None
+    chat_origin: ChatOrigin | None = None
 
 
 class _Settlement(NamedTuple):
@@ -131,13 +138,18 @@ def _revision(connection: sqlite3.Connection) -> int:
 
 
 def _import_cursor(
-    connection: sqlite3.Connection, source_id: str, source_restore_id: str | None, cursor: int
+    connection: sqlite3.Connection,
+    source_id: str,
+    source_restore_id: str | None,
+    cursor: int,
+    *,
+    name: str = _IMPORT_NAME,
 ) -> None:
     connection.execute(
         "INSERT INTO usage_imports (name,source_id,source_restore_id,cursor) VALUES (?,?,?,?) "
         "ON CONFLICT (name) DO UPDATE SET source_id=excluded.source_id,"
         "source_restore_id=excluded.source_restore_id,cursor=excluded.cursor",
-        (_IMPORT_NAME, source_id, source_restore_id, cursor),
+        (name, source_id, source_restore_id, cursor),
     )
 
 
@@ -360,12 +372,14 @@ class UsageRecorder:
         owner_name: str | None = None,
         group_id: str | None = None,
         session_generation_id: str | None = None,
+        chat_origin: ChatOrigin | None = None,
     ) -> str:
         """Durably record a call immediately before its dispatch; returns its id.
 
         ``session_generation_id`` is the Session generation the caller already
         knows it works in (a Run's admitted Session); without it, the generation
-        live at the Session address is looked up.
+        live at the Session address is looked up. Chat supplies ``chat_origin``
+        from its admitted Run and Session, for Model ranking.
         """
         if not model or not kind:
             raise ValueError("Usage requires a Model and request kind")
@@ -404,6 +418,7 @@ class UsageRecorder:
                     None,
                     None,
                     None,
+                    chat_origin,
                 ),
             )
             return identifier
@@ -773,6 +788,7 @@ class UsageRecorder:
         """
         with self._import_lock:
             self._import_history(sessions)
+            self._import_chat_origins(sessions)
 
     def _import_history(self, sessions: UsageHistorySource) -> None:
         source = sessions.database
@@ -813,10 +829,20 @@ class UsageRecorder:
                         else ("legacy_" + hashlib.sha256(identity.encode()).hexdigest())
                     )
                     existing = connection.execute(
-                        "SELECT status,usage_json,session_generation_id "
+                        "SELECT status,usage_json,kind,run_id,owner_name,session_generation_id,"
+                        "chat_origin "
                         "FROM usage_calls WHERE id=?",
                         (identifier,),
                     ).fetchone()
+                    origin = (
+                        classify_chat_origin(
+                            record["run_kind"],
+                            subagent=record["is_subagent"],
+                            owned=bool(record["owner_name"] or record["run_owner_name"]),
+                        )
+                        if record["kind"] == "chat"
+                        else None
+                    )
                     status = "interrupted" if record.get("interrupted") else "completed"
                     previous = json.loads(existing["usage_json"]) if existing else {}
                     usage = _import_usage(previous, usage)
@@ -826,16 +852,35 @@ class UsageRecorder:
                         if existing["status"] not in {"started", "interrupted"}:
                             status = existing["status"]
                         generation_id = existing["session_generation_id"] or record["generation_id"]
+                        previous_origin = existing["chat_origin"]
+                        if (
+                            previous_origin is not None
+                            or existing["kind"] != "chat"
+                            or generation_id != record["generation_id"]
+                            or existing["run_id"] not in (None, record["run_id"])
+                        ):
+                            origin = previous_origin
+                        elif existing["owner_name"]:
+                            # An old ledger can already know the execution owner.
+                            origin = "extension"
                         if (
                             encoded != existing["usage_json"]
                             or status != existing["status"]
                             or generation_id != existing["session_generation_id"]
+                            or origin != previous_origin
                         ):
                             connection.execute(
                                 "UPDATE usage_calls SET revision=?,status=?,usage_json=?,"
-                                "session_generation_id=? "
+                                "session_generation_id=?,chat_origin=? "
                                 "WHERE id=?",
-                                (_revision(connection), status, encoded, generation_id, identifier),
+                                (
+                                    _revision(connection),
+                                    status,
+                                    encoded,
+                                    generation_id,
+                                    origin,
+                                    identifier,
+                                ),
                             )
                         continue
                     connection.execute(
@@ -860,6 +905,7 @@ class UsageRecorder:
                             None,
                             None,
                             None,
+                            origin,
                         ),
                     )
                 _import_cursor(connection, source_id, source_restore_id, batch[-1]["entry_key"])
@@ -872,6 +918,72 @@ class UsageRecorder:
             self.database.write(
                 lambda connection: _import_cursor(connection, source_id, source_restore_id, 0)
             )
+
+    def _import_chat_origins(self, sessions: UsageHistorySource) -> None:
+        """Keep provable legacy provenance before retained Session evidence leaves."""
+        source = sessions.database
+        source_id, restore_id = source.database_id, source.restore_id
+        with self.database.read() as connection:
+            cursor_row = connection.execute(
+                "SELECT cursor FROM usage_imports WHERE name=? "
+                "AND source_id=? AND source_restore_id IS ?",
+                (_CHAT_ORIGIN_IMPORT, source_id, restore_id),
+            ).fetchone()
+            cursor = int(cursor_row[0]) if cursor_row is not None else 0
+            high = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(revision),0) FROM usage_revision"
+                ).fetchone()[0]
+            )
+        while cursor < high:
+            with self.database.read() as connection:
+                rows = connection.execute(
+                    "SELECT id,revision,session_generation_id,run_id,owner_name FROM usage_calls "
+                    "WHERE revision>? AND revision<=? AND kind='chat' AND chat_origin IS NULL "
+                    "AND session_generation_id IS NOT NULL ORDER BY revision LIMIT ?",
+                    (cursor, high, READ_PAGE_SIZE),
+                ).fetchall()
+            requests = tuple(
+                dict.fromkeys((row["session_generation_id"], row["run_id"]) for row in rows)
+            )
+            evidence = sessions.retained_usage_origins(requests) if requests else ()
+            origins = {
+                (generation, run_id): classify_chat_origin(
+                    run_kind, subagent=subagent, owned=bool(owner_name)
+                )
+                for generation, run_id, run_kind, owner_name, subagent in evidence
+            }
+            cursor = int(rows[-1]["revision"]) if len(rows) == READ_PAGE_SIZE else high
+
+            def save(
+                connection: sqlite3.Connection,
+                rows: list[sqlite3.Row] = rows,
+                origins: dict[tuple[str, str | None], ChatOrigin | None] = origins,
+                cursor: int = cursor,
+            ) -> None:
+                for row in rows:
+                    origin = (
+                        "extension"
+                        if row["owner_name"]
+                        else origins.get((row["session_generation_id"], row["run_id"]))
+                    )
+                    if origin is not None:
+                        connection.execute(
+                            "UPDATE usage_calls SET chat_origin=?,revision=? "
+                            "WHERE id=? AND chat_origin IS NULL AND kind='chat' "
+                            "AND session_generation_id=? AND run_id IS ? AND owner_name IS ?",
+                            (
+                                origin,
+                                _revision(connection),
+                                row["id"],
+                                row["session_generation_id"],
+                                row["run_id"],
+                                row["owner_name"],
+                            ),
+                        )
+                _import_cursor(connection, source_id, restore_id, cursor, name=_CHAT_ORIGIN_IMPORT)
+
+            self.database.write(save)
 
 
 async def _settled[Result](

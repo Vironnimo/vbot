@@ -383,9 +383,13 @@ async def test_completed_background_cleanup_failure_remains_visible_at_shutdown(
 ) -> None:
     owner = ProviderHTTPTransports()
     transport_close = httpx.AsyncHTTPTransport.aclose
+    cleanup_started = asyncio.Event()
+    continue_cleanup = asyncio.Event()
     cleanup_finished = asyncio.Event()
 
     async def close(transport: httpx.AsyncHTTPTransport) -> None:
+        cleanup_started.set()
+        await continue_cleanup.wait()
         await transport_close(transport)
         # Publish on the following loop turn, after the cleanup Task has settled.
         asyncio.get_running_loop().call_later(0, cleanup_finished.set)
@@ -398,7 +402,17 @@ async def test_completed_background_cleanup_failure_remains_visible_at_shutdown(
         ) as client:
             await client.get("/")
         owner.retire_all()
+        await cleanup_started.wait()
+        unrelated = asyncio.create_task(owner.close_connection("different-provider"))
+        try:
+            await asyncio.sleep(0)
+            assert unrelated.done()
+            await unrelated
+        finally:
+            continue_cleanup.set()
+            await asyncio.gather(unrelated, return_exceptions=True)
         await cleanup_finished.wait()
+        await owner.close_connection("different-provider")
         with pytest.raises(OSError):
             await owner.aclose()
         await server.wait_closed(1)

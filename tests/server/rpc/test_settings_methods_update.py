@@ -996,6 +996,77 @@ async def test_saved_settings_apply_their_live_effects(
 
 
 @pytest.mark.asyncio
+async def test_settings_update_applies_its_commit_when_the_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _stored_state(tmp_path)
+    storage = state.runtime.storage
+    save = storage.save_settings
+    timezones: list[str] = []
+
+    def deny_reads_after_commit(settings: JsonObject) -> None:
+        save(settings)
+        monkeypatch.setattr(storage, "_load_usable_settings", lambda: None)
+
+    monkeypatch.setattr(storage, "save_settings", deny_reads_after_commit)
+    monkeypatch.setattr(
+        state.runtime, "reload_timezone", lambda settings: timezones.append(settings["timezone"])
+    )
+    result = await rpc_result(state, "settings.update", server={"timezone": "Asia/Tokyo"})
+    assert result["general"]["timezone"] == "Asia/Tokyo"
+    assert timezones == ["Asia/Tokyo"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_directories", [False, True])
+async def test_saved_settings_retry_a_failed_effect_with_the_latest_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_directories: bool
+) -> None:
+    state = _stored_state(tmp_path)
+    initial = str(tmp_path / "initial")
+    latest = str(tmp_path / "latest") if replace_directories else initial
+    reloads: list[list[str]] = []
+    timezones: list[str] = []
+
+    async def reload_skills() -> None:
+        reloads.append(state.runtime.storage.load_settings()["skill_directories"])
+        if len(reloads) == 1:
+            raise StorageError("Skill directories unavailable")
+
+    monkeypatch.setattr(state.runtime, "reload_skills_async", reload_skills)
+    monkeypatch.setattr(
+        state.runtime, "reload_timezone", lambda settings: timezones.append(settings["timezone"])
+    )
+
+    first = await dispatch_rpc(
+        state,
+        {
+            "method": "settings.patch",
+            "params": _patch(
+                _set("skills.directories", [initial]), _set("server.timezone", "Asia/Tokyo")
+            ),
+        },
+    )
+    assert first["ok"] is False
+    assert "Skill directories unavailable" in first["error"]["message"]
+    assert state.runtime.storage.load_settings()["skill_directories"] == [initial]
+    assert timezones == ["Asia/Tokyo"]
+    assert resource_changes(state) == [{"kind": "settings"}]
+
+    result = await rpc_result(
+        state, "settings.patch", **_patch(_set("skills.directories", [latest]))
+    )
+    assert result["changed"] == (["skills.directories"] if replace_directories else [])
+    assert reloads == [[initial], [latest]]
+    assert timezones == ["Asia/Tokyo"]
+    assert resource_changes(state) == [
+        {"kind": "settings"},
+        {"kind": "settings"},
+        {"kind": "skills"},
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["settings.patch", "settings.update"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_skill_settings_refresh_is_async_serialized_and_survives_cancellation(

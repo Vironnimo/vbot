@@ -350,6 +350,7 @@ export function createChatController({
         sessionState.historyGeneration !== expectedGenerationId
       ) {
         // The request belongs to the former Session at this address.
+        if (run?.session_moved === true) return admitSend(sessionState, run);
         return { kind: 'accepted', runId: run?.run_id ?? '' };
       }
       if (run?.command_handled) {
@@ -395,10 +396,12 @@ export function createChatController({
         };
       }
       const sessionId = createdSessionId(response);
+      const destination =
+        response?.session_moved === true ? response.agent_id : agentAddress;
       const sessionState = sessionId
-        ? ensureSessionState(chatState, agentAddress, sessionId)
+        ? ensureSessionState(chatState, destination, sessionId)
         : null;
-      if (sessionState) {
+      if (sessionState && response?.session_moved !== true) {
         onSessionCreated(sessionState);
       }
       if (response?.command_handled) {
@@ -427,9 +430,10 @@ export function createChatController({
   async function admitSend(sessionState, run, previousRunId = undefined) {
     if (run?.accepted === true && !run.sse_url) {
       if (run.session_available !== false) {
+        const moved = run.session_moved === true;
         await loadHistoryForSession(
-          sessionState.agentId,
-          sessionState.sessionId,
+          moved ? run.agent_id : sessionState.agentId,
+          moved ? run.session_id : sessionState.sessionId,
         );
       }
       return { kind: 'accepted', runId: run.run_id ?? '' };

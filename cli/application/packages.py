@@ -32,7 +32,7 @@ from cli.application.state import (
 )
 from core.access.config import AccessConfig
 from core.utils.atomic import atomic_write_text
-from core.utils.file_status import is_link_status
+from core.utils.file_status import exists_strict, is_link_status
 from core.utils.ids import is_reserved_name
 from core.utils.timestamps import parse_timestamp
 
@@ -400,10 +400,12 @@ def stage_package(
     except (zipfile.BadZipFile, OSError) as exc:
         raise ApplicationError("Could not stage application package") from exc
     finally:
-        if temporary.exists():
-            # This path was created exclusively under our validated staging root.
-            contained(staging, temporary.name)
-            shutil.rmtree(temporary)
+        try:
+            if exists_strict(temporary, follow_symlinks=False):
+                # Recheck the private tree before recursively removing it.
+                shutil.rmtree(contained(install.root, f"staging/{temporary.name}"))
+        except (ApplicationError, OSError) as exc:
+            _LOGGER.warning("Release staging cleanup failed (path=%s error=%s)", temporary, exc)
 
 
 def _verify_installed_version(

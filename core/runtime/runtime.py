@@ -811,8 +811,8 @@ class Runtime(RuntimeServiceGraph):
         Call after validation and the atomic write, with its before/after raw
         Settings snapshots. Keep the mutation serialized through this await.
         Explicit section saves may request a Skills/Recall refresh even when
-        their values are unchanged. Return whether the Command catalog and the
-        Skill layer may have changed.
+        their values are unchanged. Return catalog invalidations and the first
+        live failure, if any. A later save retries failed effects from disk.
         """
         self._ensure_started()
         return await apply_settings_change(

@@ -22,7 +22,7 @@ from server.rpc._mutations import serialized_mutation, serialized_read
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
-from server.rpc.settings_methods import SETTINGS_RPC_WORKERS
+from server.rpc.settings_methods import SETTINGS_RPC_WORKERS, apply_saved_settings
 from server.rpc.validation import (
     _reject_unsupported,
     _required_string,
@@ -44,7 +44,7 @@ async def _change_bindings(
         return before, previous, updated, state.runtime.storage.load_settings()
 
     before, previous, updated, after = await SETTINGS_RPC_WORKERS.run(persist)
-    await state.runtime.apply_settings_change(before, after)
+    await apply_saved_settings(state, before, after, publish_settings=False)
     return previous, updated
 
 

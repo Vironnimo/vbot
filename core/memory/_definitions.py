@@ -252,7 +252,7 @@ class MemoryRevertError(MemoryError):
 
 
 class MemoryRevertIncompleteError(MemoryError):
-    """A revert failed after writing some scopes, and restoring them failed too.
+    """A revert failed after writing scopes or needs recovery to settle their history.
 
     ``changed`` names the scopes that keep their reverted entries; every other
     scope is unchanged. The history records those scopes' reverted entries as
@@ -261,10 +261,16 @@ class MemoryRevertIncompleteError(MemoryError):
     ``failure`` is the write error that stopped the revert.
     """
 
-    def __init__(self, changed: Sequence[MemoryScope], failure: Exception) -> None:
+    def __init__(
+        self, changed: Sequence[MemoryScope], failure: Exception, *, pending: bool = False
+    ) -> None:
         self.changed: tuple[MemoryScope, ...] = tuple(changed)
         self.failure = failure
         self.revisions: tuple[MemoryRevision, ...] = ()
+        self.pending = pending
+        if pending:
+            super().__init__("The Memory undo is pending. Retry the same undo to finish.")
+            return
         names = " and ".join(self.changed)
         super().__init__(
             f"The revert failed part-way ({failure}). The {names} Memory could not be "
@@ -276,25 +282,11 @@ class MemoryRevertIncompleteError(MemoryError):
 class MemoryRevertResult:
     """What a revert changed: the scopes it wrote and the revisions that recorded them.
 
-    ``revisions`` holds one ``revert`` revision per recorded scope. It is shorter
-    than ``changed`` when the history could not record a change; those files
-    changed all the same.
+    ``revisions`` holds one durable ``revert`` revision per changed scope.
     """
 
     changed: tuple[MemoryScope, ...]
     revisions: tuple[MemoryRevision, ...]
-
-
-@dataclass(frozen=True)
-class _RevertPlan:
-    """A checked revert: each scope's file, content and entries before and after it."""
-
-    paths: dict[MemoryScope, Path]
-    originals: dict[MemoryScope, bytes | None]
-    current: dict[MemoryScope, list[str]]
-    reverted: dict[MemoryScope, list[str]]
-    targets: list[MemoryRevision]
-    changed: list[MemoryScope]
 
 
 @dataclass(frozen=True)

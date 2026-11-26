@@ -112,11 +112,16 @@ def _hello_tokens() -> int:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("subagent", [False, True], ids=["own-chat", "subagent-chat"])
 async def test_measured_usage_reaches_the_answer_the_run_end_and_the_usage_record(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    subagent: bool,
 ) -> None:
     runtime = _runtime(tmp_path, _adapter(usage=MEASURED))
+    if subagent:
+        runtime.chat_sessions.create("coder", session_id=SESSION.session_id)
+        runtime.chat_sessions.set_metadata(SESSION, {"is_subagent_session": True})
     recorder = runtime.usage_recorder = UsageRecorder(tmp_path / "model-usage.db")
     writes = Mock(wraps=recorder.database.write)
     monkeypatch.setattr(recorder.database, "write", writes)
@@ -159,6 +164,7 @@ async def test_measured_usage_reaches_the_answer_the_run_end_and_the_usage_recor
         assert [record.id for record in records] == [answer.usage["usage_call_id"]]
         assert _counters(records[0].usage) == MEASURED
         assert records[0].usage["speed"] == saved.usage["speed"]
+        assert records[0].chat_origin == ("subagent" if subagent else "user")
         assert not {"estimated", "context_usage"} & set(records[0].usage)
     finally:
         recorder.close()
@@ -507,6 +513,7 @@ async def test_empty_or_restarted_attempt_keeps_reported_usage_and_links_saved_s
     generation = runtime.chat_sessions.list_history_versions([address])[address][0]
     assert failed["session_generation_id"] == completed["session_generation_id"] == generation
     assert failed["connection_id"] == completed["connection_id"] == "openai:api-key"
+    assert failed["chat_origin"] == completed["chat_origin"] == "user"
     # Only the saved step's measured input teaches the input estimate calibration.
     assert [
         (model.split("::")[0], measured) for model, measured, _ in recorder.input_estimates

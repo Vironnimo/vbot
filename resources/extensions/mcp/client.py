@@ -639,6 +639,7 @@ class ConnectionRunner:
         ]
         self._protocol._subscriptions.clear()
         self._protocol._resource_watches.clear()
+        self._protocol._legacy_unsubscribes.clear()
         for task in background:
             task.cancel()
         tasks.update(background)

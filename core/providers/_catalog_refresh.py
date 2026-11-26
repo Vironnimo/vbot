@@ -51,6 +51,7 @@ _CATALOG_READ_WORKERS = BoundedWorkerPool(name="catalog-access", max_workers=4)
 # Automatic sweeps make one attempt per Connection, then throttle from completion.
 LOCAL_CATALOG_REFRESH_TTL_SECONDS = 30.0
 EXTERNAL_CATALOG_REFRESH_TTL_SECONDS = 3600.0
+EXTERNAL_CATALOG_RETRY_SECONDS = 30.0
 _sleep = asyncio.sleep
 _external_now = time.monotonic
 
@@ -365,17 +366,22 @@ async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
         now = _external_now()
         delay = min(
             (
-                max(
-                    1.0,
-                    runtime._external_refresh_at.get(f"{provider_id}:{connection.id}", now)
-                    + EXTERNAL_CATALOG_REFRESH_TTL_SECONDS
-                    - now,
-                )
+                _external_refresh_delay(runtime, f"{provider_id}:{connection.id}", now)
                 for provider_id, _provider, connection in targets
             ),
             default=EXTERNAL_CATALOG_REFRESH_TTL_SECONDS,
         )
         await _sleep(delay)
+
+
+def _external_refresh_delay(runtime: ProviderRuntime, key: str, now: float) -> float:
+    checked_at = runtime._external_refresh_at.get(key)
+    if checked_at is None:
+        return EXTERNAL_CATALOG_RETRY_SECONDS
+    due_in = checked_at + EXTERNAL_CATALOG_REFRESH_TTL_SECONDS - now
+    if due_in <= 0:
+        return EXTERNAL_CATALOG_RETRY_SECONDS
+    return max(1.0, due_in)
 
 
 async def refresh_external_connection(
@@ -384,7 +390,8 @@ async def refresh_external_connection(
     """Probe before taking Model-DB admission, then publish the completed catalog."""
     if ":" not in connection_id:
         connection_id = f"{provider_id}:{connection_id}"
-    provider = runtime._providers.get(provider_id)
+    providers = runtime._providers
+    provider = providers.get(provider_id)
     connection, _account = runtime._connection_config(provider, connection_id)
     if connection.type != "external":
         raise ConfigError("Connection does not use an external login")
@@ -402,6 +409,7 @@ async def refresh_external_connection(
         ):
             return runtime.external_connection_status(provider_id, connection_id)
         sessions = runtime._claude_sessions
+        checked = False
         try:
             # Starting native code and querying every Model can take tens of
             # seconds. Ollama/LM Studio publication remains available meanwhile.
@@ -409,6 +417,7 @@ async def refresh_external_connection(
             status = runtime.external_connection_status(provider_id, connection_id)
             if probe.get("status") == "busy":
                 return status
+            checked = True
             if not probe.get("connected"):
                 previous = runtime._connection_reachability.get(key)
                 runtime._connection_reachability[key] = False
@@ -457,7 +466,7 @@ async def refresh_external_connection(
                 )
             return status
         finally:
-            if sessions is runtime._claude_sessions:
+            if checked and sessions is runtime._claude_sessions and providers is runtime._providers:
                 runtime._external_refresh_at[key] = _external_now()
 
 
@@ -959,11 +968,14 @@ async def _refresh_connection_catalog(
         probe = native_probe
         if probe is None:
             sessions = runtime._claude_sessions
-            try:
-                probe = await runtime._probe_external_connection(provider.id, connection)
-            finally:
-                if sessions is runtime._claude_sessions:
-                    runtime._external_refresh_at[f"{provider.id}:{connection.id}"] = _external_now()
+            providers = runtime._providers
+            probe = await runtime._probe_external_connection(provider.id, connection)
+            if (
+                probe.get("status") != "busy"
+                and sessions is runtime._claude_sessions
+                and providers is runtime._providers
+            ):
+                runtime._external_refresh_at[f"{provider.id}:{connection.id}"] = _external_now()
         if probe.get("status") == "busy":
             raise _NativeCatalogBusyError(str(probe.get("message") or "Native Provider is busy"))
         if not probe.get("connected"):

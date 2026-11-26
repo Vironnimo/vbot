@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -12,6 +14,7 @@ from jsonschema.exceptions import SchemaError
 
 from core.extensions import ExtensionRegistrationIdentity
 from core.extensions import _callbacks as extension_callbacks
+from core.extensions import services as extension_services
 from core.extensions.extensions import ExtensionDeclarations, ExtensionRecord, ExtensionRegistry
 from core.extensions.services import (
     ExtensionService,
@@ -112,6 +115,45 @@ async def test_services_keep_kinds_schemas_and_binding_identity() -> None:
     assert owner.describe()["available"] is True
     second()
     assert owner.describe()["available"] is False
+
+
+@pytest.mark.asyncio
+async def test_description_uses_one_catalog_snapshot_during_unbind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = ExtensionServiceCatalog()
+    owner = catalog.for_owner(ExtensionRegistrationIdentity("fixture", "one"), lambda: None)
+    service = ExtensionService(
+        "fixture.read",
+        "query",
+        {"type": "object"},
+        AsyncMock(return_value={}),
+        ("fixture.items",),
+    )
+    unbind = catalog.bind([service], exclusions={"fixture.private": "Private"})
+    entered, resume = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
+    deepcopy = extension_services.copy.deepcopy
+
+    def copy_schema(schema: Any) -> Any:
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(1)
+        return deepcopy(schema)
+
+    monkeypatch.setattr(extension_services, "copy", SimpleNamespace(deepcopy=copy_schema))
+    reading = asyncio.create_task(asyncio.to_thread(owner.describe))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        unbind()
+    finally:
+        resume.set()
+        description = await reading
+        catalog.close()
+
+    assert description["available"] is True
+    assert description["services"][0]["resources"] == ["fixture.items"]
+    assert "fixture.items" in description["resources"]
+    assert description["excluded_services"] == [{"name": "fixture.private", "reason": "Private"}]
 
 
 @pytest.mark.asyncio

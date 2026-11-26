@@ -27,13 +27,13 @@ import logging
 import os
 import shutil
 from collections.abc import Iterable
-from contextlib import suppress
 from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 
 from cli.application.state import (
     NATIVE_HOST_NAMES,
+    ApplicationError,
     Installation,
     contained,
     operations,
@@ -91,16 +91,22 @@ def retire_unneeded(install: Installation) -> list[Path]:
     return retired
 
 
-def remove_retired(paths: Iterable[Path]) -> None:
+def remove_retired(install: Installation, paths: Iterable[Path]) -> None:
     """Delete retired trees and files; whatever remains is retried by the next cleanup."""
     for path in paths:
-        if path.is_file() and not path.is_symlink():
-            with suppress(OSError):
+        try:
+            if not path.name.startswith(_RETIRED_PREFIX) or path != contained(
+                install.root, f"staging/{path.name}"
+            ):
+                raise ApplicationError("Retired application files must be inside staging")
+            if path.is_file():
                 path.unlink()
-        else:
-            shutil.rmtree(path, ignore_errors=True)
-        if path.exists():
-            _LOGGER.warning("Could not completely remove %s; the next update retries", path)
+            else:
+                shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
+        except (ApplicationError, OSError) as exc:
+            _LOGGER.warning("Deferred retired application files (path=%s error=%s)", path, exc)
 
 
 def _retire(path: Path, staging: Path, retired: list[Path]) -> None:

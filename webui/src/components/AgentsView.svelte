@@ -140,8 +140,20 @@
     }
   }
 
-  function commitSharedSettings(nextSettings) {
-    sharedSettings = nextSettings;
+  function commitSharedAgentDefaults(nextSettings, fields) {
+    // Each editor's response can predate a separate Shared defaults save.
+    const agent = { ...sharedSettings.defaults?.agent };
+    for (const field of fields)
+      agent[field] = nextSettings.defaults?.agent?.[field];
+    sharedSettings = {
+      ...sharedSettings,
+      defaults: { ...sharedSettings.defaults, agent },
+    };
+    void loadAgents({ showLoading: false });
+  }
+
+  function commitSharedCompaction(nextSettings) {
+    sharedSettings = { ...sharedSettings, compaction: nextSettings.compaction };
     void loadAgents({ showLoading: false });
   }
 
@@ -563,6 +575,8 @@
       agentOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
         : agentOrderRevision;
+      // Refresh after the write to supersede a roster read captured before it.
+      if (rosterLoading) pendingAgentReload = true;
       notifyAgentsChanged();
     } catch (error) {
       agents = previousAgents;
@@ -879,7 +893,14 @@
               <div class="s-section__body">
                 <SettingsDefaultsPanel
                   settings={sharedSettings}
-                  onCommit={commitSharedSettings}
+                  onCommit={(next) =>
+                    commitSharedAgentDefaults(next, [
+                      'model',
+                      'fallback_models',
+                      'temperature',
+                      'top_p',
+                      'thinking_effort',
+                    ])}
                   onError={sharedSettingsFailure}
                   {modelsRefreshToken}
                 />
@@ -906,7 +927,11 @@
                 <SettingsAgentAccessPanel
                   settings={sharedSettings}
                   tools={availableTools}
-                  onCommit={commitSharedSettings}
+                  onCommit={(next) =>
+                    commitSharedAgentDefaults(next, [
+                      'tool_access',
+                      'allowed_skills',
+                    ])}
                   onError={sharedSettingsFailure}
                 />
               </div>
@@ -932,7 +957,8 @@
                 <SettingsToolLoadingPanel
                   settings={sharedSettings}
                   tools={availableTools}
-                  onCommit={commitSharedSettings}
+                  onCommit={(next) =>
+                    commitSharedAgentDefaults(next, ['tool_loading'])}
                   onError={sharedSettingsFailure}
                 />
               </div>
@@ -957,7 +983,8 @@
               <div class="s-section__body">
                 <SettingsPermissionRulesPanel
                   settings={sharedSettings}
-                  onCommit={commitSharedSettings}
+                  onCommit={(next) =>
+                    commitSharedAgentDefaults(next, ['permission_rules'])}
                   onError={sharedSettingsFailure}
                 />
               </div>
@@ -979,7 +1006,7 @@
               <div id="agent-shared-compaction" class="s-section__body">
                 <SettingsCompactionPanel
                   settings={sharedSettings}
-                  onCommit={commitSharedSettings}
+                  onCommit={commitSharedCompaction}
                   onError={sharedSettingsFailure}
                   {modelsRefreshToken}
                 />

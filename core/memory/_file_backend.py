@@ -7,17 +7,18 @@ import os
 import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 
+from core.memory import _revert_journal as journal
 from core.memory._definitions import (
     _BULLET_PREFIX,
     _EMPTY_SCOPE_TEXT,
     _INTERNAL_WRITER,
     _LOGGER,
     _MAX_ENTRY_LENGTH,
-    _MAX_FILE_BYTES,
     _MAX_SCOPE_BUDGET,
     _PROMPT_CUT_CONDITIONS,
     _PROMPT_CUT_LIST_HINT,
@@ -37,10 +38,20 @@ from core.memory._definitions import (
     MemoryScope,
     MemoryTextChange,
     MemoryWriter,
-    _RevertPlan,
     memory_file,
     validate_memory_prompt_mode,
     validate_memory_scope,
+)
+from core.memory._files import (
+    _decode_entries,
+    _read_entries,
+    _read_file,
+    _revert_file,
+    _scope_states,
+    _workspace_identity,
+    _write_entries,
+    _write_memory_file,
+    _write_scopes,
 )
 from core.memory._history import (
     MemoryChange,
@@ -53,9 +64,8 @@ from core.memory._history import (
     state_at,
 )
 from core.tools.file_state import FileRead
-from core.utils.atomic import atomic_write_bytes
-from core.utils.ids import is_safe_id
-from core.utils.paths import model_path
+from core.utils.atomic import sync_directory
+from core.utils.ids import is_safe_id, new_id
 
 
 class FilePinnedMemoryBackend:
@@ -64,8 +74,8 @@ class FilePinnedMemoryBackend:
     With a :class:`MemoryHistory`, every change of an Agent's entries is also
     recorded there: mutations by their writer, and changes made to the files
     outside this backend as ``external`` revisions noticed on the next Memory
-    operation for that Agent. History failures never block a mutation; a change
-    that could not be recorded is noticed as external later.
+    operation for that Agent. An ordinary mutation tolerates history failure.
+    A revert leaves an intent until its effects and history have settled.
     """
 
     # Tool calls in one assistant turn run concurrently (and the memory handler runs
@@ -115,7 +125,7 @@ class FilePinnedMemoryBackend:
     ) -> MemoryEntry:
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
-        with self._file_lock(path):
+        with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             normalized = _normalize_entry_content(content)
             if normalized in entries:
@@ -143,7 +153,7 @@ class FilePinnedMemoryBackend:
         normalized = list(dict.fromkeys(_normalize_entry_content(value) for value in contents))
         if source_document is not None and not is_safe_id(source_document[0]):
             raise MemoryError("Invalid Memory source name")
-        with self._file_lock(path):
+        with self._mutation_lock(path, writer):
             before = self._read_synced(path, validated_scope, writer)
             after = [*before, *(value for value in normalized if value not in before)]
             _enforce_scope_budget(validated_scope, after, _total(before))
@@ -174,7 +184,7 @@ class FilePinnedMemoryBackend:
     ) -> MemoryEntry:
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
-        with self._file_lock(path):
+        with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             index = _entry_index(entry_id, entries)
             normalized = _normalize_entry_content(content)
@@ -194,7 +204,7 @@ class FilePinnedMemoryBackend:
     ) -> MemoryEntry:
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
-        with self._file_lock(path):
+        with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             before = list(entries)
             index = _entry_index(entry_id, entries)
@@ -226,7 +236,7 @@ class FilePinnedMemoryBackend:
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
         normalized = _normalize_entry_content(content)
-        with self._file_lock(path):
+        with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             index = _single_match(validated_scope, entries, old_text)
             previous = entries[index]
@@ -252,7 +262,7 @@ class FilePinnedMemoryBackend:
         """Remove the single entry ``old_text`` identifies."""
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
-        with self._file_lock(path):
+        with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             before = list(entries)
             removed = entries.pop(_single_match(validated_scope, entries, old_text))
@@ -266,11 +276,13 @@ class FilePinnedMemoryBackend:
         first, so the list ends with the current state.
         """
         history = self._require_history(agent_id)
-        with self._scope_locks(workspace):
-            for scope in self._scopes:
-                path = self._path(workspace, scope)
-                history.sync(agent_id, scope, _read_entries(path), path)
-            return history.revisions(agent_id)
+        with self._scope_locks(workspace), history.owner_lock(agent_id):
+            pending = self._pending(history, agent_id)
+            if pending is None:
+                for scope in self._scopes:
+                    path = self._path(workspace, scope)
+                    history.sync(agent_id, scope, _read_entries(path), path)
+            return self._settled_revisions(history, agent_id, pending)
 
     def entries_at(
         self, workspace: Path, agent_id: str, revision_id: int | None
@@ -301,7 +313,23 @@ class FilePinnedMemoryBackend:
         """
         if self._history is None:
             return []
-        return self._history.revisions(agent_id)
+        with self._history.owner_lock(agent_id):
+            pending = self._pending(self._history, agent_id)
+            return self._settled_revisions(self._history, agent_id, pending)
+
+    @staticmethod
+    def _pending(history: MemoryHistory, owner_id: str) -> journal.RevertIntent | None:
+        path = history.revert_journal(owner_id)
+        return journal.read_intent(path) if path is not None else None
+
+    @staticmethod
+    def _settled_revisions(
+        history: MemoryHistory, owner_id: str, pending: journal.RevertIntent | None
+    ) -> list[MemoryRevision]:
+        revisions = history.revisions(owner_id)
+        if pending is None:
+            return revisions
+        return [item for item in revisions if item.revert_transaction != pending.transaction]
 
     def check_revert(
         self,
@@ -324,11 +352,17 @@ class FilePinnedMemoryBackend:
         history = self._require_history(agent_id)
         if not revision_ids:
             raise MemoryError("name at least one revision to revert")
-        with self._scope_locks(workspace):
-            plan = self._plan_revert(
-                history, agent_id, workspace, revision_ids, strict=strict, related=related
+        with self._scope_locks(workspace), history.owner_lock(agent_id):
+            intent = self._revert_intent(
+                history,
+                agent_id,
+                workspace,
+                revision_ids,
+                writer=writer,
+                strict=strict,
+                related=related,
             )
-            return tuple(plan.changed)
+            return tuple(item.scope for item in intent.scopes) if intent is not None else ()
 
     def revert(
         self,
@@ -339,11 +373,10 @@ class FilePinnedMemoryBackend:
         strict: bool = False,
         related: Collection[int] = (),
     ) -> MemoryRevertResult:
-        """Take back the changes of *revision_ids*, all of them or none.
+        """Take back the changes of *revision_ids*, resuming the same pending operation.
 
-        Returns the scopes it changed, none when the entries already match, and
-        the ``revert`` revisions that recorded them (fewer when the history could
-        not record a change). Raises :class:`MemoryRevertError` when later changes built
+        Returns the changed scopes and the ``revert`` revisions that recorded them.
+        Raises :class:`MemoryRevertError` when later changes built
         on a reverted one and :class:`MemoryBudgetError` when restored entries
         would exceed a budget, both before writing anything. With *strict*, any
         later revision outside *revision_ids* and *related* that added, removed or
@@ -352,75 +385,166 @@ class FilePinnedMemoryBackend:
         written before any is recorded: when a write fails, the scopes already
         written get their earlier content back and the failure is raised, or
         :class:`MemoryRevertIncompleteError` when that restore fails too; the
-        scopes it names are recorded as reverted.
+        scopes it names are recorded as reverted. A failure during recording
+        keeps the intent for an idempotent retry of the same revision set.
         """
         agent_id = self._writer_owner(writer) or ""
         history = self._require_history(agent_id)
         if not revision_ids:
             raise MemoryError("name at least one revision to revert")
-        with self._scope_locks(workspace):
-            plan = self._plan_revert(
-                history, agent_id, workspace, revision_ids, strict=strict, related=related
+        with self._scope_locks(workspace), history.owner_lock(agent_id):
+            path = history.revert_journal(agent_id)
+            assert path is not None
+            intent = self._revert_intent(
+                history,
+                agent_id,
+                workspace,
+                revision_ids,
+                writer=writer,
+                strict=strict,
+                related=related,
+                publish_to=path,
             )
-            changed = plan.changed
+            if intent is None:
+                return MemoryRevertResult(changed=(), revisions=())
+            return self._finish_revert(history, agent_id, path, intent, workspace)
+
+    def resume_compensation(
+        self, workspace: Path, *, writer: MemoryWriter, related: Collection[int]
+    ) -> bool:
+        """Settle a journaled rollback of this Learning Run's earlier undo."""
+        owner_id = self._writer_owner(writer)
+        history = self._history
+        if history is None or not owner_id or writer.run_id is None or not related:
+            return False
+        with self._scope_locks(workspace), history.owner_lock(owner_id):
+            pending = self._pending(history, owner_id)
+            if (
+                pending is None
+                or pending.writer.run_id != writer.run_id
+                or not set(pending.revision_ids).issubset(related)
+            ):
+                return False
+            intent = self._require_pending_revert(history, owner_id, workspace, pending)
+            path = history.revert_journal(owner_id)
+            assert path is not None
+            self._finish_revert(history, owner_id, path, intent, workspace)
+            return True
+
+    def _finish_revert(
+        self,
+        history: MemoryHistory,
+        owner_id: str,
+        path: Path,
+        intent: journal.RevertIntent,
+        workspace: Path,
+    ) -> MemoryRevertResult:
+        partial: MemoryRevertIncompleteError | None = None
+        scopes = intent.recorded_scopes
+        try:
+            # A prior exclusive publish or phase update may have reached the
+            # directory before its flush reported a failure.
+            sync_directory(path.parent)
+        except OSError as error:
+            raise MemoryRevertIncompleteError(scopes or (), error, pending=True) from error
+        if scopes is None:
+            states = _scope_states(workspace, intent)
             try:
-                _write_scopes(
-                    {scope: plan.paths[scope] for scope in changed}, plan.reverted, plan.originals
-                )
+                scopes = _write_scopes(workspace, intent, states)
             except MemoryRevertIncompleteError as error:
-                _LOGGER.warning(
-                    "Memory revert failed part-way (agent=%s project=%s scopes=%s actor=%s)",
-                    writer.agent_id or "unknown",
-                    writer.project_id or "none",
-                    ",".join(error.changed),
-                    writer.actor,
-                )
-                # The scopes left reverted keep their record, so a later revert
-                # of the same revisions only takes back the rest.
-                error.revisions = self._record_reverts(plan, error.changed, writer)
+                partial = error
+                scopes = error.changed
+            except Exception:
+                # Every file has either stayed unchanged or been restored.
+                journal.retire_intent(path)
                 raise
-            recorded = self._record_reverts(plan, changed, writer)
-            return MemoryRevertResult(changed=tuple(changed), revisions=recorded)
+            try:
+                if any(states.values()):
+                    sync_directory(workspace)
+                journal.write_intent(path, replace(intent, recorded_scopes=scopes))
+            except Exception as error:
+                raise MemoryRevertIncompleteError(scopes, error, pending=True) from error
+        try:
+            recorded = self._record_reverts(history, owner_id, intent, workspace, scopes)
+            journal.retire_intent(path)
+        except Exception as error:
+            raise MemoryRevertIncompleteError(scopes, error, pending=True) from error
+        for item in intent.scopes:
+            if item.scope in scopes:
+                before = _decode_entries(self._path(workspace, item.scope), item.original)
+                _log_mutation("reverted", item.scope, before, item.entries, intent.writer)
+        if partial is not None:
+            writer = intent.writer
+            _LOGGER.warning(
+                "Memory revert failed part-way (agent=%s project=%s scopes=%s actor=%s)",
+                writer.agent_id or "unknown",
+                writer.project_id or "none",
+                ",".join(partial.changed),
+                writer.actor,
+            )
+            partial.revisions = recorded
+            raise partial
+        return MemoryRevertResult(changed=scopes, revisions=recorded)
 
     def _record_reverts(
-        self, plan: _RevertPlan, scopes: Sequence[MemoryScope], writer: MemoryWriter
+        self,
+        history: MemoryHistory,
+        owner_id: str,
+        intent: journal.RevertIntent,
+        workspace: Path,
+        scopes: Sequence[MemoryScope],
     ) -> tuple[MemoryRevision, ...]:
-        """Log and record the reverted entries of *scopes*; return the recorded revisions."""
         recorded: list[MemoryRevision] = []
-        for scope in scopes:
-            _log_mutation("reverted", scope, plan.current[scope], plan.reverted[scope], writer)
-            revision = self._record(
+        writer = intent.writer
+        for item in intent.scopes:
+            scope = item.scope
+            if scope not in scopes:
+                continue
+            before = _decode_entries(self._path(workspace, scope), item.original)
+            revision = history.record(
+                owner_id,
                 scope,
-                "revert",
-                plan.current[scope],
-                plan.reverted[scope],
-                writer,
-                reverts=[target.id for target in plan.targets if target.scope == scope],
+                kind="revert",
+                actor=writer.actor,
+                changes=diff_entries(before, item.entries),
+                entries=item.entries,
+                session_id=writer.session_id,
+                run_id=writer.run_id,
+                run_kind=writer.run_kind,
+                agent_id=writer.agent_id if self._project else None,
+                reverts=item.revisions,
+                revert_transaction=intent.transaction,
             )
-            if revision is not None:
-                recorded.append(revision)
+            if revision is None:
+                raise MemoryError("The Memory undo could not record its revision.")
+            recorded.append(revision)
         return tuple(recorded)
 
-    def _plan_revert(
+    def _revert_intent(
         self,
         history: MemoryHistory,
         agent_id: str,
         workspace: Path,
         revision_ids: Sequence[int],
         *,
+        writer: MemoryWriter,
         strict: bool,
         related: Collection[int],
-    ) -> _RevertPlan:
-        """Plan a revert under the scope locks: what each scope would read afterwards.
+        publish_to: Path | None = None,
+    ) -> journal.RevertIntent | None:
+        """Load the matching intent or preflight a new revert under the owner locks."""
+        pending = self._pending(history, agent_id)
+        if pending is not None:
+            if set(pending.revision_ids) != set(revision_ids):
+                raise MemoryError("A Memory undo is pending. Retry the same revisions first.")
+            return self._require_pending_revert(history, agent_id, workspace, pending)
 
-        Raises :class:`MemoryRevertError`, :class:`MemoryBudgetError` or
-        :class:`MemoryError` when the revert cannot run.
-        """
+        workspace_id = _workspace_identity(workspace)
         paths = {scope: self._path(workspace, scope) for scope in self._scopes}
-        originals = {scope: _read_file(path) for scope, path in paths.items()}
+        originals = {scope: _revert_file(path) for scope, path in paths.items()}
         current: dict[MemoryScope, list[str]] = {}
         for scope, path in paths.items():
-            current[scope] = _decode_entries(path, originals[scope])
+            current[scope] = _decode_entries(path, originals[scope][0])
             history.sync(agent_id, scope, current[scope], path)
         revisions = history.revisions(agent_id)
         targets = _require_revisions(revisions, revision_ids)
@@ -440,7 +564,43 @@ class FilePinnedMemoryBackend:
         changed = [scope for scope in self._scopes if reverted[scope] != current[scope]]
         for scope in changed:
             _enforce_scope_budget(scope, reverted[scope], _total(current[scope]))
-        return _RevertPlan(paths, originals, current, reverted, targets, changed)
+        if not changed:
+            return None
+        planned = journal.RevertIntent(
+            transaction=new_id("memrev"),
+            workspace=workspace_id,
+            history_head=revisions[-1].id,
+            revision_ids=tuple(dict.fromkeys(revision_ids)),
+            writer=writer,
+            scopes=tuple(
+                journal.RevertScope(
+                    scope,
+                    *originals[scope],
+                    tuple(reverted[scope]),
+                    tuple(item.id for item in targets if item.scope == scope),
+                )
+                for scope in changed
+            ),
+        )
+        if publish_to is not None:
+            journal.write_intent(publish_to, planned, new=True)
+        return planned
+
+    def _require_pending_revert(
+        self, history: MemoryHistory, owner_id: str, workspace: Path, pending: journal.RevertIntent
+    ) -> journal.RevertIntent:
+        pending_scopes = tuple(item.scope for item in pending.scopes)
+        if tuple(scope for scope in self._scopes if scope in pending_scopes) != pending_scopes:
+            raise MemoryError("The pending Memory undo belongs to another scope.")
+        revisions = history.revisions(owner_id)
+        if not any(item.id == pending.history_head for item in revisions) or any(
+            item.id > pending.history_head and item.revert_transaction != pending.transaction
+            for item in revisions
+        ):
+            raise MemoryError("Memory history changed while an undo was pending.")
+        if pending.recorded_scopes is None:
+            _scope_states(workspace, pending)
+        return pending
 
     def scope_usage(self, workspace: Path, scope: MemoryScope) -> tuple[int, int]:
         """Return a scope's used characters and its budget."""
@@ -562,6 +722,17 @@ class FilePinnedMemoryBackend:
         return memory_file(workspace, scope)
 
     @contextmanager
+    def _mutation_lock(self, path: Path, writer: MemoryWriter) -> Iterator[None]:
+        owner_id = self._writer_owner(writer)
+        lock = (
+            self._history.owner_lock(owner_id)
+            if self._history is not None and owner_id
+            else nullcontext()
+        )
+        with self._file_lock(path), lock:
+            yield
+
+    @contextmanager
     def _scope_locks(self, workspace: Path) -> Iterator[None]:
         # Always in the owner's scope order; single-scope mutations hold one lock.
         with ExitStack() as stack:
@@ -576,8 +747,12 @@ class FilePinnedMemoryBackend:
         return self._history
 
     def _read_synced(self, path: Path, scope: MemoryScope, writer: MemoryWriter) -> list[str]:
-        entries = _read_entries(path)
         owner_id = self._writer_owner(writer)
+        if self._history is not None and owner_id:
+            pending = self._history.revert_journal(owner_id)
+            if pending is not None and journal.pending(pending):
+                raise MemoryError(journal.MUTATION_PENDING)
+        entries = _read_entries(path)
         if self._history is not None and owner_id:
             try:
                 self._history.sync(owner_id, scope, entries, path)
@@ -637,155 +812,6 @@ class FilePinnedMemoryBackend:
             return None
 
 
-def _read_entries(path: Path) -> list[str]:
-    """Read a memory file's entries — its optionally indented bullet lines, in order.
-
-    The file holds only entries now (no preamble, no section heading), so every
-    line whose left-stripped content starts with ``- `` is an entry and anything
-    else is ignored. A not-yet-created file reads as no entries — lazy ownership:
-    the file is created only on the first write. A file that cannot be read, or
-    whose content is not UTF-8 text, raises :class:`MemoryError`.
-    """
-    return _decode_entries(path, _read_file(path))
-
-
-def _read_file(path: Path, *, on_read: Callable[[FileRead], None] | None = None) -> bytes | None:
-    """Return a memory file's content, or ``None`` when it does not exist yet."""
-    try:
-        with path.open("rb") as handle:
-            status = os.fstat(handle.fileno())
-            stamp = (status.st_mtime, status.st_size)
-            content = handle.read(_MAX_FILE_BYTES + 1)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise MemoryError(
-            f"failed to read memory file {model_path(path)}: {_os_error_text(exc)}"
-        ) from exc
-    if len(content) > _MAX_FILE_BYTES:
-        raise MemoryError(
-            f"Memory file {model_path(path)} exceeds the {_MAX_FILE_BYTES // 1024} KiB limit. "
-            "Nothing was changed. Inspect and shorten this file with file tools or a text "
-            "editor before using Memory again."
-        )
-    if on_read is not None:
-        on_read((path.resolve(), stamp))
-    return content
-
-
-def _decode_entries(path: Path, content: bytes | None) -> list[str]:
-    """Return the entries in a memory file's *content*; a missing file has none."""
-    if content is None:
-        return []
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise MemoryError(f"failed to read memory file {model_path(path)}: {exc}") from exc
-    return _parse_entries(text)
-
-
-def _parse_entries(text: str) -> list[str]:
-    entries = [
-        _strip_entry_bullet(line)
-        for line in text.splitlines()
-        if line.lstrip().startswith(_BULLET_PREFIX)
-    ]
-    return [entry for entry in entries if entry]
-
-
-def _strip_entry_bullet(line: str) -> str:
-    # Entries are normalized to a single line and written behind a "- " prefix, so a
-    # leading-dash entry round-trips by stripping the prefix exactly once. No "\-"
-    # unescaping: nothing writes it, and replacing it would corrupt literal "\-" content.
-    return line.lstrip().removeprefix(_BULLET_PREFIX).strip()
-
-
-def _write_entries(path: Path, entries: list[str]) -> None:
-    # LF on every platform: the file is vBot-owned data, and reading accepts any line ending.
-    _write_memory_file(path, _render_entries_file(entries))
-
-
-def _write_memory_file(path: Path, text: str) -> None:
-    try:
-        atomic_write_bytes(path, text.encode("utf-8"))
-    except OSError as exc:
-        raise MemoryError(
-            f"failed to write memory file {model_path(path)}: {_os_error_text(exc)}"
-        ) from exc
-
-
-def _os_error_text(error: OSError) -> str:
-    """Return the OS reason without the path, which the error spells natively."""
-    return error.strerror or str(error)
-
-
-def _write_scopes(
-    paths: dict[MemoryScope, Path],
-    entries: dict[MemoryScope, list[str]],
-    originals: dict[MemoryScope, bytes | None],
-) -> None:
-    """Write the *entries* of every scope in *paths*, all of them or none.
-
-    When a write fails, each scope already written gets its *originals* content
-    back (a file that did not exist is removed again) and the failure is raised.
-    When a restore fails too, :class:`MemoryRevertIncompleteError` names the
-    scopes left with their new entries.
-    """
-    written: list[MemoryScope] = []
-    try:
-        for scope, path in paths.items():
-            # A durability failure can follow the successful atomic replacement.
-            # Include this attempt; restoring unchanged original bytes is a no-op.
-            written.append(scope)
-            _write_entries(path, entries[scope])
-    except Exception as failure:
-        unrestored: list[MemoryScope] = []
-        for scope in written:
-            try:
-                _restore_file(
-                    paths[scope],
-                    originals[scope],
-                    _render_entries_file(entries[scope]).encode("utf-8"),
-                )
-            except MemoryError:
-                unrestored.append(scope)
-        if unrestored:
-            raise MemoryRevertIncompleteError(unrestored, failure) from failure
-        raise
-
-
-def _restore_file(path: Path, content: bytes | None, written: bytes) -> None:
-    """Restore our write only while no newer outside change has replaced it."""
-    current = _read_file(path)
-    if current == content:
-        return
-    if current != written:
-        raise MemoryError(f"memory file changed before it could be restored: {path}")
-    try:
-        if content is None:
-            path.unlink(missing_ok=True)
-        else:
-            atomic_write_bytes(path, content)
-    except OSError as exc:
-        raise MemoryError(f"failed to restore memory file {path}: {exc}") from exc
-
-
-def _render_entries_file(entries: list[str]) -> str:
-    """Render the on-disk memory file: one ``- `` bullet per entry, nothing else.
-
-    An empty entry list renders an empty file — the last ``remove`` leaves the file
-    present but empty, which reads back as no entries.
-    """
-    if not entries:
-        return ""
-    lines = [f"{_BULLET_PREFIX}{_escape_entry_content(entry)}" for entry in entries]
-    return "\n".join(lines) + "\n"
-
-
-def _escape_entry_content(content: str) -> str:
-    return content.replace("\n", " ").replace("\r", " ").strip()
-
-
 def _normalize_entry_content(content: object) -> str:
     if not isinstance(content, str):
         raise MemoryError("content must be a string")
@@ -806,12 +832,12 @@ def _normalize_entry_content(content: object) -> str:
 def _log_mutation(
     event: str,
     scope: MemoryScope,
-    before: list[str],
-    after: list[str],
+    before: Sequence[str],
+    after: Sequence[str],
     writer: MemoryWriter,
 ) -> None:
     """Log one changed Memory file: counts and sizes only, never entry text."""
-    if before == after:
+    if list(before) == list(after):
         return
     _LOGGER.info(
         "Memory entry %s (agent=%s project=%s scope=%s actor=%s entries=%d chars_delta=%+d)",

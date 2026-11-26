@@ -553,6 +553,31 @@ async def test_agent_update_applies_a_mutable_field(
 
 
 @pytest.mark.asyncio
+async def test_only_a_changed_agent_start_value_pins_legacy_session_settings(
+    tmp_path: Path,
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    session = state.runtime.chat_sessions.create("coder", session_id="legacy")
+    metadata = state.runtime.chat_sessions.get_metadata(session.address)
+    raw_agent = state.runtime.agents.get_raw("coder")
+
+    await rpc_result(
+        state,
+        "agent.update",
+        id="coder",
+        model=raw_agent.model,
+        thinking_effort=raw_agent.thinking_effort,
+    )
+    assert state.runtime.chat_sessions.get_metadata(session.address) == metadata
+
+    await rpc_result(state, "agent.update", id="coder", thinking_effort="high")
+    assert state.runtime.chat_sessions.get_metadata(session.address)["agent_overrides"] == {
+        "model": raw_agent.model,
+        "thinking_effort_default": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_workspace_is_set_by_update_only(tmp_path: Path) -> None:
     state = make_state(tmp_path, StubAdapter())
     workspace = tmp_path / "updated-workspace"

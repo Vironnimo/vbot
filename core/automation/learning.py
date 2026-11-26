@@ -542,6 +542,8 @@ class LearningChanges:
             self._check_skill_subjects(
                 histories, agent_id, [run_id], validated=validate is not None
             )
+            if self._resume_memory_compensations(histories, agent_id, run_id, workspace):
+                histories = self._read(agent_id)
             skill_plans = histories.skill_undos(run_id, skill_revisions or {})
             memory_plans = histories.memory_undos(agent_id, run_id, workspace)
             if not memory_plans and not skill_plans:
@@ -595,7 +597,7 @@ class LearningChanges:
                         related=plan.related,
                     )
                 except Exception as error:
-                    restored = self._restore_memory(agent_id, actor, applied)
+                    restored = self._restore_memory(agent_id, run_id, actor, applied)
                     failure = self._fail_after_skills(
                         agent_id,
                         run_id,
@@ -697,6 +699,7 @@ class LearningChanges:
     def _restore_memory(
         self,
         agent_id: str,
+        run_id: str,
         actor: str,
         applied: Sequence[tuple[_MemoryUndo, MemoryRevertResult]],
     ) -> bool:
@@ -711,7 +714,7 @@ class LearningChanges:
                 self._memory.revert(
                     plan.workspace,
                     [revision.id for revision in result.revisions],
-                    writer=plan.writer(agent_id, actor),
+                    writer=replace(plan.writer(agent_id, actor), run_id=run_id),
                 )
             except Exception:
                 restored = False
@@ -721,6 +724,38 @@ class LearningChanges:
                     plan.project_id,
                 )
         return restored
+
+    def _resume_memory_compensations(
+        self, histories: _Histories, agent_id: str, run_id: str, workspace: Path
+    ) -> bool:
+        """Settle a prior compensation before deciding which owners remain undone."""
+        owners = [
+            (None, workspace, _lineage(histories.memory, run_id)),
+            *[
+                (project_id, anchor, _lineage(history, run_id, agent_id=agent_id))
+                for project_id, (anchor, history) in histories.projects.items()
+            ],
+        ]
+        resumed = False
+        for project_id, path, related in owners:
+            if not related:
+                continue
+            try:
+                resumed = (
+                    self._memory.resume_compensation(
+                        path,
+                        writer=MemoryWriter(
+                            agent_id=agent_id, project_id=project_id, run_id=run_id
+                        ),
+                        related=related,
+                    )
+                    or resumed
+                )
+            except MemoryError as error:
+                raise LearningUndoFailedError(
+                    f"A prior Memory undo still needs recovery. {error}"
+                ) from error
+        return resumed
 
     @contextmanager
     def _refusals(
@@ -846,7 +881,9 @@ class LearningChanges:
             if isinstance(failure, MemoryRevertError):
                 return self._memory_conflict(agent_id, failure, project_id=project_id)
             return LearningUndoFailedError(f"The undo failed and nothing was changed: {failure}")
-        if incomplete is not None:
+        if incomplete is not None and incomplete.pending:
+            memory_part = "a Memory undo is pending."
+        elif incomplete is not None:
             names = " and ".join(_MEMORY_SCOPE_NAMES[scope] for scope in incomplete.changed)
             memory_part = (
                 f"the {names} changes were undone, the other Memory changes were not "

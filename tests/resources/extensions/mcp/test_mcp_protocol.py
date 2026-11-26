@@ -1439,6 +1439,45 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
 
 
 @pytest.mark.asyncio
+async def test_catalog_list_failure_keeps_the_notification_subscription(host, server, monkeypatch):
+    attempts = 0
+
+    async def invoke(operation, arguments):
+        nonlocal attempts
+        assert (operation, arguments) == ("catalog", {})
+        attempts += 1
+        if attempts == 1:
+            raise ValueError("list unavailable")
+        return {}
+
+    async def events():
+        for _ in range(2):
+            yield types.ToolListChangedNotification()
+
+    @asynccontextmanager
+    async def listen(**_options):
+        yield events()
+
+    runner = runner_for(host, server, monkeypatch)
+    runner.client = SimpleNamespace(
+        protocol_version="2026-07-28",
+        server_capabilities=types.ServerCapabilities(
+            tools=types.ToolsCapability(list_changed=True)
+        ),
+        listen=listen,
+    )
+    monkeypatch.setattr(runner, "invoke", invoke)
+    await runner._protocol._watch_catalog()
+
+    assert attempts == 2
+    assert [event["kind"] for event in runner.events()["events"]] == [
+        "catalog_changed",
+        "subscription_failed",
+        "catalog_changed",
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [False, True], ids=["listen", "legacy-subscribe"])
 async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
     host, monkeypatch, legacy
@@ -1589,6 +1628,45 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
             subscribing.cancel()
             await asyncio.gather(subscribing, return_exceptions=True)
         await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_legacy_unsubscribe_can_be_retried(host, server, monkeypatch):
+    remote = set()
+    unsubscribe_attempts = 0
+    uri = "test://watched"
+
+    async def subscribe(value):
+        remote.add(value)
+
+    async def unsubscribe(value):
+        nonlocal unsubscribe_attempts
+        unsubscribe_attempts += 1
+        if unsubscribe_attempts == 1:
+            raise ValueError("unsubscribe temporarily unavailable")
+        remote.remove(value)
+
+    runner = runner_for(host, server, monkeypatch)
+    runner.client = SimpleNamespace(
+        protocol_version="2025-11-25",
+        subscribe_resource=subscribe,
+        unsubscribe_resource=unsubscribe,
+    )
+
+    async def perform(operation):
+        return await runner._protocol._perform(operation, {"uri": uri}, None)
+
+    try:
+        await perform("resources/subscribe")
+        with pytest.raises(ValueError):
+            await perform("resources/unsubscribe")
+        assert remote == {uri}
+        assert await perform("resources/unsubscribe") == {"unsubscribed": uri}
+        assert not remote
+        assert await perform("resources/unsubscribe") == {"unsubscribed": uri}
+        assert unsubscribe_attempts == 2
+    finally:
+        await runner._stop_work()
 
 
 @pytest.mark.asyncio

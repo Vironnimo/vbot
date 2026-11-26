@@ -52,6 +52,8 @@ Connect registers and publishes `resource_changed(kind="clients")` before the he
 
 The registry emits one `INFO` log at each logical app-client presence boundary: the first active registration for a client-minted `connection_id` logs connect, and removal of its last active registration logs disconnect with the elapsed duration. Overlapping old/new sockets during a reconnect therefore remain one logged presence cycle even though both momentary socket entries may briefly exist in the roster. Log rows use only the normalized accessor/browser/OS labels and the first eight characters of the client id; they never include the raw User-Agent. Connections without a client-minted id are treated as independent registrations.
 
+Browser and Desktop WebUI clients mint the presence id per document (`webui/source-map.md`). Device credentials have their own lifecycle (`access.md`).
+
 ## Run bridge
 
 `server/rpc/event_bridge.py` subscribes to every Run started by the shared `ChatRunManager`, including RPC starts, queued starts, Automation, and Sub-Agent work. The bridge is idempotent within a bounded Run-id retention window so manager callbacks and explicit RPC bridging cannot duplicate summaries.

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount } from 'svelte';
 
+import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import {
   buttonByAriaLabel,
@@ -268,6 +269,46 @@ describe('SettingsView Providers', () => {
   // A Provider refresh (modelsRefreshToken) re-reads settings and applies
   // only Provider and local Model state; other editors keep their drafts.
   describe('Provider refresh', () => {
+    it.each(['general', 'providers'])(
+      'refreshes Providers after an invalidation during the initial read on %s',
+      async (page) => {
+        const first = deferred();
+        const initial = settingsPayload();
+        const latest = settingsPayload({ includeSecondEligibleProvider: true });
+        const fallback = createSettingsRpcMock({ settings: latest });
+        const reads = vi
+          .fn()
+          .mockReturnValueOnce(first.promise)
+          .mockResolvedValue(latest);
+        rpcMock.mockImplementation((method, params) =>
+          method === 'settings.get' ? reads() : fallback(method, params),
+        );
+        const onSettingsCommit = vi.fn();
+        const props = reactiveProps({
+          modelsRefreshToken: 0,
+          navigation: createStandaloneNavigation([page]),
+          onSettingsCommit,
+        });
+        mountView(props);
+        expect(reads).toHaveBeenCalledOnce();
+
+        props.modelsRefreshToken += 1;
+        await flushAsyncUpdates();
+        expect(reads).toHaveBeenCalledOnce();
+        first.resolve(initial);
+        await flushAsyncUpdates();
+
+        expect(reads).toHaveBeenCalledTimes(2);
+        expect(onSettingsCommit).toHaveBeenCalledWith(
+          expect.objectContaining({ providers: latest.providers }),
+        );
+        if (page === 'providers') {
+          await waitForCondition(() => buttonByText('Add provider'));
+          expect(providerRow('Groq')).toBeTruthy();
+        }
+      },
+    );
+
     it('keeps an unrelated draft and in-flight save mounted across a refresh', async () => {
       const save = deferred();
       rpcMock.mockImplementation(

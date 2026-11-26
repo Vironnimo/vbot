@@ -958,6 +958,47 @@ async def test_failed_codex_websockets_fall_back_to_sse_for_a_bounded_time(
 
 
 @pytest.mark.asyncio
+async def test_a_retired_handshake_rejection_cannot_put_a_connection_back_into_sse() -> None:
+    transports = ResponsesTransports()
+    connection = ("openai", "subscription")
+    dispatched, release = asyncio.Event(), asyncio.Event()
+    active = FakeCodexWebSocket([_final_turn("resp_ws")])
+
+    async def connect(_url: str, **_kwargs: Any) -> Any:
+        if dispatched.is_set():
+            return active
+        dispatched.set()
+        await release.wait()
+        raise _handshake_refused(426)
+
+    adapter = codex_adapter(
+        responses_websocket_connect=connect,
+        responses_transports=transports,
+        responses_connection=connection,
+    )
+    with respx.mock:
+        sse = respx.post(OPENAI_SUBSCRIPTION_URL).mock(
+            return_value=codex_sse_response(
+                {"id": "resp_sse", "status": "completed", "output": [dict(_FINAL_MESSAGE_ITEM)]}
+            )
+        )
+        retired = asyncio.create_task(_stream(adapter, SAMPLE_MESSAGES))
+        try:
+            await dispatched.wait()
+            await transports.close_connection(*connection)
+            release.set()
+            await retired
+            await _stream(adapter, SAMPLE_MESSAGES)
+            assert sse.call_count == 1
+            assert len(active.sent_payloads) == 1
+        finally:
+            release.set()
+            await asyncio.gather(retired, return_exceptions=True)
+            await adapter.aclose()
+            await transports.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_sse() -> None:
     """Close code 1009 refuses the message, not the Connection: that request goes over
     SSE without a fresh-socket retry, later requests as large skip the WebSocket, and
@@ -1082,6 +1123,42 @@ async def test_pending_subscription_handshake_can_be_invalidated(action: str) ->
     await adapter.aclose()
     await shared.aclose()
     assert unused.closed and not unused.sent_payloads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close_session", [False, True], ids=["connection", "session"])
+async def test_invalidating_a_dispatched_handshake_retires_its_socket(close_session: bool) -> None:
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+    socket = FakeCodexWebSocket([_final_turn("resp_1")])
+
+    async def connect(_url: str, **_kwargs: Any) -> Any:
+        connecting.set()
+        await release.wait()
+        return socket
+
+    shared = ResponsesTransports()
+    adapter = codex_adapter(
+        responses_websocket_connect=connect,
+        responses_transports=shared,
+        responses_connection=("openai", "subscription"),
+    )
+    streaming = asyncio.create_task(_stream(adapter, SAMPLE_MESSAGES))
+    try:
+        await connecting.wait()
+        if close_session:
+            await shared.close_conversations([CONVERSATION_ID])
+        else:
+            await shared.close_connection("openai", "subscription")
+        release.set()
+        await streaming
+        assert len(socket.sent_payloads) == 1
+        assert socket.closed
+    finally:
+        release.set()
+        await asyncio.gather(streaming, return_exceptions=True)
+        await adapter.aclose()
+        await shared.aclose()
 
 
 @pytest.mark.asyncio
@@ -1313,6 +1390,45 @@ async def test_closing_a_session_or_connection_closes_its_kept_sockets(closing: 
     assert unrelated.closed is (closing == "provider")
     assert transports.websocket_available(subscription) is (closing != "session")
     await transports.aclose()
+
+
+@pytest.mark.asyncio
+async def test_connection_close_does_not_wait_for_an_unrelated_session_handshake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transports = ResponsesTransports()
+    socket = FakeCodexWebSocket([_final_turn("resp_1")])
+    closing, release = asyncio.Event(), asyncio.Event()
+    close = socket.close
+
+    async def delayed_close() -> None:
+        closing.set()
+        await release.wait()
+        await close()
+
+    monkeypatch.setattr(socket, "close", delayed_close)
+    adapter = codex_adapter(
+        responses_websocket_connect=FakeCodexWebSocketConnector([socket]),
+        responses_transports=transports,
+        responses_connection=("openai", "subscription"),
+    )
+    await _send(adapter)
+    retiring = asyncio.create_task(transports.close_conversations([CONVERSATION_ID]))
+    unrelated: asyncio.Task[None] | None = None
+    try:
+        await closing.wait()
+        unrelated = asyncio.create_task(transports.close_connection("openai", "api-key"))
+        await asyncio.sleep(0)
+        assert unrelated.done()
+        assert not retiring.done()
+    finally:
+        release.set()
+        if unrelated is not None:
+            await unrelated
+        await retiring
+        await adapter.aclose()
+        await transports.aclose()
+    assert socket.closed
 
 
 # ---------------------------------------------------------------------------

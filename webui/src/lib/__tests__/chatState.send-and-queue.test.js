@@ -308,6 +308,58 @@ describe('send and edit admission', () => {
     expect(session.status).not.toBe('running');
   });
 
+  it.each(['existing', 'first'])(
+    'reconciles the canonical destination of a moved receipt for an %s send',
+    async (kind) => {
+      const startChatRun = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new ApiClientError('network_error', 'Disconnected'),
+        )
+        .mockResolvedValue({
+          accepted: true,
+          agent_id: 'writer@vbot',
+          session_id: 'one',
+          generation_id: 'original',
+          session_moved: true,
+          session_available: true,
+          input_state: 'started',
+          run_id: 'old-run',
+        });
+      const loadChatHistory = vi.fn().mockResolvedValue({
+        messages: [],
+        runs: [],
+        history_generation: 'original',
+      });
+      const onSessionCreated = vi.fn();
+      const { chatState, controller, runStream } = setupController({
+        operationOverrides: { startChatRun, loadChatHistory },
+        onSessionCreated,
+      });
+      const source = ensureSessionState(chatState, 'alpha', 'one');
+      source.historyGeneration = 'original';
+      const send =
+        kind === 'existing'
+          ? controller.sendMessage(source, 'Once')
+          : controller.sendToNewSession(
+              { agentAddress: 'alpha', key: 'draft' },
+              'Once',
+            );
+
+      expect(await send).toMatchObject({ kind: 'accepted', runId: 'old-run' });
+      expect(startChatRun.mock.calls[0][0]).toEqual(
+        startChatRun.mock.calls[1][0],
+      );
+      expect(loadChatHistory).toHaveBeenCalledTimes(1);
+      expect(loadChatHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ agent_id: 'writer@vbot', session_id: 'one' }),
+      );
+      expect(onSessionCreated).not.toHaveBeenCalled();
+      expect(runStream.subscribeToRun).not.toHaveBeenCalled();
+      expect(source.currentRun).toBeNull();
+    },
+  );
+
   it('reconciles queued and started send outcomes into Session state', async () => {
     const startChatRun = vi
       .fn()

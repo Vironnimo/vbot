@@ -15,7 +15,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from core.debug import DebugContext
 from core.model_tasks.embeddings_providers import EmbeddingUsage
@@ -101,6 +101,15 @@ class TaskUsageContext:
     group_id: str | None = None
 
 
+class _TaskUsageScope(TypedDict):
+    agent_id: str | None
+    session_id: str | None
+    run_id: str | None
+    project_id: str | None
+    owner_name: str | None
+    group_id: str | None
+
+
 def task_debug_context(
     context: TaskUsageContext | None,
     target: TaskModelTargetRef,
@@ -147,7 +156,7 @@ class TaskUsage:
         self._recorder = recorder
         self._kind = kind
         self._target = target
-        self._context = {
+        self._context: _TaskUsageScope = {
             "agent_id": context.agent_id if context is not None else agent_id,
             "session_id": context.session_id if context is not None else session_id,
             "run_id": context.run_id if context is not None else run_id,

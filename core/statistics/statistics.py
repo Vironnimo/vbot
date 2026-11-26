@@ -41,7 +41,6 @@ from core.statistics.index import (
     IndexView,
     StatisticsIndex,
     StatisticsScope,
-    _source,
 )
 from core.statistics.model_routes import ModelRouteUse, load_model_route_use
 from core.statistics.report import (
@@ -349,13 +348,7 @@ class StatisticsService:
         return self._index.read(
             self._sessions,
             _index_scopes(self._statistics_scopes(), self._extension_sessions()),
-            lambda view: load_model_route_use(
-                view.connection,
-                since=since,
-                retained_origins=lambda requests: _source(
-                    self._sessions.retained_usage_origins, requests
-                ),
-            ),
+            lambda view: load_model_route_use(view.connection, since=since),
             usage_recorder=self._usage_recorder,
             pricing_lookup=self._pricing_lookup,
         )

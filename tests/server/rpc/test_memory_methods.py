@@ -11,7 +11,7 @@ from typing import Any, Literal, override
 
 import pytest
 
-import core.memory._file_backend as memory_module
+import core.memory._files as memory_module
 from core.agents import AgentStore
 from core.memory import MemoryError, MemoryService
 from core.memory._history import MemoryHistory
@@ -202,11 +202,7 @@ async def test_memory_revert_announces_changed_files_without_a_recorded_revision
 
     response = await call(state, "memory.revert", agent_id="coder", revisions=[1, 2])
 
-    if failure == "history-not-recorded":
-        assert response["result"]["revisions"] == []
-        assert response["result"]["scopes"] == {"agent": [], "user": []}
-    else:
-        assert response["error"]["code"] == "domain_error"
+    assert response["error"]["code"] == "domain_error"
     # Open views refresh after every revert that changed a file.
     assert resource_changes(state) == [_CODER_MEMORIES] * 3
 

@@ -253,6 +253,55 @@ describe('Projects controller loading', () => {
     expect(state.projects).toMatchObject([{ project_id: 'new-project' }]);
   });
 
+  it('keeps a saved Team override after an older scan finishes', async () => {
+    const stale = deferred();
+    const scan = (model) => ({
+      team: [{ agent_id: 'builder', overrides: { model } }],
+    });
+    const initial = scan('test/before');
+    const saved = scan('test/saved');
+    const { controller, state } = await loadedController(
+      {},
+      {
+        showProject: vi
+          .fn()
+          .mockResolvedValueOnce({ scan: initial })
+          .mockReturnValueOnce(stale.promise),
+        setOverride: vi.fn().mockResolvedValue({ scan: saved }),
+      },
+    );
+    const oldRead = controller.refreshScan();
+    controller.updateOverrideDraft('builder', 'model', 'test/saved');
+    await expect(
+      controller.setMemberOverride('builder', 'model'),
+    ).resolves.toBe(true);
+
+    stale.resolve({ scan: initial });
+    await oldRead;
+
+    expect(state.overrideDrafts.builder.model).toBe('test/saved');
+    expect(state.activeTeam[0].overrides.model).toBe('test/saved');
+    expect(controller.pendingOverrideChanges()).toEqual([]);
+    expect(state.scanLoading).toBe(false);
+  });
+
+  it('keeps the next visit’s source draft after a rejected folder add', async () => {
+    const write = deferred();
+    const { controller, state } = await loadedController(
+      {},
+      { setProject: vi.fn().mockReturnValue(write.promise) },
+    );
+    const add = controller.addSkillFolders(['team-skills']);
+    const nextEdit = structuredClone(state.editForm.sources);
+    controller.selectProject('demo', {});
+    controller.updateEditField('sources', nextEdit);
+
+    write.reject(new Error('old write rejected'));
+    await expect(add).resolves.toEqual({ ok: false, error: '' });
+    expect(state.editForm.sources).toEqual(nextEdit);
+    expect(controller.pendingChanges()).toMatchObject({ sources: nextEdit });
+  });
+
   it('reloads Projects on token changes and defers replacement while a modal is open', async () => {
     const oldProject = {
       project_id: 'project-one',
@@ -853,6 +902,37 @@ describe('Projects controller add dialog', () => {
       cwd_exists: false,
       sources: [],
     });
+  });
+
+  it('leaves the most recent detection in place when a path is entered again', async () => {
+    vi.useFakeTimers();
+    const old = deferred();
+    const current = deferred();
+    const newSources = [{ id: 'opencode.agents', agents: 2, skills: 0 }];
+    const detectProject = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise);
+    const controller = createProjectsController({
+      operations: operations({ detectProject }),
+      detectDelayMs: 20,
+    });
+    controller.openAdd();
+    controller.updateAddField('cwd', cwd);
+    await vi.advanceTimersByTimeAsync(20);
+    controller.updateAddField('cwd', 'C:/another');
+    controller.updateAddField('cwd', cwd);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(detectProject.mock.calls).toEqual([[cwd], [cwd]]);
+
+    current.resolve({ cwd_exists: true, sources: newSources });
+    await vi.advanceTimersByTimeAsync(0);
+    old.resolve({
+      cwd_exists: true,
+      sources: [{ id: 'claude.agents', agents: 1, skills: 0 }],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.state.addDetect.sources).toEqual(newSources);
   });
 });
 

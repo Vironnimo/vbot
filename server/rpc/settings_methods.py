@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
@@ -178,10 +178,9 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
         previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
             storage.patch_settings, operations, validate_candidate=validate_candidate
         )
-        effects = await state.runtime.apply_settings_change(
-            previous,
-            saved,
-        )
+        if changed_paths:
+            _LOGGER.info("Settings paths updated (paths=%s)", ",".join(changed_paths))
+        await apply_saved_settings(state, previous, saved)
         changes = [
             await SETTINGS_RPC_WORKERS.run(
                 _runtime_setting_details, state, saved, operation.resolved.canonical_path, True
@@ -193,9 +192,6 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
-    if changed_paths:
-        _LOGGER.info("Settings paths updated (paths=%s)", ",".join(changed_paths))
-    _publish_settings_effects(state, effects)
     return {
         "changed": list(changed_paths),
         "changes": changes,
@@ -248,10 +244,8 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
     try:
         await SETTINGS_RPC_WORKERS.run(storage.update_settings_sections, settings_update, base=base)
         saved_settings = await SETTINGS_RPC_WORKERS.run(storage.load_settings)
-        effects = await state.runtime.apply_settings_change(
-            previous_settings,
-            saved_settings,
-            refresh_sections=settings_update,
+        await apply_saved_settings(
+            state, previous_settings, saved_settings, refresh_sections=settings_update
         )
         response = await _settings_response(state)
     except Exception as exc:
@@ -274,7 +268,6 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
         if newly_disabled:
             details += f" extensions_disabled={','.join(sorted(newly_disabled))}"
         _LOGGER.info("Settings updated (paths=%s%s)", ",".join(changed_paths), details)
-    _publish_settings_effects(state, effects)
     return response
 
 
@@ -295,6 +288,25 @@ def _changed_setting_paths(path: str, previous: Any, current: Any) -> list[str]:
     return [path]
 
 
+async def apply_saved_settings(
+    state: Any,
+    previous: JsonObject,
+    saved: JsonObject,
+    *,
+    refresh_sections: Collection[str] = (),
+    publish_settings: bool = True,
+) -> None:
+    """Reconcile the saved configuration and invalidate every successful effect."""
+    effects: SettingsChangeEffects = await state.runtime.apply_settings_change(
+        previous, saved, refresh_sections=refresh_sections
+    )
+    if publish_settings:
+        publish_resource_changed(state, RESOURCE_KIND_SETTINGS)
+    _publish_settings_effects(state, effects)
+    if effects.error is not None:
+        raise effects.error
+
+
 def _publish_settings_effects(state: Any, effects: SettingsChangeEffects) -> None:
     """Invalidate the catalogs the Runtime reports a Settings change affected.
 
@@ -304,7 +316,6 @@ def _publish_settings_effects(state: Any, effects: SettingsChangeEffects) -> Non
     changes the Skill inventory. Changed shared Agent defaults change every
     Agent's effective configuration, its Permission Rules included.
     """
-    publish_resource_changed(state, RESOURCE_KIND_SETTINGS)
     if effects.commands_changed:
         publish_resource_changed(state, RESOURCE_KIND_COMMANDS)
         publish_resource_changed(state, RESOURCE_KIND_EXTENSIONS)

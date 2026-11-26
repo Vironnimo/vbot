@@ -112,6 +112,7 @@ class RuntimeServiceGraph:
         self._skill_reload_generation = object()
         self._credential_reload_generation = object()
         self._provider_reload_generation = object()
+        self._pending_settings_effects: tuple[str | None, set[str]] | None = None
         self._skill_reload_required = False
         self._skill_reloads: SharedRefresh[None] | None = None
         self._extension_host_factory: ExtensionHostFactory | None = None

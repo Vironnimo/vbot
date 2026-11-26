@@ -281,8 +281,16 @@ class ExtensionServiceCatalog:
         return unbind
 
     def describe(self) -> JsonObject:
+        # Lifecycle workers may describe the catalog while the Runtime replaces it.
+        with self._lock:
+            bound = self._binding is not None
+            services = self._services
+            exports = self._exported_services
+            resources = self._resources
+            definitions = self._exported_resources
+            exclusions = self._exclusions
         return {
-            "available": self._binding is not None or bool(self._exported_services),
+            "available": bound or bool(exports),
             "services": sorted(
                 [
                     {
@@ -291,18 +299,17 @@ class ExtensionServiceCatalog:
                         "parameters": copy.deepcopy(service.parameters),
                         "resources": list(service.resources),
                     }
-                    for service, _ in sorted(self._services.values(), key=lambda item: item[0].name)
+                    for service, _ in services.values()
                 ]
-                + [item.describe(name) for name, item in self._exported_services.items()],
+                + [item.describe(name) for name, item in exports.items()],
                 key=lambda entry: entry["name"],
             ),
-            "resources": sorted(self._resources),
+            "resources": sorted(resources),
             "resource_definitions": [
-                item.describe(name) for name, item in sorted(self._exported_resources.items())
+                item.describe(name) for name, item in sorted(definitions.items())
             ],
             "excluded_services": [
-                {"name": name, "reason": reason}
-                for name, reason in sorted(self._exclusions.items())
+                {"name": name, "reason": reason} for name, reason in sorted(exclusions.items())
             ],
         }
 

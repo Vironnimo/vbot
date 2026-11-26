@@ -205,9 +205,13 @@ async def test_busy_native_discovery_preserves_readiness_catalog_and_reachabilit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "busy_path", [None, "background", "manual"], ids=["ready", "background-busy", "manual-busy"]
+)
 async def test_native_background_checks_are_hourly_and_never_part_of_listing_sweeps(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
     monkeypatch: pytest.MonkeyPatch,
+    busy_path: str | None,
 ) -> None:
     runtime, registries = native_runtime
     native = registries[0]
@@ -226,21 +230,36 @@ async def test_native_background_checks_are_hourly_and_never_part_of_listing_swe
         await runtime.maybe_refresh_local_catalogs(force=True)
     assert native.probes == 0
 
+    ready = native.result
+    busy_probes = int(busy_path is not None)
+    if busy_path is not None:
+        native.result = {"connected": False, "status": "busy", "message": "Synthetic busy"}
+    if busy_path == "manual":
+        with pytest.raises(ConfigError, match="Synthetic busy"):
+            await runtime.refresh_model_database(provider_id=PROVIDER)
+        assert native.probes == 1
+        native.result = ready
     task = runtime.start_external_catalog_refresh()
     assert task is not None
+    if busy_path == "background":
+        assert await sleeps.get() == 30
+        assert native.probes == 1
+        native.result = ready
+        now[0] += 30
+        wake.put_nowait(None)
     assert await sleeps.get() == 3600
-    assert native.probes == 1
+    assert native.probes == 1 + busy_probes
     assert runtime.start_external_catalog_refresh() is task
     now[0] += 3599
     wake.put_nowait(None)
     assert await sleeps.get() == 1
-    assert native.probes == 1
+    assert native.probes == 1 + busy_probes
     now[0] += 1
     wake.put_nowait(None)
     assert await sleeps.get() == 3600
-    assert native.probes == 2
+    assert native.probes == 2 + busy_probes
     await runtime.refresh_external_connection(PROVIDER, CONNECTION)
-    assert native.probes == 3
+    assert native.probes == 3 + busy_probes
     await runtime.aclose()
     assert task.done()
 

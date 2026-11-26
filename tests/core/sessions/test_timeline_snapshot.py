@@ -55,6 +55,7 @@ def test_run_identity_survives_bounded_page_without_user_or_summary(manager):
     assert delta.incremental
     assert delta.page.record_sequences == (6,)
     assert delta.page.record_run_ids == ("automatic",)
+    assert delta.runs[0]["complete"]
 
 
 def test_empty_runs_with_equal_start_sequence_do_not_claim_successor(manager):
@@ -175,6 +176,18 @@ def test_semantic_pages_replace_complete_runs_at_both_edges(manager):
     assert not older.page.has_more
     assert older.page.before_cursor is None
     assert older.page.messages + latest.page.messages == read(session).page.messages
+
+
+def test_legacy_before_page_ending_within_a_run_remains_incomplete(manager):
+    session = manager.create("coder").start_run("run")
+    user = ChatMessage.user("question")
+    assistant = ChatMessage.assistant(content="answer", model="test")
+    session.append_many([user, assistant])
+    complete_run(session, summary("run"))
+    older = read(session, before=assistant.id, limit=1, complete_run_segment=True)
+    assert [message.id for message in older.page.messages] == [user.id]
+    assert older.runs[0]["run_id"] == "run"
+    assert not older.runs[0]["complete"]
 
 
 def test_edit_invalidates_append_cursor_and_excludes_old_lineage(manager):

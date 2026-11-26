@@ -476,6 +476,59 @@ describe('AgentsView', () => {
     expect(getAgentUpdateCalls()).toHaveLength(0);
   });
 
+  it('preserves independently saved shared defaults when save responses arrive out of order', async () => {
+    const handler = createAgentsRpcMock();
+    const settings = {
+      defaults: { agent: { temperature: 0.4, allowed_skills: ['*'] } },
+    };
+    let finishModelSave;
+    let skillsSaved = false;
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'settings.get') return structuredClone(settings);
+      if (method !== 'settings.update') return handler(method, params);
+      Object.assign(settings.defaults.agent, params.defaults.agent);
+      const saved = structuredClone(settings);
+      if ('temperature' in params.defaults.agent)
+        await new Promise((resolve) => (finishModelSave = resolve));
+      else skillsSaved = true;
+      return saved;
+    });
+    mountedComponent = mount(AgentsView, {
+      target: document.body,
+      props: { navigation: createStandaloneNavigation(['~defaults']) },
+    });
+    flushSync();
+    await waitForCondition(() =>
+      document.querySelector('#settings-defaults-temperature'),
+    );
+
+    setTextInputValue('settings-defaults-temperature', '0.73');
+    document
+      .querySelector('[data-settings-section="defaults"] .save-status button')
+      .click();
+    await waitForCondition(() => finishModelSave);
+    openSimpleDropdown('agent-access-defaults-skills');
+    const noSkills = t('agents.shared.skillsNone');
+    selectSimpleOption('agent-access-defaults-skills', noSkills);
+    document
+      .querySelector(
+        '[data-settings-section="tool_access"] .save-status button',
+      )
+      .click();
+    await waitForCondition(() => skillsSaved);
+    await flushAsyncUpdates();
+    finishModelSave();
+    await flushAsyncUpdates();
+
+    expect(getSimpleRoot('agent-access-defaults-skills').textContent).toContain(
+      noSkills,
+    );
+    expect(textInputValue('settings-defaults-temperature')).toBe('0.73');
+    expect(
+      rpcMock.mock.calls.filter(([method]) => method === 'settings.update'),
+    ).toHaveLength(2);
+  });
+
   it('opens shared defaults at the Compaction section its place names', async () => {
     rpcMock.mockImplementation(createAgentsRpcMock());
     // jsdom has no layout, so the scroll target is recorded instead.
@@ -1085,6 +1138,41 @@ describe('AgentsView', () => {
       title: 'Order changed in another window',
       variant: 'error',
     });
+  });
+
+  it('keeps the confirmed Agent order after an older roster read finishes', async () => {
+    const agents = [
+      baseAgent(),
+      { ...baseAgent(), id: 'bravo', name: 'Bravo' },
+    ];
+    const before = { agents, order_revision: 7 };
+    const after = { agents: agents.toReversed(), order_revision: 8 };
+    const staleRead = Promise.withResolvers();
+    const roster = vi
+      .fn()
+      .mockResolvedValueOnce(before)
+      .mockReturnValueOnce(staleRead.promise)
+      .mockResolvedValue(after);
+    const fallback = createAgentsRpcMock({ agentReorder: () => after });
+    rpcMock.mockImplementation((method, params) =>
+      method === 'agent.list' ? roster() : fallback(method, params),
+    );
+    const props = reactiveProps({ agentsRefreshToken: 0 });
+    mountedComponent = mount(AgentsView, { target: document.body, props });
+    await waitForCondition(() => listedAgentIds().length === 2);
+
+    props.agentsRefreshToken += 1;
+    await waitForCondition(() => roster.mock.calls.length === 2);
+    pressMoveUp(agentButton('bravo'));
+    await waitForCondition(() =>
+      rpcMock.mock.calls.some(([method]) => method === 'agent.reorder'),
+    );
+    await flushAsyncUpdates();
+    staleRead.resolve(before);
+    await flushAsyncUpdates();
+
+    expect(listedAgentIds()).toEqual(['bravo', 'alpha']);
+    expect(roster).toHaveBeenCalledTimes(3);
   });
 
   it('offers Open chat, Open in split view, Copy ID and a confirmed Delete on another Agent row', async () => {

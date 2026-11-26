@@ -201,7 +201,8 @@ class ConversationController:
             after = next_after
 
     def move_view(self, view: Conversation, agent: str, session: str) -> None:
-        self.views.pop(view.key, None)
+        if self.views.get(view.key) is view:
+            del self.views[view.key]
         view.refresh_revision += 1
         if view.session != session:
             view.generation_id = None

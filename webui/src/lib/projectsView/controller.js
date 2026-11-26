@@ -229,7 +229,6 @@ export function createProjectsController({
 
   function clearSelectedProject() {
     invalidateScan();
-    state.scanLoading = false;
     state.selectedProjectId = '';
     onProjectSelected('');
     resetSelectionState();
@@ -243,7 +242,6 @@ export function createProjectsController({
     onProjectSelected(projectId);
     resetSelectionState(project);
     if (scan) {
-      state.scanLoading = false;
       applyScan(scan);
       return;
     }
@@ -344,9 +342,10 @@ export function createProjectsController({
     }
   }
 
-  async function loadScan(projectId) {
+  async function loadScan(projectId, { refresh = false } = {}) {
     const requestId = ++scanRequestId;
     state.scanLoading = true;
+    state.scanRefreshRequested = refresh;
     try {
       const result = await operations.showProject(projectId);
       if (!active || requestId !== scanRequestId) {
@@ -363,12 +362,15 @@ export function createProjectsController({
     } finally {
       if (active && requestId === scanRequestId) {
         state.scanLoading = false;
+        state.scanRefreshRequested = false;
       }
     }
   }
 
   function invalidateScan() {
     scanRequestId += 1;
+    state.scanLoading = false;
+    state.scanRefreshRequested = false;
   }
 
   async function loadGlobalDefaults() {
@@ -590,11 +592,7 @@ export function createProjectsController({
     if (!state.selectedProjectId || state.scanLoading) {
       return;
     }
-    state.scanRefreshRequested = true;
-    await loadScan(state.selectedProjectId);
-    if (active) {
-      state.scanRefreshRequested = false;
-    }
+    await loadScan(state.selectedProjectId, { refresh: true });
   }
 
   function updateEditField(field, value) {
@@ -626,6 +624,9 @@ export function createProjectsController({
       return { ok: false, error: '' };
     }
     if (await saveSelectedProject()) return { ok: true, error: '' };
+    if (!active || selection !== selectionVersion) {
+      return { ok: false, error: '' };
+    }
     const error = state.editError;
     if (JSON.stringify(state.editForm.sources) === added) {
       state.editForm.sources = JSON.parse(previous);
@@ -707,6 +708,7 @@ export function createProjectsController({
         createProjectEditForm(selectedProject() ?? savedProject),
         { draftWins: true },
       ).value;
+      invalidateScan();
       applyScan(result?.scan);
       return true;
     } catch (error) {
@@ -951,6 +953,7 @@ export function createProjectsController({
   // already hold a newer value. Capture it before applyScan: a newer value
   // equal to the old baseline would otherwise look untouched there.
   function applyOverrideScan(scan, agentId, field, editVersion) {
+    invalidateScan();
     const before = state.overrideDrafts[agentId] ?? {};
     const fields = isPermissionChoice(field)
       ? ['permission_rules', 'permission_profile']

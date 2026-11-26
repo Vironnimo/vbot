@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +20,23 @@ from core.external_history.records import (
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 
 
+def read_source_bytes(path: Path, *, size_error: str) -> bytes:
+    with path.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size > MAX_SOURCE_BYTES:
+            raise ExternalHistoryError(size_error)
+        content = stream.read(MAX_SOURCE_BYTES + 1)
+    if len(content) > MAX_SOURCE_BYTES:
+        raise ExternalHistoryError(size_error)
+    return content
+
+
 def read_records(path: Path) -> Any:
-    if path.stat().st_size > MAX_SOURCE_BYTES:
-        raise ExternalHistoryError(
-            f"Source exceeds 256 MiB: {path.as_posix()}. Export a smaller conversation."
-        )
+    content = read_source_bytes(
+        path,
+        size_error=f"Source exceeds 256 MiB: {path.as_posix()}. Export a smaller conversation.",
+    )
     try:
-        with path.open(encoding="utf-8-sig") as stream:
+        with io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig") as stream:
             if path.suffix.lower() == ".jsonl":
                 records = []
                 for number, line in enumerate(stream, 1):

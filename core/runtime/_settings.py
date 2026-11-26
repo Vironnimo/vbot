@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import os
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -40,13 +41,16 @@ class SettingsChangeEffects:
     Skill inventory may differ. ``agents_changed``: the shared Agent defaults
     (``defaults.agent``, the default Permission Rules included) changed, so
     every Agent's effective configuration may differ. ``model_favorites_changed``:
-    the favorite Models changed, so open Model pickers may differ.
+    the favorite Models changed, so open Model pickers may differ. The error
+    carries the first failed live effect so the caller can report it after
+    publishing the successful invalidations.
     """
 
     commands_changed: bool = False
     skills_changed: bool = False
     agents_changed: bool = False
     model_favorites_changed: bool = False
+    error: Exception | None = None
 
 
 async def apply_settings_change(
@@ -58,26 +62,56 @@ async def apply_settings_change(
 ) -> SettingsChangeEffects:
     """Refresh live consumers after persistence; return the catalogs to invalidate."""
     startup_id = runtime._startup_id
+    progress: tuple[str | None, set[str]] | None = getattr(
+        runtime, "_pending_settings_effects", None
+    )
+    if progress is None or progress[0] != startup_id:
+        progress = runtime._pending_settings_effects = (startup_id, set())
+    pending = progress[1]
+    errors: list[Exception] = []
 
     def still_current() -> bool:
         return runtime._started and runtime._startup_id == startup_id
 
+    async def apply_effect(name: str, needed: bool, action: Callable[[], object]) -> bool:
+        if not still_current() or not (needed or name in pending):
+            return False
+        try:
+            result = action()
+            if inspect.isawaitable(result):
+                await result
+        except Exception as error:
+            pending.add(name)
+            if errors:
+                _LOGGER.warning("Settings effect %s failed (%s)", name, type(error).__name__)
+            errors.append(error)
+            return False
+        pending.discard(name)
+        return True
+
     newly_enabled = _disabled_names(previous) - _disabled_names(current)
     newly_disabled = _disabled_names(current) - _disabled_names(previous)
-    rebuild_extensions = bool(newly_enabled) or previous.get(
-        "extension_directories"
-    ) != current.get("extension_directories")
-
-    if rebuild_extensions:
-        # Full rebuild already refreshes Recall, Prompts and Skills against the
-        # replacement registry and applies the complete persisted disabled set.
-        await runtime.reload_extensions()
-    elif newly_disabled:
-        # Deactivation refreshes Prompts and Skills, but only recovers Recall
-        # when a removed Extension supplied the selected backend. It does not
-        # apply an independently changed Recall selection.
-        await runtime.apply_extension_disabled_change(newly_disabled)
-
+    # An interrupted Extension transition is repaired from the persisted set.
+    # A full rebuild also refreshes Recall, Prompts and Skills.
+    rebuild_extensions = (
+        "extensions" in pending
+        or bool(newly_enabled)
+        or previous.get("extension_directories") != current.get("extension_directories")
+    )
+    refresh_extension_layer = rebuild_extensions or bool(newly_disabled)
+    extension_layer_changed = await apply_effect(
+        "extensions",
+        refresh_extension_layer,
+        lambda: (
+            runtime.reload_extensions()
+            if rebuild_extensions
+            else runtime.apply_extension_disabled_change(newly_disabled)
+        ),
+    )
+    if extension_layer_changed:
+        pending.discard("skills")
+        if rebuild_extensions:
+            pending.discard("recall")
     if not still_current():
         return SettingsChangeEffects()
 
@@ -87,24 +121,28 @@ async def apply_settings_change(
     new_claude = new_providers.get("claude_agent") or {}
     old_path = old_claude.get("executable_path", "")
     new_path = new_claude.get("executable_path", "")
-    if old_path != new_path:
-        await runtime._provider_operations().apply_claude_configuration(new_path)
-        if not still_current():
-            return SettingsChangeEffects()
+    await apply_effect(
+        "claude_executable",
+        old_path != new_path,
+        lambda: runtime._provider_operations().apply_claude_configuration(new_path),
+    )
 
-    skills_changed = "skills" in refresh_sections or previous.get(
-        "skill_directories"
-    ) != current.get("skill_directories")
-    if skills_changed and not (rebuild_extensions or newly_disabled):
-        await runtime.reload_skills_async()
+    skills_changed = False
+    if not refresh_extension_layer:
+        skills_changed = await apply_effect(
+            "skills",
+            "skills" in refresh_sections
+            or previous.get("skill_directories") != current.get("skill_directories"),
+            lambda: runtime.reload_skills_async(),
+        )
 
-    # A scan can settle after shutdown or restart. Its publication is fenced by
-    # its owner; the remaining effects must also stay on the original Runtime.
+    # A scan or provider restart can settle after Runtime shutdown or restart.
+    # All remaining effects stay on the same Runtime incarnation.
     if not still_current():
         return SettingsChangeEffects()
 
-    # Reload startup observes the final values. A live config edit explicitly
-    # wakes an unchanged owner, including an otherwise idle scheduler.
+    # Reload startup observes the final values. Extension callbacks isolate their
+    # own failures and wake an unchanged owner on a live config edit.
     registry = runtime.extensions
     if not rebuild_extensions and registry is not None:
         old_configs = _extension_configs(previous)
@@ -118,52 +156,85 @@ async def apply_settings_change(
             if not still_current():
                 return SettingsChangeEffects()
 
-    recall_changed = "recall" in refresh_sections or previous.get("recall") != current.get("recall")
-    if recall_changed and not rebuild_extensions:
-        runtime.reload_recall_backend(current)
-    if not settings_values_equal(text_embedding_binding(previous), text_embedding_binding(current)):
-        runtime.recall.embedding_binding_changed()
-
-    if previous.get("archive") != current.get("archive"):
-        runtime.archive.retention_changed()
-    if previous.get("keep_awake") != current.get("keep_awake"):
-        runtime.reload_keep_awake(current)
-    if previous.get("timezone") != current.get("timezone"):
-        runtime.reload_timezone(current)
+    if not rebuild_extensions:
+        await apply_effect(
+            "recall",
+            "recall" in refresh_sections or previous.get("recall") != current.get("recall"),
+            lambda: runtime.reload_recall_backend(current),
+        )
+    await apply_effect(
+        "embedding_binding",
+        not settings_values_equal(
+            text_embedding_binding(previous), text_embedding_binding(current)
+        ),
+        lambda: runtime.recall.embedding_binding_changed(),
+    )
+    await apply_effect(
+        "archive",
+        previous.get("archive") != current.get("archive"),
+        lambda: runtime.archive.retention_changed(),
+    )
+    await apply_effect(
+        "keep_awake",
+        previous.get("keep_awake") != current.get("keep_awake"),
+        lambda: runtime.reload_keep_awake(current),
+    )
+    await apply_effect(
+        "timezone",
+        previous.get("timezone") != current.get("timezone"),
+        lambda: runtime.reload_timezone(current),
+    )
     changed_speech = [
         task_type
         for task_type in _SPEECH_TASKS
         if not settings_values_equal(_binding(previous, task_type), _binding(current, task_type))
     ]
-    if TASK_SPEECH_TO_TEXT in changed_speech:
-        runtime.speech.transcription_binding_changed()
-    if changed_speech:
-        runtime.speech.preload_configured(changed_speech)
+    await apply_effect(
+        "speech_transcription",
+        TASK_SPEECH_TO_TEXT in changed_speech,
+        lambda: runtime.speech.transcription_binding_changed(),
+    )
+    speech_to_preload = [
+        task_type
+        for task_type in _SPEECH_TASKS
+        if task_type in changed_speech or task_type in pending
+    ]
+    if speech_to_preload:
+        if await apply_effect(
+            "speech_preload", True, lambda: runtime.speech.preload_configured(speech_to_preload)
+        ):
+            pending.difference_update(speech_to_preload)
+        else:
+            pending.update(speech_to_preload)
+
     debug_enabled = _debug_enabled(current)
-    if (
+    await apply_effect(
+        "debug_prune",
         normalize_debug_settings(previous.get("debug"))["speech_recording_limit"]
-        != normalize_debug_settings(current.get("debug"))["speech_recording_limit"]
-    ):
-        await SpeechDebugStore(
+        != normalize_debug_settings(current.get("debug"))["speech_recording_limit"],
+        lambda: SpeechDebugStore(
             runtime.storage.data_dir, runtime.storage.load_debug_settings
-        ).prune_async()
-        if not still_current():
-            return SettingsChangeEffects()
+        ).prune_async(),
+    )
+    if not still_current():
+        return SettingsChangeEffects()
     if _debug_enabled(previous) != debug_enabled:
         # Provider traffic capture is a privacy-relevant mode an operator must see.
         _LOGGER.info("Debug Mode %s", "enabled" if debug_enabled else "disabled")
 
-    extension_layer_changed = rebuild_extensions or bool(newly_disabled)
-    agents_changed = _agent_defaults(previous) != _agent_defaults(current)
-    if agents_changed:
-        await runtime.chat_sessions.run_async(observe_setup, runtime, actor="settings")
-        if not still_current():
-            return SettingsChangeEffects()
+    agents_changed = await apply_effect(
+        "agent_defaults",
+        _agent_defaults(previous) != _agent_defaults(current),
+        lambda: runtime.chat_sessions.run_async(observe_setup, runtime, actor="settings"),
+    )
+    if not still_current():
+        return SettingsChangeEffects()
     return SettingsChangeEffects(
         commands_changed=extension_layer_changed,
         skills_changed=extension_layer_changed or skills_changed,
         agents_changed=agents_changed,
         model_favorites_changed=previous.get("model_favorites") != current.get("model_favorites"),
+        error=errors[0] if errors else None,
     )
 
 

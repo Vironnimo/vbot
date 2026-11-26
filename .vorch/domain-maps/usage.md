@@ -37,7 +37,9 @@ public address or Run-id reuse never proves historical ownership.
   request dispatch. Model identity is `provider/model`; Connection is separate
   (`connection_id`, `provider:connection`). Chat passes the Connection serving each
   attempt since 2026-10-30; its earlier requests have none, and `model list`
-  ranks routes by it (`statistics.md` -> Interfaces).
+  ranks routes by it (`models/model-list.md`). Each new Chat attempt records
+  `chat_origin` from its admitted Run kind, Sub-Agent Session and execution
+  owner. This origin serves Model ranking without changing Usage reporting.
 - `finish(id, usage, status=..., failure=..., input_estimate=None)` stores known canonical counters,
   their per-field estimate provenance and a cost snapshot, returning Usage with
   `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
@@ -121,6 +123,14 @@ public address or Run-id reuse never proves historical ownership.
   accessor can delete history (`Runtime.start()` is synchronous, so a
   background import would race Session deletion); Statistics catches up before
   reads.
+
+  A second import, `retained-chat-origins`, advances by Usage revision in
+  bounded batches and records the source database identity and restore. It
+  fills missing Chat provenance from the exact retained Session generation
+  and its own Run. It also recognizes a proven Sub-Agent Session or Extension
+  owner, even when the Run is absent. Archive purge runs this import before
+  deleting the remaining evidence. Unproven requests keep a null origin and
+  continue to contribute to accounting.
 
 `execution_totals(owner_name, group_id, run_ids=None)` reads settled requests for one owner/group, optionally exact Run ids, through an owner/group/Run index. It returns `calls`, `input_tokens`, `output_tokens`, `cost_usd`, `unreported_calls` and `unpriced_calls`; partial known costs remain visible, all-unpriced nonempty selections return null cost. It excludes in-flight requests, keeps failed/cancelled consumption, and sums stored USD snapshots in integer nano-USD without repricing. Whole-group reads use `usage_execution_totals`, maintained in the source mutation's transaction by additive triggers; exact Run selections retain the indexed call query. The named `owned_execution_totals` migration seeds existing groups once. Enrichment can decrease a sum; the projection subtracts the old settled contribution before adding the new one and preserves integer nano-USD. Triggers also cover history imports, restart interruption and older application writers. The canonical call ledger remains authoritative.
 

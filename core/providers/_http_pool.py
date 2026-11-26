@@ -44,6 +44,7 @@ class _Entry:
     active: int = 0
     retired: bool = False
     closing: bool = False
+    scheduling_error: RuntimeError | None = None
     requests: set[asyncio.Task[httpx.Response]] = field(default_factory=set)
     streams: set[_BorrowedStream] = field(default_factory=set)
 
@@ -79,7 +80,7 @@ class ProviderHTTPTransports:
         self._lock = threading.RLock()
         self._cache: OrderedDict[_PoolKey, _Entry] = OrderedDict()
         self._entries: set[_Entry] = set()
-        self._pending: set[Future[None]] = set()
+        self._pending: dict[Future[None], _Entry] = {}
         self._close_error: BaseException | None = None
         self._closed = False
 
@@ -104,13 +105,22 @@ class ProviderHTTPTransports:
         Active streams finish normally; their last close performs the remaining
         cleanup. The same existing capability acquires a new pool on its next call.
         """
+
+        def matches(entry: _Entry) -> bool:
+            scope = entry.key[1]
+            return scope[0] == provider_id and (connection_id is None or scope[1] == connection_id)
+
         with self._lock:
-            for entry in tuple(self._entries):
-                scope = entry.key[1]
-                if scope[0] == provider_id and (connection_id is None or scope[1] == connection_id):
-                    self._retire(entry)
-            pending = tuple(self._pending)
+            entries = [entry for entry in self._entries if matches(entry)]
+            for entry in entries:
+                self._retire(entry)
+            pending = tuple(future for future, entry in self._pending.items() if matches(entry))
+            error = next(
+                (entry.scheduling_error for entry in entries if entry.scheduling_error), None
+            )
         await self._drain(pending)
+        if error is not None:
+            raise error
 
     def abort(self) -> None:
         """Stop admission synchronously and schedule cleanup on live owner loops.
@@ -129,6 +139,10 @@ class ProviderHTTPTransports:
         with self._lock:
             pending = tuple(self._pending)
         await self._drain(pending)
+        with self._lock:
+            error = self._close_error
+        if error is not None:
+            raise error
 
     async def _drain(self, pending: tuple[Future[None], ...]) -> None:
         if pending:
@@ -137,10 +151,9 @@ class ProviderHTTPTransports:
                     *(asyncio.wrap_future(future) for future in pending), return_exceptions=True
                 )
             )
-        with self._lock:
-            error = self._close_error
-        if error is not None:
-            raise error
+            for future in pending:
+                if (error := self._cleanup_error(future)) is not None:
+                    raise error
 
     def _acquire(self, scope: _ScopeKey, request: httpx.Request) -> _Entry:
         loop = asyncio.get_running_loop()
@@ -210,20 +223,26 @@ class ProviderHTTPTransports:
             return
         loop = entry.key[0]
         if loop.is_closed() or not loop.is_running():
-            if self._close_error is None:
-                self._close_error = RuntimeError(
-                    "Provider HTTP transport owner Event Loop is no longer running"
-                )
+            self._record_scheduling_error(entry)
             return
         work = self._close_entry(entry)
         try:
             future = asyncio.run_coroutine_threadsafe(work, loop)
         except RuntimeError:
             work.close()
+            self._record_scheduling_error(entry)
             return
         entry.closing = True
-        self._pending.add(future)
+        entry.scheduling_error = None
+        self._pending[future] = entry
         future.add_done_callback(self._closed_entry)
+
+    def _record_scheduling_error(self, entry: _Entry) -> None:
+        entry.scheduling_error = RuntimeError(
+            "Provider HTTP transport owner Event Loop is no longer running"
+        )
+        if self._close_error is None:
+            self._close_error = entry.scheduling_error
 
     async def _close_entry(self, entry: _Entry) -> None:
         try:
@@ -252,14 +271,15 @@ class ProviderHTTPTransports:
 
     def _closed_entry(self, future: Future[None]) -> None:
         with self._lock:
-            self._pending.discard(future)
-            error = (
-                RuntimeError("Provider HTTP transport cleanup was cancelled")
-                if future.cancelled()
-                else future.exception()
-            )
-            if self._close_error is None and error is not None:
-                self._close_error = error
+            self._pending.pop(future, None)
+            if self._close_error is None:
+                self._close_error = self._cleanup_error(future)
+
+    @staticmethod
+    def _cleanup_error(future: Future[None]) -> BaseException | None:
+        if future.cancelled():
+            return RuntimeError("Provider HTTP transport cleanup was cancelled")
+        return future.exception()
 
 
 @dataclass(frozen=True)
