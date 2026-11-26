@@ -631,6 +631,34 @@ describe('ArchiveEntriesPanel', () => {
     });
   });
 
+  it('does not open a bulk-delete confirmation after leaving the list', async () => {
+    const pending = Promise.withResolvers();
+    listMock
+      .mockResolvedValueOnce(page([CODER], { next_cursor: 'more' }))
+      .mockReturnValueOnce(pending.promise);
+    showMock.mockResolvedValue(detailOf(CODER));
+    const navigation = createStandaloneNavigation();
+    mountView({ navigation });
+    await waitForCondition(() => row(CODER.entry_id));
+
+    button(t('archive.purgeAll.everything')).click();
+    await waitForCondition(() => listMock.mock.calls.length === 2);
+    expect(listMock).toHaveBeenLastCalledWith({
+      ...NO_FILTERS,
+      cursor: null,
+      limit: 200,
+    });
+    row(CODER.entry_id).querySelector('.archive-row__main').click();
+    await waitForCondition(() => showMock.mock.calls.length === 1);
+    pending.resolve(page([CODER, NOTES]));
+    for (let pass = 0; pass < 5; pass++) await Promise.resolve();
+    flushSync();
+
+    expect(navigation.place).toEqual([CODER.entry_id]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(purgeMock).not.toHaveBeenCalled();
+  });
+
   it('shows the review forks of a Session entry as its Reflections', async () => {
     const notes = entry({ ...NOTES, session_count: 3, review_fork_count: 2 });
     const member = (sessionId, title, reviewFork) => ({

@@ -489,7 +489,18 @@
   // so the confirmation names the real number.
   async function requestPurgeAll() {
     if (busy || countingAll) return;
-    const filterSnapshot = { ...filters };
+    const originalFilters = filters;
+    const filterSnapshot = { ...originalFilters };
+    const visit = detailVisit;
+    const isCurrentList = () =>
+      !disposed &&
+      active &&
+      !shownEntryId &&
+      detailVisit === visit &&
+      filters === originalFilters &&
+      !busy &&
+      !purgeConfirm &&
+      selectedIds.size === 0;
     countingAll = true;
     try {
       let matching = entries;
@@ -502,12 +513,12 @@
             cursor,
             limit: LIST_LIMIT_MAX,
           });
+          if (!isCurrentList()) return;
           matching.push(...(page?.entries ?? []));
           cursor = page?.next_cursor ?? null;
         } while (cursor);
       }
-      if (disposed || filters.kind !== filterSnapshot.kind) return;
-      if (filters.scope !== filterSnapshot.scope) return;
+      if (!isCurrentList()) return;
       // Deleting every matching entry keeps those that may hold the user's
       // own folders; only deleting one by itself removes it.
       const purgeable = matching.filter(isPurgeable);
@@ -532,6 +543,7 @@
         kept: kept.length,
       };
     } catch (error) {
+      if (!isCurrentList()) return;
       onToast({
         title: t('archive.loadError'),
         message: errorText(error),
