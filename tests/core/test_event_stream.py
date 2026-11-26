@@ -115,6 +115,21 @@ async def test_subscribe_stops_on_terminal_event() -> None:
     assert stream.subscriber_count == 0
 
 
+async def test_live_subscribe_stops_when_terminal_event_does_not_advance_cursor() -> None:
+    stream = _stream(terminal_when=lambda event: event.get("terminal", 0) == 1)
+    iterator = stream.subscribe(after_sequence=3)
+    pending = asyncio.create_task(anext(iterator))
+    await asyncio.sleep(0)
+    assert stream.subscriber_count == 1
+
+    stream.publish({"sequence": 1})
+    stream.publish({"sequence": 2, "terminal": 1})
+
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, timeout=1)
+    assert stream.subscriber_count == 0
+
+
 @pytest.mark.parametrize(
     ("options", "size"),
     [({"queue": 2}, 1), ({"byte_limit": 10, "size_of": lambda event: event["size"]}, 4)],

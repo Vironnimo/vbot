@@ -217,6 +217,8 @@ class ReplayEventStream[EventT]:
                 subscriber.queued_bytes -= size
                 sequence = self._sequence_of(event)
                 if sequence <= after_sequence:
+                    if self._is_terminal(event):
+                        return
                     continue
                 if skips_events(sequence):
                     self._evict_lagging_subscriber(subscriber)
