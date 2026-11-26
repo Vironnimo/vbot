@@ -11,7 +11,7 @@ from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
-from cli.session_management import SESSION_TEXT_BUDGET, _session_list_failure
+from cli.session_management import SESSION_CURSOR_ERROR, SESSION_TEXT_BUDGET, _session_list_failure
 
 type JsonObject = dict[str, Any]
 
@@ -49,9 +49,12 @@ def session_show(
             return _failure(
                 instance, "RPC result missing Session or transcript entries", json_output
             )
+        next_cursor = data.get("next_cursor")
+        if next_cursor is not None and not isinstance(next_cursor, dict):
+            return _failure(instance, SESSION_CURSOR_ERROR, json_output)
         if json_output:
-            if isinstance(data.get("next_cursor"), dict):
-                data["next_cursor"] = encode_cursor(data["next_cursor"])
+            if next_cursor is not None:
+                data["next_cursor"] = encode_cursor(next_cursor)
             return _success(instance, json.dumps({"ok": True, **data}, ensure_ascii=True))
         message = _show_text(instance, data, params)
         if len(message) + 1 <= SESSION_TEXT_BUDGET:

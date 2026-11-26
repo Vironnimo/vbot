@@ -16,7 +16,7 @@ def encode_cursor(cursor: Mapping[str, object]) -> str:
     return "v1." + base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
 
 
-def decode_cursor(raw: str) -> dict[str, object]:
+def decode_cursor(raw: str, *, scope: str = "Session") -> dict[str, object]:
     """Accept a printed token or the CLI's existing JSON-object cursor syntax."""
     try:
         if raw.startswith("v1."):
@@ -37,5 +37,5 @@ def decode_cursor(raw: str) -> dict[str, object]:
         return value
     except ValueError as error:
         raise argparse.ArgumentTypeError(
-            "Use the exact cursor from the previous Session page; a JSON object is also accepted"
+            f"Use the exact cursor from the previous {scope} page; a JSON object is also accepted"
         ) from error

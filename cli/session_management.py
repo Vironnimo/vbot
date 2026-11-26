@@ -18,6 +18,7 @@ from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
 SESSION_TEXT_BUDGET = 10_000
+SESSION_CURSOR_ERROR = "RPC result has an invalid Session cursor"
 _TITLE_PREVIEW_CHARS = 120
 
 
@@ -72,9 +73,7 @@ def session_list(
         next_cursor = payload.data.get("next_cursor")
         if next_cursor is not None and not isinstance(next_cursor, dict):
             return _session_list_failure(
-                CommandResult(
-                    ok=False, message="RPC result has an invalid Session cursor", instance=instance
-                ),
+                CommandResult(ok=False, message=SESSION_CURSOR_ERROR, instance=instance),
                 json_output,
             )
         count = payload.data.get("total_count")

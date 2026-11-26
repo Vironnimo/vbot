@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from itertools import batched
 from typing import Any
 
+from cli._pagination import encode_cursor
 from cli._recovery import format_command, target_options
 from cli.formatting import record_fields
 from cli.formatting import string_or_default as _string_or_default
@@ -44,7 +45,7 @@ def archive_list(
     """List one page of archive entries, newest first, or every page when asked."""
     filters = _filter_params(kind, agent_id, project_id)
     entries: list[object] = []
-    seen: set[str] = set()
+    seen = {encode_cursor(cursor)} if cursor is not None else set()
     retention_days: object = None
     retention_unknown = False
     while True:
@@ -68,15 +69,17 @@ def archive_list(
                 ok=False, message="RPC result has an invalid archive cursor", instance=instance
             )
         cursor = next_cursor
-        if cursor is None or not all_pages:
+        if cursor is None:
             break
-        key = json.dumps(cursor, sort_keys=True)
+        key = encode_cursor(cursor)
         if key in seen:
             return CommandResult(
                 ok=False,
                 message="archive pagination did not advance; listing stopped",
                 instance=instance,
             )
+        if not all_pages:
+            break
         seen.add(key)
     lines = _format_entries(
         entries, retention_days, filtered=bool(filters), retention_unknown=retention_unknown
@@ -89,7 +92,7 @@ def archive_list(
             *_filter_options(kind, agent_id, project_id),
             *(("--limit", str(limit)) if limit != DEFAULT_LIST_LIMIT else ()),
             "--cursor",
-            json.dumps(cursor, ensure_ascii=False, separators=(",", ":")),
+            encode_cursor(cursor),
             *target_options(instance),
         )
         lines.append(f"next page: {format_command(command)}")
