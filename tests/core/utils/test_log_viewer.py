@@ -658,7 +658,7 @@ async def test_subscribe_tails_only_the_open_entry_and_the_appended_bytes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["truncated", "replaced", "replaced_same_stamp"])
+@pytest.mark.parametrize("change", ["truncated", "rewritten", "replaced", "replaced_same_stamp"])
 async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -668,6 +668,12 @@ async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     def rewrite() -> None:
         if change == "truncated":
             live.replace(_text(_line(5, "Restarted")))
+            return
+        if change == "rewritten":
+            original = live.path.stat()
+            live.path.write_bytes(live.path.read_bytes().replace(b"Ready", b"Other"))
+            os.utime(live.path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000))
+            live.changed()
             return
         # A replacement larger than the old file still counts as a new file.
         replacement = live.path.with_name("replacement")

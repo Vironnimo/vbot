@@ -306,7 +306,7 @@ def _advance_open(
     if (
         not tail.exists
         or identity != tail.identity
-        or stat.st_size < tail.size
+        or stat.st_size <= tail.size
         or stat.st_size - tail.open_start > LOG_READ_MAX_BYTES
     ):
         return _newest_page(handle, stat, file_name)
@@ -413,10 +413,12 @@ def _cursor_tail(
     if _cursor_digest(handle, file_name, cursor.byte_length) != cursor.digest:
         return None
     page = _read_page(handle, cursor.byte_length, 0)
-    # The read saw this very file; its time is unknown, so the tail always re-parses.
+    # At equal size the digest already verified the cursor's window. A larger
+    # file still advances from the cursor's open entry.
     return _LogTail(
         exists=True,
         size=cursor.byte_length,
+        modified_ns=stat.st_mtime_ns,
         identity=(stat.st_dev, stat.st_ino),
         open_start=page.last_start,
         open_entry=page.last_entry,
