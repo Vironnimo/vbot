@@ -64,7 +64,7 @@ Cron owns notification policy; Sessions owns each Run's source and read state (`
 Read these only when your task matches - not by default.
 
 - Task inputs: authenticated prompts, overrides and Session/result handling -> `automation/direct-inputs.md`
-- Bootstrap change subscriptions -> `automation/bootstrap.md`
+- Bootstrap change subscriptions and once-Run recovery -> `automation/bootstrap.md`
 - Cron/Bootstrap jobs: validation, schedules/DST, Working Projects, Run overrides, health/failures, delivery, catch-up, fire claims, edits, targets and logging -> `automation/cron.md`
 - Cron jobs with a `watch`: the check before each Run and its runner, baselines, the change note, check failures -> `automation/cron-watch.md`
 - Cron webhook jobs: the `/api/hooks/` route, secrets, URL, waiting requests, the webhook note -> `automation/cron-webhooks.md`

@@ -109,7 +109,9 @@ async def _release_nothing(_sessions: Sequence[SessionAddress]) -> None:
     return None
 
 
-def _keep_session_secrets(_revocation_id: str, _sessions: Sequence[SessionAddress]) -> bool:
+def _keep_session_secrets(
+    _revocation_id: str, _sessions: Sequence[SessionAddress], _generation_ids: frozenset[str]
+) -> bool:
     return True
 
 
@@ -162,7 +164,9 @@ class ArchiveServices:
     close_session_transports: Callable[[Sequence[SessionAddress]], Awaitable[None]] = (
         _release_nothing
     )
-    remove_session_secrets: Callable[[str, Sequence[SessionAddress]], bool] = _keep_session_secrets
+    remove_session_secrets: Callable[[str, Sequence[SessionAddress], frozenset[str]], bool] = (
+        _keep_session_secrets
+    )
     move_agent_secrets: Callable[[str, str], object] = _keep_agent_secrets
     release_agent_secrets: Callable[[str], object] = _keep_agent_secrets
     session_secrets_cleanup_lock: threading.Lock = field(default_factory=threading.Lock)

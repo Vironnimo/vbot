@@ -177,9 +177,13 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
         resolver.invalidate_team_cache(project_id)
         runtime.invalidate_project_skills(project_id)
 
-    def remove_session_secrets(revocation_id: str, addresses: Sequence[SessionAddress]) -> bool:
+    def remove_session_secrets(
+        revocation_id: str, addresses: Sequence[SessionAddress], generation_ids: frozenset[str]
+    ) -> bool:
         secrets = runtime._agent_secrets
-        return secrets is None or secrets.remove_archived_sessions(revocation_id, addresses)
+        return secrets is None or secrets.remove_archived_sessions(
+            revocation_id, addresses, generation_ids
+        )
 
     def move_agent_secrets(agent_id: str, new_agent_id: str) -> None:
         if runtime._agent_secrets is not None:

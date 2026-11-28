@@ -142,6 +142,19 @@ class SessionRunCompletion:
     cancelled_by_user: bool = False
 
 
+BOOTSTRAP_WORK_ID_PREFIX = "boot_work"
+
+
+@dataclass(frozen=True)
+class BootstrapRunReceipt:
+    """Admission and terminal evidence retained after the Session is removed."""
+
+    run_id: str
+    session_id: str
+    status: str
+    completed_at: str | None
+
+
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 SESSION_TITLE_KEY = "title"
 SESSION_AUTO_TITLE_KEY = "auto_title"

@@ -210,7 +210,12 @@ def test_the_store_refuses_a_database_of_a_newer_generation(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "migration_name",
-    ["sessions.0004_restore_provenance", "sessions.0016_archive_secret_cleanup"],
+    [
+        "sessions.0004_restore_provenance",
+        "sessions.0016_archive_secret_cleanup",
+        "sessions.0017_bootstrap_run_receipts",
+        "sessions.0018_session_secret_generations",
+    ],
 )
 def test_session_ownership_migrations_refuse_older_writers_without_changing_data(
     tmp_path: Path,

@@ -325,6 +325,16 @@ CREATE INDEX run_notifications_by_schedule ON run_notifications (schedule_id, ru
 -- Run lookups by Work id (Run summaries and results of delegated work).
 CREATE INDEX runs_by_work ON runs (session_key, work_id) WHERE work_id IS NOT NULL;
 
+-- Bootstrap claims survive deletion and materialization of the Session's history.
+CREATE TABLE bootstrap_run_receipts (
+  work_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  generation_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  completed_at TEXT
+) STRICT, WITHOUT ROWID;
+
 -- lines_added/lines_removed are the path's own line counts; NULL for Runs
 -- recorded before per-file counts existed.
 CREATE TABLE run_change_paths (

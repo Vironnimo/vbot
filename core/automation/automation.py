@@ -255,6 +255,7 @@ class TriggerService:
         waiting_work_admission: WaitingWorkAdmission | None = None,
         input_persisted_hook: Callable[[], None] | None = None,
         run_kind: RunKind = RunKind.USER,
+        work_id: str | None = None,
         contributes_to_agent_activity: bool = True,
         context_note: str | None = None,
         context_note_factory: Callable[[], str] | None = None,
@@ -299,6 +300,8 @@ class TriggerService:
         )
         if cron_approval_scope is not None:
             run_kwargs["cron_approval_scope"] = cron_approval_scope
+        if work_id is not None:
+            run_kwargs["work_id"] = work_id
         if context_note_factory is not None:
             run_kwargs["context_note_factory"] = context_note_factory
         if run_overrides is not None and not run_overrides.is_empty:

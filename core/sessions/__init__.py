@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     )
     from core.sessions._types import (
         AGENT_DEFAULT_PROJECT,
+        BOOTSTRAP_WORK_ID_PREFIX,
         CHANNEL_MESSAGE_NOTE_PREFIX,
         EFFORT_CHANGE_NOTE_PREFIX,
         EPHEMERAL_SESSION_LIFETIME,
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
         SUBAGENT_TAKEN_OVER_AT_META_KEY,
         TOOL_CHANGE_NOTE_PREFIX,
         AccessorInputRecord,
+        BootstrapRunReceipt,
         DeliveryReceipt,
         OwnedRunRecord,
         OwnedSessionSummary,
@@ -151,6 +153,8 @@ _EXPORT_MODULES = {
     "SessionConversationMessage": "core.sessions._types",
     "SessionConversationPage": "core.sessions._types",
     "AccessorInputRecord": "core.sessions._types",
+    "BootstrapRunReceipt": "core.sessions._types",
+    "BOOTSTRAP_WORK_ID_PREFIX": "core.sessions._types",
     "session_database_spec": "core.sessions._store_schema",
     "AGENT_DEFAULT_PROJECT": "core.sessions._types",
     "ARCHIVE_ENTRIES_DIR": "core.sessions._archive_types",
@@ -288,6 +292,8 @@ __all__ = [
     "PendingSessionTakeover",
     "SessionTakeover",
     "AccessorInputRecord",
+    "BootstrapRunReceipt",
+    "BOOTSTRAP_WORK_ID_PREFIX",
     "session_database_spec",
     "ARCHIVE_ENTRIES_DIR",
     "ARCHIVE_KIND_AGENT",

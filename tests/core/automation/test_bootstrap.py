@@ -19,8 +19,9 @@ from core.automation.bootstrap import (
 )
 from core.chat import ChatMessage
 from core.database import DatabaseUnavailableError
-from core.runs import RunStatus
+from core.runs import Run, RunKind, RunStatus
 from core.sessions import ChatSession, ChatSessionManager
+from core.utils.ids import new_id
 from tests.core.sessions.history_fixtures import complete_run
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -158,6 +159,8 @@ async def test_once_job_arms_for_next_startup_and_completes(
     monkeypatch.setattr(bootstrap_module, "write_json_document", write)
     second.activate()
     await second.wait_until_idle()
+    completed = second.get_job(created.id)
+    assert completed.last_work_id
 
     assert second_trigger.calls == [
         {
@@ -167,10 +170,10 @@ async def test_once_job_arms_for_next_startup_and_completes(
             "internal": True,
             "project_id": None,
             "run_kind": "system",
+            "work_id": completed.last_work_id,
             "contributes_to_agent_activity": False,
         }
     ]
-    completed = second.get_job(created.id)
     assert completed.status == "completed"
     assert completed.last_outcome == "success"
     assert completed.last_run_id == "run-1"
@@ -237,7 +240,12 @@ async def test_jobs_run_concurrently_across_sessions_and_in_order_within_one(
 ) -> None:
     # Ids sort against creation order and timestamps tie: creation order still wins.
     job_ids = iter(("boot_000000000003", "boot_000000000002", "boot_000000000001"))
-    monkeypatch.setattr(bootstrap_module, "new_id", lambda *_args, **_kwargs: next(job_ids))
+    original_new_id = bootstrap_module.new_id
+
+    def allocate(prefix: str, **kwargs: Any) -> str:
+        return next(job_ids) if prefix == "boot" else original_new_id(prefix, **kwargs)
+
+    monkeypatch.setattr(bootstrap_module, "new_id", allocate)
     monkeypatch.setattr(bootstrap_module, "_utc_now_iso", lambda: "2026-08-07T12:00:00+00:00")
     creator = make_service(StubTriggerService(), tmp_path, "creator")
     for prompt, session_id in (
@@ -446,6 +454,90 @@ async def test_restart_reconciles_terminal_run_before_retry(
     reconciled = service.get_job(created.id)
     assert reconciled.status == expected_job_status
     assert reconciled.last_outcome == expected_outcome
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admission", ["absent", "completed", "deleted", "legacy"])
+async def test_once_job_retries_only_when_its_claim_was_not_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission: str
+) -> None:
+    trigger = StubTriggerService()
+    job = make_service(trigger, tmp_path, "creator").create_job(
+        agent_id="main", prompt="Startup work", mode="once"
+    )
+    jobs_path = tmp_path / "bootstrap" / "jobs.json"
+    sessions = ChatSessionManager(tmp_path)
+    try:
+        if admission in {"completed", "deleted"}:
+            session = sessions.create("main")
+
+            async def admit_work(
+                agent_id: str, prompt: str, *, work_id: str, **kwargs: Any
+            ) -> StubRun:
+                run = Run(
+                    run_id="bootstrap-run",
+                    agent_id=agent_id,
+                    session_id=session.id,
+                    run_kind=RunKind.SYSTEM,
+                    work_id=work_id,
+                )
+                await sessions.start_run(run)
+                complete_run(
+                    session,
+                    ChatMessage.run_summary(
+                        run_id=run.id,
+                        work_id=work_id,
+                        status="completed",
+                        iteration_count=1,
+                        timing={
+                            "started_at": "2026-08-02T12:00:00Z",
+                            "completed_at": "2026-08-02T12:00:01Z",
+                            "duration_ms": 1000,
+                        },
+                    ),
+                )
+                return StubRun(run.id, session.id)
+
+            write_document = bootstrap_module.write_json_document
+
+            def fail_after_admission(path: Path, body: Any, schema: Any) -> str:
+                if body["jobs"][0].get("last_run_id"):
+                    raise OSError("Storage unavailable after Run admission")
+                return write_document(path, body, schema)
+
+            with monkeypatch.context() as crash:
+                crash.setattr(trigger, "trigger_run", admit_work)
+                crash.setattr(bootstrap_module, "write_json_document", fail_after_admission)
+                first = make_service(trigger, tmp_path, "first-start")
+                first.activate()
+                await first.wait_until_idle()
+            assert first.get_job(job.id).last_run_id == "bootstrap-run"
+            assert (
+                json.loads(jobs_path.read_text(encoding="utf-8"))["jobs"][0]["last_run_id"] is None
+            )
+            if admission == "deleted":
+                sessions.delete(session.address)
+        else:
+            document = json.loads(jobs_path.read_text(encoding="utf-8"))
+            row = document["jobs"][0]
+            row["last_started_startup_id"] = "first-start"
+            if admission == "absent":
+                row["last_work_id"] = new_id("boot_work")
+            jobs_path.write_text(json.dumps(document), encoding="utf-8")
+
+        restarted = BootstrapService(
+            cast(Any, trigger), tmp_path, startup_id="second-start", sessions=sessions
+        )
+        restarted.activate()
+        await restarted.wait_until_idle()
+        recovered = restarted.get_job(job.id)
+        assert len(trigger.calls) == (1 if admission == "absent" else 0)
+        assert recovered.status == ("failed" if admission == "legacy" else "completed")
+        if admission in {"completed", "deleted"}:
+            assert recovered.last_run_id == "bootstrap-run"
+            assert recovered.last_outcome == "success"
+    finally:
+        sessions.close()
 
 
 _JOB = {

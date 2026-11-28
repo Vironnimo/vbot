@@ -118,6 +118,10 @@ def session_database_spec(
             # Older writers could reuse an address or restore an entry while its
             # generation-specific Secret cleanup is still pending.
             Migration("sessions.0016_archive_secret_cleanup", breaks_older=True),
+            # Older Bootstrap workers can replay work already admitted under this claim.
+            Migration("sessions.0017_bootstrap_run_receipts", breaks_older=True),
+            # The live Session generation decides whether a Secret path can be used.
+            Migration("sessions.0018_session_secret_generations", breaks_older=True),
         ),
         after_open=_store_fts._ensure_fts_schema,
         snapshot_facts=_SNAPSHOT_FACTS,

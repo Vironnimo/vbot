@@ -35,6 +35,7 @@ from core.sessions._types import (
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
     from core.sessions._types import (
+        BootstrapRunReceipt,
         DeliveryReceipt,
         OwnedSessionSummary,
         SessionAddress,
@@ -213,6 +214,11 @@ class SessionExecutionStore:
 
     def recover_interrupted_runs(self) -> tuple[RecoveredRun, ...]:
         return self._store._execute_write(_store_runs.recover_interrupted_runs)
+
+    def bootstrap_run_receipt(self, work_id: str) -> BootstrapRunReceipt | None:
+        return self._store._read(
+            lambda connection: _store_runs.bootstrap_run_receipt(connection, work_id)
+        )
 
     def create_bound_temporary_session(
         self,
