@@ -534,6 +534,8 @@ class LogReader:
         return file_name, page, cursor
 
     def read_older(self, file_name: str, before: int) -> tuple[str, _Page]:
+        if isinstance(before, bool) or not isinstance(before, int) or before <= 0:
+            raise ValueError("log position must be a positive byte offset")
         file_path = self.resolve_existing_file(file_name)
         with file_path.open("rb") as handle:
             if before > os.fstat(handle.fileno()).st_size:

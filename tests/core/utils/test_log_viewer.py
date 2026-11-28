@@ -311,8 +311,9 @@ async def test_read_file_pages_from_the_newest_entries_to_the_file_start(
     # Following next_before yields every visible entry once, in file order.
     paged = [entry for page in reversed(pages) for entry in page["entries"]]
     assert paged == parse_log_entries(text)
-    with pytest.raises(ValueError):
-        await viewer.read_file("2026-05-11", before=len(text.encode("utf-8")) + 1)
+    for invalid in (-1, 0, True, len(text.encode("utf-8")) + 1):
+        with pytest.raises(ValueError):
+            await viewer.read_file("2026-05-11", before=invalid)
 
 
 @pytest.mark.asyncio
