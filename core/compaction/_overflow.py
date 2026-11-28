@@ -14,7 +14,7 @@ from typing import Any
 
 from core.chat.wire_shaping import system_reminder_request_message
 from core.compaction._cycles import ToolCycleSuffix
-from core.providers.adapter import is_request_context_message
+from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD, is_request_context_message
 
 OVERFLOW_TOOL_OMISSION = (
     "[... {omitted} characters omitted from this Tool result for Compaction ...]"
@@ -81,19 +81,23 @@ def smaller_compaction_request(
 def _bounded_tool_message(message: dict[str, Any], characters: int) -> dict[str, Any]:
     if message.get("role") != "tool":
         return message
-    content = message.get("content")
-    if isinstance(content, str):
-        bounded = _clip(content, characters)
-        return message if bounded is content else {**message, "content": bounded}
-    if not isinstance(content, list):
-        return message
-    bounded_blocks = [
-        {**block, "text": _clip(block["text"], characters)}
-        if isinstance(block, dict) and isinstance(block.get("text"), str)
-        else block
-        for block in content
-    ]
-    return message if bounded_blocks == content else {**message, "content": bounded_blocks}
+    changes: dict[str, Any] = {}
+    for key in ("content", TOOL_RESULT_CONTENT_BLOCKS_FIELD):
+        content = message.get(key)
+        if isinstance(content, str):
+            bounded = _clip(content, characters)
+            if bounded is not content:
+                changes[key] = bounded
+        elif isinstance(content, list):
+            blocks = [
+                {**block, "text": _clip(block["text"], characters)}
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+                else block
+                for block in content
+            ]
+            if blocks != content:
+                changes[key] = blocks
+    return {**message, **changes} if changes else message
 
 
 def _clip(text: str, characters: int) -> str:

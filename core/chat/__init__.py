@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         effective_compaction_messages,
         has_unconsumed_skill_activation,
         latest_compaction_checkpoint,
+        project_compaction_messages,
         reply_surface_from_note,
     )
     from core.chat._output_speed import output_measurements
@@ -88,6 +89,7 @@ _EXPORT_MODULES = {
     "compaction_projection_without_active_skills": "core.chat._message_history",
     "effective_compaction_messages": "core.chat._message_history",
     "latest_compaction_checkpoint": "core.chat._message_history",
+    "project_compaction_messages": "core.chat._message_history",
     "checkpoint_ordinal": "core.chat._message_history",
     "has_unconsumed_skill_activation": "core.chat._message_history",
     "reply_surface_from_note": "core.chat._message_history",
@@ -145,6 +147,7 @@ __all__ = [
     "compaction_projection_without_active_skills",
     "effective_compaction_messages",
     "latest_compaction_checkpoint",
+    "project_compaction_messages",
     "checkpoint_ordinal",
     "has_unconsumed_skill_activation",
     "reply_surface_from_note",

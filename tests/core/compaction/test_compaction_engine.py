@@ -127,6 +127,12 @@ _EMPTY_CHECKPOINT = checkpoint([])
         ),
         ("summary_tail", [_RETAINED_USER, checkpoint([_RETAINED_USER])], 0, False),
         ("continuation", _LARGE_HISTORY, 0, True),
+        (
+            "continuation",
+            [user("u1", "Inspect"), *tool_step("large", "observation " * 10_000)],
+            MIN_AUTO_COMPACTION_RECLAIM_TOKENS,
+            False,
+        ),
         ("continuation", [*_LARGE_HISTORY, _EMPTY_CHECKPOINT], 0, False),
         ("continuation", [_EMPTY_CHECKPOINT, assistant("a2", "small step")], 0, True),
         (
@@ -164,6 +170,7 @@ _EMPTY_CHECKPOINT = checkpoint([])
         "summary-tail-advances-inside-a-retained-user-turn",
         "summary-tail-waits-with-only-the-prior-summary-in-head",
         "continuation-without-checkpoint",
+        "continuation-must-keep-the-unconsumed-tool-result",
         "continuation-nothing-after-checkpoint",
         "continuation-small-step",
         "continuation-small-step-below-reclaim-floor",
@@ -237,9 +244,16 @@ async def test_model_backed_strategies_require_the_active_request(strategy: str)
 
 
 @pytest.mark.asyncio
-async def test_automatic_compaction_rejects_projection_below_minimum_reclaim() -> None:
-    adapter = StubAdapter("".join(random.Random(0).choices("abcdefghijklmnopqrstuvwxyz", k=22_000)))
+@pytest.mark.parametrize("pending", [False, True], ids=["large-summary", "retained-tool-result"])
+async def test_automatic_compaction_rejects_projection_below_minimum_reclaim(pending: bool) -> None:
+    adapter = StubAdapter(
+        "brief"
+        if pending
+        else "".join(random.Random(0).choices("abcdefghijklmnopqrstuvwxyz", k=22_000))
+    )
     messages = [user("u1", "old"), assistant("a1", "short"), user("u2", "tail")]
+    if pending:
+        messages[1:2] = tool_step("large", "observation " * 10_000)
 
     with pytest.raises(CompactionInsufficientReclaimError):
         await compact(
@@ -510,7 +524,7 @@ async def test_compaction_compacts_skill_tool_carrier_without_breaking_its_cycle
         separators=(",", ":"),
     )
     messages = [
-        user("u1", "Create a document"),
+        user("t-skill", "Create a document"),
         *tool_step("skill", skill_result_content, name="skill", arguments={"name": "docx"}),
         assistant("a2", "Used the Skill"),
     ]
@@ -521,7 +535,8 @@ async def test_compaction_compacts_skill_tool_carrier_without_breaking_its_cycle
         settings=CompactionSettings(strategy="retain-context"),
     )
     effective = effective_compaction_messages([*messages, result])
-    projected_result = next(item for item in effective if item.id == "t-skill")
+    projected_result = next(item for item in effective if item.role == "tool")
+    assert [item.content for item in effective if item.role == "user"] == ["Create a document"]
 
     assert [item.id for item in effective if item.role in {"assistant", "tool"}] == [
         "a-skill",

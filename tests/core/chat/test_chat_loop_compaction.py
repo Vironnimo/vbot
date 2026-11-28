@@ -494,6 +494,13 @@ async def test_continuation_compacts_before_first_request_and_after_complete_too
                     }
                 ],
             },
+            {
+                "content": None,
+                "usage": usage,
+                "tool_calls": [
+                    {"id": "call-two", "name": "word_count", "arguments": {"text": "small"}}
+                ],
+            },
             {"content": "CONTINUATION_DONE", "usage": usage, "tool_calls": None},
         ],
         summaries=["PREFLIGHT CHECKPOINT", "TOOL CHECKPOINT"],
@@ -515,7 +522,8 @@ async def test_continuation_compacts_before_first_request_and_after_complete_too
 
     # No final-response check: no work remains in the Run to continue from it.
     assert assistant.content == "CONTINUATION_DONE"
-    assert adapter.events == ["compaction", "agent", "compaction", "agent"]
+    # The first large Tool batch stays native until the second step consumes it.
+    assert adapter.events == ["compaction", "agent", "agent", "compaction", "agent"]
     assert runtime.storage.prompt_fragment_reads == ["compaction-continuation.md"] * 2
     assert current_user in json.dumps(adapter.stream_requests[0]["messages"])
     second_compaction_roles = [
