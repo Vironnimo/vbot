@@ -27,8 +27,9 @@ open window:
 2. the new Desktop takes the request and, finding this instance running, signals
    it with an activation request ``{"handoff": nonce}``, then waits for the
    single-instance guard to become free (``_windows.claim_desktop_instance``);
-3. on that signal this process closes its window and exits; the new Desktop
-   claims the guard and opens the same server, location and placement.
+3. on that signal this process queues an update close on the window thread.
+   If accepted, it releases the successor to claim the guard and restore the
+   window. An earlier accepted manual close cancels the successor instead.
 
 Without the signal within :data:`HANDOFF_TIMEOUT_SECONDS` (or when the command
 fails) the restart is abandoned, the window stays and the page shows the
@@ -44,8 +45,6 @@ import json
 import logging
 import os
 import secrets
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -59,6 +58,7 @@ from desktop.server_address import parse_server_address
 logger = logging.getLogger("vbot.desktop.restart")
 
 RELAUNCH_ENV = "VBOT_DESKTOP_RELAUNCH"
+HANDOFF_ENV = "VBOT_DESKTOP_HANDOFF"
 RESTART_REQUEST_FILE_NAME = "restart-request.json"
 #: A restart request older than this is a leftover of an abandoned restart.
 RESTART_REQUEST_MAX_AGE_SECONDS = 120.0
@@ -165,7 +165,11 @@ def write_restart_request(
 ) -> None:
     """Write the request for the successor in one atomic replace; raises ``OSError``."""
 
-    document: dict[str, Any] = {"created_at": created_at, "nonce": request.nonce}
+    document: dict[str, Any] = {
+        "created_at": created_at,
+        "nonce": request.nonce,
+        "successor_only": True,
+    }
     if request.server is not None:
         document["server"] = {"host": request.server[0], "port": request.server[1]}
     if request.location is not None:
@@ -208,7 +212,9 @@ def discard_restart_request(config_directory: Path, nonce: str) -> None:
             path.unlink(missing_ok=True)
 
 
-def take_restart_request(config_directory: Path, *, now: float) -> RestartRequest | None:
+def take_restart_request(
+    config_directory: Path, *, now: float, expected_nonce: str | None = None
+) -> RestartRequest | None:
     """Read and delete a predecessor's request; ``None`` when absent, stale or malformed.
 
     Invalid optional parts (server, location, placement) are dropped
@@ -225,14 +231,22 @@ def take_restart_request(config_directory: Path, *, now: float) -> RestartReques
     except OSError, UnicodeDecodeError, ValueError:
         logger.warning("The restart request of the previous Desktop could not be read")
         payload = None
+    try:
+        document = json.loads(payload) if payload is not None else None
+    except ValueError:
+        document = None
+    # A direct launch may inherit a spent nonce from its parent. It must
+    # neither take a different update's request nor stop opening normally.
+    if (
+        isinstance(document, dict)
+        and document.get("successor_only") is True
+        and document.get("nonce") != expected_nonce
+    ):
+        return None
     with contextlib.suppress(OSError):
         path.unlink(missing_ok=True)
     if payload is None:
         return None
-    try:
-        document = json.loads(payload)
-    except ValueError:
-        document = None
     if not isinstance(document, dict):
         logger.warning("Ignoring a malformed restart request of the previous Desktop")
         return None
@@ -333,26 +347,14 @@ class RestartPage(Protocol):
 class RelaunchProcess(Protocol):
     def poll(self) -> int | None: ...
 
+    def finish(self, *, release: bool) -> None: ...
 
-def _spawn(command: tuple[str, ...]) -> RelaunchProcess:
-    """Run the relaunch command detached, windowless and outside this process's job."""
 
-    arguments = list(command)
-    streams: dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-    }
-    if sys.platform != "win32":
-        return subprocess.Popen(arguments, start_new_session=True, **streams)
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    try:
-        return subprocess.Popen(
-            arguments, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **streams
-        )
-    except OSError:
-        # A job that forbids breakaway still lets the relaunch run inside it.
-        return subprocess.Popen(arguments, creationflags=flags, **streams)
+def _spawn(command: tuple[str, ...], nonce: str) -> RelaunchProcess:
+    """The installed Desktop is Windows-only. Its bootstrap starts the window in a child."""
+    from desktop._restart_job import RestartJob
+
+    return RestartJob(command, {**os.environ, HANDOFF_ENV: nonce})
 
 
 @dataclass(frozen=True, eq=False)
@@ -380,10 +382,11 @@ class DesktopRestart:
         placement: Callable[[], WindowPlacement | None],
         shell_busy: Callable[[], bool],
         close_window: Callable[[], None],
+        on_window_thread: Callable[[Callable[[], None]], None] = lambda action: action(),
         automatic_hold: Callable[[], bool] = lambda: False,
         prepare_restart: Callable[[], bool] = lambda: True,
         restart_failed: Callable[[], None] = lambda: None,
-        spawn: Callable[[tuple[str, ...]], RelaunchProcess] = _spawn,
+        spawn: Callable[[tuple[str, ...], str], RelaunchProcess] = _spawn,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         poll_seconds: float = VERSION_POLL_SECONDS,
@@ -396,6 +399,9 @@ class DesktopRestart:
         self._placement = placement
         self._shell_busy = shell_busy
         self._close_window = close_window
+        self._on_window_thread = on_window_thread
+        self._closing_for_update = threading.local()
+        self._successor: RelaunchProcess | None = None
         self._automatic_hold = automatic_hold
         self._prepare_restart = prepare_restart
         self._restart_failed = restart_failed
@@ -442,12 +448,30 @@ class DesktopRestart:
             )
             self._thread.start()
 
-    def close(self) -> None:
-        """Stop watching; an ongoing handoff is abandoned."""
-
+    def window_closing(self) -> bool:
+        """Called on the GUI thread once the window has accepted a close."""
         with self._lock:
-            self._stop.set()
-            self._handoff.set()
+            try:
+                self._stop_locked(release=getattr(self._closing_for_update, "active", False))
+            except OSError:
+                logger.exception("The Desktop could not hand its window over")
+                return False
+        return True
+
+    def close(self) -> None:
+        """Stop watching, cancelling any successor left behind at shutdown."""
+        with self._lock:
+            self._stop_locked(release=False)
+
+    def _stop_locked(self, *, release: bool) -> None:
+        if self._successor is not None:
+            self._successor.finish(release=release)
+            self._successor = None
+        if self._nonce is not None:
+            discard_restart_request(self._config_directory, self._nonce)
+            self._nonce = None
+        self._stop.set()
+        self._handoff.set()
 
     def restart(self) -> None:
         """Start the handoff to the active version; raises :class:`RestartError`."""
@@ -628,7 +652,7 @@ class DesktopRestart:
                     self._contract.version,
                     self._active_version,
                 )
-                process = self._spawn(self._contract.command)
+                self._successor = process = self._spawn(self._contract.command, nonce)
         except OSError as exc:
             self._fail(nonce, attempted_version, f"the relaunch could not start ({exc})")
             return
@@ -644,15 +668,29 @@ class DesktopRestart:
                 self._fail(nonce, attempted_version, "the new Desktop did not report in time")
                 return
         if self._stop.is_set():
-            discard_restart_request(self._config_directory, nonce)
             return
         logger.info("Desktop handing over to version %s; closing this window", self._active_version)
         try:
-            self._close_window()
+            self._on_window_thread(self._close_for_handoff)
+            if not self._stop.is_set():
+                self._fail(
+                    nonce, attempted_version, "the previous Desktop window declined to close"
+                )
         except Exception as exc:
             self._fail(
                 nonce, attempted_version, "the previous Desktop window could not close", error=exc
             )
+
+    def _close_for_handoff(self) -> None:
+        # Form.Close and its closing callback run synchronously on this thread.
+        # A manual close queued before this action sees the ordinary close path.
+        if self._stop.is_set():
+            return
+        self._closing_for_update.active = True
+        try:
+            self._close_window()
+        finally:
+            self._closing_for_update.active = False
 
     def _fail(
         self,
@@ -662,10 +700,13 @@ class DesktopRestart:
         *,
         error: Exception | None = None,
     ) -> None:
-        discard_restart_request(self._config_directory, nonce)
         with self._lock:
             if self._nonce != nonce:
                 return
+            if self._successor is not None:
+                self._successor.finish(release=False)
+                self._successor = None
+            discard_restart_request(self._config_directory, nonce)
             self._restart_failed()
             self._restarting, self._nonce = False, None
             self._failed = attempted_version == self._active_version

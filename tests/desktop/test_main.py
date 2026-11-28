@@ -1238,13 +1238,20 @@ def test_a_restart_successor_restores_the_window_its_predecessor_showed(
     state: desktop_restart.WindowState,
 ) -> None:
     nonce = "a" * 32
-    request = desktop_restart.RestartRequest(
-        nonce=nonce,
-        server=("nas.lan", 8420),
-        location="#settings/desktop",
-        placement=desktop_restart.WindowPlacement(state, 1200, 700, 40, 60),
+    # On the first upgrade an already-running predecessor writes the legacy
+    # document and starts this version without a nonce in its environment.
+    (tmp_path / desktop_restart.RESTART_REQUEST_FILE_NAME).write_text(
+        json.dumps(
+            {
+                "created_at": time.time(),
+                "nonce": nonce,
+                "server": {"host": "nas.lan", "port": 8420},
+                "location": "#settings/desktop",
+                "window": {"state": state, "width": 1200, "height": 700, "x": 40, "y": 60},
+            }
+        ),
+        encoding="utf-8",
     )
-    desktop_restart.write_restart_request(tmp_path, request, created_at=time.time())
     if packaged:
         contract = {
             "version_file": str(tmp_path / "active-version"),
@@ -1289,6 +1296,39 @@ def test_a_restart_successor_restores_the_window_its_predecessor_showed(
     assert instance is not None and instance.on_activate is not None
     instance.on_activate({"handoff": "b" * 32})
     assert fake_webview.window.focus_calls == []
+
+
+def test_direct_launches_leave_a_bound_request_for_the_update_successor(
+    tmp_path: Path, launch_seams: LaunchSeams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nonce = "c" * 32
+    monkeypatch.setenv(
+        desktop_restart.RELAUNCH_ENV,
+        json.dumps(
+            {
+                "version_file": str(tmp_path / "active-version"),
+                "version": "v2",
+                "command": [str(tmp_path / "vBot.GUI.exe"), "desktop"],
+            }
+        ),
+    )
+    desktop_restart.write_restart_request(
+        tmp_path,
+        desktop_restart.RestartRequest(nonce, ("nas.lan", 8420)),
+        created_at=time.time(),
+    )
+    monkeypatch.delenv(desktop_restart.HANDOFF_ENV, raising=False)
+    _launch(tmp_path, settings=SAVED_PI)
+    # Starting a Desktop from a program of an earlier successor can inherit its spent nonce.
+    monkeypatch.setenv(desktop_restart.HANDOFF_ENV, "a" * 32)
+    direct = _launch(tmp_path, settings=SAVED_PI)
+    assert direct.window.loaded_urls == [_webui_url("pi.lan", 9000)]
+
+    monkeypatch.setenv(desktop_restart.HANDOFF_ENV, nonce)
+    successor = _launch(tmp_path, settings=SAVED_PI)
+    assert successor.window.loaded_urls == [_webui_url("nas.lan", 8420)]
+    assert launch_seams.handoffs == [None, None, nonce]
+    assert not (tmp_path / desktop_restart.RESTART_REQUEST_FILE_NAME).exists()
 
 
 def test_page_pushes_reach_the_window_page_until_it_closes(
