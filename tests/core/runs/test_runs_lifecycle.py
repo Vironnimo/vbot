@@ -259,6 +259,13 @@ async def test_run_started_and_finished_callbacks_are_notified_and_removable() -
         )
         finished.append((run, active))
 
+    def cancelled_observer(_event: object) -> None:
+        raise asyncio.CancelledError
+
+    manager.add_run_started_callback(cancelled_observer)
+    manager.add_run_finished_callback(cancelled_observer)
+    manager.add_input_queued_callback(cancelled_observer)
+    manager.add_queue_changed_callback(cancelled_observer)
     remove_callback = manager.add_run_started_callback(observed_runs.append)
     remove_finished = manager.add_run_finished_callback(record_finished)
     first_run = await manager.start(
