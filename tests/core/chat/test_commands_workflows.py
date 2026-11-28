@@ -502,6 +502,9 @@ class _ReflectSessions:
         self.metadata_writes: list[tuple[str, dict[str, Any]]] = []
         self.stored: dict[str, Any] = {}
 
+    async def get_async(self, address: SessionAddress) -> Any:
+        return SimpleNamespace(id=address.session_id, generation_id="source-generation")
+
     async def fork(
         self,
         source: SessionAddress,
@@ -510,6 +513,7 @@ class _ReflectSessions:
         target_project_id: str | None = None,
         title: str | None = None,
         run_kind: RunKind | None = None,
+        expected_source_generation_id: str,
     ) -> Any:
         self.forks.append(
             {
@@ -518,11 +522,12 @@ class _ReflectSessions:
                 "target_agent_id": target_agent_id,
                 "target_project_id": target_project_id,
                 "run_kind": run_kind,
+                "expected_source_generation_id": expected_source_generation_id,
             }
         )
         if title is not None:
             self.titles.append(("fork-1", title))
-        return SimpleNamespace(id="fork-1")
+        return SimpleNamespace(id="fork-1", generation_id="fork-generation")
 
     async def metadata_value_async(self, address: SessionAddress, key: str) -> Any:
         return None
@@ -533,7 +538,10 @@ class _ReflectSessions:
     def set_metadata(self, address: SessionAddress, data: dict[str, Any]) -> None:
         self.metadata_writes.append((address.session_id, data))
 
-    def mutate_metadata(self, address: SessionAddress, mutation: Any) -> dict[str, Any]:
+    def mutate_metadata(
+        self, address: SessionAddress, mutation: Any, *, expected_generation_id: str
+    ) -> dict[str, Any]:
+        assert expected_generation_id == "source-generation"
         metadata: dict[str, Any] = dict(self.stored)
         mutation(metadata)
         self.metadata_writes.append((address.session_id, metadata))
@@ -567,6 +575,7 @@ class _Reflect:
             chat_sessions=self.sessions,
             storage=_fragment_storage(),
             chat_loop=SimpleNamespace(start_run=start_run),
+            chat_run_manager=_runs(active=active),
             tools=SimpleNamespace(list_tools=lambda: list(_TOOLS)),
         )
         self.dispatcher = CommandDispatcher(
@@ -600,11 +609,13 @@ async def test_reflect_reviews_a_fork_with_a_restricted_run(focus: str | None) -
             "target_agent_id": None,
             "target_project_id": None,
             "run_kind": RunKind.REFLECTION,
+            "expected_source_generation_id": "source-generation",
         }
     ]
     assert reflect.sessions.titles == [("fork-1", "Builder")]
     [run] = reflect.review_runs
     assert run["session_id"] == "fork-1"
+    assert run["expected_session_generation_id"] == "fork-generation"
     assert run["internal"] is True
     assert run["run_kind"] is RunKind.REFLECTION
     assert run["tool_restriction"] == ("memory", "skill", "skill_manage")
