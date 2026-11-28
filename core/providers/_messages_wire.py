@@ -29,6 +29,7 @@ from core.providers.reasoning import (
 )
 from core.providers.tool_schema import render_tool_definitions
 from core.providers.wire_profile import ToolSchemaProfile
+from core.usage import normalize_request_usage, request_token_count
 
 
 def _to_anthropic_messages(
@@ -450,37 +451,17 @@ def extract_anthropic_usage(response: dict[str, Any]) -> dict[str, Any] | None:
         return None
     normalized = opencode_usage(usage)
     for key in ("input_tokens", "output_tokens"):
-        count = usage.get(key)
-        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        if (count := request_token_count(usage.get(key))) is not None:
             normalized[key] = count
-    if not normalized:
-        return None
     apply_anthropic_cache_usage(normalized, usage)
     apply_anthropic_reasoning_usage(normalized, usage)
-    return normalized
-
-
-def _extract_anthropic_stream_input_usage(usage: dict[str, Any]) -> dict[str, Any] | None:
-    """Normalize a usable input snapshot from one Messages stream event.
-
-    Native Anthropic streams report input/cache counters at ``message_start``.
-    Compatible gateways may instead repeat a complete, more authoritative
-    snapshot in the terminal ``message_delta``. A zero total is not usable for
-    vBot's non-empty Chat requests and remains absent so Chat can estimate it.
-    """
-
-    input_tokens = usage.get("input_tokens")
-    if isinstance(input_tokens, bool) or not isinstance(input_tokens, int) or input_tokens < 0:
-        return None
-    normalized: dict[str, Any] = {"input_tokens": input_tokens}
-    apply_anthropic_cache_usage(normalized, usage)
-    return normalized if normalized["input_tokens"] > 0 else None
+    return normalize_request_usage(normalized) or None
 
 
 def apply_anthropic_reasoning_usage(normalized: dict[str, Any], usage: dict[str, Any]) -> None:
     """Preserve Anthropic's optional Thinking-token output subset."""
     reasoning_tokens = reasoning_token_count(usage)
-    if isinstance(reasoning_tokens, int) and reasoning_tokens >= 0:
+    if reasoning_tokens is not None:
         normalized["reasoning_tokens"] = reasoning_tokens
 
 
@@ -492,18 +473,19 @@ def apply_anthropic_cache_usage(normalized: dict[str, Any], usage: dict[str, Any
     canonical ``input_tokens`` means the total prompt including cached
     tokens, so both counts are added on top.
     """
-    cache_read = usage.get("cache_read_input_tokens")
-    cache_write = usage.get("cache_creation_input_tokens")
-    input_tokens = normalized.get("input_tokens")
-    if not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0:
-        return
-    if isinstance(cache_read, int) and not isinstance(cache_read, bool) and cache_read >= 0:
-        normalized["cache_read_tokens"] = cache_read
-        input_tokens += cache_read
-    if isinstance(cache_write, int) and not isinstance(cache_write, bool) and cache_write >= 0:
-        normalized["cache_write_tokens"] = cache_write
-        input_tokens += cache_write
-    normalized["input_tokens"] = input_tokens
+    input_tokens = request_token_count(normalized.get("input_tokens"))
+    for raw_key, field in (
+        ("cache_read_input_tokens", "cache_read_tokens"),
+        ("cache_creation_input_tokens", "cache_write_tokens"),
+    ):
+        count = usage.get(raw_key)
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            continue
+        normalized[field] = count
+        if input_tokens is not None:
+            input_tokens += count
+    if input_tokens is not None:
+        normalized["input_tokens"] = input_tokens
 
 
 def _content_blocks(content_blocks: Any) -> list[dict[str, Any]]:

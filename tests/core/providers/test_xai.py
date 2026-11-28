@@ -417,9 +417,29 @@ async def test_repaired_stream_reports_total_and_last_attempt_usage(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first,second,expected_first,expected_total",
+    [
+        (100, 200, {"input_tokens": 100}, {"input_tokens": 300}),
+        (
+            700_000_000,
+            800_000_000,
+            {"input_tokens": 700_000_000},
+            {
+                "input_tokens": 1_500_000_000,
+                "request_token_parts": {"input_tokens": [700_000_000, 800_000_000]},
+            },
+        ),
+        (1_000_000_001, 200, {}, {"input_tokens": 200}),
+    ],
+)
 @respx.mock
 async def test_two_repaired_rejections_sum_usage_without_inventing_last_measurements(
     xai_adapter: XAIAdapter,
+    first,
+    second,
+    expected_first,
+    expected_total,
 ) -> None:
     def rejection(parameter: str, input_tokens: int, ticks: int) -> dict[str, Any]:
         return {
@@ -436,8 +456,8 @@ async def test_two_repaired_rejections_sum_usage_without_inventing_last_measurem
 
     route = respx.post(XAI_RESPONSES_URL).mock(
         side_effect=[
-            sse_response(codex_sse(rejection("top_p", 100, 10_000_000_000))),
-            sse_response(codex_sse(rejection("temperature", 200, 20_000_000_000))),
+            sse_response(codex_sse(rejection("top_p", first, 10_000_000_000))),
+            sse_response(codex_sse(rejection("temperature", second, 20_000_000_000))),
             codex_sse_response({**SUCCESS_RESPONSE, "status": "completed"}),
         ]
     )
@@ -451,13 +471,13 @@ async def test_two_repaired_rejections_sum_usage_without_inventing_last_measurem
     assert [delta for delta in deltas if delta.get("type") == "usage"] == [
         {
             "type": "usage",
-            "input_tokens": 100,
+            **expected_first,
             "reported_cost_usd": 1.0,
             "last_request_usage": {},
         },
         {
             "type": "usage",
-            "input_tokens": 300,
+            **expected_total,
             "reported_cost_usd": 3.0,
             "last_request_usage": {},
         },

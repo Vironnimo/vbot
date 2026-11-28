@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Iterable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, tzinfo
 from io import StringIO
@@ -66,6 +66,7 @@ class ResponsesStreamState:
     rejected_requests_fatal: bool = False
     # The zone in which an error names a reported usage-limit reset.
     display_timezone: tzinfo = UTC
+    usage_extras: Callable[[Any], dict[str, Any]] | None = None
     tool_call_ids_by_output_index: dict[int, str] = field(default_factory=dict)
     item_id_to_call_id: dict[str, str] = field(default_factory=dict)
     tool_call_order: list[str] = field(default_factory=list)
@@ -179,7 +180,7 @@ def responses_error_usage_delta(
     response = event_data.get("response")
     if not isinstance(response, Mapping):
         return None
-    usage = _extract_responses_usage(response.get("usage"))
+    usage = _extract_responses_usage(response.get("usage"), state.usage_extras)
     if usage is None:
         return None
     state.usage = dict(usage)
@@ -571,7 +572,7 @@ def _completed_event_deltas(
     if reasoning_meta is not None:
         _record_reasoning_meta(reasoning_meta, state)
         deltas.append({"type": "reasoning_meta", "reasoning_meta": reasoning_meta})
-    usage = _extract_responses_usage(response.get("usage"))
+    usage = _extract_responses_usage(response.get("usage"), state.usage_extras)
     if usage is not None:
         state.usage = dict(usage)
         deltas.append({"type": "usage", **usage})

@@ -176,6 +176,11 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
 
     WIRE_PROTOCOLS: ClassVar[tuple[Protocol, ...]] = ("chat_completions", "responses")
 
+    @staticmethod
+    def _responses_usage_extras(usage: Any) -> dict[str, Any]:
+        """Provider-specific billing fields carried by a Responses usage block."""
+        return {}
+
     def __init__(
         self,
         config: ProviderConfig,
@@ -607,7 +612,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         if isinstance(normalized_stream_response, dict):
             return dict(normalized_stream_response)
         if isinstance(response.get("output"), list):
-            return normalize_responses_response(response)
+            return normalize_responses_response(response, usage_extras=self._responses_usage_extras)
         return super().normalize_response(response, model_id=model_id)
 
     def _build_responses_payload(
@@ -723,7 +728,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             )
 
         def open_stream(request: PreparedRequest) -> AsyncGenerator[dict[str, Any]]:
-            state = _responses_stream_state(self.display_timezone)
+            state = _responses_stream_state(self.display_timezone, self._responses_usage_extras)
             if states is not None:
                 states.append(state)
             return self._stream_responses(
@@ -1009,7 +1014,9 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         state: ResponsesStreamState | None = None,
         handle_error_status: HttpErrorStatusHandler | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
-        stream_state = state or _responses_stream_state(self.display_timezone)
+        stream_state = state or _responses_stream_state(
+            self.display_timezone, self._responses_usage_extras
+        )
         if (
             cache_scope_id
             and conversation_id
@@ -1170,7 +1177,9 @@ def _clamp_codex_cache_scope(cache_scope_id: str) -> str:
     return cache_scope_id[:_CODEX_CACHE_SCOPE_MAX_LENGTH]
 
 
-def _responses_stream_state(display_timezone: tzinfo) -> ResponsesStreamState:
+def _responses_stream_state(
+    display_timezone: tzinfo, usage_extras: Callable[[Any], dict[str, Any]] | None
+) -> ResponsesStreamState:
     """Retry in-band errors whose code is unknown, as OpenAI's Codex client does.
 
     Known deterministic codes and requests rejected with a client-error status
@@ -1181,6 +1190,7 @@ def _responses_stream_state(display_timezone: tzinfo) -> ResponsesStreamState:
         lenient_unknown_errors=True,
         rejected_requests_fatal=True,
         display_timezone=display_timezone,
+        usage_extras=usage_extras,
     )
 
 

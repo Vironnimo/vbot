@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from core.models import REASONING_CONTROL_BUDGET, REASONING_CONTROL_ON_OFF
+from core.usage import request_token_count
 from core.utils.errors import ProviderError
 from core.utils.logging import get_logger
 
@@ -738,11 +739,8 @@ def reasoning_token_count(usage: Mapping[str, Any] | None) -> int | None:
         if not isinstance(details, Mapping):
             continue
         for token_key in _REASONING_TOKEN_KEYS:
-            value = details.get(token_key)
-            if isinstance(value, bool):
-                continue
-            if isinstance(value, int):
-                return value
+            if (count := request_token_count(details.get(token_key))) is not None:
+                return count
     return None
 
 

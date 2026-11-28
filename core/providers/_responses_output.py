@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from core.providers._opencode_usage import opencode_usage
@@ -24,9 +24,12 @@ from core.providers.adapter import (
     normalize_tool_call_candidates,
 )
 from core.providers.reasoning import reasoning_token_count
+from core.usage import request_token_count
 
 
-def normalize_responses_response(response: Mapping[str, Any]) -> dict[str, Any]:
+def normalize_responses_response(
+    response: Mapping[str, Any], *, usage_extras: Callable[[Any], dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Normalize a non-streaming Responses result to canonical assistant fields."""
 
     output_items = _response_output_items(response.get("output"))
@@ -44,7 +47,7 @@ def normalize_responses_response(response: Mapping[str, Any]) -> dict[str, Any]:
         normalized["reasoning_summary"] = summary
     if phase is not None:
         normalized["phase"] = phase
-    usage = _extract_responses_usage(response.get("usage"))
+    usage = _extract_responses_usage(response.get("usage"), usage_extras)
     if usage is not None:
         normalized["usage"] = usage
     return normalized
@@ -183,59 +186,35 @@ def _assistant_phase_from_output(output_items: list[Mapping[str, Any]]) -> str |
     return None
 
 
-def _extract_responses_usage(usage: Any) -> dict[str, Any] | None:
+def _extract_responses_usage(
+    usage: Any, extras: Callable[[Any], dict[str, Any]] | None = None
+) -> dict[str, Any] | None:
     if not isinstance(usage, Mapping):
         return None
-    input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
-    output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
     normalized = opencode_usage(usage)
-    for field_name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            normalized[field_name] = value
-    if not normalized:
-        return None
-    cache_read_tokens = _responses_cached_input_tokens(usage)
-    if cache_read_tokens is not None:
-        normalized["cache_read_tokens"] = cache_read_tokens
-    cache_write_tokens = _responses_cache_write_tokens(usage)
-    if cache_write_tokens is not None:
-        normalized["cache_write_tokens"] = cache_write_tokens
-    reasoning_tokens = reasoning_token_count(usage)
-    if isinstance(reasoning_tokens, int) and reasoning_tokens >= 0:
-        normalized["reasoning_tokens"] = reasoning_tokens
+    if extras is not None:
+        normalized.update(extras(usage))
+    for field, alias in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens")):
+        count = request_token_count(usage.get(field))
+        if count is None:
+            count = request_token_count(usage.get(alias))
+        if count is not None:
+            normalized[field] = count
+    # Read each cache counter independently. A usable Responses value wins
+    # over its Chat Completions alias when a compatible gateway reports both.
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if not isinstance(details, Mapping):
+            continue
+        for source, field in (
+            ("cached_tokens", "cache_read_tokens"),
+            ("cache_write_tokens", "cache_write_tokens"),
+        ):
+            if (count := request_token_count(details.get(source))) is not None:
+                normalized[field] = count
+    if (reasoning := reasoning_token_count(usage)) is not None:
+        normalized["reasoning_tokens"] = reasoning
     return normalized or None
-
-
-def _responses_cached_input_tokens(usage: Mapping[str, Any]) -> int | None:
-    """Read ``input_tokens_details.cached_tokens`` when present.
-
-    Cached tokens are a subset of ``input_tokens`` on the Responses
-    wire, so no input-token adjustment is needed.
-    """
-    details = usage.get("input_tokens_details", usage.get("prompt_tokens_details"))
-    if not isinstance(details, Mapping):
-        return None
-    cached_tokens = details.get("cached_tokens")
-    return (
-        cached_tokens
-        if isinstance(cached_tokens, int)
-        and not isinstance(cached_tokens, bool)
-        and cached_tokens >= 0
-        else None
-    )
-
-
-def _responses_cache_write_tokens(usage: Mapping[str, Any]) -> int | None:
-    """Read ``input_tokens_details.cache_write_tokens`` when present."""
-    details = usage.get("input_tokens_details", usage.get("prompt_tokens_details"))
-    if not isinstance(details, Mapping):
-        return None
-    cache_write_tokens = details.get("cache_write_tokens")
-    if isinstance(cache_write_tokens, bool):
-        return None
-    if isinstance(cache_write_tokens, int) and cache_write_tokens >= 0:
-        return cache_write_tokens
-    return None
 
 
 def responses_terminal_outcome(
