@@ -58,6 +58,7 @@ CREATE TABLE agg_runs (
 ) WITHOUT ROWID;
 CREATE INDEX agg_runs_start ON agg_runs(start_instant);
 CREATE INDEX agg_runs_origin ON agg_runs(origin, start_instant);
+CREATE INDEX agg_runs_cancelled ON agg_runs(session_key, run_id) WHERE status = 'cancelled';
 CREATE TABLE agg_run_models (
     session_key INTEGER NOT NULL,
     run_id TEXT NOT NULL,

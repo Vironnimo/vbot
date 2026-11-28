@@ -246,6 +246,11 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
     def at(hour: int, minute: int = 0) -> datetime:
         return datetime(2026, 6, 1, hour, minute, tzinfo=UTC)
 
+    session = manager.create("main")
+    _admit(manager, session.address, "stop", at=at(6))
+    seed_history(
+        session, [_summary("stop", status="cancelled", start=at(6), duration_ms=8 * 3_600_000)]
+    )
     # The window [10:00, 13:00) and its previous span [07:00, 10:00).
     for moment, cost in [
         (at(6, 59), 9.0),
@@ -255,7 +260,14 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
         (at(12, 59), 8.0),
         (at(13), 16.0),
     ]:
-        await _call(ledger, {"reported_cost_usd": cost}, at=moment)
+        # Only the 10:00 request is independent of the cancelled Run.
+        await _call(
+            ledger,
+            {"reported_cost_usd": cost},
+            at=moment,
+            address=session.address if moment != at(10) else None,
+            run_id="stop" if moment != at(10) else None,
+        )
     service = statistics(usage_recorder=ledger, clock=_clock)
 
     report = service.report(since=at(10, 30), until=at(12, 10), sections=["overview"])
@@ -269,6 +281,13 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
     }
     overview = report["overview"]
     assert (overview["totals"]["calls"], overview["totals"]["cost_usd"]) == (2, 12.0)
+    assert overview["insights"] == [
+        {
+            "id": "cancelled_cost",
+            "severity": "warn",
+            "values": {"share": 8 / 12, "cost_usd": 8.0, "runs": 1},
+        }
+    ]
     assert (overview["previous"]["calls"], overview["previous"]["cost_usd"]) == (2, 3.0)
     assert overview["previous_runs"]["total"] == 0
     # Without ``until`` the window ends at the hour after now: [10:00, 01:00 next day)
