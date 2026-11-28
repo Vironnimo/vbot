@@ -368,6 +368,8 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
         "schedule_type": "cron",
         "cron_expression": "0 9 * * *",
     }
+    duplicate = {**valid_job, "prompt": "Other run", "future_field": "other"}
+    valid_job["future_field"] = "primary"
     invalid_job = {"id": "broken", "schedule_type": "daily"}
     unnamed_job = {**valid_job, "id": "unnamed"}
     del unnamed_job["name"]
@@ -385,7 +387,7 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
         json.dumps(
             {
                 "format_version": 1,
-                "jobs": [valid_job, invalid_job, unnamed_job, *invalid_progress],
+                "jobs": [valid_job, invalid_job, unnamed_job, *invalid_progress, duplicate],
             }
         ),
         encoding="utf-8",
@@ -405,11 +407,19 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
     assert loaded[0].status == "active"
     assert loaded[0].created_at
     assert caplog.records
+    with pytest.raises(CronStorageError):
+        await service.delete_job(loaded[0].id)
     persisted = json.loads(jobs_path.read_text(encoding="utf-8"))["jobs"]
+    matches = [row for row in persisted if row["id"] == valid_job["id"]]
+    assert (matches[0]["future_field"], matches[1]) == ("primary", duplicate)
+    assert any(
+        d.path == f"$.jobs[{len(persisted) - 1}].id" and d.severity == "error"
+        for d in cron_module.validate_cron_jobs_file(jobs_path).diagnostics
+    )
     assert invalid_job in persisted
     assert unnamed_job in persisted
     assert all(job in persisted for job in invalid_progress)
-    assert len(persisted) == 4 + len(invalid_progress)
+    assert len(persisted) == 5 + len(invalid_progress)
 
 
 @pytest.mark.asyncio
@@ -450,6 +460,8 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
 
     with caplog.at_level(logging.ERROR):
         assert service.list_jobs() == []
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    assert service.project_occurrences(start, start + timedelta(days=1)).incomplete
     with pytest.raises(CronStorageError, match=message):
         await service.create_job(
             agent_id="agent-one",
@@ -1276,6 +1288,25 @@ async def test_interval_next_fire_uses_persisted_anchor_and_skips_missed_ticks(
         created.replace(hour=10),
         created.replace(hour=12),
     ]
+
+
+@pytest.mark.asyncio
+async def test_old_interval_anchor_keeps_microsecond_boundaries(tmp_path, monkeypatch):
+    created = datetime(2026, 7, 28, 7, tzinfo=UTC)
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: created)
+    service, _ = make_service(tmp_path, tz="UTC")
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="Interval",
+        schedule_type="interval",
+        interval_anchor_at="1000-01-01T00:00:00+00:00",
+        interval_seconds=7200,
+    )
+    noon = created.replace(hour=12)
+    reference = noon - timedelta(microseconds=1)
+    assert service.next_fire_at(job, reference_time=reference) == noon.isoformat()
+    owed = cron_schedule.owed_fire(ZoneInfo("UTC"), reference, job)
+    assert owed is not None and owed.due_at == noon - timedelta(hours=2)
 
 
 @pytest.mark.asyncio

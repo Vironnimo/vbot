@@ -706,6 +706,7 @@ async def test_moving_a_past_event_later_checks_the_target_of_the_job_it_revives
 @pytest.mark.asyncio
 async def test_projection_shows_each_due_time_with_its_event_and_occurrence(
     services: _Services,
+    tmp_path: Path,
 ) -> None:
     event = services.calendar.create_event(
         title="Standup", start="2030-01-07T09:00", rrule="FREQ=WEEKLY;BYDAY=MO"
@@ -728,6 +729,18 @@ async def test_projection_shows_each_due_time_with_its_event_and_occurrence(
         for day in ("07", "14")
     ]
     assert services.cron.next_fire_at(job) == _local("2030-01-07T08:45").isoformat()
+    earliest = datetime.min.replace(tzinfo=UTC)
+    await services.cron.update_job(job.id, event_offset_minutes=15)
+    assert (
+        services.cron.project_occurrences(earliest, earliest + timedelta(days=1)).occurrences == []
+    )
+
+    # Restart with the job still readable while its Calendar is unavailable.
+    (tmp_path / "calendar" / "events.json").write_text("{", encoding="utf-8")
+    restart, _ = make_service(tmp_path, tz=_ZONE, calendar=CalendarService(tmp_path, tz=_ZONE))
+    partial = restart.project_occurrences(_local("2030-01-07T00:00"), _local("2030-01-15T00:00"))
+    assert partial.occurrences == []
+    assert partial.incomplete
 
 
 @pytest.mark.asyncio

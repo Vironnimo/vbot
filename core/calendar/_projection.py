@@ -112,7 +112,7 @@ class CalendarProjection:
         self._ensure_events_loaded(allow_degraded=True)
         window_start, window_end = _checked_window(window_start_utc, window_end_utc)
         occurrences: list[EventOccurrence] = []
-        incomplete = False
+        incomplete = self._storage_load_error is not None
         for event in self._events.values():
             items = self._iter_event_window(event, window_start, window_end)
             occurrences.extend(islice(items, max_per_event))

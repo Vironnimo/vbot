@@ -58,9 +58,9 @@ export default Object.freeze({
   'calendar.serverUnavailable': 'The vBot server is not reachable right now.',
   'calendar.freeDay': 'Nothing scheduled.',
   'calendar.cronIncomplete':
-    'The Schedule preview is incomplete. Some scheduled Runs may be missing. This does not affect job execution.',
+    'The Schedule preview is incomplete. Some scheduled Runs may be missing.',
   'calendar.eventsIncomplete':
-    'Some events are missing from this view. Choose a shorter period to see more.',
+    'The calendar preview is incomplete. Some events may be missing.',
   'calendar.previewEmpty': 'No entries in this preview.',
   'calendar.layer.local': 'Events',
   'calendar.layer.localHint': 'Appointments stored in vBot.',

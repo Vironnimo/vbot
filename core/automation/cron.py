@@ -101,7 +101,7 @@ from core.automation._cron_webhooks import (
 )
 from core.calendar import BoundJob, CalendarProjection, CalendarStorageError
 from core.config_validation import JsonDiagnostic
-from core.json_documents import JsonDocumentWriteError, write_json_document
+from core.json_documents import JsonDocumentWriteError, has_retained_id, write_json_document
 from core.permissions import PermissionCeiling, PermissionRefusal
 from core.projects import (
     AgentOverrides,
@@ -498,7 +498,13 @@ class CronService:
             if schedule_type == "interval" and interval_anchor_at is None:
                 interval_anchor_at = _timing._utc_now_iso()
             job = CronJob(
-                id=new_id("cron", claim=lambda candidate: candidate not in self._jobs),
+                id=new_id(
+                    "cron",
+                    claim=lambda candidate: (
+                        candidate not in self._jobs
+                        and not has_retained_id(self._invalid_job_entries, candidate)
+                    ),
+                ),
                 agent_id=agent_id,
                 name=name if name is not None else _derive_cron_job_name(prompt),
                 prompt=prompt,
@@ -830,9 +836,18 @@ class CronService:
         """Detach scheduled jobs and their bound event records from the live owner."""
         self._ensure_jobs_loaded(allow_degraded=True)
         jobs = tuple(self._clone_job(job) for job in self._jobs.values() if job.owner is None)
-        events = [
-            event for job in jobs if (event := self._event_binding._bound_event(job)) is not None
-        ]
+        events = []
+        incomplete = self._storage_load_error is not None
+        for job in jobs:
+            if job.schedule_type != "event" or job.status != "active":
+                continue
+            try:
+                event = self._event_binding._event_of(job)
+            except CalendarStorageError:
+                incomplete = True
+                break
+            if event is not None:
+                events.append(event)
         calendar_zone = (
             self._calendar.system_timezone_name()
             if self._calendar is not None
@@ -843,6 +858,7 @@ class CronService:
             self._timezone,
             _timing._utc_now(),
             CalendarProjection(events, ZoneInfo(calendar_zone)),
+            incomplete=incomplete,
         )
 
     def project_occurrences(
@@ -1405,6 +1421,7 @@ class CronService:
         async with self._edits:
             self._ensure_jobs_loaded()
             self._owned_job(job_id, owner)
+            self._check_deletion_id(job_id)
 
             removed = self._jobs.pop(job_id)
             # A fire in flight withdraws at once; the claim removal follows the save.
@@ -1458,6 +1475,13 @@ class CronService:
     async def aclose(self) -> None:
         """Stop cron scheduling and await canceled job tasks and pending saves."""
         return await self._scheduler.aclose()
+
+    def _check_deletion_id(self, job_id: str) -> None:
+        if has_retained_id(self._invalid_job_entries, job_id):
+            raise CronStorageError(
+                f"Cron job {job_id} has a duplicate ID in {self._jobs_path}. "
+                "Repair the duplicate before deleting the job."
+            )
 
     def _load_jobs(self) -> dict[str, CronJob]:
         """Load valid jobs while preserving invalid sibling entries verbatim."""

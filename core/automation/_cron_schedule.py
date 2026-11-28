@@ -159,21 +159,21 @@ def _owed_interval_fire(job: CronJob, after: datetime, now_utc: datetime) -> Owe
     if job.interval_seconds is None or job.interval_anchor_at is None:
         return None
     anchor = _parse_utc_timestamp(job.interval_anchor_at, field_name="interval_anchor_at")
-    period = job.interval_seconds
-    latest = int((now_utc - anchor).total_seconds() // period)
+    period = timedelta(seconds=job.interval_seconds)
+    latest = (now_utc - anchor) // period
     if latest < 1:
         return None
-    due_at = anchor + timedelta(seconds=latest * period)
+    due_at = anchor + latest * period
     if due_at <= after:
         return None
     # Ticks are anchor + k * period for k >= 1, including a future anchor.
-    first = max(1, int((after - anchor).total_seconds() // period) + 1)
+    first = max(1, (after - anchor) // period + 1)
     if first == latest:
         return OwedFire(due_at=due_at)
     return OwedFire(
         due_at=due_at,
         earlier_missed=min(latest - first, MAX_COUNTED_MISSED_FIRES),
-        first_due_at=anchor + timedelta(seconds=first * period),
+        first_due_at=anchor + first * period,
     )
 
 
@@ -203,7 +203,8 @@ def _previous_cron_fire_utc(
     gap resolves to the shifted instant the live scheduler fires at. ``None``
     when croniter finds no earlier fire within its search horizon.
     """
-    # get_prev excludes its start; one microsecond later includes an exact tick.
+    # Five-field ticks lie on the minute. Start one second into that minute
+    # so an exact tick survives croniter's floating-point timestamps.
     reference_local = reference_utc.astimezone(timezone)
     wall_clock = reference_local.replace(tzinfo=None)
     if reference_local.fold:
@@ -213,13 +214,12 @@ def _previous_cron_fire_utc(
         offset = reference_local.utcoffset()
         if first_offset is not None and offset is not None:
             wall_clock += first_offset - offset
-    wall_clock += timedelta(microseconds=1)
-    schedule = croniter(expression, wall_clock)
+    schedule = _wall_ticks(expression, wall_clock.replace(second=1), previous=True)
     prior_offset: timedelta | None = None
     latest: datetime | None = None
     try:
         while True:
-            previous_local = cast(datetime, schedule.get_prev(datetime)).replace(tzinfo=timezone)
+            previous_local = next(schedule).replace(tzinfo=timezone)
             # Across a forward gap, wall-clock order need not be UTC order.
             # Keep looking until even the earlier offset cannot beat the best
             # tick (02:15 -> 02:45 can follow an ordinary 02:30 in Lord Howe).
@@ -241,8 +241,24 @@ def _previous_cron_fire_utc(
                     if offset is None or prior_offset is None or offset <= prior_offset:
                         return previous_utc
                 latest = previous_utc if latest is None else max(latest, previous_utc)
-    except CroniterBadDateError:
+    except CroniterBadDateError, OverflowError:
         return latest
+
+
+def _wall_ticks(
+    expression: str, wall_clock: datetime, *, previous: bool = False
+) -> Iterator[datetime]:
+    """Step a five-field schedule on a Gregorian cycle within the platform timestamp range."""
+    shift = (wall_clock.year - 2000) // 400 * 400
+    surrogate = wall_clock.replace(year=wall_clock.year - shift, microsecond=0)
+    schedule = croniter(expression, surrogate)
+    step = schedule.get_prev if previous else schedule.get_next
+    while True:
+        tick = cast(datetime, step(datetime))
+        year = tick.year + shift
+        if not datetime.min.year <= year <= datetime.max.year:
+            raise CroniterBadDateError("Cron tick falls outside the datetime range")
+        yield tick.replace(year=year)
 
 
 def format_schedule(job: CronJob) -> str:
@@ -279,16 +295,20 @@ def next_fire_at(
     if job.schedule_type == "once":
         return _parse_run_at_utc(timezone, job).isoformat()
     if job.schedule_type == "interval":
-        return _next_interval_fire_at(timezone, now, job, reference_time=reference_time).isoformat()
+        tick = _next_interval_fire_at(now, job, reference_time=reference_time)
+        return tick.isoformat() if tick is not None else None
     if job.cron_expression is None:
         return None
 
     reference_utc = reference_time or now
     if reference_utc.tzinfo is None:
         reference_utc = reference_utc.replace(tzinfo=UTC)
-    reference_local = reference_utc.astimezone(timezone)
-    next_fire_local = _next_cron_fire_local(timezone, job.cron_expression, reference_local)
-    return next_fire_local.astimezone(UTC).isoformat()
+    try:
+        reference_local = reference_utc.astimezone(timezone)
+        next_fire_local = _next_cron_fire_local(timezone, job.cron_expression, reference_local)
+        return next_fire_local.astimezone(UTC).isoformat()
+    except CroniterBadDateError, OverflowError:
+        return None
 
 
 def _next_cron_fire_local(
@@ -309,9 +329,9 @@ def _next_cron_fire_local(
     """
     wall_clock = reference_local.replace(tzinfo=None)
     reference_utc = reference_local.astimezone(UTC)
-    schedule = croniter(expression, wall_clock)
+    schedule = _wall_ticks(expression, wall_clock)
     while True:
-        next_local = cast(datetime, schedule.get_next(datetime)).replace(tzinfo=timezone)
+        next_local = next(schedule).replace(tzinfo=timezone)
         next_utc = next_local.astimezone(UTC)
         if next_utc > reference_utc:
             next_wall = next_local.replace(tzinfo=None)
@@ -329,10 +349,7 @@ def _next_cron_fire_local(
                         low = middle
                     else:
                         high = middle
-                after_gap = cast(
-                    datetime,
-                    croniter(expression, high - timedelta(microseconds=1)).get_next(datetime),
-                )
+                after_gap = next(_wall_ticks(expression, high - timedelta(microseconds=1)))
                 after_gap_utc = after_gap.replace(tzinfo=timezone).astimezone(UTC)
                 if reference_utc < after_gap_utc < next_utc:
                     next_utc = after_gap_utc
@@ -347,7 +364,7 @@ def _next_cron_fire_local(
                 earlier = earlier_wall.replace(tzinfo=timezone)
                 resolved = earlier.astimezone(UTC).astimezone(timezone).replace(tzinfo=None)
                 if resolved > earlier_wall:
-                    gap_tick = cast(datetime, croniter(expression, earlier_wall).get_next(datetime))
+                    gap_tick = next(_wall_ticks(expression, earlier_wall))
                     gap_utc = gap_tick.replace(tzinfo=timezone).astimezone(UTC)
                     if gap_tick < wall_clock and reference_utc < gap_utc < next_utc:
                         next_utc = gap_utc
@@ -437,7 +454,10 @@ def _project_cron_ticks(
     cursor_local = (window_start - timedelta(microseconds=1)).astimezone(timezone)
     while True:
         step()
-        fire_local = _next_cron_fire_local(timezone, job.cron_expression, cursor_local)
+        try:
+            fire_local = _next_cron_fire_local(timezone, job.cron_expression, cursor_local)
+        except CroniterBadDateError, OverflowError:
+            return
         next_utc = fire_local.astimezone(UTC)
         if next_utc >= window_end:
             break
@@ -457,12 +477,11 @@ def _parse_run_at_utc(timezone: ZoneInfo, job: CronJob) -> datetime:
 
 
 def _next_interval_fire_at(
-    timezone: ZoneInfo,
     now: datetime,
     job: CronJob,
     *,
     reference_time: datetime | None = None,
-) -> datetime:
+) -> datetime | None:
     if job.interval_seconds is None or job.interval_anchor_at is None:
         raise CronJobValidationError(
             "interval_seconds and interval_anchor_at are required for interval jobs"
@@ -472,9 +491,12 @@ def _next_interval_fire_at(
         job.interval_anchor_at,
         field_name="interval_anchor_at",
     )
-    elapsed_seconds = (reference_utc - anchor_utc).total_seconds()
-    elapsed_intervals = max(0, int(elapsed_seconds // job.interval_seconds))
-    return anchor_utc + timedelta(seconds=(elapsed_intervals + 1) * job.interval_seconds)
+    period = timedelta(seconds=job.interval_seconds)
+    elapsed_intervals = max(0, (reference_utc - anchor_utc) // period)
+    offset = (elapsed_intervals + 1) * period
+    if offset > datetime.max.replace(tzinfo=UTC) - anchor_utc:
+        return None
+    return anchor_utc + offset
 
 
 def normalize_job_schedule(timezone: ZoneInfo, now: datetime, job: CronJob) -> None:
