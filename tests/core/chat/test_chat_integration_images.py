@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import random
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
 
@@ -567,7 +568,8 @@ async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
         image_path = Path(agent.workspace) / "front.png"
         await runtime.chat_loop.send("coder", "Inspect each render", session_id="reread")
         assert len(adapter.requests) == len(frames) + 1
-        persisted = runtime.chat_sessions.get(session_address("coder", "reread")).load()
+        session = runtime.chat_sessions.get(session_address("coder", "reread"))
+        persisted = session.load()
         assert "base64" not in json.dumps([message.to_dict() for message in persisted])
         # Every call keeps its own stored copy, not the file the next call overwrote.
         stored = [
@@ -577,6 +579,23 @@ async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
             for item in message.tool_media or []
         ]
         assert len(set(stored)) == len(frames)
+        # Imported history can reuse both message and call ids. A rebuild must
+        # still deliver the original frame with each occurrence.
+        rebuilt = await runtime.chat_loop._requests.build_request_state(
+            agent,
+            session,
+            inputs=RequestBuildInputs(
+                input_modalities=frozenset({"text", "image"}),
+                wire_media_types=IMAGE_WIRE_MEDIA_TYPES,
+                session_messages_override=[
+                    replace(message, id="reused") if message.role == "tool" else message
+                    for message in persisted
+                ],
+            ),
+        )
+        assert _tool_result_content_parts(rebuilt.messages) == _tool_result_content_parts(
+            adapter.requests[-1].messages
+        )
 
 
 # About 2 s per case: sixteen durable Model steps on a real Runtime, each re-encoding up

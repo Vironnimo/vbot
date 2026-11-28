@@ -51,6 +51,7 @@ class RequestMedia:
         current_user_message, read_media_outputs = await _CHAT_TRANSFORM_WORKERS.run(
             _request_content_resolution_inputs,
             effective_messages,
+            request_messages,
         )
         # Use the most recently appended user turn as the current-turn marker.
         # If that turn is plain text, all user content blocks resolve as historical.
@@ -63,14 +64,15 @@ class RequestMedia:
                 max_image_bytes=inputs.max_image_bytes,
             )
 
-        await self.attach_tool_result_content(
-            [message for message in request_messages if message.get("role") == "tool"],
-            read_media_outputs,
-            input_modalities,
-            inputs.wire_media_types,
-            generation_id=session.generation_id,
-            max_image_bytes=inputs.max_image_bytes,
-        )
+        for position, media in read_media_outputs.items():
+            await self.attach_tool_result_content(
+                [request_messages[position]],
+                media,
+                input_modalities,
+                inputs.wire_media_types,
+                generation_id=session.generation_id,
+                max_image_bytes=inputs.max_image_bytes,
+            )
         image_budget = inputs.image_budget or RequestImageBudget()
         if not image_budget.restored:
             retirement_pin = await _CHAT_TRANSFORM_WORKERS.run(

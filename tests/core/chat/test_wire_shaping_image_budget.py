@@ -169,13 +169,24 @@ def test_retirements_and_acknowledged_images_persist() -> None:
     assert fresh_only[-1] == current
 
 
-def test_changed_image_at_the_same_address_is_fresh() -> None:
+@pytest.mark.parametrize("retirement", ["none", "current", "restored", "legacy"])
+def test_changed_image_at_the_same_address_is_fresh(retirement: str) -> None:
     original = _resolved_image_result(0)
     budget = RequestImageBudget()
     budget.record_delivered([original])
+    if retirement != "none":
+        delivered = budget.take_unsaved_delivery_pin()
+        budget.shrink([original], max_bytes=None)
+        pin = budget.take_unsaved_pin()
+        assert pin is not None
+        if retirement != "current":
+            budget = RequestImageBudget()
+            budget.restore({"images": pin["images"]} if retirement == "legacy" else pin, delivered)
+        assert _native_image_calls(budget.project([original])) == []
     changed = deepcopy(original)
     changed[TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["base64"] = "BBBB"
 
+    assert budget.project([changed]) == [changed]
     with pytest.raises(ImageBudgetExceededError):
         budget.project([changed, _resolved_image_result(1)], image_limit=1)
 
