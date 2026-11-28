@@ -362,7 +362,7 @@ def _insights(
             SELECT t.name, SUM(t.calls) AS calls, SUM(t.rejected)
             FROM {context.aggregate("agg_tools")} t
             WHERE {context.hour_condition("t")}
-            GROUP BY t.name HAVING calls >= {TOOL_FAILURE_MIN_CALLS}
+            GROUP BY t.name HAVING SUM(t.calls) >= {TOOL_FAILURE_MIN_CALLS}
             """
         )
         if rejected / calls >= TOOL_FAILURE_RATE

@@ -227,6 +227,13 @@ async def test_activity_counts_local_days_streaks_habits_and_records(
         "b",
         60_000,
     )
+    # A later clock correction can leave a recorded Run ahead of today.
+    future = NOW + timedelta(days=4)
+    _admit(manager, session.address, "future", at=future)
+    seed_history(session, [_summary("future", start=future)])
+    updated = service.report(timezone="Europe/Berlin", sections=["activity"])["activity"]
+    assert updated["days"][-1]["your_runs"] == 1
+    assert updated["streaks"] == activity["streaks"]
 
 
 # -- Windows and time ---------------------------------------------------------
@@ -544,16 +551,25 @@ async def test_errors_attribute_the_preceding_model_and_count_failed_attempts(
 
 @pytest.mark.asyncio
 async def test_totals_sum_money_exactly_and_keep_unknown_cost_null(
-    statistics: StatisticsFactory, ledger: UsageRecorder
+    manager: ChatSessionManager, statistics: StatisticsFactory, ledger: UsageRecorder
 ) -> None:
     for _ in range(3):
         await _call(ledger, {"input_tokens": 1, "output_tokens": 1, "reported_cost_usd": 0.1})
     # A catalog price snapshot estimates the cost; a call without a price stays unpriced.
     await _call(ledger, _priced({"input_tokens": 1000, "output_tokens": 0}), model="priced/m")
-    await _call(ledger, {"input_tokens": 5, "output_tokens": 1}, model="free/m")
+    address = _runs(manager, [("empty", "cancelled", 100, 1), ("unpriced", "cancelled", 100, 1)])
+    await _call(
+        ledger,
+        {"input_tokens": 5, "output_tokens": 1},
+        model="free/m",
+        address=address,
+        run_id="unpriced",
+    )
     service = statistics(usage_recorder=ledger, clock=_clock)
 
-    usage = service.report(sections=["usage"])["usage"]
+    report = service.report(sections=["usage", "runs"])
+    usage = report["usage"]
+    assert report["runs"]["cancelled"]["cost_usd"] is None
 
     totals = usage["totals"]
     # Three times 0.1 is exactly 0.3; the unpriced call adds nothing and is counted.
@@ -629,7 +645,7 @@ async def _tool_failure(
         [
             _tool(
                 name="edit",
-                at=BASE + timedelta(seconds=index),
+                at=BASE + timedelta(minutes=5 * index),
                 envelope=tool_failure("ambiguous_match", "choose")
                 if index < rejected
                 else tool_success({}),

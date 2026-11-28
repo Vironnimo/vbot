@@ -127,7 +127,7 @@ def _costs(runs: Sequence[RunFact]) -> JsonObject:
 
     The sum is ``None`` when Runs made requests and none of them is priced.
     """
-    known = [run.cost for run in runs if run.cost is not None]
+    known = [run.cost for run in runs if run.calls and run.cost is not None]
     unknown = not known and any(run.calls for run in runs)
     costs = sorted_values(run.cost for run in runs if run.status != "running")
     p50, p90 = percentile(costs, 50), percentile(costs, 90)

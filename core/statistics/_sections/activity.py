@@ -145,6 +145,8 @@ def _streaks(active: list[str], today: date) -> JsonObject:
     yet, so it does not break before the day is over.
     """
     longest: tuple[int, str | None, str | None] = (0, None, None)
+    current = 0
+    current_start = None
     start: date | None = None
     previous: date | None = None
     for key in active:
@@ -156,11 +158,9 @@ def _streaks(active: list[str], today: date) -> JsonObject:
         length = (day - start).days + 1
         if length > longest[0]:
             longest = (length, start.isoformat(), key)
-    current = 0
-    current_start = None
-    if previous is not None and start is not None and today - previous <= timedelta(days=1):
-        current = (previous - start).days + 1
-        current_start = start.isoformat()
+        if 0 <= (today - day).days <= 1:
+            current = length
+            current_start = start.isoformat()
     return {
         "current": current,
         "current_start": current_start,
