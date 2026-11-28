@@ -75,6 +75,9 @@ Memory, private Skills, SOUL and live identity settings. When the owner selects
 delegation targets, the live identity and Session owner must both admit each
 target. A wildcard admits Chat Agents. A Helper needs an explicit grant from
 both sides, and their captured bindings must match its current incarnation.
+Extension Tools receive the Identity Agent's ordinary string or integer
+bindings in the public `ToolContext.delegation_bindings` field. Delegation
+admission and target selection use the combined proofs internally.
 These Identity grants also apply in a Working Project. Tool policies intersect.
 The owner's ceiling remains independent of Session Permission Rules. Ordinary
 Sessions receive none of the binding's private capabilities. Exact Session

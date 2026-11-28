@@ -520,7 +520,7 @@ def _target_binding(
             return None
     elif "*" in subagent_allowed_agents(context.tool_settings):
         return None
-    return context.delegation_bindings.get(target_agent_id)
+    return context.effective_delegation_bindings.get(target_agent_id)
 
 
 def _target_is_allowed(

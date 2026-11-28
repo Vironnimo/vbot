@@ -126,7 +126,7 @@ def _available_targets(
             context.agent_id,
             context.project_id,
             context.tool_settings,
-            delegation_bindings=context.delegation_bindings,
+            delegation_bindings=context.effective_delegation_bindings,
         )
     except Exception:
         # Naming choices only improves a message; a catalog failure must not
