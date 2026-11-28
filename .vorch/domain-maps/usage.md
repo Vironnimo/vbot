@@ -100,7 +100,7 @@ public address or Run-id reuse never proves historical ownership.
   incrementally; a restore changes it, so a projection rebuilds even when newly
   recorded calls have already caught up to its previous revision.
 - `import_session_history(source)` incrementally ingests retained Session own
-  audit, including archives and superseded entries. The named `session-history-v2`
+  audit, including archives and superseded entries. The named `session-history-v3`
   cursor (the last imported entry key) commits together with the imported rows
   and with the source's `database_id` and `restore_id`. An import resumes from
   that cursor, also after a restart; another Session database or a new restore
@@ -114,8 +114,11 @@ public address or Run-id reuse never proves historical ownership.
   Embedded `usage_call_id` deduplicates requests and recovers missing counters
   and output `speed` or replaces estimates with measured Session evidence after
   restore. Existing
-  measurements, Provider costs, attribution and failed/cancelled outcomes remain
-  authoritative. An interrupted Assistant never proves completed usage. Legacy
+  measurements, actual Provider charges, attribution and failed/cancelled outcomes
+  remain authoritative. An actual charge in Session history supersedes a recorded
+  Provider estimate. Ledgers with such estimates replay retained history once
+  on upgrade; other ledgers continue from the v2 cursor. An interrupted
+  Assistant never proves completed usage. Legacy
   identities use source database, Session generation, entry key and Message id
   so restored key reuse and duplicate Message ids remain distinct. Fork
   inheritance and materialized inherited prefixes do not enter the export.

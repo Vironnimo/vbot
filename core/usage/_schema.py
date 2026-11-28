@@ -1,5 +1,6 @@
 """Canonical request accounting schema; Generation 1 evolves additively."""
 
+import sqlite3
 from pathlib import Path
 
 from core.database import (
@@ -14,6 +15,7 @@ from core.database import (
 from . import _execution_totals
 
 DATABASE_NAME = "model_usage"
+HISTORY_IMPORT = "session-history-v3"
 
 SCHEMA_SQL = """
 CREATE TABLE usage_revision (
@@ -82,6 +84,18 @@ CREATE TABLE input_estimate_calibration (
 SCHEMA_SQL += _execution_totals.SCHEMA_SQL
 
 
+def _resume_history_without_provider_estimates(connection: sqlite3.Connection) -> None:
+    """Only ledgers carrying estimated Provider charges need to revisit earlier history."""
+    connection.execute(
+        "INSERT OR IGNORE INTO usage_imports (name, source_id, cursor, source_restore_id) "
+        "SELECT ?, source_id, cursor, source_restore_id FROM usage_imports "
+        "WHERE name = 'session-history-v2' AND NOT EXISTS (SELECT 1 FROM usage_calls "
+        "WHERE json_extract(usage_json, '$.cost.source') = 'provider' "
+        "AND json_extract(usage_json, '$.cost.estimated') = 1)",
+        (HISTORY_IMPORT,),
+    )
+
+
 def usage_database_spec(path: Path) -> DatabaseSpec:
     return DatabaseSpec(
         name=DATABASE_NAME,
@@ -90,7 +104,10 @@ def usage_database_spec(path: Path) -> DatabaseSpec:
         application_id=APPLICATION_IDS[DATABASE_NAME],
         format_generation=1,
         schema_sql=SCHEMA_SQL,
-        migrations=(Migration("owned_execution_totals", apply=_execution_totals.backfill),),
+        migrations=(
+            Migration("owned_execution_totals", apply=_execution_totals.backfill),
+            Migration("history_provider_charges", apply=_resume_history_without_provider_estimates),
+        ),
         snapshot_facts=SnapshotFacts(
             {
                 "call_count": "SELECT COUNT(*) FROM usage_calls",

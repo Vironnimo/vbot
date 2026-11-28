@@ -481,6 +481,73 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("estimated", [False, True], ids=["charged", "estimated"])
+async def test_upgrading_revisits_imported_history_only_for_provider_estimates(
+    tmp_path, monkeypatch, estimated
+):
+    from core.usage import usage as owner
+
+    write_bootstrap_marker(tmp_path)
+    spec = owner.usage_database_spec
+    monkeypatch.setattr(
+        owner,
+        "usage_database_spec",
+        lambda path: replace(
+            spec(path),
+            migrations=tuple(
+                m for m in spec(path).migrations if m.name != "history_provider_charges"
+            ),
+        ),
+    )
+    sessions = ChatSessionManager(tmp_path)
+    path = tmp_path / "model-usage.db"
+    recorder = UsageRecorder(path)
+    try:
+        session = sessions.create("agent")
+        identifier = await recorder.start(model="p/m", kind="chat")
+        cost = {"source": "provider", "amount_usd": 0.5}
+        if estimated:
+            cost["estimated"] = True
+        await recorder.finish(identifier, {"cost": cost, "reported_cost_usd": 0.5})
+        actual = {"source": "provider", "amount_usd": 0.7}
+        seed_history(
+            session,
+            [
+                ChatMessage.assistant(
+                    model="p/m", content="ok", usage={"usage_call_id": identifier, "cost": actual}
+                )
+            ],
+        )
+        cursor = sessions.usage_history()[-1]["entry_key"]
+        recorder.database.write(
+            lambda connection: connection.execute(
+                "INSERT INTO usage_imports(name,source_id,cursor) "
+                "VALUES ('session-history-v2',?,?)",
+                (sessions.database.database_id, cursor),
+            )
+        )
+        recorder.close()
+        monkeypatch.setattr(owner, "usage_database_spec", spec)
+        recorder = UsageRecorder(path)
+        history = sessions.usage_history
+        reads = []
+
+        def recorded(after_entry_key=0, *, limit=1000):
+            reads.append(after_entry_key)
+            return history(after_entry_key, limit=limit)
+
+        monkeypatch.setattr(sessions, "usage_history", recorded)
+        recorder.import_session_history(sessions)
+        assert reads == ([0, cursor] if estimated else [cursor])
+        [record] = read_ledger(recorder)[1]
+        assert record.usage["cost"] == (actual if estimated else cost)
+        assert record.usage.get("reported_cost_usd") == (None if estimated else 0.5)
+    finally:
+        recorder.close()
+        sessions.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("snapshot_status", "interrupted", "unknown_charge"),
     [
