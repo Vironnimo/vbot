@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal, cast
 
 from core.secrets._totp import TotpSeedError, check_totp_seed
 from core.sessions import SessionAddress
+from core.utils.ids import is_safe_id
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
 
 SecretKind = Literal["token", "login", "text"]
@@ -78,10 +79,12 @@ _KNOWN_RECORD_FIELDS = frozenset(
         "fields",
         "lifetime",
         "session_id",
+        "session_binding",
         "expires_at",
         "agents",
         "sessions",
         "session_grants",
+        "generation_grants",
         "sinks",
         "source",
         "created_at",
@@ -119,6 +122,7 @@ class SessionGrant:
 
     agent: str
     path: tuple[SessionAddress, ...]
+    generation_ids: tuple[str, ...] = ()
 
 
 def agent_address(address: SessionAddress) -> str:
@@ -151,6 +155,7 @@ class AgentSecret:
     description: str = ""
     #: The Session a ``session`` or ``once`` Secret belongs to.
     session_id: str | None = None
+    session_generations: tuple[tuple[str, str], ...] = ()
     expires_at: datetime | None = None
     #: Qualified Agent addresses (a bare id denotes an Identity Agent).
     agents: tuple[str, ...] = ()
@@ -197,16 +202,25 @@ class AgentSecret:
         *,
         passed_only: bool = False,
         blocked_sessions: frozenset[SessionAddress] = frozenset(),
+        resolve_generations: Callable[[Sequence[SessionAddress]], tuple[str | None, ...]]
+        | None = None,
     ) -> SessionGrant | None:
         """The authority for this exact Session, including the root of a passed grant."""
         agent = agent_address(address)
         local = self.lifetime in ("session", "once")
+        generation_id = resolve_generations((address,))[0] if resolve_generations else None
+        bound = dict(self.session_generations)
         if agent in self.agents and (
-            self.session_id == address.session_id and address not in blocked_sessions
+            self.session_id == address.session_id
+            and address not in blocked_sessions
+            and (
+                (resolve_generations is None and not bound)
+                or (generation_id is not None and bound.get(agent) == generation_id)
+            )
             if local
             else not passed_only
         ):
-            return SessionGrant(agent, (address,))
+            return SessionGrant(agent, (address,), (generation_id,) if generation_id else ())
         for grant in self.session_grants:
             if (
                 grant.path[-1] != address
@@ -216,11 +230,32 @@ class AgentSecret:
                 continue
             if local and grant.path[0] != session_address(grant.agent, self.session_id or ""):
                 continue
+            if grant.generation_ids and (
+                resolve_generations is None
+                or resolve_generations(grant.path) != grant.generation_ids
+                or (local and bound.get(grant.agent) != grant.generation_ids[0])
+            ):
+                continue
+            if not grant.generation_ids and resolve_generations is not None:
+                continue
             return grant
         return None
 
-    def without_grants_through(self, addresses: frozenset[SessionAddress]) -> AgentSecret:
-        grants = tuple(grant for grant in self.session_grants if addresses.isdisjoint(grant.path))
+    def without_grants_through(
+        self,
+        addresses: frozenset[SessionAddress],
+        *,
+        generation_ids: frozenset[str] | None = None,
+    ) -> AgentSecret:
+        grants = tuple(
+            grant
+            for grant in self.session_grants
+            if (
+                addresses.isdisjoint(grant.path)
+                if generation_ids is None
+                else generation_ids.isdisjoint(grant.generation_ids)
+            )
+        )
         if grants == self.session_grants:
             return self
         return replace(
@@ -300,18 +335,7 @@ def encode_record(secret: AgentSecret) -> str:
             "agents": list(secret.agents),
             "sessions": list(secret.sessions),
             "session_grants": [
-                {
-                    "agent": grant.agent,
-                    "path": [
-                        {
-                            "project_id": address.project_id,
-                            "agent_id": address.agent_id,
-                            "session_id": address.session_id,
-                        }
-                        for address in grant.path
-                    ],
-                }
-                for grant in secret.session_grants
+                _encode_grant(grant) for grant in secret.session_grants if not grant.generation_ids
             ],
             "sinks": sorted(secret.sinks),
             "created_at": format_canonical_timestamp(secret.created_at),
@@ -321,13 +345,33 @@ def encode_record(secret: AgentSecret) -> str:
     data.pop("session_id", None)
     data.pop("expires_at", None)
     data.pop("source", None)
-    if secret.session_id is not None:
+    if secret.session_id is not None and secret.session_generations:
+        data["session_binding"] = {
+            "session_id": secret.session_id,
+            "generations": dict(secret.session_generations),
+        }
+    elif secret.session_id is not None:
         data["session_id"] = secret.session_id
+    if grants := [grant for grant in secret.session_grants if grant.generation_ids]:
+        data["generation_grants"] = [_encode_grant(grant) for grant in grants]
     if secret.expires_at is not None:
         data["expires_at"] = format_canonical_timestamp(secret.expires_at)
     if secret.source is not None:
         data["source"] = {"source": secret.source.source, "reference": secret.source.reference}
     return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _encode_grant(grant: SessionGrant) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "agent": grant.agent,
+        "path": [
+            {"project_id": a.project_id, "agent_id": a.agent_id, "session_id": a.session_id}
+            for a in grant.path
+        ],
+    }
+    if grant.generation_ids:
+        data["generation_ids"] = list(grant.generation_ids)
+    return data
 
 
 def _encode_field(item: SecretField) -> dict[str, Any]:
@@ -391,6 +435,21 @@ def decode_record(secret_id: str, text: str) -> AgentSecret:
         raise SecretRecordError(f"Secret {secret_id} has an invalid timestamp") from exc
     sinks = [item for item in _strings(data.get("sinks")) if item in SINK_CLASSES]
     session_id = data.get("session_id")
+    session_generations: tuple[tuple[str, str], ...] = ()
+    if (session_binding := data.get("session_binding")) is not None:
+        if (
+            not isinstance(session_binding, dict)
+            or not isinstance(session_binding.get("session_id"), str)
+            or not isinstance(generations := session_binding.get("generations"), dict)
+            or not generations
+            or any(
+                not isinstance(key, str) or not is_safe_id(value)
+                for key, value in generations.items()
+            )
+        ):
+            raise SecretRecordError(f"Secret {secret_id} has invalid Session generation evidence")
+        session_id = session_binding["session_id"]
+        session_generations = tuple(generations.items())
     return AgentSecret(
         id=secret_id,
         name=name,
@@ -399,10 +458,14 @@ def decode_record(secret_id: str, text: str) -> AgentSecret:
         fields=tuple(fields),
         lifetime=cast(Lifetime, lifetime),
         session_id=session_id if isinstance(session_id, str) else None,
+        session_generations=session_generations,
         expires_at=expires_at,
         agents=tuple(_strings(data.get("agents"))),
         sessions=tuple(_strings(data.get("sessions"))),
-        session_grants=_session_grants(data.get("session_grants", [])),
+        session_grants=(
+            *_session_grants(data.get("session_grants", [])),
+            *_session_grants(data.get("generation_grants", []), generation_bound=True),
+        ),
         sinks=frozenset(cast(Sequence[SinkClass], sinks)),
         source=binding,
         created_at=created_at,
@@ -419,7 +482,7 @@ def with_changes(secret: AgentSecret, **changes: Any) -> AgentSecret:
     return replace(secret, **changes)
 
 
-def _session_grants(raw: Any) -> tuple[SessionGrant, ...]:
+def _session_grants(raw: Any, *, generation_bound: bool = False) -> tuple[SessionGrant, ...]:
     if not isinstance(raw, list):
         raise SecretRecordError("Invalid Session grant evidence")
     grants = []
@@ -444,7 +507,13 @@ def _session_grants(raw: Any) -> tuple[SessionGrant, ...]:
                     address.get("project_id"), address["agent_id"], address["session_id"]
                 )
             )
-        grants.append(SessionGrant(item["agent"], tuple(addresses)))
+        generations = item.get("generation_ids") if generation_bound else []
+        if not isinstance(generations, list) or (
+            generation_bound
+            and (len(generations) != len(addresses) or not all(map(is_safe_id, generations)))
+        ):
+            raise SecretRecordError("Invalid Session grant generation evidence")
+        grants.append(SessionGrant(item["agent"], tuple(addresses), tuple(generations)))
     return tuple(grants)
 
 
@@ -465,6 +534,8 @@ def with_given_lifetime(
     address: SessionAddress,
     expires_at: datetime | None,
     now: datetime,
+    *,
+    generation_id: str | None = None,
 ) -> AgentSecret:
     """Apply the user's replacement scope, retaining only grants it still permits."""
     _check_lifetime(lifetime, address.session_id, expires_at, now)
@@ -480,7 +551,7 @@ def with_given_lifetime(
             dict.fromkeys(
                 (
                     *secret.session_grants,
-                    SessionGrant(agent, (address,)),
+                    SessionGrant(agent, (address,), (generation_id,) if generation_id else ()),
                 )
             )
         )
@@ -490,6 +561,7 @@ def with_given_lifetime(
         lifetime=lifetime,
         expires_at=expires_at,
         session_id=address.session_id if local else None,
+        session_generations=((agent, generation_id),) if local and generation_id else (),
         agents=agents,
         session_grants=grants,
         sessions=tuple(dict.fromkeys(grant.path[-1].session_id for grant in grants)),

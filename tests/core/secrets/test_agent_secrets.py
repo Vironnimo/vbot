@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import shutil
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,7 @@ import pytest
 
 from core.secrets import SecretStoreError
 from core.secrets.agent_secrets import (
+    AgentSecret,
     AgentSecrets,
     Lifetime,
     SecretChange,
@@ -26,7 +28,8 @@ from core.secrets.agent_secrets import (
 )
 from core.secrets.sources import SecretSourceError, SourceEntry, SourceStatus, UnlockField
 from core.secrets.store import SecretTransaction
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress
+from core.storage import initialize_data_directory
 from tests.core.secrets.secrets_test_support import data_directory, open_store
 
 PASSWORD = "hunter2-very-secret"
@@ -93,6 +96,132 @@ def _secrets(tmp_path: Path, clock: Clock | None = None) -> AgentSecrets:
     secrets = AgentSecrets(open_store(tmp_path, data_directory(tmp_path)), clock=clock or Clock())
     secrets.reload()
     return secrets
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reused_hop", [0, 1, 2], ids=["source", "intermediate", "recipient"])
+async def test_snapshot_restore_checks_every_session_generation_in_a_secret_grant(
+    tmp_path: Path, reused_hop: int
+) -> None:
+    root = initialize_data_directory(tmp_path / "generation-grants").layout.root
+    store = open_store(tmp_path, root)
+    sessions = ChatSessionManager(root)
+    try:
+        path = tuple(
+            sessions.create(agent, session_id="same-address").address
+            for agent in ("coder", "helper", "reviewer")
+        )
+        secrets = AgentSecrets(store, clock=Clock())
+        secrets.bind_session_generations(sessions.live_generations())
+        archived = await sessions.archive(path[reused_hop])
+        backup = tmp_path / "earlier.db"
+        assert sessions._store.database.backup(backup)
+
+        replaced = path[reused_hop]
+        sessions.create(replaced.agent_id, session_id=replaced.session_id)
+        local = secrets.create(
+            name="token",
+            kind="token",
+            values={"value": TOKEN},
+            agents=("coder",),
+            session_id=path[0].session_id,
+            lifetime="session",
+            actor="user",
+        )
+        secrets.pass_to_session(path[0], [local.name], path[1])
+        secrets.pass_to_session(path[1], [local.name], path[2], passed_only=True)
+        assert secrets.lookup(path[2], local.name, passed_only=True) == secrets.get(local.id)
+        sessions.close()
+
+        shutil.copyfile(backup, root / "sessions.db")
+        sessions = ChatSessionManager(root)
+        restarted = AgentSecrets(store, clock=Clock())
+        restarted.bind_session_generations(sessions.live_generations())
+        restarted.reload()
+        ledger = sessions.archive_ledger
+        ledger.begin_restore(archived.entry_id, {})
+        ledger.commit_restore(archived.entry_key)
+
+        assert restarted.lookup(path[2], local.name, passed_only=True) is None
+        assert (restarted.lookup(path[0], local.name) is None) == (reused_hop == 0)
+        reloaded = restarted.get(local.id)
+        assert reloaded is not None
+        assert reloaded.session_generations == local.session_generations
+    finally:
+        sessions.close()
+
+
+def test_legacy_session_secret_keeps_its_value_and_can_be_given_again(tmp_path: Path) -> None:
+    root = initialize_data_directory(tmp_path / "legacy-grants").layout.root
+    store = open_store(tmp_path, root)
+    sessions = ChatSessionManager(root)
+    try:
+        address = sessions.create("coder").address
+        legacy = AgentSecrets(store, clock=Clock())
+
+        def give(secrets: AgentSecrets) -> AgentSecret:
+            return secrets.create(
+                name="token",
+                kind="token",
+                values={"value": TOKEN},
+                agents=("coder",),
+                session_id=address.session_id,
+                lifetime="session",
+                actor="user",
+            )
+
+        unproven = give(legacy)
+        scoped = AgentSecrets(store, clock=Clock())
+        scoped.bind_session_generations(sessions.live_generations())
+        scoped.reload()
+        assert scoped.lookup(address, unproven.name) is None
+        assert scoped.get(unproven.id) == unproven
+
+        given = give(scoped)
+        scoped.reload()
+        assert scoped.lookup(address, given.name) == given
+        previous_reader = AgentSecrets(store, clock=Clock())
+        previous_reader.reload()
+        assert given not in previous_reader.usable(address)
+    finally:
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_archive_cleanup_keeps_other_bound_sessions_for_the_same_secret(
+    tmp_path: Path,
+) -> None:
+    root = initialize_data_directory(tmp_path / "cleanup-generations").layout.root
+    sessions = ChatSessionManager(root)
+    try:
+        owner = sessions.create("coder", session_id="shared-id")
+        other = sessions.create("helper", session_id=owner.id)
+        assert owner.generation_id is not None
+        secrets = AgentSecrets(open_store(tmp_path, root), clock=Clock())
+        secrets.bind_session_generations(sessions.live_generations())
+        shared = secrets.create(
+            name="token",
+            kind="token",
+            values={"value": TOKEN},
+            agents=("helper", "coder"),
+            session_id=owner.id,
+            lifetime="session",
+            actor="user",
+        )
+        assert secrets.lookup(owner.address, shared.name) == shared
+        assert secrets.lookup(other.address, shared.name) == shared
+
+        archived = await sessions.archive(owner.address)
+        assert secrets.remove_archived_sessions(
+            "arc_test-revocation", (owner.address,), frozenset((owner.generation_id,))
+        )
+        ledger = sessions.archive_ledger
+        ledger.begin_restore(archived.entry_id, {})
+        ledger.commit_restore(archived.entry_key)
+        assert secrets.lookup(owner.address, shared.name) is None
+        assert secrets.lookup(other.address, shared.name) == secrets.get(shared.id)
+    finally:
+        sessions.close()
 
 
 def _login(secrets: AgentSecrets, **options: object) -> None:

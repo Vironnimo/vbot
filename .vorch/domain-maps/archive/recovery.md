@@ -40,7 +40,7 @@ Deleting a Session, Agent or Project commits `session_secrets_pending: true` wit
 
 Restore retries cleanup before moving any payload and purge retries it before claiming the entry. The read-only restore check shows the pending cleanup as a warning when it can be retried and as a blocker if a live namesake makes ownership ambiguous. A failed retry reports `session_secrets_pending` and keeps the membership.
 
-The Secret Store revokes the bindings and records the archive id plus a digest of the exact member generations in one write. Only then does Archive release the reservation. Data snapshots retain the current Secret Store. If a snapshot reinstates this pending entry and its completed receipt survives, cleanup leaves later Secret bindings intact and keeps the old Session archived until the operator resolves those bindings.
+The Secret Store revokes the bindings and records the archive id plus a digest of the exact member generations in one write. Only then does Archive release the reservation. Data snapshots retain the current Secret Store. A pending-entry replay withdraws bindings only for the recorded member generations. Later bindings to an address's replacement generation stay intact. Legacy address-only bindings remain available to the operator and carry no Runtime authority (`secrets/agent-secrets.md` -> Records).
 
 ## Provenance limits
 

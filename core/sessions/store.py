@@ -36,6 +36,7 @@ from core.sessions import (
 )
 from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S, SessionExecutionStore
+from core.sessions._live_generations import LiveSessionGenerations
 from core.sessions._search_request import SessionSearchRequest
 from core.sessions._store_health import SessionHealth
 from core.sessions._store_schema import session_database_spec
@@ -112,6 +113,13 @@ class SessionStore:
         self._database = open_database(session_database_spec(self.path, health=self._health))
         self._metadata_revision = 0
         self._metadata_revision_lock = threading.Lock()
+        self._live_generations: LiveSessionGenerations | None = None
+
+    def live_generations(self) -> LiveSessionGenerations:
+        """Initialize identities before the Runtime starts serving."""
+        if self._live_generations is None:
+            self._live_generations = self._database.write(LiveSessionGenerations)
+        return self._live_generations
 
     @property
     def database(self) -> Database:
@@ -161,10 +169,24 @@ class SessionStore:
         patience_s: float = WRITE_PATIENCE_S,
     ) -> WriteResult:
         fts_retried = False
+        generations = self._live_generations
+
+        def tracked_write(connection: sqlite3.Connection) -> WriteResult:
+            result = func(connection)
+            assert generations is not None
+            generations.fence()
+            return result
+
         try:
             while True:
                 try:
-                    return self._database.write(func, patience_s=patience_s)
+                    if generations is None:
+                        return self._database.write(func, patience_s=patience_s)
+                    return self._database.write(
+                        tracked_write,
+                        patience_s=patience_s,
+                        transaction_finished=generations.publish,
+                    )
                 except (sqlite3.Error, DatabaseError) as exc:
                     if fts_retried or not _is_fts_failure(exc):
                         raise
@@ -181,7 +203,11 @@ class SessionStore:
                     self._metadata_revision += 1
 
     def close(self) -> None:
-        self._database.close()
+        try:
+            self._database.close()
+        finally:
+            if self._live_generations is not None:
+                self._live_generations.clear()
 
     def verify_read_write(self) -> None:
         """Exercise the opened read/write path without changing canonical rows."""

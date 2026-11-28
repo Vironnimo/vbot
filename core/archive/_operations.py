@@ -233,10 +233,11 @@ def cleanup_session_secrets(services: ArchiveServices, entry: ArchiveEntry) -> N
                 "a live Session holds a reserved address; its Secret bindings cannot be "
                 "distinguished from the archived generation's bindings"
             )
-        generations = "\0".join(sorted(member.generation_id for member in members))
+        generation_ids = frozenset(member.generation_id for member in members)
+        generations = "\0".join(sorted(generation_ids))
         revocation_id = f"{entry.entry_id}-{sha256(generations.encode()).hexdigest()}"
         try:
-            removed = services.remove_session_secrets(revocation_id, addresses)
+            removed = services.remove_session_secrets(revocation_id, addresses, generation_ids)
         except Exception as error:
             raise ArchivedSessionSecretsPendingError(
                 "archived Session Secrets could not be removed; restore access to the "

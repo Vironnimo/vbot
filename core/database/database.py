@@ -180,17 +180,24 @@ class Database:
         operation: Callable[[sqlite3.Connection], Result],
         *,
         patience_s: float = WRITE_PATIENCE_S,
+        transaction_finished: Callable[[bool], None] | None = None,
     ) -> Result:
         """Run ``operation`` in one ``BEGIN IMMEDIATE`` transaction with busy retry.
 
         A write to a held database of a data directory first passes the data
         snapshot freeze (``core.database.snapshot_barrier``), so it may wait
         while a snapshot copies the data: call it off the Event Loop.
+        ``transaction_finished`` publishes in-process state after each committed
+        or rolled back attempt, while the writer is still serialized.
         """
         if self._data_dir is None:
-            return self._runtime.execute_write(operation, patience_s=patience_s)  # type: ignore[no-any-return]
+            return self._runtime.execute_write(  # type: ignore[no-any-return]
+                operation, patience_s=patience_s, transaction_finished=transaction_finished
+            )
         with member_change(self._data_dir, held=self._held):
-            return self._runtime.execute_write(operation, patience_s=patience_s)  # type: ignore[no-any-return]
+            return self._runtime.execute_write(  # type: ignore[no-any-return]
+                operation, patience_s=patience_s, transaction_finished=transaction_finished
+            )
 
     async def run_async[Result](
         self, function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any

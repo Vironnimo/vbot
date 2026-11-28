@@ -55,6 +55,7 @@ The texts were written with the design of 2026-10-21 and have not yet been check
 | generate result: `Generated a N-character password and stored it as <NAME>: ... The user can see the password in Settings -> Secrets.` | The Agent can tell the user where to find a password it registered an account with. |
 | Invalid action, name, kind, lifetime and length refusals (`Nothing was ... Use one of: ...`) | Three-part errors per the vbot-agent-tools Skill (F5). |
 | `Nothing was changed. Session Secret cleanup is pending. Ask the user to resolve the pending cleanup in Archive before retrying.` | A reserved Session address cannot accept new grants until the archived bindings are removed. This sends the Agent to the owner who can resolve the pending cleanup. |
+| `Nothing was changed. The target Session is no longer available. Choose an active Session.` | A Session grant requires live generation evidence. A disappeared or changed target must be resolved before trying the same mutation again. |
 | Unknown field note: `<fields> had no effect.` + `Secrets get their values only from the user (request) or from generate.` for `value`, `password`, `secret_value` or `token` | An Agent that tries to store a value it knows learns the only two paths; the value itself is never echoed. |
 | `secrets_failed`: `The <action> call failed inside vBot, and nothing was stored. Try it once more; if it fails again, tell the user.` | An unexpected exception still produces a usable error. |
 

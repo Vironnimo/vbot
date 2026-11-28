@@ -324,6 +324,7 @@ def bootstrap(runtime: Runtime) -> None:
             store_path=runtime._storage.layout.sessions_db_path,
             secrets=runtime._storage.secrets,
         )
+        runtime._agent_secrets.bind_session_generations(runtime._chat_sessions.live_generations())
         if runtime.safe_startup_mode == "verification":
             # Only live Project documents are covered by the update's snapshot.
             # An archive may keep an older document until the user restores it.

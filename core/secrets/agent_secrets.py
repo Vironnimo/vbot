@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime
 from threading import RLock
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, Protocol
 
 from core.secrets._agent_secret_model import (
     DEFAULT_SINKS,
@@ -174,6 +174,17 @@ class SecretChange:
 
 ChangeListener = Callable[[SecretChange], None]
 
+_SESSION_UNAVAILABLE = (
+    "Nothing was changed. The target Session is no longer available. Choose an active Session."
+)
+
+
+class SessionGenerations(Protocol):
+    @property
+    def revision(self) -> int: ...
+
+    def lookup(self, addresses: Sequence[SessionAddress]) -> tuple[str | None, ...]: ...
+
 
 class AgentSecrets:
     """The Agent Secrets of one data directory; one instance per process.
@@ -204,6 +215,7 @@ class AgentSecrets:
         # take no lock.
         self._records: dict[str, AgentSecret] = {}
         self._blocked_session_grants: frozenset[SessionAddress] = frozenset()
+        self._session_generations: SessionGenerations | None = None
         self._sources: dict[str, SecretSource] = {}
         self._source_labels: dict[str, str] = {}
         # External values stay masked for this process. Only the latest
@@ -215,7 +227,7 @@ class AgentSecrets:
         # Rebuilt after every change of the known values; read without a lock.
         self._masker = SecretMasker({}, filter_references=True)
         self._session_maskers: OrderedDict[
-            tuple[SessionAddress, bool], tuple[datetime | None, SecretMasker]
+            tuple[SessionAddress, bool, int], tuple[datetime | None, SecretMasker]
         ] = OrderedDict()
         self._listeners: list[ChangeListener] = []
         self._loaded = False
@@ -223,6 +235,12 @@ class AgentSecrets:
         self._uses: dict[str, deque[RecordedUse]] = {}
 
     # -- loading and listeners -------------------------------------------------
+
+    def bind_session_generations(self, generations: SessionGenerations) -> None:
+        """Bind Session authority to the Runtime's committed identity view."""
+        with self._lock, self._memory_lock:
+            self._session_generations = generations
+            self._session_maskers.clear()
 
     def reload(self) -> None:
         """Read every record from the store (blocking); damaged records are skipped."""
@@ -320,9 +338,7 @@ class AgentSecrets:
         """
         chosen: dict[str, AgentSecret] = {}
         for secret in self.all():
-            if not secret.grant_for(
-                address, passed_only=passed_only, blocked_sessions=self._blocked_session_grants
-            ):
+            if not self._grant_for(secret, address, passed_only):
                 continue
             current = chosen.get(secret.name)
             if current is None or _session_bound(secret, address) > _session_bound(
@@ -344,9 +360,7 @@ class AgentSecrets:
         secret = self.lookup(address, name, passed_only=passed_only)
         if secret is None:
             return None
-        grant = secret.grant_for(
-            address, passed_only=passed_only, blocked_sessions=self._blocked_session_grants
-        )
+        grant = self._grant_for(secret, address, passed_only)
         return secret if grant is not None and grant.path == (address,) else None
 
     def describe(self, secret: AgentSecret) -> dict[str, Any]:
@@ -442,8 +456,23 @@ class AgentSecrets:
             created_by=actor,
         )
         with self._lock:
+            generations: tuple[str, ...] = ()
             if session_id:
-                self._check_session_bindings(session_address(agent, session_id) for agent in agents)
+                addresses = tuple(session_address(agent, session_id) for agent in secret.agents)
+                self._check_session_bindings(addresses)
+                generations = self._require_generations(addresses)
+                if generations:
+                    bindings = dict(zip(secret.agents, generations, strict=True))
+                    secret = replace(
+                        secret,
+                        session_generations=tuple(sorted(bindings.items()))
+                        if secret.session_id
+                        else (),
+                        session_grants=tuple(
+                            replace(grant, generation_ids=(bindings[grant.agent],))
+                            for grant in secret.session_grants
+                        ),
+                    )
             self._check_name_free(secret, passed_only=passed_only)
             superseded = []
             if passed_only and secret.session_id is not None:
@@ -453,7 +482,8 @@ class AgentSecrets:
                     updated = other
                     for agent in agents:
                         updated = updated.without_grants_through(
-                            frozenset((session_address(agent, secret.session_id),))
+                            frozenset((session_address(agent, secret.session_id),)),
+                            generation_ids=frozenset(generations) if generations else None,
                         )
                     if updated != other:
                         superseded.append(updated)
@@ -504,6 +534,7 @@ class AgentSecrets:
             if not candidates:
                 return {}
             self._check_session_bindings((address,))
+            generations = self._require_generations((address,))
             actor = f"agent:{address.agent_id}" if source == "tool" else "user"
             available = self.usable(address, passed_only=passed_only)
             usable_values = {
@@ -552,6 +583,9 @@ class AgentSecrets:
                     fields=_build_fields("token", {"value": value}, {}, None, bound=False),
                     lifetime="session",
                     session_id=address.session_id,
+                    session_generations=(
+                        ((agent_address(address), generations[0]),) if generations else ()
+                    ),
                     expires_at=None,
                     agents=(format_agent_address(address.agent_id, address.project_id),),
                     sessions=(),
@@ -667,9 +701,23 @@ class AgentSecrets:
             if lifetime is not None:
                 if given_to is None:
                     raise SecretRecordError("A replacement lifetime needs its receiving Session.")
-                secret = with_given_lifetime(secret, lifetime, given_to, expires_at, self._clock())
+                generations = self._require_generations((given_to,))
+                secret = with_given_lifetime(
+                    secret,
+                    lifetime,
+                    given_to,
+                    expires_at,
+                    self._clock(),
+                    generation_id=generations[0] if generations else None,
+                )
             if permanent and secret.lifetime != "permanent":
-                secret = replace(secret, lifetime="permanent", expires_at=None, session_id=None)
+                secret = replace(
+                    secret,
+                    lifetime="permanent",
+                    expires_at=None,
+                    session_id=None,
+                    session_generations=(),
+                )
             if clear_expiry and secret.lifetime == "until":
                 secret = replace(secret, lifetime="permanent", expires_at=None)
             if expires_at is not None:
@@ -763,14 +811,17 @@ class AgentSecrets:
             self._check_session_bindings((address, child))
             granted = self.passable(address, names, passed_only=passed_only)
             for secret in granted:
-                authority = secret.grant_for(
-                    address, passed_only=passed_only, blocked_sessions=self._blocked_session_grants
-                )
-                assert authority is not None
+                authority = self._grant_for(secret, address, passed_only)
+                if authority is None:
+                    raise SecretRecordError(_SESSION_UNAVAILABLE)
                 self._check_session_bindings(authority.path)
                 if child in authority.path:
                     raise SecretRecordError("A Secret cannot be passed back into its grant path.")
-                grant = SessionGrant(authority.agent, (*authority.path, child))
+                path = (*authority.path, child)
+                generations = self._require_generations(path)
+                if generations and generations[:-1] != authority.generation_ids:
+                    raise SecretRecordError(_SESSION_UNAVAILABLE)
+                grant = SessionGrant(authority.agent, path, generations)
                 if grant in secret.session_grants:
                     continue
                 updated = replace(
@@ -786,10 +837,19 @@ class AgentSecrets:
 
     def remove_session(self, address: SessionAddress) -> None:
         """Withdraw the Session's own and derived grants, without touching namesakes."""
-        self._remove_sessions(frozenset((address,)))
+        generations = self._session_generations
+        generation_id = generations.lookup((address,))[0] if generations else None
+        if generations is None or generation_id is not None:
+            self._remove_sessions(
+                frozenset((address,)),
+                generation_ids=frozenset((generation_id,)) if generation_id else None,
+            )
 
     def remove_archived_sessions(
-        self, revocation_id: str, addresses: Sequence[SessionAddress]
+        self,
+        revocation_id: str,
+        addresses: Sequence[SessionAddress],
+        generation_ids: frozenset[str] = frozenset(),
     ) -> bool:
         """Revoke reserved bindings and record the completed cleanup in one transaction.
 
@@ -797,10 +857,18 @@ class AgentSecrets:
         have new bindings. A data snapshot can rewind Sessions without rewinding
         the Secret Store, so these bindings cannot be revoked or inherited.
         """
-        return self._remove_sessions(frozenset(addresses), revocation_id=revocation_id)
+        return self._remove_sessions(
+            frozenset(addresses),
+            revocation_id=revocation_id,
+            generation_ids=generation_ids if self._session_generations is not None else None,
+        )
 
     def _remove_sessions(
-        self, addresses: frozenset[SessionAddress], *, revocation_id: str | None = None
+        self,
+        addresses: frozenset[SessionAddress],
+        *,
+        revocation_id: str | None = None,
+        generation_ids: frozenset[str] | None = None,
     ) -> bool:
         if not addresses:
             return True
@@ -814,13 +882,29 @@ class AgentSecrets:
                     self._session_maskers.clear()
             updated: dict[str, AgentSecret | None] = {}
             for secret in self._records.values():
-                if secret.lifetime in ("session", "once") and any(
+                kept = secret.without_grants_through(addresses, generation_ids=generation_ids)
+                if generation_ids is not None:
+                    bindings = tuple(
+                        (agent, generation)
+                        for agent, generation in secret.session_generations
+                        if generation not in generation_ids
+                    )
+                    if bindings != secret.session_generations:
+                        if not bindings:
+                            updated[secret.id] = None
+                            changes.append(SecretChange("deleted", secret, "session removed"))
+                            continue
+                        kept = replace(
+                            kept,
+                            agents=tuple(agent for agent, _ in bindings),
+                            session_generations=bindings,
+                        )
+                elif secret.lifetime in ("session", "once") and any(
                     (agent, secret.session_id) in scopes for agent in secret.agents
                 ):
                     updated[secret.id] = None
                     changes.append(SecretChange("deleted", secret, "session removed"))
                     continue
-                kept = secret.without_grants_through(addresses)
                 if kept != secret:
                     updated[secret.id] = kept
                     changes.append(SecretChange("changed", kept, "session removed"))
@@ -911,14 +995,22 @@ class AgentSecrets:
                     )
                 )
                 grants = tuple(
-                    SessionGrant(
-                        new_agent_id if grant.agent == agent_id else grant.agent,
-                        tuple(moved(address) for address in grant.path),
+                    replace(
+                        grant,
+                        agent=new_agent_id if grant.agent == agent_id else grant.agent,
+                        path=tuple(moved(address) for address in grant.path),
                     )
                     for grant in secret.session_grants
                 )
-                if agents != secret.agents or grants != secret.session_grants:
-                    changed.append(replace(secret, agents=agents, session_grants=grants))
+                bindings = tuple(
+                    (new_agent_id if agent == agent_id else agent, generation)
+                    for agent, generation in secret.session_generations
+                )
+                updated = replace(
+                    secret, agents=agents, session_grants=grants, session_generations=bindings
+                )
+                if updated != secret:
+                    changed.append(updated)
             self._write_changes({secret.id: secret for secret in changed})
         for secret in changed:
             self._notify(SecretChange("changed", secret, "agent renamed"))
@@ -1212,8 +1304,9 @@ class AgentSecrets:
 
     def masker_for(self, address: SessionAddress, *, passed_only: bool = False) -> SecretMasker:
         """A read-only projection of the receiving Session's current grants."""
-        key = (address, passed_only)
+        generations = self._session_generations
         with self._memory_lock:
+            key = (address, passed_only, generations.revision if generations else 0)
             cached = self._session_maskers.get(key)
             if cached is not None and (cached[0] is None or self._clock() < cached[0]):
                 self._session_maskers.move_to_end(key)
@@ -1405,6 +1498,26 @@ class AgentSecrets:
                 "Ask the user to resolve the pending cleanup in Archive before retrying."
             )
 
+    def _require_generations(self, addresses: Sequence[SessionAddress]) -> tuple[str, ...]:
+        generations = self._session_generations
+        if generations is None:
+            return ()
+        found = tuple(item for item in generations.lookup(addresses) if item is not None)
+        if len(found) != len(addresses):
+            raise SecretRecordError(_SESSION_UNAVAILABLE)
+        return found
+
+    def _grant_for(
+        self, secret: AgentSecret, address: SessionAddress, passed_only: bool
+    ) -> SessionGrant | None:
+        generations = self._session_generations
+        return secret.grant_for(
+            address,
+            passed_only=passed_only,
+            blocked_sessions=self._blocked_session_grants,
+            resolve_generations=generations.lookup if generations else None,
+        )
+
     def _check_name_free(self, secret: AgentSecret, *, passed_only: bool) -> None:
         system = {credential_name_key(item).upper() for item in self._credential_names()}
         if secret.name in system:
@@ -1418,6 +1531,11 @@ class AgentSecrets:
                 and other.session_id == secret.session_id
                 and bool(set(secret.agents) & set(other.agents))
             )
+            if self._session_generations is not None:
+                same_session = bool(
+                    {generation for _, generation in secret.session_generations}
+                    & {generation for _, generation in other.session_generations}
+                )
             occupied_agent_name = secret.session_id is None and (
                 other.session_id is None or passed_only
             )

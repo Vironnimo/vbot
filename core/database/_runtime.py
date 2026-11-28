@@ -179,6 +179,7 @@ class ConnectionRuntime:
         operation: Callable[[sqlite3.Connection], Any],
         *,
         patience_s: float = WRITE_PATIENCE_S,
+        transaction_finished: Callable[[bool], None] | None = None,
     ) -> Any:
         """Run one whole idempotent transaction with busy-only retry.
 
@@ -203,14 +204,19 @@ class ConnectionRuntime:
                         self._write_metric, track=PERFORMANCE_TRACK, name=f"{self.name} write"
                     ):
                         connection.execute("BEGIN IMMEDIATE")
+                        committed = False
                         try:
                             result = operation(connection)
                             connection.execute("COMMIT")
+                            committed = True
                         except BaseException:
                             with contextlib.suppress(BaseException):
                                 if connection.in_transaction:
                                     connection.execute("ROLLBACK")
                             raise
+                        finally:
+                            if transaction_finished is not None:
+                                transaction_finished(committed)
                     self._write_count += 1
                     checkpoint = self._write_count % CHECKPOINT_EVERY_N_WRITES == 0
                 if checkpoint:
