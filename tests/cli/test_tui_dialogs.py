@@ -581,6 +581,7 @@ async def test_file_picker_keeps_local_uploads_separate_from_server_mentions(
             {
                 "agent_id": "main",
                 "session_id": "session-one",
+                "expected_generation_id": "one",
                 "reply_surface": "tui",
                 "content": [
                     {"type": "text", "text": "@src/server.py "},

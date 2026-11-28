@@ -285,6 +285,7 @@ async def test_enter_sends_and_shift_enter_keeps_a_new_line() -> None:
             {
                 "agent_id": "main",
                 "session_id": "session-one",
+                "expected_generation_id": "one",
                 "reply_surface": "tui",
                 "content": "first\nsecond",
                 "input_id": ANY,
