@@ -288,10 +288,16 @@ class _FailingEmbeddings(StubEmbeddings):
         raise EmbeddingError("provider unavailable")
 
 
+class _ZeroEmbeddings(StubEmbeddings):
+    @override
+    def vector_for(self, text: str) -> list[float]:
+        return [0.0] * self.dimension
+
+
 @pytest.mark.parametrize(
     "embeddings",
-    [None, _UnconfiguredEmbeddings(), _FailingEmbeddings()],
-    ids=["no-binding", "binding-raises", "embed-fails"],
+    [None, _UnconfiguredEmbeddings(), _FailingEmbeddings(), _ZeroEmbeddings()],
+    ids=["no-binding", "binding-raises", "embed-fails", "zero-query-vector"],
 )
 async def test_search_without_working_embeddings_returns_keyword_results(
     sessions: ChatSessionManager, vector_backend: VectorBackendFactory, embeddings: Any

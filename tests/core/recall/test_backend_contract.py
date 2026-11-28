@@ -17,9 +17,10 @@ from core.recall import (
     RecallBackendContext,
     RecallBackendRegistry,
     RecallSearchError,
+    SqliteFtsRecallBackend,
     VectorRecallBackend,
 )
-from core.sessions import ChatSessionManager
+from core.sessions import ChatSessionManager, SessionSearchResult
 from tests.core.recall.recall_test_support import (
     StubEmbeddings,
     embed_documents,
@@ -105,6 +106,72 @@ async def test_changed_selection_rejects_continuation(
     with pytest.raises(RecallSearchError) as error:
         await recall.search_page(replace(continuation, **changed))
     assert error.value.code == "stale_cursor"
+
+
+@pytest.mark.parametrize("backend_name", ["canonical_scan", "sqlite_fts"])
+async def test_time_ordered_message_pages_bind_the_history_they_actually_search(
+    sessions: ChatSessionManager,
+    open_backend: OpenBackend,
+    backend_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = sessions.create("coder")
+    session.append_many([ChatMessage.user("entry", timestamp=timestamp(day)) for day in (1, 2)])
+    recall = await open_backend(backend_name)
+    query = request("entry", order="newest", limit=1)
+    first = await recall.search_page(query)
+    search = sessions.search_messages
+
+    def concurrent_append(*args: Any, **kwargs: Any) -> SessionSearchResult:
+        session.append(ChatMessage.user("entry", timestamp=timestamp(3)))
+        return search(*args, **kwargs)
+
+    monkeypatch.setattr(sessions, "search_messages", concurrent_append)
+    with pytest.raises(RecallSearchError) as stale:
+        await recall.search_page(replace(query, offset=1, snapshot_id=first.snapshot_id))
+    assert stale.value.code == "stale_cursor"
+
+
+@pytest.mark.parametrize(
+    "backend_type", [SqliteFtsRecallBackend, VectorRecallBackend, HybridRecallBackend]
+)
+async def test_keyword_continuations_follow_the_whole_bm25_corpus(
+    tmp_path: Path,
+    sessions: ChatSessionManager,
+    backend_type: type[SqliteFtsRecallBackend | VectorRecallBackend | HybridRecallBackend],
+) -> None:
+    recall = backend_type(RecallBackendContext(tmp_path, sessions))
+    try:
+        sessions.create("coder").append_many(
+            [
+                ChatMessage.user("apple", timestamp=timestamp(2)),
+                ChatMessage.user("grape", timestamp=timestamp(1)),
+            ]
+        )
+        foreign = sessions.create("other")
+        foreign.append_many([ChatMessage.user("unrelated") for _ in range(10)])
+        query = request("apple grape", match_mode="any_term", roles=("user",), limit=1)
+        await recall.search_page(replace(query, agent_id="other"))
+        first = await recall.search_page(query)
+        assert first.has_more
+
+        foreign.append_many([ChatMessage.user(first.hits[0].text) for _ in range(20)])
+        await recall.search_page(replace(query, agent_id="other"))
+        reranked = await recall.search_page(query)
+        assert reranked.hits[0].message_id != first.hits[0].message_id
+        with pytest.raises(RecallSearchError) as stale:
+            await recall.search_page(replace(query, offset=1, snapshot_id=first.snapshot_id))
+        assert stale.value.code == "stale_cursor"
+
+        sessions.delete(foreign.address)
+        if isinstance(recall, HybridRecallBackend | VectorRecallBackend):
+            await recall.index.remove_scope("other", None)
+        with pytest.raises(RecallSearchError) as stale:
+            await recall.search_page(replace(query, offset=1, snapshot_id=reranked.snapshot_id))
+        assert stale.value.code == "stale_cursor"
+    finally:
+        if isinstance(recall, HybridRecallBackend | VectorRecallBackend):
+            recall.close()
 
 
 @pytest.mark.parametrize("backend_name", BACKENDS)

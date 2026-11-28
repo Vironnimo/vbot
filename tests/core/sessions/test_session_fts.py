@@ -757,6 +757,37 @@ def test_fts_rebuild_resumes_after_an_interruption_from_its_last_whole_step(
         reopened.close()
 
 
+def test_rebuild_recovers_when_an_edit_changes_an_already_indexed_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.sessions import _store_fts
+
+    original = ChatMessage.user("obsolete needle")
+    replacement = ChatMessage.user("current needle")
+    with closing(ChatSessionManager(tmp_path)) as live:
+        session = live.create("agent", session_id="edited")
+        session.append(original)
+
+        def edit_after_commit(stage: str, _high_water: int) -> None:
+            if stage == "after_batch_commit":
+                monkeypatch.setattr(_store_fts, "_FTS_REBUILD_HOOK", None)
+                session.apply_edit(original.id, [replacement])
+
+        monkeypatch.setattr(_store_fts, "_FTS_REBUILD_HOOK", edit_after_commit)
+        with closing(sqlite3.connect(tmp_path / "sessions.db", isolation_level=None)) as writer:
+            writer.execute(
+                "UPDATE store_meta SET value = '0' WHERE key = ?", (FTS_STORAGE_VERSION_KEY,)
+            )
+            _store_fts._ensure_fts_schema(writer)
+        assert live.fts_health().state == "degraded"
+
+    with closing(ChatSessionManager(tmp_path)) as recovered:
+        assert recovered.fts_health().available
+        result = recovered.search_messages("needle", project_id=None, agent_id="agent")
+        assert result.method == "fts"
+        assert [hit.message_id for hit in result.hits] == [replacement.id]
+
+
 @pytest.mark.parametrize("use_fts", [True, False])
 def test_time_filters_compare_exact_instants_across_timestamp_encodings(
     tmp_path: Path, use_fts: bool

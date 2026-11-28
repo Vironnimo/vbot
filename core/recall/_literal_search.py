@@ -44,7 +44,7 @@ class PreparedLiteralSearch:
         request = self._request
         candidates = Candidates.of(request.agent_id, request.project_id, self._scope)
         try:
-            matches = await self._index.literal_search(
+            matches, revision = await self._index.literal_search(
                 request, candidates, query, offset + limit + 1
             )
         except Exception as error:
@@ -58,7 +58,7 @@ class PreparedLiteralSearch:
             hits=hits,
             result_type="passage",
             ranking=query.ranking,
-            snapshot_id=self._scope.snapshot_id,
+            snapshot_id=f"{self._scope.snapshot_id}.{revision}",
             has_more=len(matches) > offset + limit,
             total_candidate_sessions=len(self._scope.candidates),
         )

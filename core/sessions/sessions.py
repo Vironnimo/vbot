@@ -1322,6 +1322,7 @@ class ChatSessionManager:
         use_fts: bool = True,
         timeline_only: bool = False,
         include_inherited: bool = True,
+        with_agent_revisions: bool = False,
     ) -> SessionSearchResult:
         """Return up to ``limit`` active Messages whose conversation text matches.
 
@@ -1349,5 +1350,6 @@ class ChatSessionManager:
                 use_fts=use_fts,
                 timeline_only=timeline_only,
                 include_inherited=include_inherited,
+                with_agent_revisions=with_agent_revisions,
             )
         )

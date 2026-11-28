@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ from core.recall.recall import (
 from core.sessions import (
     ChatSessionManager,
     SessionAddress,
+    SessionHistoryRevision,
     SessionSearchHit,
     recall_visibilities,
 )
@@ -151,7 +153,6 @@ class CanonicalSessionRecallBackend:
         unavailable, it scans eligible Messages by Message time.
         """
 
-        scope = self._read_scope(request)
         result = self.sessions.search_messages(
             request.query,
             project_id=request.project_id,
@@ -166,8 +167,12 @@ class CanonicalSessionRecallBackend:
             excluded_session_ids=request.excluded_session_ids,
             include_subagents=request.include_subagents,
             use_fts=use_fts,
+            with_agent_revisions=True,
         )
+        scope = self._scope(request, result.agent_revisions)
         snapshot_id = f"{result.method}:{scope.snapshot_id}"
+        if result.rank_revision is not None:
+            snapshot_id += "." + result.rank_revision
         _check_snapshot(request, snapshot_id)
         selected = result.hits[request.offset : request.offset + request.limit]
         time_order = "newest" if request.order == "relevance" else request.order
@@ -204,12 +209,19 @@ class CanonicalSessionRecallBackend:
         invalidate a continuation.
         """
 
+        return self._scope(
+            request, self.sessions.list_history_revisions(request.agent_id, request.project_id)
+        )
+
+    def _scope(
+        self, request: RecallSearchRequest, revisions: Iterable[SessionHistoryRevision]
+    ) -> RecallScope:
         admitted = recall_visibilities(include_subagents=request.include_subagents)
         excluded = set(request.excluded_session_ids)
         live: set[str] = set()
         candidates: dict[str, tuple[str, int]] = {}
         creation_orders: dict[str, int] = {}
-        for revision in self.sessions.list_history_revisions(request.agent_id, request.project_id):
+        for revision in revisions:
             session_id = revision.address.session_id
             live.add(session_id)
             if (

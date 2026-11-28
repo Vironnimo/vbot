@@ -805,6 +805,16 @@ class SemanticIndexer:
         if not resolved.same_space(binding):
             # The binding changed while the call ran.
             raise _RestartError()
+        vectors = {}
+        for (text_hash, _text), vector in zip(items, result.vectors, strict=True):
+            if any(vector):
+                vectors[text_hash] = vector
+            else:
+                outcome.rejected[text_hash] = "embedding_failed"
+        if not vectors:
+            # An entirely unusable response may reflect a broken Model.
+            # Leave these texts queued so the next attempt can recover.
+            raise _HaltError(_Classified("configuration", IndexFailure.of("embedding_failed")))
         async with self._rebuild_lock:
             self._require_current_pass(totals.revision)
             if header != resolved:
@@ -822,10 +832,6 @@ class SemanticIndexer:
                         space_change_reason(previous, resolved),
                     )
                 header = resolved
-            vectors = {
-                text_hash: vector
-                for (text_hash, _text), vector in zip(items, result.vectors, strict=True)
-            }
             characters = sum(len(text) for _text_hash, text in items)
             self._require_current_pass(totals.revision)
             if not await self._index.store_vectors(
@@ -834,7 +840,7 @@ class SemanticIndexer:
                 raise _SpaceMovedError()
         outcome.routes.add(result.request_route)
         outcome.largest_request = max(outcome.largest_request, len(items))
-        outcome.embedded += len(items)
+        outcome.embedded += len(vectors)
         return header
 
     # -- Publishing --------------------------------------------------------------------

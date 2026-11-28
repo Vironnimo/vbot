@@ -1233,14 +1233,19 @@ class SessionStore:
 
     def search_messages(self, request: SessionSearchRequest) -> SessionSearchResult:
         def select(*, use_fts: bool, fallback_reason: str | None = None) -> SessionSearchResult:
-            return self._read(
-                lambda connection: _store_search.search(
-                    connection,
-                    request,
-                    use_fts=use_fts,
-                    fallback_reason=fallback_reason,
+            def read(connection: sqlite3.Connection) -> SessionSearchResult:
+                result = _store_search.search(
+                    connection, request, use_fts=use_fts, fallback_reason=fallback_reason
                 )
-            )
+                if not request.with_agent_revisions:
+                    return result
+                assert request.agent_id is not None
+                revisions = _store_queries.list_history_revisions(
+                    connection, request.project_id, request.agent_id
+                )
+                return replace(result, agent_revisions=tuple(revisions))
+
+            return self._read(read)
 
         if not request.use_fts:
             return select(use_fts=False)

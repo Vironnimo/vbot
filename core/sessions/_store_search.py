@@ -169,7 +169,12 @@ def search(
             # The trigram index omits Tool rows, so a Tool-inclusive search uses
             # whole-token FTS; when that finds nothing, substrings are scanned.
             if hits or not tool_inclusive:
-                return SessionSearchResult(tuple(hits), complete, "fts")
+                revision = (
+                    _store_fts.rank_revision(connection, table)
+                    if request.order == "relevance"
+                    else None
+                )
+                return SessionSearchResult(tuple(hits), complete, "fts", rank_revision=revision)
             fallback_reason = "tool_inclusive"
         else:
             fallback_reason = "fts_unavailable"

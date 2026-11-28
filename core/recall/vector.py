@@ -148,14 +148,15 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
 
     async def _keyword_fallback(self, request: RecallSearchRequest) -> RecallSearchPage:
         scope = await self.sessions.run_async(self._read_scope, request)
-        snapshot_id = "literal:" + scope.snapshot_id
-        self._check_snapshot(request, snapshot_id)
+        self._check_snapshot(request, "literal:" + scope.snapshot_id, base_only=True)
         await self.index.recovering(
             lambda: self.index.refresh(self.sessions, request.agent_id, request.project_id, scope),
             warning=lambda error: self._warning("Keyword recall index failed: %s", error),
         )
         prepared = PreparedLiteralSearch(self.index, request, scope, literal_query(request))
         page = await prepared.page(request.offset, request.limit)
+        snapshot_id = "literal:" + page.snapshot_id
+        self._check_snapshot(request, snapshot_id)
         return replace(
             page,
             hits=await self.sessions.run_async(highlight_literal_hits, page.hits, request),
@@ -404,6 +405,8 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
             raise PassageIndexError(
                 f"embedding provider returned empty dimension for {binding.model_id}"
             )
+        if not any(result.vectors[0]):
+            raise EmbeddingError("the query embedding has no direction")
         header = VectorHeader.from_result(result)
         if not header.same_space(binding):
             raise EmbeddingError("embedding space changed while the Recall request was running")
