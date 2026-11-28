@@ -114,12 +114,12 @@ class ImapMailbox:
                 with contextlib.suppress(Exception):
                     client.shutdown()
                 raise
-        except imaplib.IMAP4.error:
-            raise ChannelConfigError("The IMAP server refused the login") from None
-        except OSError as error:
+        except (OSError, imaplib.IMAP4.abort) as error:
             raise ChannelError(
                 f"IMAP login failed ({type(error).__name__})", retryable=True
             ) from None
+        except imaplib.IMAP4.error:
+            raise ChannelConfigError("The IMAP server refused the login") from None
         self._client = client
 
     @property
