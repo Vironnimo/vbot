@@ -13,6 +13,7 @@ from core.database import (
 )
 
 from . import _execution_totals
+from ._repair import OUTLIER_INDEX_SQL
 
 DATABASE_NAME = "model_usage"
 HISTORY_IMPORT = "session-history-v3"
@@ -81,7 +82,7 @@ CREATE TABLE input_estimate_calibration (
     estimator_version INTEGER
 ) STRICT;
 """
-SCHEMA_SQL += _execution_totals.SCHEMA_SQL
+SCHEMA_SQL += OUTLIER_INDEX_SQL + _execution_totals.SCHEMA_SQL
 
 
 def _resume_history_without_provider_estimates(connection: sqlite3.Connection) -> None:
@@ -104,6 +105,7 @@ def usage_database_spec(path: Path) -> DatabaseSpec:
         application_id=APPLICATION_IDS[DATABASE_NAME],
         format_generation=1,
         schema_sql=SCHEMA_SQL,
+        after_open=_execution_totals.repair_retained_usage,
         migrations=(
             Migration("owned_execution_totals", apply=_execution_totals.backfill),
             Migration("history_provider_charges", apply=_resume_history_without_provider_estimates),

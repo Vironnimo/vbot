@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
 from dataclasses import replace
@@ -21,7 +22,7 @@ from core.model_tasks.image import ImageExecutionError
 from core.models.pricing import TokenPricing, TokenRates
 from core.providers.errors import NetworkError, ProviderRateLimitError, ProviderUsageLimitError
 from core.sessions import ChatSessionManager
-from core.usage import UsagePage, UsageRecorder
+from core.usage import MAX_REQUEST_TOKENS, UsagePage, UsageRecorder, set_request_token_sum
 from core.utils.errors import ProviderError
 from tests.core.sessions.history_fixtures import seed_history
 from tests.core.usage.usage_test_support import read_ledger
@@ -256,6 +257,131 @@ async def test_accounting_returns_but_never_stores_producer_usage_metadata(recor
     stored = read_ledger(recorder)[1][0].usage
     assert "context_usage" not in stored
     assert "producer_extension" not in stored
+
+
+@pytest.mark.asyncio
+async def test_request_counter_limit_preserves_valid_siblings_billing_and_proven_sums(recorder):
+    limit = MAX_REQUEST_TOKENS
+    first = await recorder.start(model="p/m", kind="chat", owner_name="factory", group_id="g")
+    bill = {"source": "provider", "amount_usd": 0.25, "billing_source": "go"}
+    usage = {
+        "input_tokens": limit + 1,
+        "output_tokens": limit,
+        "cache_read_tokens": 7,
+        "reasoning_tokens": limit + 1,
+        "input_tokens_estimated": True,
+        "estimated": True,
+        "speed": {
+            "tokens": limit + 1,
+            "first_token_ms": 10,
+            "window_ms": limit + 50,
+            "output_tokens_per_second": 8,
+        },
+        "cost": bill,
+        "request_token_parts": {"input_tokens": [limit, 2]},
+    }
+    saved = await recorder.finish(first, usage)
+    assert saved == {
+        "usage_call_id": first,
+        "output_tokens": limit,
+        "cache_read_tokens": 7,
+        "cost": bill,
+        "speed": {"first_token_ms": 10, "window_ms": limit + 50},
+    }
+    second = await recorder.start(model="p/m", kind="chat", owner_name="factory", group_id="g")
+    measurements = {"output_tokens": 10}
+    set_request_token_sum(measurements, "input_tokens", [limit, 100])
+    await recorder.finish(second, measurements)
+    await recorder.update(second, {"output_tokens": 11})
+    totals = await recorder.execution_totals("factory", "g")
+    assert (totals["input_tokens"], totals["output_tokens"], totals["unreported_calls"]) == (
+        limit + 100,
+        limit + 11,
+        1,
+    )
+    saved = await recorder.update(second, {"input_tokens": 12})
+    assert "request_token_parts" not in saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "before_groups", [True, False], ids=["first-group-backfill", "existing-groups"]
+)
+async def test_open_repairs_only_outliers_and_republishes_group_totals(
+    tmp_path, monkeypatch, before_groups
+):
+    from core.usage import _execution_totals, _repair
+    from core.usage import usage as owner
+
+    write_bootstrap_marker(tmp_path)
+    spec = owner.usage_database_spec
+
+    def earlier(path):
+        original = spec(path)
+        schema = original.schema_sql.replace(_repair.OUTLIER_INDEX_SQL, "")
+        if before_groups:
+            schema = schema.removesuffix(_execution_totals.SCHEMA_SQL)
+        return replace(
+            original,
+            schema_sql=schema,
+            after_open=None,
+            migrations=() if before_groups else original.migrations,
+        )
+
+    path = tmp_path / "model-usage.db"
+    monkeypatch.setattr(owner, "usage_database_spec", earlier)
+    ledger = UsageRecorder(path)
+    try:
+        scope = {"owner_name": "o", "group_id": "g", "run_id": "r"}
+        valid = await ledger.start(model="p/m", kind="chat", **scope)
+        await ledger.finish(valid, {"output_tokens": 7, "reported_cost_usd": 0.2})
+        originals = []
+        for _ in range(2 if before_groups else 1):
+            call = await ledger.start(model="p/m", kind="chat", **scope)
+            originals.append(call)
+            raw = json.dumps(
+                {
+                    "input_tokens": 2**63 - 1,
+                    "output_tokens": 3,
+                    "future": [4],
+                    "cost": {
+                        "source": "catalog",
+                        "amount_usd": 100.0,
+                        "pricing": {"source": "test", "rates": {"input": 1, "output": 1}},
+                    },
+                }
+            )
+            ledger.database.write(
+                lambda conn, call=call, raw=raw: conn.execute(
+                    "UPDATE usage_calls SET usage_json=?, status='completed' WHERE id=?",
+                    (raw, call),
+                )
+            )
+        watermark = read_ledger(ledger)[0]
+        ledger.close()
+        monkeypatch.setattr(owner, "usage_database_spec", spec)
+        ledger = UsageRecorder(path)
+        revision, rows = read_ledger(ledger, watermark)
+        assert {row.id for row in rows} == set(originals)
+        for row in rows:
+            assert "input_tokens" not in row.usage
+            assert row.usage["output_tokens"] == 3 and row.usage["future"] == [4]
+            assert row.usage["cost"]["amount_usd"] is None
+            assert row.usage["cost"]["pricing"]["rates"]["input"] == 1
+        totals = await ledger.execution_totals("o", "g")
+        assert totals == await ledger.execution_totals("o", "g", ["r"])
+        assert totals["input_tokens"] == 0 and totals["output_tokens"] == 7 + 3 * len(rows)
+        assert totals["cost_usd"] == 0.2 and totals["unpriced_calls"] == len(rows)
+        assert (await ledger.execution_changes("o"))["groups"][0]["usage"][
+            "cost_nano_usd"
+        ] == 200_000_000
+        ledger.close()
+        ledger = UsageRecorder(path)
+        assert read_ledger(ledger, revision) == (revision, ())
+        await ledger.update(originals[0], {"input_tokens": 1})
+        assert (await ledger.execution_totals("o", "g"))["input_tokens"] == 1
+    finally:
+        ledger.close()
 
 
 @pytest.mark.asyncio

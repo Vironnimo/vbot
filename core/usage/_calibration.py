@@ -19,6 +19,7 @@ import threading
 from typing import NamedTuple
 
 from core.database import Database
+from core.usage._request_usage import request_token_count
 from core.utils.timestamps import utc_now_timestamp
 from core.utils.tokens import ESTIMATOR_VERSION
 
@@ -58,7 +59,8 @@ def _factor(sums: _Sums) -> float:
 
 def is_usable_sample(measured: int, estimated: int) -> bool:
     return (
-        estimated >= _MIN_SAMPLE_ESTIMATE
+        request_token_count(measured) is not None
+        and estimated >= _MIN_SAMPLE_ESTIMATE
         and measured > 0
         and 1 / _MAX_SAMPLE_RATIO <= measured / estimated <= _MAX_SAMPLE_RATIO
     )

@@ -33,7 +33,14 @@ from core.usage import _execution_totals
 from core.usage._calibration import InputEstimateCalibration, LearnedSample
 from core.usage._chat_origin import ChatOrigin, classify_chat_origin
 from core.usage._failures import classify_failure
-from core.usage._request_usage import bounded_usage_count, last_request_usage
+from core.usage._repair import next_revision as _revision
+from core.usage._request_usage import (
+    TOKEN_COUNTERS,
+    bounded_usage_count,
+    last_request_usage,
+    normalize_request_usage,
+    request_token_count,
+)
 from core.usage._schema import HISTORY_IMPORT, usage_database_spec
 from core.utils.errors import FailureClass
 from core.utils.ids import new_id
@@ -45,13 +52,7 @@ _COLUMNS = (
     "duration_ms,failure_class,http_status,chat_origin"
 )
 _PLACEHOLDERS = ",".join("?" for _ in _COLUMNS.split(","))
-_COUNTERS = (
-    "input_tokens",
-    "output_tokens",
-    "reasoning_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-)
+_COUNTERS = TOKEN_COUNTERS
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated", "estimated")
 _CHAT_ORIGIN_IMPORT = "retained-chat-origins"
 READ_PAGE_SIZE = 1000
@@ -126,14 +127,6 @@ class UsagePage(NamedTuple):
 
     revision: int
     records: tuple[UsageRecord, ...]
-
-
-def _revision(connection: sqlite3.Connection) -> int:
-    row = connection.execute(
-        "INSERT INTO usage_revision (singleton,revision) VALUES (1,1) "
-        "ON CONFLICT (singleton) DO UPDATE SET revision=revision+1 RETURNING revision"
-    ).fetchone()
-    return int(row[0])
 
 
 def _import_cursor(
@@ -214,6 +207,8 @@ def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
     for key in _FLAGS:
         if key in result and not isinstance(result[key], bool):
             result.pop(key)
+    if source.get("request_token_parts"):
+        result["request_token_parts"] = source["request_token_parts"]
     reported = nonnegative_amount(source.get("reported_cost_usd"))
     if reported is not None:
         result["reported_cost_usd"] = reported
@@ -248,6 +243,22 @@ def _speed_fields(value: Any) -> dict[str, Any]:
     return speed
 
 
+def _merge_token_parts(merged: dict[str, Any], observed: Mapping[str, Any], counter: str) -> None:
+    """A corrected counter takes its own proof. Other fields retain their evidence."""
+    if "request_token_parts" not in merged and "request_token_parts" not in observed:
+        return
+    parts = dict(merged.get("request_token_parts") or {})
+    proof = (observed.get("request_token_parts") or {}).get(counter)
+    if proof is None:
+        parts.pop(counter, None)
+    else:
+        parts[counter] = proof
+    if parts:
+        merged["request_token_parts"] = parts
+    else:
+        merged.pop("request_token_parts", None)
+
+
 def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     """Import evidence without replacing known measurements with older snapshots."""
     merged = dict(previous)
@@ -264,6 +275,7 @@ def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[st
                 merged[flag] = incoming[flag]
             else:
                 merged.pop(flag, None)
+        _merge_token_parts(merged, incoming, counter)
     if any(merged.get(key) is True for key in _FLAGS[:2]):
         merged["estimated"] = True
     else:
@@ -543,13 +555,15 @@ class UsageRecorder:
         settlement: _Settlement | None,
         input_estimate: tuple[str, int] | None,
     ) -> dict[str, Any]:
+        if usage is not None:
+            usage = normalize_request_usage(usage)
         incoming = _usage_fields(usage)
 
         def operation(
             connection: sqlite3.Connection,
         ) -> tuple[dict[str, Any], LearnedSample | None]:
             row = connection.execute(
-                "SELECT model,status,usage_json,duration_ms,failure_class,http_status,"
+                "SELECT model,kind,status,usage_json,duration_ms,failure_class,http_status,"
                 "input_calibrated "
                 "FROM usage_calls WHERE id=?",
                 (call_id,),
@@ -570,7 +584,12 @@ class UsageRecorder:
             for counter in ("input_tokens", "output_tokens"):
                 if counter in observed and f"{counter}_estimated" not in observed:
                     merged.pop(f"{counter}_estimated", None)
-            merged.update(observed)
+            for counter in _COUNTERS:
+                if counter in observed:
+                    _merge_token_parts(merged, observed, counter)
+            merged.update(
+                {key: value for key, value in observed.items() if key != "request_token_parts"}
+            )
             merged["usage_call_id"] = call_id
             if any(merged.get(key) is True for key in _FLAGS[:2]):
                 merged["estimated"] = True
@@ -594,7 +613,12 @@ class UsageRecorder:
                 ):
                     merged["cost"] = _price_with_snapshot(merged, pricing)
                 elif "cost" not in observed and (observed or "cost" not in merged):
-                    pricing = self._pricing_lookup(row["model"]) if self._pricing_lookup else None
+                    # A Decisions endpoint has its own prices, supplied by its producer.
+                    pricing = (
+                        self._pricing_lookup(row["model"])
+                        if self._pricing_lookup and row["kind"] != "decision"
+                        else None
+                    )
                     merged["cost"] = (
                         _price_with_snapshot(merged, pricing)
                         if pricing is not None
@@ -619,7 +643,7 @@ class UsageRecorder:
                 if usage is not None and "last_request_usage" in usage
                 else merged
             )
-            measured = bounded_usage_count(measured_usage.get("input_tokens"))
+            measured = request_token_count(measured_usage.get("input_tokens"))
             if (
                 not row["input_calibrated"]
                 and input_estimate is not None
@@ -653,7 +677,15 @@ class UsageRecorder:
                 key: value
                 for key, value in (usage or {}).items()
                 if key
-                not in (*_COUNTERS, *_FLAGS, "cost", "reported_cost_usd", "speed", "usage_call_id")
+                not in (
+                    *_COUNTERS,
+                    *_FLAGS,
+                    "cost",
+                    "reported_cost_usd",
+                    "speed",
+                    "usage_call_id",
+                    "request_token_parts",
+                )
             }
             return {**result, **merged}, learned
 
@@ -818,7 +850,7 @@ class UsageRecorder:
                 connection: sqlite3.Connection, batch: tuple[dict[str, Any], ...] = batch
             ) -> None:
                 for record in batch:
-                    usage = _usage_fields(record["usage"])
+                    usage = _usage_fields(normalize_request_usage(record["usage"] or {}))
                     existing_id = (record["usage"] or {}).get("usage_call_id")
                     if not (isinstance(existing_id, str) and existing_id) and not any(
                         key in usage for key in (*_COUNTERS, "cost", "reported_cost_usd")
