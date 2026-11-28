@@ -119,9 +119,13 @@ async def test_a_reply_quotes_the_group_message_on_its_first_chunk_only(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("exhausted", [False, True], ids=["transient", "exhausted"])
+@pytest.mark.parametrize(
+    ("failed_chunk", "refusals"),
+    [(1, 1), (1, 4), (0, 4)],
+    ids=["transient", "partial", "deferred-first-chunk"],
+)
 async def test_a_failed_chunk_is_retried_without_resending_delivered_chunks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exhausted: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_chunk: int, refusals: int
 ) -> None:
     adapter, _sessions, _trigger, bot = make_adapter(
         tmp_path, monkeypatch, allowed_chat_ids=[12345]
@@ -129,10 +133,13 @@ async def test_a_failed_chunk_is_retried_without_resending_delivered_chunks(
     chunks = [letter * TELEGRAM_MESSAGE_LIMIT for letter in "abc"]
     payloads: list[dict[str, Any]] = []
 
+    deferred = AsyncMock()
+    monkeypatch.setattr("core.channels._conversation_replies._retry_sleep", deferred)
+
     async def send_message(**payload: Any) -> None:
         payloads.append(payload)
-        failed_before = sum(1 for sent in payloads if sent["text"] == chunks[1]) > 1
-        if payload["text"] == chunks[1] and (exhausted or not failed_before):
+        attempts = sum(1 for sent in payloads if sent["text"] == chunks[failed_chunk])
+        if payload["text"] == chunks[failed_chunk] and attempts <= refusals:
             raise _unsent_failure()
 
     bot.send_message.side_effect = send_message
@@ -149,14 +156,18 @@ async def test_a_failed_chunk_is_retried_without_resending_delivered_chunks(
     )
     await settle_replies(adapter._engine)
 
-    # Four attempts per chunk; an exhausted chunk ends the reply rather than
-    # re-sending the chunks Telegram already acknowledged.
-    assert [payload["text"] for payload in payloads] == (
-        [chunks[0], *[chunks[1]] * 4] if exhausted else [chunks[0], chunks[1], chunks[1], chunks[2]]
-    )
+    if failed_chunk == 0:
+        assert deferred.await_args is not None and deferred.await_args.args[0] >= 60
+        expected = [chunks[0]] * 4 + chunks
+    elif refusals == 4:
+        expected = [chunks[0]] + [chunks[1]] * 4
+    else:
+        expected = [chunks[0], chunks[1], chunks[1], chunks[2]]
+    assert [payload["text"] for payload in payloads] == expected
     assert all(payload["message_thread_id"] == 17 for payload in payloads)
-    assert "reply_parameters" in payloads[0]
-    assert all("reply_parameters" not in payload for payload in payloads[1:])
+    assert all(
+        ("reply_parameters" in payload) == (payload["text"] == chunks[0]) for payload in payloads
+    )
     await adapter.stop()
 
 

@@ -9,7 +9,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._websocket import ChannelConnection
-from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData
+from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData, retry_send_part
 from core.channels.config import ChannelError
 from core.utils.tls import shared_ssl_context
 
@@ -162,10 +162,10 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
         buttons: Any = None,
     ) -> None:
         self.check_send(message, files, buttons)
-        self.remember(await self._send_operation(self.target_facts, platform_target))
+        self.remember(await retry_send_part(self.target_facts, platform_target))
         file_ids: list[str] = []
         for file in files or []:
-            upload = await self._send_operation(
+            upload = await retry_send_part(
                 self.api,
                 "POST",
                 "/files",
@@ -181,5 +181,5 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                     payload["root_id"] = thread_id
                 if index == 0 and file_ids:
                     payload["file_ids"] = file_ids
-                await self._send_operation(self.api, "POST", "/posts", json=payload)
+                await retry_send_part(self.api, "POST", "/posts", json=payload)
                 progress.delivered()

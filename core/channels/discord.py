@@ -26,13 +26,13 @@ from core.channels.adapter import (
     QuotedMessageFacts,
     RouteFacts,
     content_blocks_for_attachment,
+    retry_send_part,
 )
 from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.extensions import InteractionButton
 from core.utils.logging import get_logger
-from core.utils.retry import retry_async
 
 _LOGGER = get_logger("channels.discord")
 
@@ -610,17 +610,12 @@ class DiscordChannelAdapter(ChannelAdapter):
         send_count = max(len(chunks), len(file_batches))
         with DeliveryProgress() as progress:
             for index in range(send_count):
-                try:
-                    await self._deliver_payload(
-                        target,
-                        chunks[index] if index < len(chunks) else None,
-                        file_batches[index] if index < len(file_batches) else (),
-                        reference=reference if index == 0 else None,
-                    )
-                except ChannelError as error:
-                    # Retrying the whole message would resend earlier acknowledged chunks.
-                    error.retryable = False
-                    raise
+                await self._deliver_payload(
+                    target,
+                    chunks[index] if index < len(chunks) else None,
+                    file_batches[index] if index < len(file_batches) else (),
+                    reference=reference if index == 0 else None,
+                )
                 progress.delivered()
 
     async def _deliver_payload(
@@ -631,7 +626,9 @@ class DiscordChannelAdapter(ChannelAdapter):
             for file in files
         ]
         try:
-            await retry_async(self._send_payload, target, content, prepared, reference=reference)
+            await retry_send_part(
+                self._send_payload, target, content, prepared, reference=reference
+            )
             return
         except _DiscordPayloadTooLargeError:
             if not files:
@@ -643,7 +640,9 @@ class DiscordChannelAdapter(ChannelAdapter):
                 copy = await self._uploads.fit(file, budget)
                 if len(copy.data) >= size:
                     raise
-                await retry_async(self._send_payload, target, content, [copy], reference=reference)
+                await retry_send_part(
+                    self._send_payload, target, content, [copy], reference=reference
+                )
                 self._uploads.remember(target, size, budget)
                 return
 

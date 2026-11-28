@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from telegram.error import RetryAfter
 
 import core.channels._conversation_content as content_module
 from core.channels import ChannelError
@@ -296,9 +297,22 @@ async def test_a_run_answer_an_ended_engine_owed_is_sent_once_from_session_histo
     sessions.get(_ADDRESS).start_run(run_id)
     _record_history(sessions, run_id, output, ending)
 
+    history = ChatSession.load_run_messages_async
+    reads = 0
+
+    async def load_when_available(session: ChatSession, run_id: str) -> list[ChatMessage]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise DatabaseUnavailableError("temporarily locked")
+        return await history(session, run_id)
+
+    monkeypatch.setattr(ChatSession, "load_run_messages_async", load_when_available)
+    monkeypatch.setattr(replies_module, "_retry_sleep", AsyncMock())
     _next, _sessions, transport = await _next_engine(tmp_path)
     _later, _sessions, later = await _next_engine(tmp_path)
 
+    assert reads == 2
     assert first.sent == []
     assert transport.sent == [("12345", reply)]
     assert later.sent == []
@@ -494,7 +508,10 @@ async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runs = _Runs()
-    engine, sessions, _trigger, transport = make_engine(tmp_path, trigger_run=runs.trigger)
+    adapter, sessions, _trigger, bot = make_adapter(
+        tmp_path, monkeypatch, allowed_chat_ids=[12345], trigger_run=runs.trigger
+    )
+    engine = adapter._engine
     sleeping = asyncio.Event()
 
     async def stop_in_wait(delay: float) -> None:
@@ -503,11 +520,7 @@ async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(replies_module, "_retry_sleep", stop_in_wait)
-    monkeypatch.setattr(
-        transport,
-        "send_text",
-        AsyncMock(side_effect=ChannelError("limited", retryable=True, retry_after=90)),
-    )
+    bot.send_message.side_effect = RetryAfter(90)
     await engine.handle_inbound_text(make_conversation(), "question")
     await runs.started.wait()
     run = runs.runs[0]
@@ -515,23 +528,12 @@ async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
     _record_history(sessions, run.id, "answer", "completed")
     _answer(run, "answer")
     await sleeping.wait()
-    await engine.stop()
+    assert bot.send_message.await_count == 1
+    await adapter.stop()
     retry_wait = AsyncMock()
     monkeypatch.setattr(replies_module, "_retry_sleep", retry_wait)
-    history = ChatSession.load_run_messages_async
-    reads = 0
-
-    async def load_when_available(session: ChatSession, run_id: str) -> list[ChatMessage]:
-        nonlocal reads
-        reads += 1
-        if reads == 1:
-            raise DatabaseUnavailableError("temporarily locked")
-        return await history(session, run_id)
-
-    monkeypatch.setattr(ChatSession, "load_run_messages_async", load_when_available)
     next_engine, _sessions, restored = await _next_engine(tmp_path)
     assert retry_wait.await_args_list[0].args[0] > 80
-    assert reads == 2
     assert restored.sent == [("12345", "answer")]
     assert channel_state(tmp_path).take_pending_replies("tg-assistant", "later") == ([], 0)
     await next_engine.stop()
