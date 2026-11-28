@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from core.database import Database
     from core.runs import Run
     from core.secrets.store import SecretStore
+    from core.sessions._types import BootstrapRunReceipt
 
 
 _LOGGER = get_logger("sessions")
@@ -475,6 +476,10 @@ class ChatSessionManager:
 
     def recover_interrupted_runs(self) -> None:
         return self._runs.recover_interrupted_runs()
+
+    def bootstrap_run_receipt(self, work_id: str) -> BootstrapRunReceipt | None:
+        """Canonical evidence for the exact Bootstrap attempt, including removed Sessions."""
+        return self._store.execution.bootstrap_run_receipt(work_id)
 
     async def accept_accessor_input_async(
         self,

@@ -36,11 +36,11 @@ from core.json_documents import (
     write_json_document,
 )
 from core.runs import RunKind, RunStatus
-from core.sessions import SessionAddress
+from core.sessions import BOOTSTRAP_WORK_ID_PREFIX, BootstrapRunReceipt, SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.settings import is_valid_agent_id, is_valid_project_id
 from core.utils.errors import VBotError
-from core.utils.ids import new_id
+from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -70,6 +70,7 @@ _JOB_FIELDS = _MUTABLE_FIELDS | {
     "last_started_at",
     "last_completed_at",
     "last_run_id",
+    "last_work_id",
     "last_session_id",
     "last_outcome",
     "last_error",
@@ -120,6 +121,7 @@ class BootstrapJob:
     last_started_at: str | None = None
     last_completed_at: str | None = None
     last_run_id: str | None = None
+    last_work_id: str | None = None
     last_session_id: str | None = None
     last_outcome: BootstrapOutcome | None = None
     last_error: str | None = None
@@ -162,6 +164,7 @@ class BootstrapJob:
             last_started_at=payload.get("last_started_at"),
             last_completed_at=payload.get("last_completed_at"),
             last_run_id=payload.get("last_run_id"),
+            last_work_id=payload.get("last_work_id"),
             last_session_id=payload.get("last_session_id"),
             last_outcome=payload.get("last_outcome"),
             last_error=payload.get("last_error"),
@@ -231,6 +234,13 @@ def _validate_job_data(diagnostics: list[JsonDiagnostic], path: str, item: Any) 
     validate_optional_allowed_string(
         diagnostics, f"{path}.last_outcome", item.get("last_outcome"), BOOTSTRAP_OUTCOMES
     )
+    work_id = item.get("last_work_id")
+    if work_id is not None and (
+        not isinstance(work_id, str)
+        or not is_safe_id(work_id)
+        or not work_id.startswith(f"{BOOTSTRAP_WORK_ID_PREFIX}_")
+    ):
+        add_error(diagnostics, f"{path}.last_work_id", "Invalid Bootstrap work id")
     for field in (
         "project_id",
         "session_id",
@@ -381,6 +391,7 @@ class BootstrapService:
         candidate.armed_after_startup_id = self._startup_id
         candidate.last_started_startup_id = None
         candidate.last_run_id = None
+        candidate.last_work_id = None
         candidate.last_session_id = None
         candidate.last_error = None
         self._validate_job(candidate)
@@ -496,6 +507,7 @@ class BootstrapService:
             armed_after_startup_id=self._startup_id,
             last_started_startup_id=None,
             last_run_id=None,
+            last_work_id=None,
             last_session_id=None,
             last_error=None,
         )
@@ -564,7 +576,7 @@ class BootstrapService:
             await asyncio.shield(task)
 
     async def _activate_jobs(self) -> None:
-        held_jobs = self._reconcile_once_jobs()
+        held_jobs = await self._reconcile_once_jobs()
         eligible = [
             job for job in self._jobs.values() if job.id not in held_jobs and self._eligible(job)
         ]
@@ -616,6 +628,10 @@ class BootstrapService:
                 job.last_started_startup_id = self._startup_id
                 job.last_started_at = _utc_now_iso()
                 job.last_error = None
+                if job.mode == "once":
+                    job.last_work_id = new_id(BOOTSTRAP_WORK_ID_PREFIX)
+                    job.last_run_id = None
+                    job.last_session_id = None
                 self._save()
                 self._validate_references(job)
                 run = await self._trigger_service.trigger_run(
@@ -625,6 +641,7 @@ class BootstrapService:
                     internal=True,
                     project_id=job.project_id,
                     run_kind=RunKind.SYSTEM,
+                    work_id=job.last_work_id,
                     contributes_to_agent_activity=False,
                 )
             except Exception as error:
@@ -691,25 +708,21 @@ class BootstrapService:
             job.status,
         )
 
-    def _reconcile_once_jobs(self) -> set[str]:
+    async def _reconcile_once_jobs(self) -> set[str]:
         held_jobs: set[str] = set()
-        if self._sessions is None:
+        sessions = self._sessions
+        if sessions is None:
             return held_jobs
         changed = False
-        for job in self._jobs.values():
-            if job.mode != "once" or job.status != "active" or not job.last_run_id:
-                continue
-            session_id = job.last_session_id or job.session_id
-            if session_id is None:
+        for job in tuple(self._jobs.values()):
+            if (
+                job.mode != "once"
+                or job.status != "active"
+                or not (job.last_started_startup_id or job.last_work_id or job.last_run_id)
+            ):
                 continue
             try:
-                summary = self._sessions.get(
-                    SessionAddress(
-                        project_id=job.project_id, agent_id=job.agent_id, session_id=session_id
-                    )
-                ).find_run_summary(run_id=job.last_run_id)
-            except SessionNotFoundError:
-                continue
+                receipt = await sessions.run_async(self._previous_once_run, sessions, job)
             except DatabaseError as error:
                 # A failed read cannot tell us whether the earlier Run already
                 # finished. Leave the job armed for a readable reconciliation.
@@ -720,26 +733,62 @@ class BootstrapService:
                 )
                 held_jobs.add(job.id)
                 continue
-            if summary is None or summary.status not in {
-                "completed",
-                "failed",
-                "cancelled",
-                "interrupted",
-            }:
+            if self._jobs.get(job.id) is not job:
+                # A user edit during the lookup has replaced the claim.
+                held_jobs.add(job.id)
                 continue
-            job.status = "completed" if summary.status == "completed" else "failed"
+            if receipt is None and job.last_work_id is not None:
+                # Admission and its receipt commit together. An absent receipt
+                # proves that the claim never reached Run admission.
+                continue
+            if receipt is None or receipt.status == "running":
+                job.status = "failed"
+                job.last_outcome = None
+                job.last_error = (
+                    "Previous Bootstrap attempt has no verified outcome. "
+                    "Enable the job to run it again."
+                )
+                changed = True
+                continue
+            job.last_run_id = receipt.run_id
+            job.last_session_id = receipt.session_id
+            job.status = "completed" if receipt.status == "completed" else "failed"
             job.last_outcome = (
                 "success"
-                if summary.status == "completed"
-                else ("cancelled" if summary.status == "cancelled" else "failed")
+                if receipt.status == "completed"
+                else ("cancelled" if receipt.status == "cancelled" else "failed")
             )
-            job.last_completed_at = summary.timestamp
-            if summary.status != "completed":
-                job.last_error = f"Previous Bootstrap Run ended with status {summary.status}"
+            job.last_completed_at = receipt.completed_at
+            if receipt.status != "completed":
+                job.last_error = f"Previous Bootstrap Run ended with status {receipt.status}"
             changed = True
         if changed:
             self._save()
         return held_jobs
+
+    @staticmethod
+    def _previous_once_run(
+        sessions: ChatSessionManager, job: BootstrapJob
+    ) -> BootstrapRunReceipt | None:
+        if job.last_work_id is not None:
+            return sessions.bootstrap_run_receipt(job.last_work_id)
+        session_id = job.last_session_id or job.session_id
+        if job.last_run_id is None or session_id is None:
+            return None
+        try:
+            summary = sessions.get(
+                SessionAddress(job.project_id, job.agent_id, session_id)
+            ).find_run_summary(run_id=job.last_run_id)
+        except SessionNotFoundError:
+            return None
+        if summary is None or summary.status not in {
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted",
+        }:
+            return None
+        return BootstrapRunReceipt(job.last_run_id, session_id, summary.status, summary.timestamp)
 
     def _replace_and_save(self, current: BootstrapJob, candidate: BootstrapJob) -> None:
         self._jobs[current.id] = candidate
@@ -804,7 +853,8 @@ class BootstrapService:
         A file that no longer loads is never overwritten.
         """
         jobs = [
-            job.to_dict() for job in sorted(self._jobs.values(), key=lambda item: item.created_at)
+            dict(job.to_dict(), last_work_id=job.last_work_id)
+            for job in sorted(self._jobs.values(), key=lambda item: item.created_at)
         ] + list(self._invalid_entries)
         try:
             write_json_document(self._jobs_path, {"jobs": jobs}, BOOTSTRAP_JOBS_FORMAT)

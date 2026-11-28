@@ -21,6 +21,8 @@ from core.sessions import (
 from core.sessions._io import _encode_chat_history_cursor
 from core.sessions._metadata import _RUN_KIND_VALUES, _completion_activity_from_state
 from core.sessions._types import (
+    BOOTSTRAP_WORK_ID_PREFIX,
+    BootstrapRunReceipt,
     JsonObject,
     RecoveredRun,
     SessionAddress,
@@ -163,6 +165,12 @@ def admit_run(
         ),
     )
     run_key = int(cursor.lastrowid or 0)
+    if _is_bootstrap_work(admission.work_id) and admission.run_kind == "system":
+        connection.execute(
+            "INSERT INTO bootstrap_run_receipts "
+            "(work_id, run_id, generation_id, session_id, status) VALUES (?, ?, ?, ?, 'running')",
+            (admission.work_id, admission.run_id, state["generation_id"], address.session_id),
+        )
     if admission.schedule_id is not None:
         connection.execute(
             "INSERT INTO run_notifications (run_key, session_key, schedule_id, policy, eligible) "
@@ -214,7 +222,7 @@ def finish_run(
     state = _store_values._require_live(connection, address)
     session_key = int(state["session_key"])
     run = connection.execute(
-        "SELECT run_key, run_kind, status, inherited FROM runs "
+        "SELECT run_key, run_kind, work_id, status, inherited FROM runs "
         "WHERE session_key = ? AND run_id = ?",
         (session_key, completion.run_id),
     ).fetchone()
@@ -248,6 +256,18 @@ def finish_run(
     summary = _store_codec.storable(summary)
     timing, timing_extra, _present = _store_codec._timing_fields(summary.timing)
     completed_at = _store_values._timestamp(str(timing["completed_at"]), "Run completion")
+    if _is_bootstrap_work(run["work_id"]) and run["run_kind"] == "system":
+        connection.execute(
+            "UPDATE bootstrap_run_receipts SET status = ?, completed_at = ? "
+            "WHERE work_id = ? AND run_id = ? AND generation_id = ?",
+            (
+                completion.status,
+                completed_at,
+                run["work_id"],
+                completion.run_id,
+                state["generation_id"],
+            ),
+        )
     seq = int(state["next_seq"])
     entry_key = _store_codec.insert_entry(connection, session_key, seq, summary, run_key=run_key)
     connection.execute(
@@ -591,6 +611,26 @@ def recover_interrupted_runs(connection: sqlite3.Connection) -> tuple[RecoveredR
             )
         )
     return tuple(recovered)
+
+
+def _is_bootstrap_work(work_id: str | None) -> bool:
+    return work_id is not None and work_id.startswith(f"{BOOTSTRAP_WORK_ID_PREFIX}_")
+
+
+def bootstrap_run_receipt(
+    connection: sqlite3.Connection, work_id: str
+) -> BootstrapRunReceipt | None:
+    row = connection.execute(
+        "SELECT r.run_id, COALESCE(s.session_id, r.session_id) AS session_id, "
+        "r.status, r.completed_at FROM bootstrap_run_receipts AS r "
+        "LEFT JOIN sessions AS s ON s.generation_id = r.generation_id WHERE r.work_id = ?",
+        (work_id,),
+    ).fetchone()
+    return (
+        BootstrapRunReceipt(row["run_id"], row["session_id"], row["status"], row["completed_at"])
+        if row is not None
+        else None
+    )
 
 
 def _completion_activity(connection: sqlite3.Connection, session_key: int) -> sqlite3.Row:
