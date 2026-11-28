@@ -91,12 +91,12 @@ CREATE TABLE passage_rank_revision (
 ) STRICT;
 
 CREATE TRIGGER passages_rank_insert AFTER INSERT ON passages BEGIN
-  INSERT INTO passage_rank_revision VALUES (1, lower(hex(randomblob(16))))
+  INSERT INTO passage_rank_revision (singleton, revision) VALUES (1, lower(hex(randomblob(16))))
     ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision;
 END;
 
 CREATE TRIGGER passages_rank_delete AFTER DELETE ON passages BEGIN
-  INSERT INTO passage_rank_revision VALUES (1, lower(hex(randomblob(16))))
+  INSERT INTO passage_rank_revision (singleton, revision) VALUES (1, lower(hex(randomblob(16))))
     ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision;
 END;
 
