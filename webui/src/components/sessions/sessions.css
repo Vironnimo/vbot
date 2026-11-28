@@ -378,10 +378,29 @@
   overflow: visible;
 }
 
+/* A group's rows, notes and paging start their text where the group name
+   starts (24px: header and toggle padding plus the chevron and its gap), so
+   the chevrons stand alone in their column. The row's hover and selection
+   background keeps the full width. */
+.session-group__list .session-row__select {
+  padding-left: 20px;
+}
+
+/* A row's status dot hangs in the chevron column instead of pushing its
+   title out of line. */
+.session-group__list .session-row__status {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -16px;
+  width: 12px;
+  justify-content: center;
+}
+
 .session-group__empty,
 .session-group__paging {
   margin: 0;
-  padding: 3px 12px 4px 26px;
+  padding: 3px 12px 4px 24px;
   color: var(--text-med);
   font-family: var(--font-ui);
   font-size: var(--fs-label-sm);
@@ -391,7 +410,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  padding-inline: 26px;
+  padding-inline: 24px;
 }
 
 .session-group__less {
