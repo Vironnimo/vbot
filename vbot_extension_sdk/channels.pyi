@@ -196,6 +196,7 @@ class ChannelConversationEngine:
         conversation_pointers: Any,
         pending_replies: Any,
         observation_inbox: Any,
+        owed_reply_route_lock: asyncio.Lock | None = None,
         attachment_store: AttachmentStore | None = None,
         previous_observations: tuple[asyncio.Task[None], ...] = (),
         run_button_binding_registry: Any | None = None,
