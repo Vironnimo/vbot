@@ -124,7 +124,7 @@ def _iter_pointers(models_dir: Path) -> Iterator[tuple[str, str, str, bool]]:
             provider_id = name[: -len(OVERRIDES_FILE_SUFFIX)]
             is_manual = True
         elif is_provider_file(name):
-            provider_id = json_file.stem
+            provider_id = json_file.stem.removesuffix(".provider")
             is_manual = False
         else:
             continue

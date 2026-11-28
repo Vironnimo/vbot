@@ -76,6 +76,13 @@ def is_provider_file(file_name: str) -> bool:
     return file_name not in _NON_PROVIDER_FILE_NAMES
 
 
+def provider_catalog_filename(provider_id: str) -> str:
+    """Keep the canonical catalog and manifest separate from same-named Providers."""
+
+    name = f"{provider_id}.json"
+    return name if is_provider_file(name) else f"{provider_id}.provider.json"
+
+
 @dataclass(frozen=True)
 class ModelDatabaseManifest:
     """Refresh provenance of one Model DB root.
@@ -130,7 +137,7 @@ class ModelDatabaseRefresh:
 
         working_models_dir = self.resources_dir / MODEL_DATABASE_DIRECTORY_NAME
         refreshed_at = datetime.now(UTC)
-        fetched = {f"{provider_id}{_JSON_SUFFIX}" for provider_id in providers}
+        fetched = {provider_catalog_filename(provider_id) for provider_id in providers}
         if canonical:
             fetched.add(CANONICAL_FILE_NAME)
         catalogs: dict[str, datetime] = {}
@@ -167,15 +174,22 @@ class ModelDatabaseRefresh:
         shutil.rmtree(self.resources_dir, ignore_errors=True)
 
 
-def read_model_database_manifest(models_dir: Path) -> ModelDatabaseManifest | None:
+def read_model_database_manifest(
+    models_dir: Path, *, report: ModelDataIssueReport | None = None
+) -> ModelDatabaseManifest | None:
     """Return a valid manifest, or ``None`` for a missing/incompatible root."""
 
     manifest_path = models_dir / MODEL_DATABASE_MANIFEST_FILE_NAME
-    if not manifest_path.is_file():
-        return None
     try:
+        if not is_file_strict(manifest_path):
+            return None
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except OSError, UnicodeError, json.JSONDecodeError:
+    except FileNotFoundError, UnicodeError, json.JSONDecodeError:
+        return None
+    except OSError as exc:
+        if report is None:
+            raise
+        report(f"Could not read Model DB manifest '{manifest_path}': {exc}")
         return None
     if not isinstance(data, dict):
         return None
@@ -334,6 +348,8 @@ def begin_system_model_database_refresh(
     )
     staging_models_dir = staging_resources_dir / MODEL_DATABASE_DIRECTORY_NAME
 
+    shared_catalogs = {provider_catalog_filename(provider_id) for provider_id in provider_ids}
+
     def skip_unshipped_catalogs(directory: str, names: list[str]) -> set[str]:
         ignored = _skip_legacy_raw_dumps(directory, names)
         if Path(directory) == system_models_dir:
@@ -342,15 +358,19 @@ def begin_system_model_database_refresh(
                 for name in names
                 if name.endswith(_JSON_SUFFIX)
                 and is_provider_file(name)
-                and name.removesuffix(_JSON_SUFFIX) not in provider_ids
+                and name not in shared_catalogs
             )
         return ignored
 
-    if system_models_dir.is_dir():
-        shutil.copytree(system_models_dir, staging_models_dir, ignore=skip_unshipped_catalogs)
-    else:
-        staging_models_dir.mkdir(parents=True)
     system_manifest = read_model_database_manifest(system_models_dir)
+    try:
+        if is_dir_strict(system_models_dir):
+            shutil.copytree(system_models_dir, staging_models_dir, ignore=skip_unshipped_catalogs)
+        else:
+            staging_models_dir.mkdir(parents=True)
+    except BaseException:
+        shutil.rmtree(staging_resources_dir, ignore_errors=True)
+        raise
     return ModelDatabaseRefresh(
         resources_dir=staging_resources_dir,
         target_models_dir=system_models_dir,
@@ -369,11 +389,13 @@ def _select_catalogs(
 
     selected = _catalog_paths(system_models_dir, report=report)
     runtime_manifest = (
-        read_model_database_manifest(runtime_models_dir) if runtime_models_dir is not None else None
+        read_model_database_manifest(runtime_models_dir, report=report)
+        if runtime_models_dir is not None
+        else None
     )
     if runtime_models_dir is None or runtime_manifest is None:
         return selected, {}
-    system_manifest = read_model_database_manifest(system_models_dir)
+    system_manifest = read_model_database_manifest(system_models_dir, report=report)
     system_catalogs = system_manifest.catalogs if system_manifest is not None else {}
     runtime_catalogs: dict[str, datetime] = {}
     for name, fetched_at in runtime_manifest.catalogs.items():
@@ -469,9 +491,9 @@ def _drop_orphan_provider_catalogs(
 ) -> None:
     """Remove staged generated catalogs of Providers that no longer exist."""
 
-    known_provider_ids = frozenset(provider_ids)
+    known_catalogs = {provider_catalog_filename(provider_id) for provider_id in provider_ids}
     for catalog_path in staging_models_dir.glob(f"*{_JSON_SUFFIX}"):
-        if not is_provider_file(catalog_path.name) or catalog_path.stem in known_provider_ids:
+        if not is_provider_file(catalog_path.name) or catalog_path.name in known_catalogs:
             continue
         if exists_strict(system_models_dir / catalog_path.name):
             continue
@@ -494,18 +516,18 @@ def _replace_directory(
     token = uuid4().hex
     staging = publish_root / f".{target.name}.{token}.tmp"
     backup = publish_root / f".{target.name}.{token}.bak"
-    shutil.copytree(source, staging)
     moved_existing = False
     try:
-        if target.exists():
+        shutil.copytree(source, staging)
+        if exists_strict(target):
             replace_path(target, backup)
             moved_existing = True
         replace_path(staging, target)
     except OSError:
-        if moved_existing and backup.exists() and not target.exists():
+        if moved_existing and not exists_strict(target):
             replace_path(backup, target)
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-        if target.exists():
-            shutil.rmtree(backup, ignore_errors=True)
+    if moved_existing:
+        shutil.rmtree(backup, ignore_errors=True)

@@ -224,7 +224,10 @@ async def refresh_account_catalogs(
                 OSError,
             ) as exc:
                 _LOGGER.warning(
-                    "Could not refresh account catalog for %s: %s", account.connection_id, exc
+                    "Account catalog refresh failed (connection=%s:%s error=%s)",
+                    account.provider_id,
+                    account.local_connection_id,
+                    type(exc).__name__,
                 )
                 errors.append(
                     {
@@ -570,13 +573,15 @@ def start_installation_catalog_restore(runtime: ProviderRuntime) -> asyncio.Task
     """
 
     runtime_models_dir = runtime._storage.layout.models
-    if read_model_database_manifest(runtime_models_dir) is not None:
+    try:
+        if read_model_database_manifest(runtime_models_dir) is not None:
+            return None
+        condition = "incompatible" if any(runtime_models_dir.iterdir()) else "missing"
+    except FileNotFoundError:
+        condition = "missing"
+    except OSError as exc:
+        _LOGGER.warning("Installation catalog restore deferred: %s", exc)
         return None
-    condition = (
-        "incompatible"
-        if runtime_models_dir.exists() and any(runtime_models_dir.iterdir())
-        else "missing"
-    )
     provider_ids = [
         provider_id
         for provider_id in runtime._providers.list_ids()

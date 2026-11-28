@@ -17,6 +17,7 @@ import httpx
 import pytest
 import respx
 
+from core.models.database import begin_runtime_model_database_refresh, select_model_database_files
 from core.models.discovery import ModelDiscoveryError, build_discovery_request, refresh_models
 from core.models.models import Capabilities, Model, ModelRegistry, ReasoningCapabilities
 from core.models.models_dev import ModelsDevCatalog
@@ -25,6 +26,7 @@ from core.providers.errors import CatalogEntrySkipped
 from core.providers.ollama import OllamaAdapter
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
+from core.storage.layout import DataDirectoryLayout
 from core.utils.retry import MAX_RETRIES
 
 from .discovery_test_support import (
@@ -60,6 +62,35 @@ class _RejectIds:
     def accepts(self, entry: Mapping[str, Any] | Model) -> bool:
         model_id = entry.model_id if isinstance(entry, Model) else entry.get("id")
         return model_id not in self._rejected
+
+
+@pytest.mark.asyncio
+async def test_provider_catalog_names_cannot_overwrite_the_canonical_layer_or_manifest(
+    tmp_path: Path,
+) -> None:
+    resources = tmp_path / "resources"
+    data_dir = tmp_path / "data"
+    bundled = resources / "models"
+    bundled.mkdir(parents=True)
+    canonical = bundled / "models.json"
+    canonical.write_text(json.dumps({"models": {"lab/base": model_data("Base")}}), encoding="utf-8")
+    ids = ("models", "manifest")
+    refresh = begin_runtime_model_database_refresh(resources, data_dir, provider_ids=ids)
+    for provider_id in ids:
+        provider = simple_compatible_config(id=provider_id)
+        await refresh_models(
+            provider, "", refresh.resources_dir, raw_models=[{"id": provider_id + "-model"}]
+        )
+    refresh.commit(providers=ids)
+    # An unrelated refresh also retains both installation-only catalogs.
+    begin_runtime_model_database_refresh(resources, data_dir, provider_ids=ids).commit()
+    runtime_models = DataDirectoryLayout(data_dir).models
+    assert select_model_database_files(resources, runtime_models).canonical == canonical
+    registry = ModelRegistry.load(resources, runtime_models_dir=runtime_models)
+    for provider_id in ids:
+        assert [entry.model_id for entry in registry.list_for_provider(provider_id)] == [
+            provider_id + "-model"
+        ]
 
 
 @respx.mock
@@ -598,9 +629,18 @@ def _secondary_openrouter() -> tuple[ProviderConfig, ConnectionConfig]:
 
 
 def _keyless_localhost() -> tuple[ProviderConfig, ConnectionConfig]:
+    class CatalogAdapter(OpenAICompatibleAdapter):
+        @classmethod
+        def discovery_params(cls, *, connection: ConnectionConfig | None = None) -> dict[str, str]:
+            return {"family": "A+B & C"}
+
     connection = keyless_connection()
     config = simple_compatible_config(
-        id="localhost", base_url="http://localhost:9999/v1", connections=[connection]
+        id="localhost",
+        base_url="http://localhost:9999/v1",
+        models_endpoint="/models?installed=true",
+        extension_adapter=CatalogAdapter,
+        connections=[connection],
     )
     return config, connection
 
@@ -666,7 +706,7 @@ _CODEX_HEADERS = {
             _keyless_localhost,
             None,
             "",
-            "http://localhost:9999/v1/models",
+            "http://localhost:9999/v1/models?installed=true&family=A%2BB+%26+C",
             {},
             id="keyless-connection-sends-no-auth",
         ),
