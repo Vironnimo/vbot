@@ -128,8 +128,9 @@ def _probe_tools(handler: Any) -> ToolRegistry:
         ([ProviderTimeoutError("primary hung")] * 2, True),
         # A retired Model fails at once; there is no outage to wait out.
         ([_model_not_found()], False),
+        ([ProviderError("The model `retired-model` does not exist", retryable=False)], False),
     ],
-    ids=["rate-limit", "hangs", "model-not-found"],
+    ids=["rate-limit", "hangs", "model-not-found", "missing-model-by-name"],
 )
 async def test_route_scoped_failure_switches_to_the_fallback_for_this_run(
     tmp_path: Path, failures: list[ProviderError], cools_down: bool
@@ -256,9 +257,10 @@ async def test_rate_limit_without_a_fallback_fails_the_run_after_same_model_reco
     [
         ProviderAuthError("invalid credential"),
         ProviderError("Provider error: insufficient_quota", retryable=False),
+        ProviderError("Permission denied: the billing account does not exist", retryable=False),
         ProviderUsageLimitError("Subscription usage limit reached; it resets at 18:00 UTC"),
     ],
-    ids=["auth", "billing", "usage-limit"],
+    ids=["auth", "billing", "missing-billing-account", "usage-limit"],
 )
 async def test_account_scoped_failure_advances_only_to_another_connection(
     tmp_path: Path, failure: ProviderError
@@ -326,12 +328,17 @@ async def test_only_account_waits_for_reset_until_credentials_change(
 
 
 @pytest.mark.asyncio
-async def test_failure_no_route_can_fix_never_advances_the_fallback_chain(tmp_path: Path) -> None:
-    primary = StubAdapter([ProviderError("context_length_exceeded", retryable=False)])
+@pytest.mark.parametrize(
+    "detail", ["context_length_exceeded", "Previous response id does not exist"]
+)
+async def test_failure_no_route_can_fix_never_advances_the_fallback_chain(
+    tmp_path: Path, detail: str
+) -> None:
+    primary = StubAdapter([ProviderError(detail, retryable=False)])
     fallback = StubAdapter([{"content": "Should not be used", "tool_calls": None}])
     runtime = _fallback_runtime(tmp_path, primary, fallback)
 
-    with pytest.raises(ProviderError, match="context_length_exceeded"):
+    with pytest.raises(ProviderError, match=detail):
         await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
     run = last_run(runtime)
@@ -871,6 +878,10 @@ async def test_fallback_prepares_multiple_retained_images_in_original_order() ->
     ]
     rebuilt = [{"id": "msg_images", "role": "tool", "tool_call_id": "images", "content": "loaded"}]
 
+    # Even an earlier occurrence at the same address and time, with no image,
+    # must not acquire the later occurrence's pixels.
+    live.insert(0, dict(rebuilt[0]))
+    rebuilt.insert(0, dict(rebuilt[0]))
     restored = await _restore_in_run_tool_result_content(
         rebuilt,
         live,
@@ -879,7 +890,8 @@ async def test_fallback_prepares_multiple_retained_images_in_original_order() ->
         max_image_bytes=512,
     )
 
-    blocks = restored[0][TOOL_RESULT_CONTENT_BLOCKS_FIELD]
+    assert TOOL_RESULT_CONTENT_BLOCKS_FIELD not in restored[0]
+    blocks = restored[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD]
     assert len(blocks) == 6
     for index, color in enumerate(colors):
         with Image.open(io.BytesIO(base64.b64decode(blocks[index * 3]["base64"]))) as image:
