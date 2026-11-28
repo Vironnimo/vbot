@@ -7,14 +7,10 @@ shape (optional parameters, reasoning, media) comes from the wire profile
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
-from contextlib import aclosing
+from collections.abc import Mapping
 from typing import Any, ClassVar, Literal, override
 
-import httpx
-
 from core.models.pricing import nonnegative_amount
-from core.providers._responses_wire import ResponsesStreamState
 from core.providers.openai import OpenAIAdapter
 from core.providers.providers import ConnectionConfig
 from core.providers.wire_profile import Protocol
@@ -42,6 +38,8 @@ class XAIAdapter(OpenAIAdapter):
     """Translate vBot requests to xAI's stateless ``/responses`` protocol."""
 
     WIRE_PROTOCOLS: ClassVar[tuple[Protocol, ...]] = ("responses",)
+
+    _responses_usage_extras = staticmethod(xai_usage_extras)
 
     @classmethod
     @override
@@ -71,27 +69,3 @@ class XAIAdapter(OpenAIAdapter):
         del project_id, session_generation_id, request_kind
         conversation_id = f"{agent_id}:{session_id}"
         return {"prompt_cache_key": prompt_cache_affinity_id or conversation_id}
-
-    @override
-    def normalize_response(
-        self, response: dict[str, Any], *, model_id: str | None = None
-    ) -> dict[str, Any]:
-        """Normalize a completed Responses result, keeping xAI's billed cost."""
-
-        normalized = super().normalize_response(response, model_id=model_id)
-        usage = normalized.get("usage")
-        if isinstance(usage, dict):
-            usage.update(xai_usage_extras(response.get("usage")))
-        return normalized
-
-    @override
-    async def _responses_sse_deltas(
-        self,
-        response: httpx.Response,
-        state: ResponsesStreamState,
-    ) -> AsyncGenerator[dict[str, Any]]:
-        async with aclosing(super()._responses_sse_deltas(response, state)) as deltas:
-            async for delta in deltas:
-                if delta.get("type") == "usage":
-                    delta.update(xai_usage_extras((state.completed_response or {}).get("usage")))
-                yield delta

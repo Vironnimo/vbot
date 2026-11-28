@@ -367,7 +367,9 @@ def test_normalize_response_terminal_outcome_guards_incomplete_calls(
         pytest.param({"prompt_tokens": 12}, {"input_tokens": 12}, id="prompt-tokens-alias"),
         pytest.param({"completion_tokens": 7}, {"output_tokens": 7}, id="completion-tokens-alias"),
         pytest.param(
-            {"input_tokens_details": {"cached_tokens": 2}}, None, id="details-without-counters"
+            {"input_tokens_details": {"cached_tokens": 2}},
+            {"cache_read_tokens": 2},
+            id="details-without-counters",
         ),
     ],
 )
@@ -392,6 +394,21 @@ def test_normalize_response_usage(usage: dict[str, Any], expected: dict[str, int
             {"input_tokens": 17, "output_tokens": -1},
             {"input_tokens": 17},
             id="negative-output",
+        ),
+        pytest.param(
+            {"input_tokens": 2**62, "prompt_tokens": 0, "output_tokens": 11},
+            {"input_tokens": 0, "output_tokens": 11},
+            id="oversized-primary-falls-back-to-reported-zero",
+        ),
+        pytest.param(
+            {
+                "output_tokens": 2**62,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cache_write_tokens": 2},
+                "output_tokens_details": {"reasoning_tokens": 1},
+            },
+            {"output_tokens": 3, "cache_write_tokens": 2, "reasoning_tokens": 1},
+            id="output-and-cache-details-use-independent-aliases",
         ),
     ],
 )

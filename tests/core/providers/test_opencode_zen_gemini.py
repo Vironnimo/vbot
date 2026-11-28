@@ -611,6 +611,29 @@ async def test_broken_gemini_tool_stream_replays_only_dispatched_calls(with_ids:
             {"input_tokens": 12},
             id="malformed-cache-count",
         ),
+        pytest.param(
+            {
+                "promptTokenCount": 1_000_000_000,
+                "candidatesTokenCount": 999_999_999,
+                "thoughtsTokenCount": 2,
+            },
+            {"input_tokens": 1_000_000_000, "reasoning_tokens": 2, "cache_read_tokens": 0},
+            id="oversized-output-sum-keeps-valid-reasoning",
+        ),
+        pytest.param(
+            {"promptTokenCount": 1_000_000_001, "cachedContentTokenCount": 3},
+            {"cache_read_tokens": 3},
+            id="oversized-prompt-with-reported-cache-share",
+        ),
+        pytest.param(
+            {"candidatesTokenCount": 2**62, "cachedContentTokenCount": 27},
+            {"cache_read_tokens": 27},
+            id="crossed-oversized-output-keeps-cache",
+        ),
+        pytest.param(
+            {"cachedContentTokenCount": 0}, {"cache_read_tokens": 0}, id="explicit-cache-only"
+        ),
+        pytest.param({"promptTokenCount": 1_000_000_001}, None, id="oversized-prompt-alone"),
         pytest.param({"candidatesTokenCount": 7}, {"output_tokens": 7}, id="output-only"),
         pytest.param(
             {
@@ -628,10 +651,9 @@ async def test_broken_gemini_tool_stream_replays_only_dispatched_calls(with_ids:
             id="reasoning-counted-as-output",
         ),
         pytest.param(
-            # Gemini omits a zero candidate count when a turn only thought;
-            # a cache share without the prompt count stays absent.
+            # Gemini omits a zero candidate count when a turn only thought.
             {"thoughtsTokenCount": 3, "cachedContentTokenCount": 4},
-            {"output_tokens": 3, "reasoning_tokens": 3},
+            {"output_tokens": 3, "reasoning_tokens": 3, "cache_read_tokens": 4},
             id="thoughts-without-candidates",
         ),
         pytest.param(

@@ -22,6 +22,7 @@ from core.providers.adapter import (
     tool_result_text,
 )
 from core.providers.errors import ProviderError
+from core.usage import request_token_count
 
 
 def _ollama_openai_base_url(native_base_url: str) -> str:
@@ -225,16 +226,12 @@ def _ollama_stream_tool_calls(raw_tool_calls: Any, *, start_index: int = 0) -> l
 
 
 def _extract_ollama_usage(response: Mapping[str, Any]) -> dict[str, Any] | None:
-    input_tokens = response.get("prompt_eval_count")
-    output_tokens = response.get("eval_count")
+    input_tokens = request_token_count(response.get("prompt_eval_count"))
+    output_tokens = request_token_count(response.get("eval_count"))
     usage: dict[str, Any] = {}
-    if isinstance(input_tokens, int) and not isinstance(input_tokens, bool) and input_tokens >= 0:
+    if input_tokens is not None:
         usage["input_tokens"] = input_tokens
-    if (
-        isinstance(output_tokens, int)
-        and not isinstance(output_tokens, bool)
-        and output_tokens >= 0
-    ):
+    if output_tokens is not None:
         usage["output_tokens"] = output_tokens
         # Ollama measures generation itself: eval_duration in nanoseconds.
         eval_duration = response.get("eval_duration")

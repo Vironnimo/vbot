@@ -160,6 +160,7 @@ from core.chat.content_blocks import (
 from core.chat.errors import ChatMessageValidationError
 from core.chat.output_files import AssistantFileReference
 from core.skills.policy import SkillPackageRef
+from core.usage import normalize_request_usage
 from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp
 
@@ -226,6 +227,35 @@ class ChatMessage:
     # Provenance and original record of an imported conversation entry. These
     # are history data, never executable vBot Tool calls or Provider fields.
     external_history: JsonObject | None = None
+
+    def __post_init__(self) -> None:
+        if self.role == "assistant" and isinstance(self.usage, dict):
+            clean = normalize_request_usage(self.usage)
+            if clean is not self.usage:
+                object.__setattr__(self, "usage", clean)
+        elif self.role == "compaction_checkpoint":
+            call = self.usage.get("model_call") if isinstance(self.usage, dict) else None
+            if isinstance(call, dict) and isinstance(call_usage := call.get("usage"), dict):
+                clean = normalize_request_usage(call_usage)
+                if clean is not call_usage:
+                    object.__setattr__(
+                        self,
+                        "usage",
+                        {**(self.usage or {}), "model_call": {**call, "usage": clean}},
+                    )
+            # An older checkpoint can replay Assistant entries from before the bound.
+            projection = None
+            for index, entry in enumerate(self.projection or ()):
+                if not isinstance(entry, dict) or entry.get("role") != "assistant":
+                    continue
+                if isinstance(usage := entry.get("usage"), dict):
+                    clean = normalize_request_usage(usage)
+                    if clean is not usage:
+                        if projection is None:
+                            projection = list(self.projection or ())
+                        projection[index] = {**entry, "usage": clean}
+            if projection is not None:
+                object.__setattr__(self, "projection", projection)
 
     @classmethod
     def system(cls, content: str, model: str, *, timestamp: datetime | None = None) -> ChatMessage:

@@ -9,6 +9,10 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from core.usage._repair import OUTLIER_PREDICATE, corrected_rows, repair_rows
+
+_PENDING_BACKFILL = "owned-execution-totals-backfill"
+
 FIELDS = (
     "calls",
     "input_tokens",
@@ -50,6 +54,16 @@ def _delta(alias: str, sign: int) -> str:
     """
 
 
+_UPDATE_TRIGGER = f"""
+CREATE TRIGGER usage_execution_update AFTER UPDATE ON usage_calls
+  WHEN (OLD.owner_name IS NOT NULL AND OLD.group_id IS NOT NULL)
+    OR (NEW.owner_name IS NOT NULL AND NEW.group_id IS NOT NULL) BEGIN
+    {_delta("OLD", -1)}
+    {_delta("NEW", 1)}
+END;
+"""
+
+
 SCHEMA_SQL = f"""
 CREATE TABLE usage_execution_revision (
     singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL
@@ -64,12 +78,7 @@ CREATE TRIGGER usage_execution_insert AFTER INSERT ON usage_calls
   WHEN NEW.owner_name IS NOT NULL AND NEW.group_id IS NOT NULL BEGIN
     {_delta("NEW", 1)}
 END;
-CREATE TRIGGER usage_execution_update AFTER UPDATE ON usage_calls
-  WHEN (OLD.owner_name IS NOT NULL AND OLD.group_id IS NOT NULL)
-    OR (NEW.owner_name IS NOT NULL AND NEW.group_id IS NOT NULL) BEGIN
-    {_delta("OLD", -1)}
-    {_delta("NEW", 1)}
-END;
+{_UPDATE_TRIGGER}
 CREATE TRIGGER usage_execution_delete AFTER DELETE ON usage_calls
   WHEN OLD.owner_name IS NOT NULL AND OLD.group_id IS NOT NULL BEGIN
     {_delta("OLD", -1)}
@@ -81,18 +90,67 @@ def backfill(connection: sqlite3.Connection) -> None:
     """Fill the additive projection once; subsequent writes update it atomically."""
     if connection.execute("SELECT 1 FROM usage_execution_totals LIMIT 1").fetchone():
         return
+    if connection.execute(
+        f"SELECT 1 FROM usage_calls WHERE {OUTLIER_PREDICATE} LIMIT 1"
+    ).fetchone():
+        # Historical unbounded values could overflow the first SUM before the
+        # owner's after_open repair gets a chance to normalize those requests.
+        connection.execute(
+            "INSERT OR IGNORE INTO usage_imports (name, source_id, cursor) VALUES (?, '', 0)",
+            (_PENDING_BACKFILL,),
+        )
+        return
+    _seed(connection)
+
+
+def _seed(connection: sqlite3.Connection) -> None:
     sums = ", ".join(f"SUM({expression})" for expression in _amounts())
+    previous = connection.execute(
+        "SELECT COALESCE(MAX(revision),0) FROM usage_execution_revision"
+    ).fetchone()[0]
     connection.execute(
         f"INSERT INTO usage_execution_totals (owner_name, group_id, revision, {', '.join(FIELDS)}) "
-        "SELECT owner_name, group_id, ROW_NUMBER() OVER (ORDER BY owner_name, group_id), "
+        "SELECT owner_name, group_id, ? + ROW_NUMBER() OVER (ORDER BY owner_name, group_id), "
         f"{sums} FROM usage_calls WHERE owner_name IS NOT NULL AND group_id IS NOT NULL "
-        "GROUP BY owner_name, group_id"
+        "GROUP BY owner_name, group_id",
+        (previous,),
     )
     connection.execute(
         "INSERT INTO usage_execution_revision (singleton, revision) "
         "SELECT 1, COALESCE(MAX(revision), 0) FROM usage_execution_totals WHERE true "
         "ON CONFLICT(singleton) DO UPDATE SET revision = MAX(revision, excluded.revision)"
     )
+
+
+def repair_retained_usage(connection: sqlite3.Connection) -> None:
+    """Normalize retained requests and publish their revised group totals in one transaction."""
+    pending_sql = "SELECT 1 FROM usage_imports WHERE name=?"
+    if (
+        not connection.execute(pending_sql, (_PENDING_BACKFILL,)).fetchone()
+        and next(corrected_rows(connection), None) is None
+    ):
+        return
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        if connection.execute(pending_sql, (_PENDING_BACKFILL,)).fetchone():
+            # The first projection has no valid before-images to subtract.
+            # Suspend just its UPDATE trigger while correcting the ledger.
+            # The same declared trigger is restored within the transaction;
+            # other and newer triggers continue to receive every row change.
+            connection.execute("DROP TRIGGER usage_execution_update")
+            repair_rows(connection)
+            connection.execute(_UPDATE_TRIGGER)
+            connection.execute("DELETE FROM usage_execution_totals")
+            _seed(connection)
+            connection.execute("DELETE FROM usage_imports WHERE name=?", (_PENDING_BACKFILL,))
+        else:
+            # The live triggers subtract the original settled contribution and
+            # publish its corrected counters, cost and change-feed revision.
+            repair_rows(connection)
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
 
 
 def summary(row: Any, *, exact_cost: bool = False) -> dict[str, Any]:

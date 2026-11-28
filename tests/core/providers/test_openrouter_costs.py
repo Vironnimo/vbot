@@ -22,22 +22,23 @@ UPSTREAM_COST = 0.000168
 @pytest.mark.asyncio
 @pytest.mark.parametrize("responses", [False, True])
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("cost", [0, 0.0000084])
+@pytest.mark.parametrize("cost,uncounted", [(0, True), (0.0000084, False)])
 @pytest.mark.parametrize("byok", [False, True])
 @respx.mock
-async def test_cost_survives_both_endpoint_families(responses, streaming, cost, byok):
+async def test_cost_survives_both_endpoint_families(responses, streaming, cost, uncounted, byok):
     adapter = openrouter_adapter()
     details_key = "input_tokens_details" if responses else "prompt_tokens_details"
     usage = {
-        ("input_tokens" if responses else "prompt_tokens"): 12,
-        ("output_tokens" if responses else "completion_tokens"): 5,
+        ("input_tokens" if responses else "prompt_tokens"): 1_000_000_001 if uncounted else 12,
+        ("output_tokens" if responses else "completion_tokens"): 1_000_000_001 if uncounted else 5,
         "cost": cost,
         "is_byok": byok,
         # BYOK: ``cost`` is OpenRouter's fee and the upstream Provider bills
         # this amount to the user's own key. Otherwise ``cost`` includes it.
         "cost_details": {"upstream_inference_cost": UPSTREAM_COST},
-        details_key: {"cached_tokens": 2, "cache_write_tokens": 0},
     }
+    if not uncounted:
+        usage[details_key] = {"cached_tokens": 2, "cache_write_tokens": 0}
     response = (
         {
             "id": "resp_cost",
@@ -89,8 +90,11 @@ async def test_cost_survives_both_endpoint_families(responses, streaming, cost, 
         normalized_usage = adapter.normalize_response(raw, model_id=model)["usage"]
     expected_cost = cost + UPSTREAM_COST if byok else cost
     assert normalized_usage["reported_cost_usd"] == pytest.approx(expected_cost)
-    assert normalized_usage["cache_read_tokens"] == 2
-    assert normalized_usage["cache_write_tokens"] == 0
+    if uncounted:
+        assert set(normalized_usage) == {"reported_cost_usd"}
+    else:
+        assert normalized_usage["cache_read_tokens"] == 2
+        assert normalized_usage["cache_write_tokens"] == 0
 
 
 # The full invalid-money vocabulary is owned by test_pricing.py.

@@ -333,6 +333,11 @@ def test_warn_rejected_effort_only_for_a_400_naming_the_effort(
         pytest.param({"completion_tokens_details": {"reasoning_tokens": 7}}, 7, id="chat"),
         pytest.param({"output_tokens_details": {"reasoning_tokens": 0}}, 0, id="responses"),
         pytest.param({"output_tokens_details": {"thinking_tokens": 5}}, 5, id="thinking"),
+        pytest.param(
+            {"output_tokens_details": {"reasoning_tokens": 1_000_000_001, "thinking_tokens": 5}},
+            5,
+            id="valid-thinking-after-oversized-alias",
+        ),
         pytest.param(None, None, id="no-usage"),
         pytest.param({}, None, id="no-details"),
         pytest.param({"completion_tokens_details": {}}, None, id="no-counter"),

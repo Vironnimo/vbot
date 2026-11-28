@@ -227,13 +227,18 @@ def window_placement(window: Any) -> WindowPlacement | None:
                 "minimized" if state == "Minimized" else "maximized", width, height
             )
 
-    if native.InvokeRequired:
-        system = importlib.import_module("System")
-        native.Invoke(system.Action(read))
-    else:
-        # The closing callback already runs on the GUI thread.
-        read()
+    on_window_thread(window, read)
     return placement
+
+
+def on_window_thread(window: Any, action: Callable[[], None]) -> None:
+    """Run a window action and its native callbacks together on the WinForms thread."""
+    native = getattr(window, "native", None)
+    if sys.platform == "win32" and native is not None and native.InvokeRequired:
+        system = importlib.import_module("System")
+        native.Invoke(system.Action(action))
+    else:
+        action()
 
 
 # -- Single instance ----------------------------------------------------------

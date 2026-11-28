@@ -95,6 +95,7 @@ from core.providers.openai_compatible import (
 )
 from core.providers.wire_profile import Protocol
 from core.settings.settings import parse_openrouter_routing
+from core.usage import request_token_count
 from core.utils.http_status import parse_retry_after
 from core.utils.retry import retry_async
 
@@ -135,11 +136,14 @@ def _openrouter_usage_extras(raw: Any) -> dict[str, Any]:
             if upstream is not None:
                 cost += upstream
         extras["reported_cost_usd"] = cost
-    details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details")
-    if isinstance(details, Mapping):
-        write = details.get("cache_write_tokens")
-        if isinstance(write, int) and not isinstance(write, bool) and write >= 0:
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = raw.get(key)
+        if (
+            isinstance(details, Mapping)
+            and (write := request_token_count(details.get("cache_write_tokens"))) is not None
+        ):
             extras["cache_write_tokens"] = write
+            break
     return extras
 
 
@@ -241,11 +245,13 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         """Normalize either OpenRouter endpoint family."""
 
         if isinstance(response.get("output"), list):
-            normalized = normalize_responses_response(response)
+            normalized = normalize_responses_response(
+                response, usage_extras=_openrouter_usage_extras
+            )
         else:
             normalized = super().normalize_response(response, model_id=model_id)
-        if isinstance(normalized.get("usage"), dict):
-            normalized["usage"].update(_openrouter_usage_extras(response.get("usage")))
+            if extras := _openrouter_usage_extras(response.get("usage")):
+                normalized.setdefault("usage", {}).update(extras)
         reasoning = normalized.get("reasoning")
         if isinstance(reasoning, str) and reasoning:
             # Non-streaming counterpart of the streamed newline-run collapse:
@@ -279,9 +285,13 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
             tool_call_slots,
             normalization_state=normalization_state,
         )
-        for delta in normalized:
-            if delta.get("type") == "usage":
-                delta.update(_openrouter_usage_extras(raw_chunk.get("usage")))
+        if extras := _openrouter_usage_extras(raw_chunk.get("usage")):
+            for delta in normalized:
+                if delta.get("type") == "usage":
+                    delta.update(extras)
+                    break
+            else:
+                normalized.append({"type": "usage", **extras})
         return _collapse_reasoning_delta_texts(normalized, normalization_state)
 
     @override
@@ -408,15 +418,13 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         request_headers: Mapping[str, str],
     ) -> AsyncGenerator[dict[str, Any]]:
         response = await self._connect_responses_stream(request, request_headers=request_headers)
-        state = ResponsesStreamState(lenient_unknown_errors=True)
+        state = ResponsesStreamState(
+            lenient_unknown_errors=True, usage_extras=_openrouter_usage_extras
+        )
         newline_state: dict[str, Any] = {}
         async with aclosing(stream_responses_sse(response, state)) as deltas:
             async for delta in deltas:
                 for normalized in _collapse_reasoning_delta_texts((delta,), newline_state):
-                    if normalized.get("type") == "usage":
-                        normalized.update(
-                            _openrouter_usage_extras((state.completed_response or {}).get("usage"))
-                        )
                     yield normalized
 
     async def _connect_responses_stream(

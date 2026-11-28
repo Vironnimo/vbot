@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
 from core.debug import DebugContext
+from core.model_tasks._live_wire import TurnUsage
 from core.model_tasks.embeddings_providers import EmbeddingUsage
 from core.model_tasks.model_tasks import (
     TaskModelBinding,
@@ -27,7 +28,7 @@ from core.model_tasks.model_tasks import (
 )
 from core.providers._opencode_usage import opencode_usage
 from core.providers.errors import NetworkError, ProviderError, ProviderRateLimitError
-from core.usage import UsageRecorder
+from core.usage import UsageRecorder, normalize_request_usage, request_token_count
 from core.utils.errors import ConfigError, FailureClass, TaskError
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries, compute_retry_delay
@@ -273,7 +274,7 @@ def task_usage(usage: Any) -> JsonObject:
         return normalized
     if not isinstance(usage, Mapping):
         return {}
-    result = {
+    result: JsonObject = {
         name: usage[name]
         for name in (
             "input_tokens",
@@ -288,18 +289,27 @@ def task_usage(usage: Any) -> JsonObject:
         )
         if name in usage
     }
+    parts = usage.get("request_token_parts", {}) if isinstance(usage, TurnUsage) else {}
+    evidence = {key: parts[key] for key in result if key in parts}
     for canonical, wire in (
         ("input_tokens", "prompt_tokens"),
         ("output_tokens", "completion_tokens"),
     ):
-        if canonical not in result and wire in usage:
+        if wire in usage and (
+            canonical not in result
+            or (canonical not in evidence and request_token_count(result[canonical]) is None)
+        ):
             result[canonical] = usage[wire]
+            if wire in parts:
+                evidence[canonical] = parts[wire]
+    if evidence:
+        result["request_token_parts"] = evidence
     if "reported_cost_usd" not in result and isinstance(usage.get("cost"), (int, float, str)):
         result["reported_cost_usd"] = usage["cost"]
     if isinstance(usage.get("cost"), Mapping):
         result["cost"] = dict(usage["cost"])
     result.update(opencode_usage(usage))
-    return result
+    return normalize_request_usage(result)
 
 
 class TaskBindingResolver:

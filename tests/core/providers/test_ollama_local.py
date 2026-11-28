@@ -305,6 +305,11 @@ def test_malformed_tool_arguments_become_a_rejected_call() -> None:
             },
             id="measured-decode-speed",
         ),
+        pytest.param(
+            {"prompt_eval_count": 1_000_000_000, "eval_count": 1_000_000_001, "eval_duration": 200},
+            {"input_tokens": 1_000_000_000},
+            id="oversized-output-has-no-derived-speed",
+        ),
         pytest.param({}, None, id="no-counters-no-usage"),
     ],
 )

@@ -317,6 +317,16 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
         "output_tokens": 100,
         "reasoning_tokens": 40,
     }
+    # The prompt still counts when an impossible component spoils the output.
+    assert session.receive(
+        {
+            "usageMetadata": {
+                "promptTokenCount": 3,
+                "responseTokenCount": 10,
+                "thoughtsTokenCount": 1_000_000_001,
+            }
+        }
+    ).events == [WireUsage({"input_tokens": 1103, "output_tokens": 100, "reasoning_tokens": 40})]
 
 
 @pytest.mark.parametrize(

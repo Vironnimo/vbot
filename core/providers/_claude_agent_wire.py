@@ -25,6 +25,7 @@ from core.providers.errors import (
     ProviderUsageLimitError,
     context_overflow_error,
 )
+from core.usage import request_token_count, set_request_token_sum
 
 JsonObject = dict[str, Any]
 
@@ -154,6 +155,15 @@ def tool_result(message: Mapping[str, Any]) -> tuple[JsonObject, list[JsonObject
     }, native if replacement else None
 
 
+def _remember_count(counters: JsonObject, key: str, value: int) -> None:
+    # A bad snapshot cannot displace a valid reading or prevent a later correction.
+    previous = request_token_count(counters.get(key))
+    if previous is None:
+        counters[key] = value
+    elif request_token_count(value) is not None:
+        counters[key] = max(previous, value)
+
+
 class StreamState:
     """One vBot Model step, even while the native Claude turn spans Tools."""
 
@@ -178,15 +188,20 @@ class StreamState:
         counters = self._usage_by_message.setdefault(self.message_id, {})
         for key, value in raw.items():
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                counters[key] = max(value, counters.get(key, 0))
+                _remember_count(counters, key, value)
             elif key == "output_tokens_details" and isinstance(value, dict):
                 thinking = value.get("thinking_tokens")
                 if isinstance(thinking, int) and not isinstance(thinking, bool) and thinking >= 0:
                     saved = counters.setdefault(key, {})
-                    saved["thinking_tokens"] = max(thinking, saved.get("thinking_tokens", 0))
+                    _remember_count(saved, "thinking_tokens", thinking)
         normalized = extract_anthropic_usage({"usage": counters})
         if normalized is None:
-            return None
+            if not (
+                self.subscription
+                and any(key in counters for key in ("input_tokens", "output_tokens"))
+            ):
+                return None
+            normalized = {}
         normalized_calls = [
             extract_anthropic_usage({"usage": value}) or {}
             for value in self._usage_by_message.values()
@@ -194,7 +209,7 @@ class StreamState:
         for field in ("output_tokens", "reasoning_tokens"):
             values = [item[field] for item in normalized_calls if field in item]
             if values:
-                normalized[field] = sum(values)
+                set_request_token_sum(normalized, field, values)
         self.usage = normalized
         if self.subscription:
             normalized["reported_cost_usd"] = 0.0

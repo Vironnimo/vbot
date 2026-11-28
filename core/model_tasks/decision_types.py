@@ -6,6 +6,7 @@ import json
 import math
 from typing import Any, cast
 
+from core.usage import normalize_request_usage, request_token_count
 from core.utils.errors import TaskError
 
 # The most characters a choice label (a key of choice criteria) has.
@@ -164,14 +165,9 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
     usage = payload.get("usage", {})
     if not isinstance(usage, dict):
         raise invalid()
-    normalized_usage: dict[str, Any] = {}
-    for key in ("input_tokens", "output_tokens"):
-        if key not in usage:
-            continue
-        value = usage.get(key)
-        if not isinstance(value, int) or not finite_number(value):
-            raise invalid()
-        normalized_usage[key] = value
+    normalized_usage = {
+        key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage
+    }
     for details_key, wire_key, canonical_key in (
         ("input_tokens_details", "cached_tokens", "cache_read_tokens"),
         ("input_tokens_details", "cache_write_tokens", "cache_write_tokens"),
@@ -179,10 +175,10 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
     ):
         details = usage.get(details_key)
         if isinstance(details, dict) and wire_key in details:
-            value = details[wire_key]
-            if not isinstance(value, int) or not finite_number(value):
-                raise invalid()
-            normalized_usage[canonical_key] = value
+            normalized_usage[canonical_key] = details[wire_key]
+    normalized_usage = normalize_request_usage(normalized_usage)
+    if any(request_token_count(value) is None for value in normalized_usage.values()):
+        raise invalid()
     if "cost" in usage:
         if not finite_number(usage["cost"]):
             raise invalid()

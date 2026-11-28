@@ -39,6 +39,7 @@ from core.providers.reasoning import (
     reasoning_token_count,
 )
 from core.providers.tool_schema import ToolSchemaProfile, render_tool_definitions
+from core.usage import request_token_count
 
 
 def _openai_transport_failure(
@@ -468,22 +469,15 @@ def _extract_openai_usage(response: dict[str, Any]) -> dict[str, Any] | None:
     usage = raw_usage if isinstance(raw_usage, dict) else None
     normalized = opencode_usage(usage) if usage is not None else {}
     if usage is not None:
-        prompt_tokens = _optional_non_negative_usage_int(usage.get("prompt_tokens"))
-        completion_tokens = _optional_non_negative_usage_int(usage.get("completion_tokens"))
-        if prompt_tokens is not None:
-            normalized["input_tokens"] = prompt_tokens
-        if completion_tokens is not None:
-            normalized["output_tokens"] = completion_tokens
-        if prompt_tokens is not None or completion_tokens is not None or normalized:
-            cache_read_tokens = _openai_cached_prompt_tokens(usage)
-            if cache_read_tokens is not None:
-                normalized["cache_read_tokens"] = cache_read_tokens
-            cache_write_tokens = _openai_cache_write_tokens(usage)
-            if cache_write_tokens is not None:
-                normalized["cache_write_tokens"] = cache_write_tokens
-            reasoning_tokens = reasoning_token_count(usage)
-            if isinstance(reasoning_tokens, int) and reasoning_tokens >= 0:
-                normalized["reasoning_tokens"] = reasoning_tokens
+        for field, count in (
+            ("input_tokens", request_token_count(usage.get("prompt_tokens"))),
+            ("output_tokens", request_token_count(usage.get("completion_tokens"))),
+            ("cache_read_tokens", _openai_cached_prompt_tokens(usage)),
+            ("cache_write_tokens", _openai_cache_write_tokens(usage)),
+            ("reasoning_tokens", reasoning_token_count(usage)),
+        ):
+            if count is not None:
+                normalized[field] = count
     # llama.cpp's server measures its decode speed beside the Usage.
     timings = response.get("timings")
     if isinstance(timings, dict):
@@ -520,11 +514,11 @@ def _openai_cached_prompt_tokens(usage: dict[str, Any]) -> int | None:
     """
     details = usage.get("prompt_tokens_details")
     if isinstance(details, dict):
-        cached_tokens = _optional_non_negative_usage_int(details.get("cached_tokens"))
+        cached_tokens = request_token_count(details.get("cached_tokens"))
         if cached_tokens is not None:
             return cached_tokens
     for key in ("cache_read_input_tokens", "prompt_cache_hit_tokens"):
-        cached_tokens = _optional_non_negative_usage_int(usage.get(key))
+        cached_tokens = request_token_count(usage.get(key))
         if cached_tokens is not None:
             return cached_tokens
     return None
@@ -535,19 +529,13 @@ def _openai_cache_write_tokens(usage: dict[str, Any]) -> int | None:
     details = usage.get("prompt_tokens_details")
     if isinstance(details, dict):
         for key in ("cache_write_tokens", "cache_creation_tokens"):
-            cache_write_tokens = _optional_non_negative_usage_int(details.get(key))
+            cache_write_tokens = request_token_count(details.get(key))
             if cache_write_tokens is not None:
                 return cache_write_tokens
-    cache_write_tokens = _optional_non_negative_usage_int(usage.get("cache_creation_input_tokens"))
+    cache_write_tokens = request_token_count(usage.get("cache_creation_input_tokens"))
     if cache_write_tokens is not None:
         return cache_write_tokens
     return None
-
-
-def _optional_non_negative_usage_int(value: Any) -> int | None:
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        return None
-    return value
 
 
 def _optional_positive_finite_number(value: Any) -> float | None:

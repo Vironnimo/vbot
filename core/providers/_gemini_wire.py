@@ -27,6 +27,7 @@ from core.providers.errors import (
     ProviderError,
 )
 from core.providers.tool_schema import render_tool_definitions
+from core.usage import normalize_request_usage, request_token_count
 
 GEMINI_MAX_IMAGES_PER_REQUEST = 3_600
 """Images the Gemini wire accepts in one request."""
@@ -419,7 +420,7 @@ def _normalize_gemini_usage(raw: Any) -> dict[str, Any] | None:
     input_tokens = _nonnegative_int(raw.get("promptTokenCount"))
     visible_output = _nonnegative_int(raw.get("candidatesTokenCount"))
     reasoning_tokens = _nonnegative_int(raw.get("thoughtsTokenCount"))
-    cache_read = _nonnegative_int(raw.get("cachedContentTokenCount", 0))
+    cache_read = request_token_count(raw.get("cachedContentTokenCount"))
     usage = opencode_usage(raw)
     if input_tokens is not None:
         usage["input_tokens"] = input_tokens
@@ -427,15 +428,14 @@ def _normalize_gemini_usage(raw: Any) -> dict[str, Any] | None:
     # candidate count (a turn that only thought), so either makes the output.
     if visible_output is not None or reasoning_tokens is not None:
         usage["output_tokens"] = (visible_output or 0) + (reasoning_tokens or 0)
-    if not usage:
-        return None
     if reasoning_tokens is not None:
         usage["reasoning_tokens"] = reasoning_tokens
-    # Gemini's JSON omits zero counters, so with a reported prompt a missing
-    # cached count is a cache miss; without the prompt count there is no share.
-    if input_tokens is not None and cache_read is not None:
+    if cache_read is not None:
         usage["cache_read_tokens"] = cache_read
-    return usage
+    elif "cachedContentTokenCount" not in raw and request_token_count(input_tokens) is not None:
+        # Gemini omits a zero cache count when it reports a prompt.
+        usage["cache_read_tokens"] = 0
+    return normalize_request_usage(usage) or None
 
 
 def _gemini_finish_reason(

@@ -116,6 +116,13 @@ def _speed(
             id="provider-measured-speed-wins",
         ),
         pytest.param(
+            {"reported_output_tokens_per_second": 1e300, "reported_output_duration_ms": 1e300},
+            None,
+            MARKS,
+            {},
+            id="impossible-provider-token-window-keeps-latency",
+        ),
+        pytest.param(
             {"output_tokens": 100, "reported_output_tokens_per_second": 61.47},
             None,
             MARKS,

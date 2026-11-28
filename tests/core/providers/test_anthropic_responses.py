@@ -272,6 +272,11 @@ def test_normalize_response_preserves_terminal_outcome(stop_reason, expected_out
             {"input_tokens": 17, "output_tokens": 8},
             id="null-cache-counter",
         ),
+        pytest.param(
+            {"output_tokens": 2**62, "cache_read_input_tokens": 27},
+            {"cache_read_tokens": 27},
+            id="oversized-output-with-cache-only",
+        ),
         pytest.param(None, None, id="null"),
     ],
 )

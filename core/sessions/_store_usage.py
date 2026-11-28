@@ -12,6 +12,8 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from core.usage import normalize_request_usage
+
 _COUNTERS = (
     "input_tokens",
     "output_tokens",
@@ -112,7 +114,7 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
                 "model": model,
                 "kind": kind,
                 "interrupted": bool(row["interrupted"]),
-                "usage": usage,
+                "usage": normalize_request_usage(usage),
             }
         )
     return tuple(result)

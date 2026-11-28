@@ -16,11 +16,9 @@ from core.providers._messages_constants import (
     TOOL_USE_BLOCK_TYPE,
 )
 from core.providers._messages_wire import (
-    _extract_anthropic_stream_input_usage,
     _is_supported_reasoning_block,
-    apply_anthropic_reasoning_usage,
+    extract_anthropic_usage,
 )
-from core.providers._opencode_usage import opencode_usage
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -141,19 +139,13 @@ class AnthropicMessagesStreamDecoder:
             self._usage.update({key: value for key, value in usage.items() if value is not None})
 
     def _usage_delta(self, *, include_output: bool) -> list[dict[str, Any]]:
-        normalized = opencode_usage(self._usage)
-        input_usage = _extract_anthropic_stream_input_usage(self._usage)
-        if input_usage is not None:
-            normalized.update(input_usage)
-        output_tokens = self._usage.get("output_tokens")
-        if (
-            include_output
-            and isinstance(output_tokens, int)
-            and not isinstance(output_tokens, bool)
-            and output_tokens >= 0
-        ):
-            normalized["output_tokens"] = output_tokens
-            apply_anthropic_reasoning_usage(normalized, self._usage)
+        normalized = extract_anthropic_usage({"usage": self._usage}) or {}
+        # Messages streams sometimes start at zero even for a nonempty request.
+        if normalized.get("input_tokens") == 0:
+            normalized.pop("input_tokens")
+        if not include_output:
+            normalized.pop("output_tokens", None)
+            normalized.pop("reasoning_tokens", None)
         return [{"type": "usage", **normalized}] if normalized else []
 
     def _normalize_content_block_start(self, event: dict[str, Any]) -> list[dict[str, Any]]:

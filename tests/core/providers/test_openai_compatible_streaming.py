@@ -710,12 +710,12 @@ def test_repaired_stream_timing_only_delta_preserves_last_request_usage() -> Non
     from core.providers._wire_learning import _include_failed_attempt_usage
 
     accumulator = StreamingAccumulator()
-    failed = {"type": "usage", "input_tokens": 10, "output_tokens": 2}
+    failed = {"type": "usage", "input_tokens": 700_000_000, "output_tokens": 2}
     accumulator.add_delta({**failed, "last_request_usage": {}})
     accumulator.add_delta(
         _include_failed_attempt_usage(
-            {"type": "usage", "input_tokens": 110, "output_tokens": 50},
-            failed,
+            {"type": "usage", "input_tokens": 600_000_000, "output_tokens": 50},
+            [failed],
             repaired=True,
         )
     )
@@ -726,17 +726,18 @@ def test_repaired_stream_timing_only_delta_preserves_last_request_usage() -> Non
                 "reported_output_tokens_per_second": 40.0,
                 "reported_output_duration_ms": 100.0,
             },
-            failed,
+            [failed],
             repaired=True,
         )
     )
 
     assert accumulator.usage == {
-        "input_tokens": 120,
+        "input_tokens": 1_300_000_000,
+        "request_token_parts": {"input_tokens": [700_000_000, 600_000_000]},
         "output_tokens": 52,
         "reported_output_tokens_per_second": 40.0,
         "reported_output_duration_ms": 100.0,
-        "last_request_usage": {"input_tokens": 110, "output_tokens": 50},
+        "last_request_usage": {"input_tokens": 600_000_000, "output_tokens": 50},
     }
 
 

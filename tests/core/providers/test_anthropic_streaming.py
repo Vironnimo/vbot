@@ -342,6 +342,23 @@ _INPUT_WITH_CACHE = {"input_tokens": 1225, "cache_read_tokens": 1000, "cache_wri
             [{"input_tokens": 17}, {"input_tokens": 17, "output_tokens": 8}],
             id="unusable-cache-counters",
         ),
+        pytest.param(
+            _NO_USAGE,
+            {
+                "input_tokens": 999_999_999,
+                "cache_read_input_tokens": 2,
+                "cache_creation_input_tokens": 7,
+                "output_tokens": 10,
+            },
+            [{"cache_read_tokens": 2, "cache_write_tokens": 7, "output_tokens": 10}],
+            id="oversized-input-total-keeps-cache-and-output",
+        ),
+        pytest.param(
+            {"cache_read_input_tokens": 27, "output_tokens": 2**62},
+            {"output_tokens_details": {"thinking_tokens": 0}},
+            [{"cache_read_tokens": 27}, {"cache_read_tokens": 27, "reasoning_tokens": 0}],
+            id="independent-cache-and-thinking-without-primary",
+        ),
     ],
 )
 @pytest.mark.asyncio

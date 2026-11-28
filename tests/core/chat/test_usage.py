@@ -336,6 +336,15 @@ def test_measurement_continues_across_runs_until_compaction():
     assert projection["provider_input_tokens"] == 150_000
     delta = estimate_request_input_tokens(next_request[2:])[0]
     assert projection["tokens"] == 150_000 + round(delta * 1.5)
+    record = first.estimation_record(args["target"])
+    for field in ("input_tokens", "output_tokens"):
+        corrupt = {**record, "anchor": {**record["anchor"], field: 2**62}}
+        old = _assistant({"context_estimation": corrupt})
+        recovered = RequestContextUsage.resume([old], None).project(next_request, **next_args)
+        assert "provider_output_tokens" not in recovered
+        assert recovered.get("provider_input_tokens") == (
+            150_000 if field == "output_tokens" else None
+        )
     history = latest_session_context_usage([assistant, newer])
     assert history is not None
     assert history["tokens"] - assistant.usage["context_usage"]["tokens"] == round(

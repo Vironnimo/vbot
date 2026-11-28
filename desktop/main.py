@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import logging
+import os
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -169,7 +170,11 @@ def launch_desktop(
     # A packaged launch may be the successor of a Desktop restarting into this
     # version; it restores what that Desktop showed.
     restart_request = (
-        restart.take_restart_request(desktop_config_directory, now=time.time())
+        restart.take_restart_request(
+            desktop_config_directory,
+            now=time.time(),
+            expected_nonce=os.environ.get(restart.HANDOFF_ENV),
+        )
         if contract is not None
         else None
     )
@@ -360,6 +365,7 @@ def _run_desktop(
             placement=lambda: window_state.placement(window_holder[0]) if window_holder else None,
             shell_busy=lambda: voice.is_busy() or dictation.is_busy(),
             close_window=lambda: window_holder[0].destroy(),
+            on_window_thread=lambda action: _windows.on_window_thread(window_holder[0], action),
             automatic_hold=lambda: computer_sharing.active_terminals > 0,
             prepare_restart=computer_sharing.prepare_restart,
             restart_failed=computer_sharing.resume,
@@ -520,7 +526,12 @@ def _run_desktop(
         except AttributeError, OSError, RuntimeError, ValueError:
             logger.warning("Desktop window size could not be persisted", exc_info=True)
 
-    window.events.closing += lambda: computer_sharing.allow_close(confirm)
+    def allow_close() -> bool:
+        if not computer_sharing.allow_close(confirm):
+            return False
+        return desktop_restart is None or desktop_restart.window_closing()
+
+    window.events.closing += allow_close
     window.events.closing += persist_window_size
 
     # WebView2 reads its browser arguments when webview.start creates it.

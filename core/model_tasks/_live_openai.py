@@ -58,6 +58,7 @@ from core.providers.task_client import (
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
     ProviderTaskClient,
 )
+from core.usage import request_token_count
 from core.utils.tls import shared_ssl_context
 
 DIALECT_CODEX = "codex"
@@ -565,9 +566,21 @@ def _function_calls(event: JsonObject, depth: int = 0) -> list[WireToolCall]:
     return [WireToolCall(call_id=call_id, name=name, arguments=call.get("arguments"))]
 
 
-def _usage(event: JsonObject) -> JsonObject | None:
+def _usage(event: JsonObject, previous: dict[str, int]) -> JsonObject | None:
     usage = event.get("usage")
-    return dict(usage) if isinstance(usage, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    result: JsonObject = {**previous, **usage}
+    result.pop("request_token_parts", None)
+    for key, value in usage.items():
+        if key.endswith("_tokens"):
+            if (count := request_token_count(value)) is not None:
+                previous[key] = count
+            elif key in previous:
+                result[key] = previous[key]
+            else:
+                result.pop(key)
+    return result
 
 
 def _expires_at(event: JsonObject) -> float | None:
@@ -596,6 +609,7 @@ class _CodexEvents:
 
     def __init__(self) -> None:
         self._turns: dict[str, tuple[str, str]] = {}
+        self._token_counts: dict[str, int] = {}
 
     def normalize(self, event: JsonObject) -> list[WireEvent]:
         kind = event.get("type")
@@ -608,14 +622,14 @@ class _CodexEvents:
         if kind == "delegation.created":
             return self._delegation(event.get("item"))
         if kind == "session.usage.updated":
-            usage = _usage(event)
+            usage = _usage(event, self._token_counts)
             return [WireUsage(usage)] if usage is not None else []
         if kind == "session.closed":
             reason = event.get("reason")
             return [
                 WireClosed(
                     reason=reason if isinstance(reason, str) else None,
-                    usage=_usage(event),
+                    usage=_usage(event, self._token_counts),
                     confirmed=True,
                 )
             ]
@@ -664,6 +678,7 @@ class _PublicEvents:
 
     def __init__(self) -> None:
         self._role: str | None = None
+        self._token_counts: dict[str, int] = {}
         self._text = ""
 
     def normalize(self, event: JsonObject) -> list[WireEvent]:
@@ -684,7 +699,7 @@ class _PublicEvents:
                 return [WireDelegation(delegation_id=delegation["id"], request=None)]
             return []
         if kind == "session.usage.updated":
-            usage = _usage(event)
+            usage = _usage(event, self._token_counts)
             return [WireUsage(usage)] if usage is not None else []
         if kind == "session.closed":
             reason = event.get("reason")
@@ -692,7 +707,7 @@ class _PublicEvents:
                 *self._finish(),
                 WireClosed(
                     reason=reason if isinstance(reason, str) else None,
-                    usage=_usage(event),
+                    usage=_usage(event, self._token_counts),
                     confirmed=True,
                 ),
             ]

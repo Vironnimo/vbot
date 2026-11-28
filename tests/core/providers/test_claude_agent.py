@@ -910,7 +910,12 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
         await registry.aclose()
 
 
-def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption() -> None:
+@pytest.mark.parametrize(
+    "initial,later,expected", [(8, 2, 8), (1_000_000_001, 2, 2), (8, 1_000_000_001, 8)]
+)
+def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
+    initial: int, later: int, expected: int
+) -> None:
     state = StreamState({}, subscription=True)
     state.consume(
         record(
@@ -921,7 +926,7 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption()
                 usage={
                     "input_tokens": 10,
                     "output_tokens": 20,
-                    "output_tokens_details": {"thinking_tokens": 8},
+                    "output_tokens_details": {"thinking_tokens": initial},
                 },
             )
         )
@@ -932,12 +937,12 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption()
                 content=[],
                 model="opus",
                 message_id="last",
-                usage={"output_tokens_details": {"thinking_tokens": 2}},
+                usage={"output_tokens_details": {"thinking_tokens": later}},
             )
         )
     )
     assert state.usage["output_tokens"] == 20
-    assert state.usage["reasoning_tokens"] == 8
+    assert state.usage["reasoning_tokens"] == expected
 
 
 @pytest.mark.parametrize("latest_status", ["allowed", "allowed_warning", "rejected"])
@@ -984,7 +989,7 @@ async def test_unoffered_calls_are_denied_natively_and_can_recover_without_vbot_
             await self.response(
                 "guess",
                 [ToolUseBlock("unknown", native_name, {})],
-                {"input_tokens": 10, "output_tokens": 3},
+                {"input_tokens": 10, "output_tokens": 999_999_998},
                 "tool_use",
             )
             await self.answer()
@@ -996,7 +1001,8 @@ async def test_unoffered_calls_are_denied_natively_and_can_recover_without_vbot_
         assert not any(part["type"] == "tool_call_delta" for part in parts)
         assert [part["text"] for part in parts if part["type"] == "content_delta"] == ["Done"]
         usage = [part for part in parts if part["type"] == "usage"][-1]
-        assert usage["input_tokens"] == 12 and usage["output_tokens"] == 7
+        assert usage["input_tokens"] == 12 and usage["output_tokens"] == 1_000_000_002
+        assert usage["request_token_parts"] == {"output_tokens": [999_999_998, 4]}
         assert not FakeNative.instances[-1].pending.waiting
     finally:
         await registry.aclose()

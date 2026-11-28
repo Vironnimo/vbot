@@ -395,6 +395,14 @@ _NO_USAGE = None
         pytest.param("not-a-dict", _NO_USAGE, id="not-an-object"),
         pytest.param(
             {
+                "prompt_tokens_details": {"cache_write_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+            {"cache_write_tokens": 0, "reasoning_tokens": 2},
+            id="details-without-primaries",
+        ),
+        pytest.param(
+            {
                 "prompt_tokens": 42,
                 "completion_tokens": 13,
                 "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 5},
@@ -425,6 +433,16 @@ _NO_USAGE = None
             id="top-level-cache-fields",
         ),
         pytest.param(
+            {
+                "prompt_tokens": 1_000_000_001,
+                "completion_tokens": 1_000_000_001,
+                "prompt_tokens_details": {"cached_tokens": 1_000_000_001},
+                "prompt_cache_hit_tokens": 30,
+            },
+            {"cache_read_tokens": 30},
+            id="oversized-primaries-and-cache-with-valid-cache-alias",
+        ),
+        pytest.param(
             {"prompt_tokens": 42, "completion_tokens": 13, "prompt_cache_hit_tokens": 30},
             {"input_tokens": 42, "output_tokens": 13, "cache_read_tokens": 30},
             id="deepseek-cache-hit",
@@ -449,7 +467,7 @@ _NO_USAGE = None
             {
                 "prompt_tokens": 42,
                 "completion_tokens": 13,
-                "prompt_tokens_details": {"cached_tokens": None},
+                "prompt_tokens_details": {"cached_tokens": 1_000_000_001},
                 "cache_read_input_tokens": True,
                 "cache_creation_input_tokens": -1,
             },

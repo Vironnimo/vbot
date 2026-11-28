@@ -39,7 +39,12 @@ from typing import Any
 
 from core.chat.messages import ChatMessage, JsonObject
 from core.providers.reasoning import has_hidden_reasoning_meta
-from core.usage import last_request_usage
+from core.usage import (
+    MAX_REQUEST_TOKENS,
+    last_request_usage,
+    normalize_request_usage,
+    request_token_count,
+)
 from core.utils.tokens import estimate_message_tokens, estimate_tokens
 
 SPEED_FIELD = "speed"
@@ -277,7 +282,10 @@ def output_measurements(
     usage: object, *, model: str | None = None, message_id: str | None = None
 ) -> dict[str, JsonObject]:
     """Project independently available rate and latency for live/History readers."""
-    if not isinstance(usage, dict) or not isinstance(speed := usage.get(SPEED_FIELD), dict):
+    if not isinstance(usage, dict):
+        return {}
+    speed = normalize_request_usage(usage).get(SPEED_FIELD)
+    if not isinstance(speed, dict):
         return {}
     measurement = dict(speed)
     if model is not None:
@@ -314,21 +322,23 @@ def _reported_speed(rate: float, duration_ms: float | None) -> JsonObject:
     if duration_ms is not None and duration_ms > 0:
         # Preserve the actual measured window. Its effective token count can
         # differ from Usage output (llama.cpp excludes its first token).
-        tokens = _finite_number(rate * (duration_ms / 1000))
-        if tokens is not None and round(tokens) > 0:
+        tokens = rate * (duration_ms / 1000)
+        if not math.isfinite(tokens) or round(tokens) > MAX_REQUEST_TOKENS:
+            return {}
+        if round(tokens) > 0:
             speed.update(tokens=round(tokens), window_ms=max(1, round(duration_ms)))
     speed["basis"] = "provider"
     return speed
 
 
 def _measured_speed(marks: JsonObject, usage: JsonObject, message: ChatMessage) -> JsonObject:
-    output_tokens = _count(usage.get("output_tokens"))
+    output_tokens = request_token_count(usage.get("output_tokens"))
     if output_tokens is None:
         return {}
     answer_tokens = _estimate_answer_tokens(message)
     readable_reasoning_tokens = estimate_tokens(message.reasoning)[0] if message.reasoning else 0
     streamed_tokens = answer_tokens + readable_reasoning_tokens
-    reasoning_tokens = _count(usage.get("reasoning_tokens"))
+    reasoning_tokens = request_token_count(usage.get("reasoning_tokens"))
     hidden_reasoning = (
         bool(message.reasoning_summary)
         or has_hidden_reasoning_meta(message.reasoning_meta)
@@ -406,9 +416,3 @@ def _estimate_answer_tokens(message: ChatMessage) -> int:
 
 def _elapsed_ms(start: float, moment: float) -> int:
     return max(0, round((moment - start) * 1000))
-
-
-def _count(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value

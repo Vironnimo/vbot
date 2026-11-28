@@ -563,7 +563,10 @@ def _interaction(*content: bytes | dict, status: str = "completed", **fields: ob
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_google_video_runs_a_background_interaction_and_reads_its_inline_video() -> None:
+@pytest.mark.parametrize("thoughts", [300, 1_000_000_001])
+async def test_google_video_runs_a_background_interaction_and_reads_its_inline_video(
+    thoughts: int,
+) -> None:
     create = respx.post(GOOGLE_INTERACTIONS_URL).respond(
         200, json={"id": "int-1", "status": "in_progress"}
     )
@@ -576,7 +579,7 @@ async def test_google_video_runs_a_background_interaction_and_reads_its_inline_v
                 "total_input_tokens": 1200,
                 "total_cached_tokens": 200,
                 "total_output_tokens": 5000,
-                "total_thought_tokens": 300,
+                "total_thought_tokens": thoughts,
                 "total_tokens": 6500,
             },
         ),
@@ -619,9 +622,9 @@ async def test_google_video_runs_a_background_interaction_and_reads_its_inline_v
     canonical = {
         "input_tokens": 1200,
         "cache_read_tokens": 200,
-        "output_tokens": 5300,
-        "reasoning_tokens": 300,
     }
+    if thoughts == 300:
+        canonical.update(output_tokens=5300, reasoning_tokens=300)
     # The poll that finds the finished interaction records its Usage on the create call.
     observer.update_latest.assert_awaited_with(canonical)
     assert result.usage == canonical

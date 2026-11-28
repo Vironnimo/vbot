@@ -25,7 +25,7 @@ from core.chat.messages import (
 from core.chat.wire_shaping import _embed_notes_into_request
 from core.providers.adapter import estimate_wire_request_input_tokens
 from core.providers.providers import RequestInput
-from core.usage import last_request_usage
+from core.usage import last_request_usage, normalize_request_usage, request_token_count
 from core.utils.tokens import ESTIMATOR_VERSION, estimate_request_input_tokens
 
 JsonObject = dict[str, Any]
@@ -105,13 +105,13 @@ class _Anchor:
         if not isinstance(value, Mapping):
             return None
         key, request = value.get("key"), value.get("request")
-        input_tokens = _optional_non_negative_int(value.get("input_tokens"))
+        input_tokens = request_token_count(value.get("input_tokens"))
         estimate = _optional_non_negative_int(value.get("estimate"))
         if not isinstance(key, str) or not isinstance(request, str):
             return None
         if input_tokens is None or estimate is None:
             return None
-        output_tokens = _optional_non_negative_int(value.get("output_tokens"))
+        output_tokens = request_token_count(value.get("output_tokens"))
         return cls(key, request, input_tokens, output_tokens, estimate)
 
 
@@ -211,7 +211,7 @@ class RequestContextUsage:
         Estimated input never anchors and never replaces a measurement.
         """
         request_usage = last_request_usage(usage)
-        tokens = _optional_non_negative_int(request_usage.get("input_tokens"))
+        tokens = request_token_count(request_usage.get("input_tokens"))
         if tokens is None or usage_token_is_estimated(request_usage, "input_tokens"):
             return
         self.observe_prepared(
@@ -244,13 +244,13 @@ class RequestContextUsage:
         Usage recorder update records it with the call), so only the anchor moves.
         """
         request_usage = last_request_usage(usage)
-        tokens = _optional_non_negative_int(request_usage.get("input_tokens"))
+        tokens = request_token_count(request_usage.get("input_tokens"))
         if tokens is None or usage_token_is_estimated(request_usage, "input_tokens"):
             return
         output_tokens = (
             None
             if usage_token_is_estimated(request_usage, "output_tokens")
-            else _optional_non_negative_int(request_usage.get("output_tokens"))
+            else request_token_count(request_usage.get("output_tokens"))
         )
         self._anchor = _Anchor(
             prepared.key, prepared.request, tokens, output_tokens, prepared.tokens
@@ -706,6 +706,7 @@ def aggregate_session_usage(messages: list[ChatMessage]) -> JsonObject:
 
 def add_session_turn_usage(totals: JsonObject, usage: JsonObject) -> JsonObject:
     """Return canonical session totals with one persisted assistant turn added."""
+    usage = normalize_request_usage(usage)
     return {
         key: _non_negative_int(totals.get(key)) + _non_negative_int(usage.get(key))
         for key in _SESSION_USAGE_KEYS

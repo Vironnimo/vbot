@@ -44,8 +44,15 @@ public address or Run-id reuse never proves historical ownership.
   their per-field estimate provenance and a cost snapshot, returning Usage with
   `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
   precedence over catalog valuation. Recording does not infer token quantities
-  for media. Token and speed counters outside SQLite's nonnegative integer range
-  are treated as unreported. Besides counters, flags and cost it keeps only Chat's validated
+  for media. A physical request can report 0 through 1,000,000,000 tokens per
+  counter. A larger value is unreported; valid siblings and Provider charges
+  survive. Local costs are revalued with the saved rates. The same bound applies
+  to the speed token count; timing fields retain their signed SQLite integer range.
+  A verified sum across physical requests can exceed the bound: only that field
+  carries `request_token_parts`, whose bounded integers must sum to its exact
+  value. A final-attempt snapshot alone cannot establish the earlier parts.
+  Group and report totals sum the known counters without applying the request limit.
+  Besides counters, flags and cost it keeps only Chat's validated
   output `speed` (`chat/usage.md` -> Output speed) and the request outcome
   (Failures); other producer metadata such as `context_usage` returns to the
   caller unpersisted. Chat captures the duration at the response boundary, then settles
@@ -64,6 +71,8 @@ public address or Run-id reuse never proves historical ownership.
   Catalog-valued enrichment uses the first rates observed for that call, even
   when its initial or intermediate counters leave the amount temporarily unknown.
   Completion without new Usage retains earlier measurements.
+  A Decision request uses its endpoint price or a Provider charge; Chat catalog
+  prices never fill an unknown Decision price during enrichment.
 - `input_estimate_factor(model)` and `record_input_estimate(model, *, measured,
   estimated)` are the input estimate calibration (`_calibration.py`). vBot counts
   every Model with one local encoding (`providers/request-policy.md`), while
@@ -145,6 +154,13 @@ public address or Run-id reuse never proves historical ownership.
 Runtime and offline tools register `model_usage`, so snapshots, health and recovery
 include it. Every changed call receives a monotonically increasing revision;
 there is no Session-triggered deletion or retention pruning.
+
+On open, an indexed check finds previously recorded oversized token measurements,
+including those written after a downgrade. Corrected rows receive new Usage
+revisions, and the same transaction publishes corrected owned-group totals.
+A store predating group totals defers its first backfill when old measurements
+would enter it, then seeds it from the corrected ledger. Reopening clean data
+keeps the existing revisions.
 
 Request producers must finish in cleanup even on validation errors and
 cancellation. Response persistence settles before repeated cancellation

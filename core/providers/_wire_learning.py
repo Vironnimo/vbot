@@ -51,7 +51,7 @@ from functools import partial
 from operator import ne
 from typing import Any, Literal
 
-from core.models.pricing import billing_details
+from core.models.pricing import billing_details, nonnegative_amount
 from core.providers._local_load import learned_window, load_oom
 from core.providers._wire_compatibility import apply_shape, cached_shapes, rejected_shape
 from core.providers.adapter import recoverable_body_limit
@@ -72,6 +72,7 @@ from core.providers.reasoning import detail_names_rejected_effort, split_inline_
 from core.providers.reasoning_dialects import ReasoningCarriers, dialect_carriers
 from core.providers.wire_profile import WireProfile
 from core.providers.wire_profiles import WireBinding
+from core.usage import request_token_count, set_request_token_sum
 from core.utils.logging import get_logger
 
 __all__ = [
@@ -87,24 +88,32 @@ class FailureUsageDelta(dict[str, Any]):
     """Usage immediately followed by an in-band error, before learning decides to retry."""
 
 
-_USAGE_TOTAL_FIELDS = (
+_TOKEN_FIELDS = (
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
     "reasoning_tokens",
-    "reported_cost_usd",
 )
+_USAGE_TOTAL_FIELDS = (*_TOKEN_FIELDS, "reported_cost_usd")
 
 
 def _failed_attempt_usage(deltas: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Sum reported counters for rejected attempts, leaving absent measurements unknown."""
     total: dict[str, Any] = {"type": "usage"}
-    for delta in deltas:
-        for key in _USAGE_TOTAL_FIELDS:
-            value = delta.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
-                total[key] = total.get(key, 0) + value
+    for key in _TOKEN_FIELDS:
+        parts = [
+            part for delta in deltas if (part := request_token_count(delta.get(key))) is not None
+        ]
+        if parts:
+            set_request_token_sum(total, key, parts)
+    charges = [
+        charge
+        for delta in deltas
+        if (charge := nonnegative_amount(delta.get("reported_cost_usd"))) is not None
+    ]
+    if charges:
+        total["reported_cost_usd"] = sum(charges)
     _add_attempt_cost(total, deltas)
     return total if len(total) > 1 else None
 
@@ -132,7 +141,7 @@ def _add_attempt_cost(result: dict[str, Any], attempts: list[dict[str, Any]]) ->
 
 
 def _include_failed_attempt_usage(
-    delta: dict[str, Any], failed: dict[str, Any] | None, *, repaired: bool
+    delta: dict[str, Any], failed_attempts: list[dict[str, Any]], *, repaired: bool
 ) -> dict[str, Any]:
     """Add earlier attempts to this attempt's cumulative snapshots, never to speed."""
     if not repaired or delta.get("type") != "usage":
@@ -141,15 +150,21 @@ def _include_failed_attempt_usage(
     last = {key: delta[key] for key in (*_USAGE_TOTAL_FIELDS, "cost") if key in delta}
     if last:
         result["last_request_usage"] = last
-    if failed is None:
+    if not failed_attempts:
         return result
+    total = _failed_attempt_usage([*failed_attempts, delta]) or {}
     for key in _USAGE_TOTAL_FIELDS:
-        value = delta.get(key)
-        previous = failed.get(key)
-        if isinstance(value, (int, float)) and isinstance(previous, (int, float)):
-            result[key] = value + previous
-    if "cost" in delta or "reported_cost_usd" in delta:
-        _add_attempt_cost(result, [failed, delta])
+        if key in delta and key in total:
+            result[key] = total[key]
+    parts = {
+        key: counts for key, counts in total.get("request_token_parts", {}).items() if key in delta
+    }
+    if parts:
+        result["request_token_parts"] = parts
+    if ("cost" in delta or "reported_cost_usd" in delta) and (cost := total.get("cost")):
+        result["cost"] = cost
+        if "reported_cost_usd" not in total:
+            result.pop("reported_cost_usd", None)
     return result
 
 
@@ -591,7 +606,7 @@ async def stream_learning_from_rejections(
                         if off_watch is not None and off_watch.reasons(delta, returned_reasoning):
                             off_watch = None
                             wire.observe_off_ignored(model_id)
-                        yield _include_failed_attempt_usage(delta, combined, repaired=repaired)
+                        yield _include_failed_attempt_usage(delta, failure_usage, repaired=repaired)
                 return
             except ProviderError as error:
                 if accepted:
