@@ -98,10 +98,9 @@ export function computerOptions(computers, selected = [], capability = null) {
 export function executionLabel(value, computers) {
   if (!value) return t('computers.sessionUnknown');
   const policy = normalizeExecution(value);
-  const selected = computersWithSelection(
-    computers,
-    policy.allowed_computer_ids,
-  ).find((computer) => computer.id === policy.computer_id);
+  const selected = computersWithSelection(computers, [policy.computer_id]).find(
+    (computer) => computer.id === policy.computer_id,
+  );
   if (!policy.allowed_computer_ids.includes(policy.computer_id)) {
     return t('computers.selectedRevoked', { name: computerName(selected) });
   }
@@ -127,28 +126,33 @@ export function createComputers({ read = listComputers } = {}) {
   let reading = $state(false);
   let disposed = false;
   let pending = null;
-  let again = false;
 
-  function refresh() {
+  function refresh({ replacePending = false } = {}) {
     if (disposed) return Promise.resolve();
-    if (pending) {
-      again = true;
-      return pending;
+    if (pending && !replacePending) {
+      pending.again = true;
+      return pending.promise;
     }
-    pending = drain().finally(() => {
-      pending = null;
-    });
-    return pending;
+    pending?.controller.abort();
+    const request = {
+      controller: new AbortController(),
+      again: false,
+      promise: null,
+    };
+    pending = request;
+    request.promise = drain(request);
+    return request.promise;
   }
 
-  async function drain() {
+  async function drain(request) {
+    const { signal } = request.controller;
     reading = true;
     try {
       do {
-        again = false;
+        request.again = false;
         try {
-          const result = await read();
-          if (disposed) return;
+          const result = await read({ signal });
+          if (signal.aborted) return;
           computers = (Array.isArray(result?.computers) ? result.computers : [])
             .filter(
               (computer) => typeof computer?.id === 'string' && computer.id,
@@ -164,11 +168,14 @@ export function createComputers({ read = listComputers } = {}) {
           loaded = true;
           error = '';
         } catch {
-          if (!disposed) error = t('computers.loadError');
+          if (!signal.aborted) error = t('computers.loadError');
         }
-      } while (again && !disposed);
+      } while (request.again && !signal.aborted);
     } finally {
-      reading = false;
+      if (pending === request) {
+        pending = null;
+        reading = false;
+      }
     }
   }
 
@@ -188,6 +195,7 @@ export function createComputers({ read = listComputers } = {}) {
     refresh,
     destroy() {
       disposed = true;
+      pending?.controller.abort();
     },
   };
 }

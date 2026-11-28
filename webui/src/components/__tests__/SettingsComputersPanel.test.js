@@ -53,6 +53,33 @@ const removeButton = (name) =>
     `button[aria-label="${t('computers.remove.aria', { name })}"]`,
   );
 
+it('loads the reconnected catalog while the previous connection still has a pending read', async () => {
+  let catalog;
+  const stale = Promise.withResolvers();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValue({ computers: listed });
+  component = mount(Host, {
+    target: document.body,
+    props: {
+      component: Panel,
+      readComputers: read,
+      onCatalog: (value) => (catalog = value),
+    },
+  });
+  flushSync();
+  expect(read).toHaveBeenCalledOnce();
+  const refresh = catalog.refresh({ replacePending: true });
+  expect(read).toHaveBeenCalledTimes(2);
+  await refresh;
+  stale.resolve({ computers: [] });
+  await stale.promise;
+  flushSync();
+  expect(document.body.textContent).toContain('Laptop');
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it('removes only offline Desktop computers after confirmation', async () => {
   const onToast = vi.fn();
   api.removeComputer.mockImplementation(async (id) => {

@@ -155,7 +155,9 @@ describe('App controller', () => {
     ]);
     expect(state).not.toHaveProperty('runServerEvents');
     expect(onSpeechEvent.mock.calls).toEqual([[hello], [started]]);
-    expect(actions.onComputersChanged).toHaveBeenCalledOnce();
+    expect(actions.onComputersChanged).toHaveBeenCalledExactlyOnceWith({
+      replacePending: true,
+    });
     expect(state.commandStatuses).toEqual({});
     expect(state.queueInvalidation).toEqual({
       agentId: 'alpha',
@@ -814,7 +816,6 @@ describe('App controller', () => {
     ['calendar', ['calendar']],
     ['commands', ['commands']],
     ['terminals', ['terminals']],
-    ['computers', ['terminals']],
     ['skills', ['skills', 'commands']],
     ['archive', ['archive']],
     ['agents', []],
@@ -837,9 +838,18 @@ describe('App controller', () => {
     expect(actions.onReloadAgents).toHaveBeenCalledTimes(
       kind === 'agents' ? 1 : 0,
     );
-    expect(actions.onComputersChanged).toHaveBeenCalledTimes(
-      kind === 'computers' ? 1 : 0,
-    );
+    expect(actions.onComputersChanged).not.toHaveBeenCalled();
+  });
+
+  it('refreshes Terminal availability even while the changed Computer catalog is still loading', async () => {
+    const { actions, controller, state } = setup();
+    const catalog = Promise.withResolvers();
+    actions.onComputersChanged.mockReturnValue(catalog.promise);
+    const handling = controller.handleServerEvent(resourceChanged('computers'));
+    expect(refreshTokens(state)).toEqual(tokensBumped(state, ['terminals']));
+    expect(actions.onComputersChanged).toHaveBeenCalledOnce();
+    catalog.resolve();
+    await handling;
   });
 
   it('keeps the Project of each Queue invalidation', async () => {

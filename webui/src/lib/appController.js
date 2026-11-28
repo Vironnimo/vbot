@@ -369,7 +369,7 @@ export function createAppController({
         loadBackgroundActivity,
         () => onReloadExtensionPages({ replacePending: true }),
         onCheckWebuiBuild,
-        onComputersChanged,
+        () => onComputersChanged({ replacePending: true }),
         refreshPermissionProfiles,
       ];
       if (
@@ -498,8 +498,8 @@ export function createAppController({
     noteInvalidation(kind);
     if (kind === 'settings') void refreshPermissionProfiles();
     if (kind === 'computers') {
-      await onComputersChanged();
       state.terminalsRefreshToken += 1;
+      await onComputersChanged();
     }
     if (kind === 'extensions') {
       // An owner-scoped change names data that Extension shows; an unscoped

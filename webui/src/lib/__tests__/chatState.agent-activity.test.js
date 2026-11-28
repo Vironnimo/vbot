@@ -1065,6 +1065,50 @@ describe('Agent activity projection', () => {
 });
 
 describe('Session History invalidations', () => {
+  it.each(['appended', 'overflow', 'reconnect'])(
+    'supersedes the initial displayed History read after %s',
+    async (change) => {
+      const initial = deferred();
+      const loadChatHistory = vi
+        .fn()
+        .mockReturnValueOnce(initial.promise)
+        .mockResolvedValue({
+          messages: [{ id: 'new', role: 'user', content: 'new' }],
+        });
+      const { controller, chatState } = setupController({
+        operationOverrides: { loadChatHistory },
+        isDisplayedSession: () => true,
+      });
+      controller.applySessionInvalidations([]);
+      const first = controller.loadHistoryForSession('alpha', 'one');
+      if (change === 'reconnect') {
+        controller.applyConnectionSnapshot({
+          replay_status: 'gap',
+          active_runs: [],
+        });
+      } else {
+        controller.applySessionInvalidations([
+          change === 'overflow'
+            ? { id: 8, scope: { agent_id: 'beta' } }
+            : {
+                id: 1,
+                scope: {
+                  agent_id: 'alpha',
+                  session_id: 'one',
+                  history: 'appended',
+                },
+              },
+        ]);
+      }
+      initial.resolve({ messages: [] });
+      await first;
+      expect(loadChatHistory).toHaveBeenCalledTimes(2);
+      expect(
+        chatState.sessions['alpha::one'].messages.map((row) => row.id),
+      ).toEqual(['new']);
+    },
+  );
+
   it('re-reads a displayed Session once when records were appended outside a Run', async () => {
     const loadChatHistory = vi
       .fn()

@@ -136,22 +136,27 @@ export function createChatController({
       lastHistoryInvalidationId,
     );
     lastHistoryInvalidationId = lastId;
-    if (overflowed) history.invalidatePreparedHistory();
     const reread = new Set();
+    if (overflowed) {
+      history.invalidatePreparedHistory();
+      for (const session of Object.values(chatState.sessions)) {
+        if (isDisplayedSession(session.agentId, session.sessionId))
+          reread.add(session);
+      }
+    }
     for (const target of targets) {
       history.invalidatePreparedHistory(target);
       if (!target.historyAppended) continue;
       const sessionState =
         chatState.sessions[sessionKey(target.agentAddress, target.sessionId)];
       if (
-        sessionState?.historyLoaded &&
-        !reread.has(sessionState.key) &&
+        sessionState &&
         isDisplayedSession(target.agentAddress, target.sessionId)
-      ) {
-        reread.add(sessionState.key);
-        void loadHistoryForSession(target.agentAddress, target.sessionId);
-      }
+      )
+        reread.add(sessionState);
     }
+    for (const session of reread)
+      void loadHistoryForSession(session.agentId, session.sessionId);
   }
 
   function errorMessage(error) {
@@ -642,7 +647,7 @@ export function createChatController({
       if (!isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
         continue;
       }
-      if (commandEndsMissed && sessionState.historyLoaded) {
+      if (commandEndsMissed) {
         // Only a read without a cursor (in full) also reads the reflections.
         const readsInFull = !sessionState.historyAfter;
         void loadHistoryForSession(
