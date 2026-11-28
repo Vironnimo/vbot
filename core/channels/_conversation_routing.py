@@ -55,6 +55,13 @@ def _anchor(channel_id: str, part: str) -> str:
     return f"ch-{channel_id}-h{hashlib.sha256(part.encode('utf-8')).hexdigest()}"
 
 
+def _anchor_session_id(conversation_key: str) -> str:
+    """Keep the durable pointer key even when a long Channel id exceeds the Session limit."""
+    if len(conversation_key) <= _SESSION_ID_MAX_LENGTH:
+        return conversation_key
+    return "ch-h" + hashlib.sha256(conversation_key.encode("utf-8")).hexdigest()
+
+
 def _anchor_part(platform_id: object) -> str:
     """Encode a platform id for a Session id, which allows only ``[A-Za-z0-9_-]``.
 
@@ -176,7 +183,10 @@ class ChannelSessionRouting:
         # pointer), so route through the pointer instead of straight to the anchor.
         conversation_key = self._derive_session_id(conversation)
         active = self._pointers.active_session_id(self._config.id, conversation_key)
-        route = RouteFacts(agent_id=self._config.agent_id, session_id=active or conversation_key)
+        route = RouteFacts(
+            agent_id=self._config.agent_id,
+            session_id=active or _anchor_session_id(conversation_key),
+        )
         return route, active is None
 
     def _leave_foreign_anchor(self, conversation: ConversationFacts, anchor: str) -> str:
@@ -200,7 +210,7 @@ class ChannelSessionRouting:
         fresh rather than reviving old history.
         """
         active = self._pointers.active_session_id(self._config.id, conversation_key)
-        return active or conversation_key
+        return active or _anchor_session_id(conversation_key)
 
     async def migrate_group_conversation(self, old_chat_id: str, new_chat_id: str) -> bool:
         """Repoint a group conversation anchor after a platform chat-id migration.
