@@ -132,7 +132,11 @@ def _strip_jsonc(text: str) -> str:
             while position >= 0 and result[position].isspace():
                 position -= 1
             if position >= 0 and result[position] == ",":
-                del result[position]
+                before = position - 1
+                while before >= 0 and result[before].isspace():
+                    before -= 1
+                if before >= 0 and result[before] not in ("{", "["):
+                    del result[position]
             result.append(character)
         else:
             result.append(character)

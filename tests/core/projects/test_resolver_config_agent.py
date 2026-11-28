@@ -460,10 +460,24 @@ def test_vbot_tool_override_replaces_repository_denials_until_cleared(
     agents: AgentStore, projects: ProjectStore, repo: Path
 ) -> None:
     _write_agent(repo, "builder.md", model="openai/gpt-5.2", permission={"task": "deny"})
+    codex_file = repo / ".codex/agents/reviewer.toml"
+    codex_file.parent.mkdir(parents=True)
+    codex_file.write_text(
+        'sandbox_mode="read-only"\nhooks="custom"\nweb_search="disabled"\n', encoding="utf-8"
+    )
     _project(projects, repo)
     policy = {"mode": "selected", "allowed": ["subagent"]}
     projects.set_override("vbot", "builder", "tool_access", policy)
+    project = projects.set_override("vbot", "reviewer", "tool_access", policy)
     resolver = _resolver(agents, projects, _openai_configured())
+    reviewer = next(
+        agent for agent in resolver.rescan_project(project).team if agent.agent_id == "reviewer"
+    )
+    report = {item.setting: item.status for item in reviewer.translations}
+    assert reviewer.status == "limited"
+    assert report["sandbox_mode"] == "translated"
+    assert report["hooks"] == "not_supported"
+    assert report["web_search"] == "overridden"
 
     overridden = resolver.resolve_agent("vbot", "builder")
     overridden_effective = resolver.effective_config("vbot", "builder")["tool_access"]

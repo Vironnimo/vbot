@@ -64,6 +64,13 @@ NO_SHELL = ALL_TOOLS - {"bash", "terminal"}
             "limited",
         ),
         (
+            "opencode",
+            "opencode.jsonc",
+            '{"agent":{"reviewer":{"tools":{/* no tool before the comma */ ,}}}}',
+            set(),
+            "needs_attention",
+        ),
+        (
             "codex",
             ".codex/agents/reviewer.toml",
             'name = "reviewer"\nmodel = [',
@@ -194,6 +201,13 @@ NO_SHELL = ALL_TOOLS - {"bash", "terminal"}
             "codex",
             ".codex/config.toml",
             '[features]\nshell_tool=false\n[agents.reviewer]\ndescription="Review"',
+            NO_SHELL,
+            "ready",
+        ),
+        (
+            "codex",
+            ".codex/config.toml",
+            '[features]\nshell_tool=false\ncustom=true\n[agents.reviewer]\ndescription="Review"',
             NO_SHELL,
             "limited",
         ),

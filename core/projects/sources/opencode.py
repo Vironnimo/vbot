@@ -209,6 +209,7 @@ class OpenCodeAdapter:
                         "Applied to matching vBot capabilities."
                         if mapped
                         else "No matching vBot Tool.",
+                        tool_selection=True,
                     )
                 )
             permissions = layer.get("permission", {})
@@ -263,6 +264,7 @@ class OpenCodeAdapter:
                         f"permission.{pattern}",
                         "not_supported" if usable and not matches else "translated",
                         detail,
+                        tool_selection=True,
                     )
                 )
         # Several foreign capabilities can share one vBot Tool; any allowed one grants it.
