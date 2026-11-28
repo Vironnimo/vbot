@@ -59,7 +59,9 @@ def test_placement_target_rule(store: AgentStore, caller, target, listed, wildca
     assert [agent.id for agent in store.private_agents("owner", roster)] == ["private", "sibling"]
 
 
-def test_placement_transitions_defaults_and_private_grants(store: AgentStore):
+def test_placement_transitions_defaults_and_private_grants(
+    store: AgentStore, deny_access, monkeypatch
+):
     owner = store.create("owner")
     helper = store.create("helper", placement=AgentPlacement("helper"))
     assert subagent_allowed_agents(owner.tools) == ["*"]
@@ -86,6 +88,17 @@ def test_placement_transitions_defaults_and_private_grants(store: AgentStore):
     with pytest.raises(AgentPlacementError) as refused:
         store.update("owner", placement=AgentPlacement("helper"))
     assert refused.value.reason == "has_private_agents"
+    store.update("helper", root_project_id="project")
+    deny_access(store.data_dir / "agents" / "helper" / "agent.json")
+    with pytest.raises(AgentError, match="incomplete"):
+        store.update("owner", placement=AgentPlacement("helper"))
+    with pytest.raises(AgentError, match="incomplete"):
+        store.private_agents("owner")
+    with pytest.raises(AgentError, match="incomplete"):
+        store.agents_rooted_in("project")
+    monkeypatch.undo()
+    assert [agent.id for agent in store.private_agents("owner")] == ["helper"]
+    assert [agent.id for agent in store.agents_rooted_in("project")] == ["helper"]
     for holder in ("owner", "outsider"):
         with pytest.raises(AgentError):
             store.update(holder, subagent_allow=["helper"])

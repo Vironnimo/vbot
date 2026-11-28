@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from core.agents._types import runtime_delegation_bindings
 from core.projects import (
     AgentResolutionError,
     InvalidAgentAddressError,
@@ -16,6 +17,7 @@ from core.projects import (
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.agents._types import RuntimeDelegationBinding
     from core.runtime.interfaces import RuntimeServices
 
 _LOGGER = get_logger("subagents")
@@ -50,7 +52,7 @@ def build_subagent_prompt_targets(
         agent.id,
         project_id,
         agent_tool_settings(agent.tools),
-        delegation_bindings=getattr(agent, "delegation_bindings", {}),
+        delegation_bindings=runtime_delegation_bindings(agent),
     )
 
 
@@ -60,7 +62,7 @@ def subagent_targets(
     project_id: str | None,
     tool_settings: Any,
     *,
-    delegation_bindings: Mapping[str, str | int] | None = None,
+    delegation_bindings: Mapping[str, RuntimeDelegationBinding] | None = None,
 ) -> list[SubAgentPromptTarget]:
     """Return the additional targets a caller with these Tool settings may select.
 
@@ -103,7 +105,7 @@ def _identity_targets(
     runtime: RuntimeServices,
     caller_agent_id: str,
     allowed: list[str],
-    delegation_bindings: Mapping[str, str | int],
+    delegation_bindings: Mapping[str, RuntimeDelegationBinding],
 ) -> list[SubAgentPromptTarget]:
     wildcard = "*" in allowed
     roster = runtime.agents.list()

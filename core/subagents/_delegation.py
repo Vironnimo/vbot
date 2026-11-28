@@ -61,6 +61,7 @@ from core.tools.tools import (
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.agents._types import RuntimeDelegationBinding
     from core.runtime.interfaces import RuntimeServices
     from core.sessions.session import ChatSession
 
@@ -502,7 +503,7 @@ def _target_binding(
     context: ToolContext,
     target_agent_id: str,
     target_project_id: str | None,
-) -> str | int | None:
+) -> RuntimeDelegationBinding | None:
     """Return an explicit Identity grant's captured incarnation, if it has one."""
     if (
         context.project_id is not None

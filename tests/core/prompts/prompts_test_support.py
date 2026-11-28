@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from core.agents._types import RuntimeDelegationBinding
 from core.agents.agents import Agent
 from core.channels import ChannelConfig
 from core.memory import MEMORY_PROMPT_MODE_AGENT_USER, MemoryPromptMode
@@ -92,7 +93,7 @@ class StubAgentStore:
     def list(self) -> list[PromptAgent]:
         return list(self._agents.values())
 
-    def delegation_target_allowed(self, target_id: str, binding: str | int) -> bool:
+    def delegation_target_allowed(self, target_id: str, binding: RuntimeDelegationBinding) -> bool:
         agent = self._agents.get(target_id)
         return agent is not None and getattr(agent, "created_at", None) == binding
 

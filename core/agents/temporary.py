@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
-from core.agents._types import Agent
+from core.agents._types import Agent, ScopedDelegationBinding
 from core.chat.errors import ChatSessionError
 from core.memory import MEMORY_PROMPT_MODE_OFF, MemoryPromptMode
 from core.permissions import (
@@ -24,8 +24,9 @@ from core.sessions import (
     SessionAddress,
     TemporarySessionBinding,
 )
+from core.settings import is_valid_agent_id
 from core.settings.normalizers import normalize_compaction_policy
-from core.tools.availability import ToolAccess, normalize_tool_access
+from core.tools.availability import ToolAccess, normalize_tool_access, subagent_allowed_agents
 from core.utils.errors import StorageError
 from core.utils.ids import new_id
 
@@ -262,6 +263,7 @@ class TemporaryAgent:
 class OwnedIdentityAgent(Agent):
     """A real Identity Agent with configuration scoped to one owned Session."""
 
+    scoped_delegation_bindings: dict[str, ScopedDelegationBinding] | None = None
     cwd: Path = field(default_factory=Path)
     instructions: str = ""
     prompt_blocks: list[str] | None = None
@@ -272,6 +274,41 @@ class OwnedIdentityAgent(Agent):
     @override
     def permission_ceiling(self) -> PermissionCeiling | None:
         return self.owned_ceiling
+
+
+def _owned_delegation(
+    agent: Agent, owner_tools: dict[str, Any], owner_bindings: dict[str, str | int]
+) -> tuple[list[str], dict[str, ScopedDelegationBinding]]:
+    """Combine target selection while preserving the proof each placement requires."""
+    from core.agents._delegation import validate_bindings
+
+    if validate_bindings(owner_bindings):
+        raise ValueError("Identity Session delegation bindings are invalid")
+    own_targets = subagent_allowed_agents(agent.tools)
+    owner_targets = subagent_allowed_agents(owner_tools)
+    own_wildcard = "*" in own_targets
+    owner_wildcard = "*" in owner_targets
+    if own_wildcard == owner_wildcard:
+        targets = [name for name in owner_targets if name in own_targets]
+    else:
+        targets = owner_targets if own_wildcard else own_targets
+    scoped_bindings = {}
+    for name in targets:
+        if not is_valid_agent_id(name):
+            continue
+        grants = (
+            (own_wildcard, agent.delegation_bindings.get(name)),
+            (owner_wildcard, owner_bindings.get(name)),
+        )
+        scoped_bindings[name] = ScopedDelegationBinding(
+            chat=tuple(proof for wildcard, proof in grants if not wildcard and proof is not None),
+            helper=(
+                tuple(proof for _, proof in grants if proof is not None)
+                if name in own_targets and name in owner_targets
+                else None
+            ),
+        )
+    return targets, scoped_bindings
 
 
 class TemporaryAgentRegistry:
@@ -334,7 +371,7 @@ class TemporaryAgentRegistry:
         if config.identity_agent is not None:
             self._identity(config.identity_agent, config.identity_incarnation)
             binding_config["working_project_id"] = project_id
-        if project_id is None and self._capture_delegation_bindings is not None:
+        if address.project_id is None and self._capture_delegation_bindings is not None:
             bindings = self._capture_delegation_bindings(config.tools)
             if bindings:
                 binding_config["delegation_bindings"] = bindings
@@ -482,7 +519,6 @@ class TemporaryAgentRegistry:
         from core.tools.availability import (
             bash_allowed_env_keys,
             intersect_tool_access,
-            subagent_allowed_agents,
         )
 
         agent = self._identity(config["identity_agent"], config.get("identity_incarnation"))
@@ -502,15 +538,10 @@ class TemporaryAgentRegistry:
             else [name for name in owner_skills if name in agent.allowed_skills]
         )
         tool_settings = {**deepcopy(agent.tools), **deepcopy(config["tools"])}
+        scoped_bindings = None
         if "subagent" in config["tools"]:
-            own_targets = subagent_allowed_agents(agent.tools)
-            owner_targets = subagent_allowed_agents(config["tools"])
-            targets = (
-                own_targets
-                if "*" in owner_targets
-                else owner_targets
-                if "*" in own_targets
-                else [name for name in owner_targets if name in own_targets]
+            targets, scoped_bindings = _owned_delegation(
+                agent, config["tools"], config.get("delegation_bindings", {})
             )
             tool_settings["subagent"] = {"allowed_agents": targets}
         if "bash" in config["tools"]:
@@ -535,6 +566,7 @@ class TemporaryAgentRegistry:
                     "project_memory_enabled",
                 }
             },
+            scoped_delegation_bindings=scoped_bindings,
             model=config.get("model_override") or agent.model,
             thinking_effort=(
                 config.get("thinking_effort_override")

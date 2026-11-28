@@ -145,7 +145,7 @@ def transition(
     ):
         return previous.placement
     if placement is not None and previous is not None:
-        roster = store.list()
+        roster = store.list_with_order().require_complete().agents
         if private_agents(agent_id, roster):
             raise AgentPlacementError("has_private_agents", "Move its private Agents first")
         if (
@@ -191,7 +191,7 @@ def reject_new_private_grants(store: AgentStore, agent: Agent, previous: Agent |
 def retarget_owner(store: AgentStore, old_id: str, new_id: str, binding: str | None) -> None:
     if binding is None:
         return
-    for agent in store.list_with_order().persisted.values():
+    for agent in store.list_with_order().require_complete().persisted.values():
         placement = agent.placement
         if (
             placement is not None

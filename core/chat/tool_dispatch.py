@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+from core.agents._types import runtime_delegation_bindings
 from core.chat._programmatic_tools import ProgrammaticTools
 from core.chat._skill_activation import _active_skill_env_keys
 from core.chat._tool_context import (
@@ -242,7 +243,7 @@ class ToolRound:
             skill_ceiling=getattr(context.skill_registry, "selection_ceiling", None),
             skill_env_keys=_active_skill_env_keys(session, context.skill_registry),
             tool_settings=agent_tool_settings(getattr(agent, "tools", {})),
-            delegation_bindings=dict(getattr(agent, "delegation_bindings", {})),
+            delegation_bindings=dict(runtime_delegation_bindings(agent)),
             emit_hook=lambda event_type, payload: _emit_tool_context_event(
                 run,
                 event_type,

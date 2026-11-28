@@ -399,7 +399,9 @@ def test_rename_removes_delegation_grants_left_for_the_new_id(store: AgentStore)
     assert [agent.id for agent in store.list()] == ["coder", "writer"]
 
 
-def test_a_pending_rename_blocks_other_renames_and_its_ids(store: AgentStore) -> None:
+def test_a_pending_rename_blocks_other_renames_and_its_ids(
+    store: AgentStore, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     store.create("coder", "Coder Agent")
     store.create("writer", "Writer")
     result = store.rename("coder", "researcher")
@@ -408,7 +410,17 @@ def test_a_pending_rename_blocks_other_renames_and_its_ids(store: AgentStore) ->
         store.rename("writer", "author")
     with pytest.raises(AgentError):
         store.create("coder")
+    if sys.platform == "win32":
+        with pytest.raises(AgentError):
+            store.create("Coder")
+        assert store.restore_target_problem("Coder") == "agent_id_taken"
 
+    deny_access(_record(store))
+    with pytest.raises(AgentError):
+        store.create("coder")
+    with pytest.raises(AgentError):
+        store.restore_target_problem("coder")
+    monkeypatch.undo()
     store.finish_rename(result.rename)
     assert store.create("coder").id == "coder"
     assert store.rename("writer", "author").agent.id == "author"
@@ -568,6 +580,8 @@ def test_a_rename_killed_while_reverting_rolls_back_on_the_next_start(
 
 def test_owner_rename_retargets_only_matching_private_agents_and_recovery_converges(
     store: AgentStore,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
 ):
     from dataclasses import replace
 
@@ -578,6 +592,13 @@ def test_owner_rename_retargets_only_matching_private_agents_and_recovery_conver
     store._write_agent(
         replace(orphan, placement=AgentPlacement("private", "owner", "2020-01-01T00:00:00Z"))
     )
+    deny_access(store.data_dir / "agents" / "private" / "agent.json")
+    with pytest.raises(AgentError, match="incomplete"):
+        store.rename("owner", "renamed")
+    monkeypatch.undo()
+    if pending := store.recover_rename():
+        store.finish_rename(pending)
+    assert [item.id for item in store.private_agents("owner")] == ["private"]
     result = store.rename("owner", "renamed")
     assert store.get("private").placement == AgentPlacement("private", "renamed", owner.created_at)
     assert persisted(store, "private")["model"] == ""

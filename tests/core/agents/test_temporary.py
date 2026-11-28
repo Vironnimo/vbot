@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.agents import AgentStore, TemporaryAgentConfig, TemporaryAgentRegistry
+from core.agents import AgentPlacement, AgentStore, TemporaryAgentConfig, TemporaryAgentRegistry
 from core.agents.temporary_execution import TemporaryExecutionGroups, TemporaryRunInput
 from core.chat import ChatError, ChatMessage, ChatSessionError
 from core.chat._run_permissions import session_permissions
@@ -235,11 +235,12 @@ def test_temporary_explicit_identity_grants_keep_their_first_incarnation(
 ) -> None:
     identities = AgentStore(tmp_path, sessions=sessions)
     if not future:
-        identities.create("target")
+        identities.create("target", placement=AgentPlacement("helper"))
     registry = TemporaryAgentRegistry(
         sessions, capture_delegation_bindings=identities.capture_delegation_bindings
     )
-    config = _config(tmp_path, tools={"subagent": {"allowed_agents": ["target"]}})
+    targets = ["target"] if future else ["*", "target"]
+    config = _config(tmp_path, tools={"subagent": {"allowed_agents": targets}})
 
     def create(participant: str = "peer") -> Any:
         return registry.create(
@@ -276,7 +277,7 @@ def test_temporary_explicit_identity_grants_keep_their_first_incarnation(
     [
         ({}, None),
         ({"subagent": {"allowed_agents": []}}, None),
-        ({"subagent": {"allowed_agents": ["*", "target"]}}, None),
+        ({"subagent": {"allowed_agents": ["*"]}}, None),
         ({"subagent": {"allowed_agents": ["target@project"]}}, None),
         ({"subagent": {"allowed_agents": ["target"]}}, "project"),
     ],
@@ -1226,6 +1227,52 @@ async def test_temporary_participants_use_actual_chat_and_independent_history(
         await groups.quiesce()
         await runtime.chat_run_manager.aclose()
         runtime.chat_sessions.close()
+
+
+def test_owned_identity_delegation_requires_both_grants_at_the_targets_current_placement(
+    tmp_path: Path, sessions: ChatSessionManager
+) -> None:
+    from core.subagents.catalog import build_subagent_prompt_targets
+
+    identities = AgentStore(tmp_path, sessions=sessions)
+    leader = identities.create("leader")
+    identities.create("reviewer")
+    runtime = cast(Any, SimpleNamespace(agents=identities, projects=SimpleNamespace(list=list)))
+    registry = TemporaryAgentRegistry(
+        sessions,
+        resolve_identity=identities.get,
+        prepare_config=lambda config, _: config,
+        capture_delegation_bindings=identities.capture_delegation_bindings,
+    )
+    config = _config(
+        tmp_path,
+        identity_agent="leader",
+        identity_incarnation=leader.created_at,
+        tools={"subagent": {"allowed_agents": ["reviewer"]}},
+    )
+    participant = registry.create(
+        owner_name="extension",
+        group_id="work",
+        participant_id="lead",
+        config=config,
+        project_id="project",
+    )
+
+    def targets() -> list[str]:
+        agent = registry.resolve(participant.address, generation_id=participant.generation_id)
+        return [item.agent_id for item in build_subagent_prompt_targets(runtime, agent, None)]
+
+    assert targets() == ["reviewer"]
+    identities.update("reviewer", placement=AgentPlacement("helper"))
+    assert targets() == []
+    identities.update("leader", subagent_allow=["*", "reviewer"])
+    assert targets() == ["reviewer"]
+    with identities.archive_files("reviewer", tmp_path / "retired-reviewer"):
+        pass
+    identities.create("reviewer", placement=AgentPlacement("helper"))
+    identities.update("leader", subagent_allow=["*"])
+    identities.update("leader", subagent_allow=["*", "reviewer"])
+    assert targets() == []  # The Session owner's earlier grant was for the original Helper.
 
 
 def test_owned_identity_keeps_identity_context_and_scopes_each_session(
