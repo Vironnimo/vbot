@@ -65,18 +65,16 @@ class FakeSessions:
             "marked_read": True,
         }
         self.archived: list[tuple[str, str, str | None]] = []
-        self.archived_members: dict[int, tuple[Any, ...]] = {}
+        self.archive_entries: dict[int, SimpleNamespace] = {}
         self.archive_ledger = SimpleNamespace(
-            members=lambda entry_key, **_kwargs: self.archived_members[entry_key],
-            entry=lambda entry_id: SimpleNamespace(
-                entry_key=next(
-                    key
-                    for key, members in self.archived_members.items()
-                    if f"arc_{members[0].address.session_id}" == entry_id
-                ),
-                kind="session",
+            members=lambda entry_key, **_kwargs: self.archive_entries[entry_key].members,
+            entry=lambda entry_id: next(
+                (entry for entry in self.archive_entries.values() if entry.entry_id == entry_id),
+                None,
             ),
-            finish_cleanup=lambda _entry_key: None,
+            entry_by_key=self.archive_entries.get,
+            update_facts=lambda key, patch: self.archive_entries[key].facts.update(patch),
+            finish_cleanup=lambda key: setattr(self.archive_entries[key], "cleanup_pending", False),
         )
         self.got: list[tuple[str, str, str | None]] = []
         self.forked: list[dict[str, Any]] = []
@@ -151,7 +149,9 @@ class FakeSessions:
         *,
         facts: Mapping[str, Any] | None = None,
         cleanup_pending: bool = False,
+        ephemeral_idle_before: str | None = None,
     ) -> Any:
+        assert ephemeral_idle_before is None, "Manual Session deletion has no idle cutoff"
         self.archived.append((address.agent_id, address.session_id, address.project_id))
         if self.archive_error is not None:
             raise self.archive_error
@@ -159,10 +159,19 @@ class FakeSessions:
             self.archive_started.set()
         if self.archive_release is not None:
             await self.archive_release.wait()
-        self.archived_members[len(self.archived)] = tuple(
-            SimpleNamespace(address=member) for member in (address, *self.review_forks(address))
+        ref = ArchiveEntryRef(entry_key=len(self.archived), entry_id=f"arc_{address.session_id}")
+        self.archive_entries[ref.entry_key] = SimpleNamespace(
+            entry_key=ref.entry_key,
+            entry_id=ref.entry_id,
+            kind="session",
+            facts=dict(facts or {}),
+            cleanup_pending=cleanup_pending,
+            members=tuple(
+                SimpleNamespace(address=member, generation_id=f"generation-{ref.entry_key}-{index}")
+                for index, member in enumerate((address, *self.review_forks(address)))
+            ),
         )
-        return ArchiveEntryRef(entry_key=len(self.archived), entry_id=f"arc_{address.session_id}")
+        return ref
 
     def newest_session_id(self, agent_id: str, project_id: str | None = None) -> str | None:
         self.listed.append((agent_id, project_id))
