@@ -322,8 +322,15 @@ class _SummaryCalibration(RecordingUsageRecorder):
         ("continuation", None, 4_321),
         ("continuation", 50_000, 4_321),
         ("summary_tail", None, None),
+        ("summary_tail", None, 10**400),
     ],
-    ids=["summary-model", "continuation-estimated", "continuation-measured", "unmeasured"],
+    ids=[
+        "summary-model",
+        "continuation-estimated",
+        "continuation-measured",
+        "unmeasured",
+        "oversized",
+    ],
 )
 async def test_compaction_request_reads_and_teaches_its_input_estimate_calibration(
     strategy: str, context_tokens: int | None, measured: int | None
@@ -332,7 +339,7 @@ async def test_compaction_request_reads_and_teaches_its_input_estimate_calibrati
     messages = [user("u1", "old"), assistant("a1", "old answer"), user("u2", "now")]
     recorder = _SummaryCalibration()
 
-    await compact(
+    checkpoint = await compact(
         messages,
         service=CompactionService(usage_recorder=cast(Any, recorder)),
         summary_adapter=summary,
@@ -362,6 +369,11 @@ async def test_compaction_request_reads_and_teaches_its_input_estimate_calibrati
     # A measured input teaches the target Model's calibration against the
     # uncorrected estimate of exactly the sent request, whatever the budget built on.
     reference = "openai/summary" if strategy == "summary_tail" else "openai/active"
+    if measured is not None and measured > 1_000_000_000:
+        assert checkpoint.usage is not None
+        assert "input_tokens" not in checkpoint.usage["model_call"]["usage"]
+        assert not recorder.input_estimates
+        return
     assert recorder.input_estimates == (
         [] if measured is None else [(reference, measured, 10 * sent + 5)]
     )

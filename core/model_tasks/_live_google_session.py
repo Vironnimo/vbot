@@ -40,6 +40,7 @@ from core.model_tasks._live_wire import (
     RELAY_SAMPLE_RATE,
     JsonObject,
     PlaybackReceipt,
+    TurnUsage,
     WireAudio,
     WireCaption,
     WireClosed,
@@ -141,7 +142,7 @@ class GoogleSession:
         # Set by goAway: the server ends this connection soon.
         self._go_away = False
         self._resume_by: float | None = None
-        self._usage: dict[str, int] = {}
+        self._usage = TurnUsage()
         # Announcement gate.
         self._turn_active = False
         self._turn_touched = 0.0
@@ -348,7 +349,7 @@ class GoogleSession:
         step.events.append(
             WireClosed(
                 reason=self._close_reason,
-                usage=dict(self._usage) or None,
+                usage=TurnUsage(self._usage) or None,
                 confirmed=self._close_reason is not None,
             )
         )
@@ -568,12 +569,12 @@ class GoogleSession:
             "reasoning_tokens": thoughts,
             "cache_read_tokens": _count(metadata, "cachedContentTokenCount"),
         }
-        if not any(counts.values()):
-            return
+        changed = False
         for key, value in counts.items():
-            if value:
-                self._usage[key] = self._usage.get(key, 0) + value
-        step.events.append(WireUsage(usage=dict(self._usage)))
+            if value and self._usage.add(key, value):
+                changed = True
+        if changed:
+            step.events.append(WireUsage(usage=TurnUsage(self._usage)))
 
 
 # Closes that report an error rather than an ended connection: invalid

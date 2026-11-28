@@ -241,6 +241,16 @@ async def test_invalid_request_options_fail_before_any_request(options: dict[str
             id="total-tokens-only",
         ),
         pytest.param(
+            {
+                **_vectors_for(["alpha", "beta"]),
+                "usage": {"prompt_tokens": 10**400, "total_tokens": 1_000_000_001, "cost": 0.04},
+            },
+            ([0.1], [0.2]),
+            None,
+            EmbeddingUsage(requests=1, cost_reports=1, cost=0.04),
+            id="oversized-tokens-preserve-charge-and-vectors",
+        ),
+        pytest.param(
             {**_vectors_for(["alpha", "beta"]), "usage": {"prompt_tokens": True, "cost": -1}},
             ([0.1], [0.2]),
             None,

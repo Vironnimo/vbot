@@ -476,6 +476,8 @@ async def test_local_cancelled_attempt_stays_unknown_and_cost_projection_keeps_s
             "catalog",
         ),
         ({"input_tokens": 1000, "output_tokens": 0, "cost": 0.3}, True, 0.3, "provider"),
+        ({"input_tokens": 1_000_000_001, "output_tokens": 0}, True, None, "unknown"),
+        ({"input_tokens": 10**400, "output_tokens": 0, "cost": 0.3}, True, 0.3, "provider"),
         ({"input_tokens": 1000, "output_tokens": 0}, False, None, "unknown"),
         (
             {
@@ -504,6 +506,8 @@ async def test_local_cancelled_attempt_stays_unknown_and_cost_projection_keeps_s
         "long-context",
         "cache-buckets",
         "provider-charge",
+        "oversized-input",
+        "provider-charge-with-oversized-input",
         "no-task-price",
         "go-allowance",
         "unknown-byok",
@@ -533,6 +537,9 @@ async def test_decision_consumption_values_the_task_without_falling_back_to_chat
         measured = dict(usage)
         valued = price_decision_usage(measured, pricing)
         assert measured == usage
+        if usage.get("input_tokens", 0) > 1_000_000_000:
+            assert "input_tokens" not in valued
+            assert valued["cost"]["source"] == expected_source
         await observer.finish(call_id, usage=valued)
         _, records = read_ledger(recorder)
         assert len(records) == 1
@@ -553,10 +560,9 @@ async def test_decision_consumption_values_the_task_without_falling_back_to_chat
         if "input_tokens_details" in usage:
             assert records[0].usage["cache_read_tokens"] == 200
             assert records[0].usage["cache_write_tokens"] == 300
-        if with_task_price:
-            await observer.update(call_id, {"output_tokens": 8})
-            _, updated = read_ledger(recorder)
-            assert updated[0].usage["cost"] == cost
+        await observer.update(call_id, {"output_tokens": 8})
+        _, updated = read_ledger(recorder)
+        assert updated[0].usage["cost"] == cost
     finally:
         recorder.close()
 

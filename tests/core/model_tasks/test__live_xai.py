@@ -30,6 +30,7 @@ from core.model_tasks._live_wire import (
 from core.model_tasks._live_xai import XaiLiveWire, open_xai_live_wire
 from core.model_tasks._live_xai_session import XaiSession
 from core.model_tasks.model_tasks import parse_task_model_target_id
+from core.model_tasks.task_execution import task_usage
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -788,6 +789,16 @@ def test_usage_accumulates_numeric_counts_and_ignores_empty_usage():
         session.receive(_done(f"empty-{index}", usage={}))
     assert session.receive(_done("r2", usage={"input_tokens": 3, "output_tokens": 5})).events == []
     assert session.finish()[-1].usage == {"input_tokens": 4, "output_tokens": 5}
+    for index, count in enumerate((1_000_000_001, 1_000_000_000, 6)):
+        session.receive(_done(f"later-{index}", usage={"input_tokens": count, "cost": 0.25}))
+    usage = session.finish()[-1].usage
+    assert usage is not None
+    assert task_usage(usage) == {
+        "input_tokens": 1_000_000_010,
+        "output_tokens": 5,
+        "reported_cost_usd": 0.75,
+        "request_token_parts": {"input_tokens": [4, 1_000_000_000, 6]},
+    }
 
 
 # -- socket wire ---------------------------------------------------------------

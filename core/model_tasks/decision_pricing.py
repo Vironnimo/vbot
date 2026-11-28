@@ -7,6 +7,7 @@ from typing import Any
 
 from core.models.pricing import TokenPricing, nonnegative_amount, price_usage, project_cost
 from core.providers._opencode_usage import opencode_usage
+from core.usage import normalize_request_usage
 
 
 def pricing_for_decision(model: Any | None) -> TokenPricing | None:
@@ -36,15 +37,17 @@ def price_decision_usage(usage: Mapping[str, Any], pricing: TokenPricing | None)
     Unknown task prices explicitly prevent the ledger's general Chat-price
     fallback. A finite Provider-reported charge remains authoritative.
     """
-    result = {**usage, **opencode_usage(usage)}
-    details = usage.get("input_tokens_details")
-    if isinstance(details, Mapping):
-        for wire_name, canonical_name in (
-            ("cached_tokens", "cache_read_tokens"),
-            ("cache_write_tokens", "cache_write_tokens"),
-        ):
-            if canonical_name not in result and wire_name in details:
-                result[canonical_name] = details[wire_name]
+    result: dict[str, Any] = {**usage, **opencode_usage(usage)}
+    result.pop("request_token_parts", None)
+    for details_key, wire_name, canonical_name in (
+        ("input_tokens_details", "cached_tokens", "cache_read_tokens"),
+        ("input_tokens_details", "cache_write_tokens", "cache_write_tokens"),
+        ("output_tokens_details", "reasoning_tokens", "reasoning_tokens"),
+    ):
+        details = usage.get(details_key)
+        if isinstance(details, Mapping) and canonical_name not in result and wire_name in details:
+            result[canonical_name] = details[wire_name]
+    result = normalize_request_usage(result)
     reported = nonnegative_amount(result.get("reported_cost_usd"))
     if reported is None:
         reported = nonnegative_amount(result.get("cost"))
@@ -55,7 +58,10 @@ def price_decision_usage(usage: Mapping[str, Any], pricing: TokenPricing | None)
     ] == "provider":
         result["cost"] = existing
         return result
-    result["cost"] = price_usage(result, pricing)
+    cost = price_usage(result, pricing)
+    if pricing is not None and cost["source"] == "unknown":
+        cost["pricing"] = pricing.to_dict()
+    result["cost"] = cost
     return result
 
 

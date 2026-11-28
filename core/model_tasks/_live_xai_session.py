@@ -32,6 +32,7 @@ from core.model_tasks._live_wire import (
     RELAY_SAMPLE_RATE,
     JsonObject,
     PlaybackReceipt,
+    TurnUsage,
     WireAudio,
     WireCaption,
     WireClosed,
@@ -176,7 +177,7 @@ class XaiSession:
         self._wall_clock = wall_clock
         self._started = False
         self._close_reason: str | None = None
-        self._usage: dict[str, int | float] = {}
+        self._usage = TurnUsage()
         # Accounting identities must survive the whole call, not just recent events.
         self._usage_responses: set[str] = set()
         # Response gate.
@@ -363,7 +364,7 @@ class XaiSession:
         step.events.append(
             WireClosed(
                 reason=self._close_reason,
-                usage=dict(self._usage) or None,
+                usage=TurnUsage(self._usage) or None,
                 confirmed=self._close_reason is not None,
             )
         )
@@ -776,11 +777,10 @@ class XaiSession:
             return
         changed = False
         for key, value in usage.items():
-            if isinstance(value, int | float) and not isinstance(value, bool):
-                self._usage[key] = self._usage.get(key, 0) + value
+            if self._usage.add(key, value):
                 changed = True
         if changed:
-            step.events.append(WireUsage(usage=dict(self._usage)))
+            step.events.append(WireUsage(usage=TurnUsage(self._usage)))
 
 
 def _is_user_speech(item: Any) -> TypeGuard[JsonObject]:

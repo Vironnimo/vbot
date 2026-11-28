@@ -21,6 +21,7 @@ import httpx
 from core.attachments import sniff_media_type
 from core.model_tasks.image_types import ImageInput
 from core.model_tasks.video_types import VideoGenerationResult
+from core.providers._gemini_wire import _normalize_gemini_usage
 from core.providers.errors import (
     ProviderContentRefusedError,
     ProviderError,
@@ -664,24 +665,15 @@ def _interactions_usage(raw: Any) -> JsonObject | None:
     if not isinstance(raw, Mapping):
         return None
 
-    def count(name: str) -> int | None:
-        value = raw.get(name)
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-        return None
-
-    input_tokens = count("total_input_tokens")
-    output_tokens = count("total_output_tokens")
-    thought_tokens = count("total_thought_tokens")
-    usage: JsonObject = {}
-    if input_tokens is not None:
-        usage["input_tokens"] = input_tokens
-        usage["cache_read_tokens"] = count("total_cached_tokens") or 0
-    if output_tokens is not None or thought_tokens is not None:
-        usage["output_tokens"] = (output_tokens or 0) + (thought_tokens or 0)
-    if thought_tokens is not None:
-        usage["reasoning_tokens"] = thought_tokens
-    return usage or None
+    fields = {
+        "total_input_tokens": "promptTokenCount",
+        "total_cached_tokens": "cachedContentTokenCount",
+        "total_output_tokens": "candidatesTokenCount",
+        "total_thought_tokens": "thoughtsTokenCount",
+    }
+    return _normalize_gemini_usage(
+        {canonical: raw[key] for key, canonical in fields.items() if key in raw}
+    )
 
 
 _OPENROUTER_JOB = _JobWire(

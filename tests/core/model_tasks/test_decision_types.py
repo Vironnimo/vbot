@@ -85,10 +85,22 @@ def test_rejects_incomplete_or_unusable_provider_answers(answer):
     assert error.value.code == "invalid_result"
 
 
-@pytest.mark.parametrize("key", ["cost", "input_tokens"])
-def test_rejects_provider_usage_outside_the_numeric_range(key):
+def test_rejects_provider_cost_outside_the_numeric_range():
     payload = copy.deepcopy(RESULT)
-    payload["usage"][key] = 10**400
+    payload["usage"]["cost"] = 10**400
     with pytest.raises(DecisionError) as error:
         validate_answers(payload, QUESTIONS)
     assert error.value.code == "invalid_result"
+
+
+def test_oversized_usage_does_not_invalidate_decision_answers():
+    payload = copy.deepcopy(RESULT)
+    payload["usage"] = {
+        "input_tokens": 10**400,
+        "output_tokens": 3,
+        "output_tokens_details": {"reasoning_tokens": 1_000_000_001},
+        "cost": 0.01,
+    }
+    result = validate_answers(payload, QUESTIONS)
+    assert result["answers"] == RESULT["answers"]
+    assert result["usage"] == {"output_tokens": 3, "cost": 0.01}

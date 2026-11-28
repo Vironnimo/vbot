@@ -42,6 +42,7 @@ from core.model_tasks.options import (
 )
 from core.providers.errors import ProviderError
 from core.providers.task_client import ProviderTaskClient, TaskRequestRoute, merge_extra_options
+from core.usage import request_token_count
 
 JsonObject = dict[str, Any]
 EMBEDDINGS_ENDPOINT = "/embeddings"
@@ -259,7 +260,7 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             return None
         metadata = payload.get("usageMetadata") if isinstance(payload, Mapping) else None
         tokens = metadata.get("promptTokenCount") if isinstance(metadata, Mapping) else None
-        return {"input_tokens": tokens} if _non_negative_int(tokens) is not None else None
+        return {"input_tokens": tokens} if request_token_count(tokens) is not None else None
 
 
 def _build_embeddings_payload(
@@ -504,10 +505,10 @@ def _parse_embedding_usage(raw: Any) -> EmbeddingUsage:
 
     if not isinstance(raw, dict):
         return EmbeddingUsage(requests=1)
-    input_tokens = _non_negative_int(raw.get("prompt_tokens"))
+    input_tokens = request_token_count(raw.get("prompt_tokens"))
     if input_tokens is None:
-        input_tokens = _non_negative_int(raw.get("input_tokens"))
-    total_tokens = _non_negative_int(raw.get("total_tokens"))
+        input_tokens = request_token_count(raw.get("input_tokens"))
+    total_tokens = request_token_count(raw.get("total_tokens"))
     if total_tokens is None and input_tokens is not None:
         total_tokens = input_tokens
     cost = _non_negative_number(raw.get("cost"))
@@ -521,12 +522,6 @@ def _parse_embedding_usage(raw: Any) -> EmbeddingUsage:
         cost=cost or 0.0,
         input_token_reports=int(input_tokens is not None),
     )
-
-
-def _non_negative_int(value: Any) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    return None
 
 
 def _non_negative_number(value: Any) -> float | None:

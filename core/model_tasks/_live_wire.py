@@ -19,6 +19,8 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from core.usage import MAX_REQUEST_TOKENS, request_token_count, set_request_token_sum
+
 JsonObject = dict[str, Any]
 
 MEDIA_WEBRTC = "webrtc"
@@ -120,6 +122,35 @@ class WireUsage:
     """Cumulative provider usage for the call."""
 
     usage: JsonObject
+
+
+class TurnUsage(dict[str, Any]):
+    """Cumulative Usage from independent measured turns, including bounded subtotals."""
+
+    def add(self, key: str, value: Any) -> bool:
+        if (
+            key == "request_token_parts"
+            or isinstance(value, bool)
+            or not isinstance(value, int | float)
+        ):
+            return False
+        previous = self.get(key, 0)
+        if key.endswith("_tokens"):
+            count = request_token_count(value)
+            if count is None:
+                return False
+            if previous + count > MAX_REQUEST_TOKENS:
+                # Each subtotal contains only verified turns. Compact adjacent counts
+                # so a long call needs no per-turn history.
+                parts = list(self.get("request_token_parts", {}).get(key, [previous]))
+                if parts[-1] + count <= MAX_REQUEST_TOKENS:
+                    parts[-1] += count
+                else:
+                    parts.append(count)
+                set_request_token_sum(self, key, parts)
+                return True
+        self[key] = previous + value
+        return True
 
 
 @dataclass(frozen=True)
