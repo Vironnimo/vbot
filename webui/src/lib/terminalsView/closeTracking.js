@@ -6,6 +6,13 @@
 // failed stop must surface to whichever controller is mounted then.
 export const closingIds = new Set();
 
+// Already-started list reads in any mounted controller predate this removal.
+export let removalRevision = 0;
+
+export function noteTerminalRemoved() {
+  removalRevision += 1;
+}
+
 export const closeFailureListeners = new Set();
 
 export function notifyCloseFailed(terminalId, message) {

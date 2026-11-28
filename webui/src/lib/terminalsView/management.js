@@ -3,7 +3,6 @@ import {
   reconcileTerminalLaunchHistory,
   mergeTerminalSummary,
   reconcileGroup,
-  reconcileSingleGroup,
   errorMessage,
 } from './state.js';
 
@@ -14,6 +13,7 @@ export function createTerminalManagement({
   isUnavailable,
   loadTerminals,
   reconcileStreams,
+  selectGroup,
 }) {
   async function createGroup(name) {
     if (state.groupActionPending || !name?.trim() || isUnavailable()) {
@@ -23,9 +23,9 @@ export function createTerminalManagement({
     state.actionError = '';
     try {
       const result = await api.createTerminalGroup(name.trim());
-      const group = reconcileSingleGroup(state, result?.group);
+      const group = reconcileGroup(state, result?.group);
       if (group) {
-        state.selectedGroupId = group.group_id;
+        selectGroup(group.group_id);
       }
       return group;
     } catch (error) {

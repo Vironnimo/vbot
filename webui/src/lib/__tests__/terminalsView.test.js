@@ -192,9 +192,22 @@ describe('terminal catalog', () => {
     expect(state.terminals).toEqual([]);
     expect(state.groups).toEqual([]);
 
+    const [outdatedList, finishList] = deferred();
+    api.listTerminals
+      .mockReturnValueOnce(outdatedList)
+      .mockResolvedValueOnce({ groups: [], terminals: [] });
+    const reading = controller.loadTerminals({ silent: true });
     finishKill({});
     await expect(closing).resolves.toBe(true);
     expect(api.forgetTerminal).toHaveBeenCalledWith('term-1');
+    finishList({
+      groups: [manual({ terminal_count: 1 })],
+      terminals: [terminal('term-1')],
+    });
+    await reading;
+    expect(state.terminals).toEqual([]);
+    expect(state.groups).toEqual([]);
+    expect(streams).toHaveLength(1);
   });
 
   it('forgets a finished terminal without stopping it and keeps the user group count in sync', async () => {
@@ -287,6 +300,18 @@ describe('terminal catalog', () => {
     controller.selectGroup('g1');
     expect(Object.keys(state.streams)).toEqual(['term-1']);
 
+    // A pin from another window moves the selection off the canvas.
+    api.listTerminals.mockResolvedValueOnce({
+      groups: [userGroup('g1', 'Work', 1), userGroup('g2', 'Play', 2)],
+      terminals: [
+        terminal('term-1', { group_id: 'g2' }),
+        terminal('term-2', { group_id: 'g2' }),
+        terminal('term-3', { group_id: 'g1' }),
+      ],
+    });
+    await controller.loadTerminals();
+    expect(state.selectedTerminalId).toBe('term-3');
+
     // A group removed elsewhere falls back to the first remaining group.
     api.listTerminals.mockResolvedValueOnce({
       groups: [userGroup('g2', 'Play', 1)],
@@ -326,6 +351,10 @@ describe('terminal catalog', () => {
 
     expect(group?.group_id).toBe('new-group');
     expect(state.selectedGroupId).toBe('new-group');
+    expect(state.selectedTerminalId).toBe('');
+    expect(Object.keys(state.streams)).toEqual([]);
+    controller.selectGroup('auto:manual');
+    expect(state.selectedTerminalId).toBe('term-1');
   });
 });
 

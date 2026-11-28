@@ -195,16 +195,18 @@ export function reconcileTerminalList(state, result) {
   ) {
     state.historyTerminalId = '';
   }
+  return reconcileTerminalSelection(state);
+}
+
+export function reconcileTerminalSelection(state) {
+  const visible = visibleTerminals(state);
   if (
-    state.selectedTerminalId &&
-    state.terminals.some(
+    !visible.some(
       (terminal) => terminal.terminal_id === state.selectedTerminalId,
     )
   ) {
-    return state.selectedTerminalId;
+    state.selectedTerminalId = visible[0]?.terminal_id ?? '';
   }
-  const firstVisible = visibleTerminals(state)[0];
-  state.selectedTerminalId = firstVisible?.terminal_id ?? '';
   return state.selectedTerminalId;
 }
 
@@ -311,17 +313,6 @@ export function reconcileGroup(state, group) {
     state.groups[index] = { ...state.groups[index], ...group };
   }
   return group;
-}
-
-export function reconcileSingleGroup(state, group) {
-  const merged = reconcileGroup(state, group);
-  if (merged) {
-    reconcileTerminalList(state, {
-      groups: state.groups,
-      terminals: state.terminals,
-    });
-  }
-  return merged;
 }
 
 export function errorMessage(error) {
