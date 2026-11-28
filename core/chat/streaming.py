@@ -51,6 +51,7 @@ from core.runs import (
     RunInterruptedError,
 )
 from core.tools import registry_tool_name
+from core.usage import normalize_request_usage
 from core.utils.errors import ProviderError, VBotError
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
@@ -888,8 +889,10 @@ class StreamingAccumulator:
     def _add_usage(self, delta: JsonObject) -> None:
         from core.models.pricing import nonnegative_amount, project_cost
 
+        raw_delta = delta
+        delta = normalize_request_usage(delta)
         usage = dict(self._usage or {})
-        primary_count = 0
+        has_counter = False
         for token_key in ("input_tokens", "output_tokens"):
             if token_key not in delta:
                 continue
@@ -897,7 +900,7 @@ class StreamingAccumulator:
             if isinstance(token_count, bool) or not isinstance(token_count, int) or token_count < 0:
                 raise StreamingDeltaError(f"usage delta {token_key} must be a non-negative integer")
             usage[token_key] = token_count
-            primary_count += 1
+            has_counter = True
         reported_cost = nonnegative_amount(delta.get("reported_cost_usd"))
         snapshot = project_cost(delta.get("cost"))
         if snapshot is not None:
@@ -905,10 +908,6 @@ class StreamingAccumulator:
             if snapshot["source"] == "unknown" and reported_cost is None:
                 usage.pop("reported_cost_usd", None)
         speed_rate = reported_speed(delta.get(REPORTED_SPEED_FIELD))
-        if primary_count == 0 and reported_cost is None and snapshot is None and speed_rate is None:
-            raise StreamingDeltaError(
-                "usage delta must include a primary token count, reported cost, or decode speed"
-            )
         for detail_key in ("cache_read_tokens", "cache_write_tokens", "reasoning_tokens"):
             detail_tokens = delta.get(detail_key)
             if (
@@ -917,6 +916,20 @@ class StreamingAccumulator:
                 and detail_tokens >= 0
             ):
                 usage[detail_key] = detail_tokens
+                has_counter = True
+        if (
+            not has_counter
+            and reported_cost is None
+            and snapshot is None
+            and speed_rate is None
+            and "last_request_usage" not in delta
+            and delta is raw_delta
+        ):
+            raise StreamingDeltaError(
+                "usage delta must include a token count, reported cost, or decode speed"
+            )
+        if isinstance(parts := delta.get("request_token_parts"), dict):
+            usage["request_token_parts"] = {**usage.get("request_token_parts", {}), **parts}
         if reported_cost is not None:
             usage["reported_cost_usd"] = reported_cost
         for measurement in (REPORTED_SPEED_FIELD, REPORTED_DURATION_FIELD):
@@ -928,7 +941,12 @@ class StreamingAccumulator:
             if not isinstance(final, dict):
                 raise StreamingDeltaError("last_request_usage must be an object")
             previous = usage.get("last_request_usage")
-            last = dict(previous) if final and isinstance(previous, dict) else {}
+            # Only the wire's explicit empty snapshot starts another physical attempt.
+            last = (
+                dict(previous)
+                if raw_delta["last_request_usage"] and isinstance(previous, dict)
+                else {}
+            )
             for token_key in (
                 "input_tokens",
                 "output_tokens",
@@ -958,7 +976,8 @@ class StreamingAccumulator:
             if (last_cost := project_cost(final.get("cost"))) is not None:
                 last["cost"] = last_cost
             usage["last_request_usage"] = last
-        self._usage = usage
+        if usage:
+            self._usage = normalize_request_usage(usage)
 
     def _add_finish(self, delta: JsonObject) -> None:
         reason = delta.get("reason")
@@ -978,6 +997,8 @@ def finalize_model_response(response: JsonObject) -> JsonObject:
     Adapter's response, or parse the resulting text again during ingestion.
     """
     result = dict(response)
+    if isinstance(usage := result.get("usage"), dict):
+        result["usage"] = normalize_request_usage(usage)
     content = result.get("content")
     reasoning = result.get("reasoning")
     if isinstance(content, str) and (reasoning is None or isinstance(reasoning, str)):

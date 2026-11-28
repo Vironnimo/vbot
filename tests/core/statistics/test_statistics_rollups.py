@@ -694,6 +694,7 @@ async def test_a_run_row_sums_its_steps_tools_and_requests(
                     "input_tokens": 30,
                     "output_tokens": 20,
                     "cache_read_tokens": 6,
+                    "reasoning_tokens": 2**62,  # Invalid counter alongside a real charge.
                     "reported_cost_usd": 0.25,
                 },
             ),

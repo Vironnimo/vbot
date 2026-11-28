@@ -120,6 +120,29 @@ def test_compaction_checkpoint_commits_only_while_its_cursor_is_current(manager)
     assert [message.id for message in committed.messages] == [checkpoint.id]
     latest = session.load_since()
     assert latest is not None and committed.cursor == latest.cursor
+    # Older checkpoints carried raw Provider measurements both in the Compaction call
+    # and in the projected tail. Keep its actual bill and the valid sibling in each.
+    usage = {"input_tokens": 17, "output_tokens": 2**62, "reported_cost_usd": 0.2}
+    tail = ChatMessage.assistant(model="test", content="done").to_dict()
+    projection = [*(checkpoint.projection or []), {**tail, "usage": usage}]
+
+    def older_usage(connection):
+        connection.execute(
+            "UPDATE checkpoint_entries SET usage_extra_json=?",
+            (json.dumps({"model_call": {"model": "test", "usage": usage}}),),
+        )
+        connection.execute(
+            "UPDATE checkpoint_projections SET projection_json=?", (json.dumps(projection),)
+        )
+
+    manager.database.write(older_usage)
+    historical = session.load_since()
+    assert historical is not None
+    checkpoint_row = historical.messages[-1]
+    measured = {"input_tokens": 17, "reported_cost_usd": 0.2}
+    assert checkpoint_row.usage["model_call"]["usage"] == measured
+    assert checkpoint_row.projection[-1]["usage"] == measured
+    assert manager.usage_history()[-1]["usage"] == measured
     assert manager.prompt_pin(session.address, PINNED_SKILL_CATALOG_SLOT) == {"catalog": "new"}
     assert manager.seen_skills(session.address) == frozenset({"alpha"})
     assert manager.prompt_cache_affinity_id(session.address) == affinity

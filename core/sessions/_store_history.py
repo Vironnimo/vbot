@@ -28,6 +28,7 @@ from core.sessions._types import (
     SessionRunRecord,
 )
 from core.sessions.errors import SessionNotFoundError
+from core.usage import MAX_REQUEST_TOKENS
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
@@ -136,8 +137,25 @@ _SESSION_USAGE_KEYS = (
     "cache_write_tokens",
     "reasoning_tokens",
 )
-# Every Assistant turn counts; a counter it does not report counts as zero.
-_USAGE_SUMS = ", ".join(f"COALESCE(SUM(a.{key}), 0) AS {key}" for key in _SESSION_USAGE_KEYS)
+
+
+def _usage_sum(key: str) -> str:
+    # Keep the common case column-only. An exceptional total needs the same proof
+    # as in-memory Usage: an array of bounded physical counts with that exact sum.
+    path = f"'$.request_token_parts.{key}'"
+    valid = f"part.type = 'integer' AND part.atom BETWEEN 0 AND {MAX_REQUEST_TOKENS}"
+    return f"""COALESCE(SUM(CASE
+        WHEN a.{key} BETWEEN 0 AND {MAX_REQUEST_TOKENS} THEN a.{key}
+        WHEN a.{key} > {MAX_REQUEST_TOKENS}
+            AND json_type(a.usage_extra_json, {path}) = 'array'
+            AND a.{key} = (SELECT SUM(CASE WHEN {valid} THEN part.atom END)
+                FROM json_each(a.usage_extra_json, {path}) AS part
+                HAVING COUNT(*) = COUNT(CASE WHEN {valid} THEN 1 END))
+            THEN a.{key}
+        ELSE 0 END), 0) AS {key}"""
+
+
+_USAGE_SUMS = ", ".join(_usage_sum(key) for key in _SESSION_USAGE_KEYS)
 _USAGE_SQL = f"""
 SELECT {_USAGE_SUMS}
 FROM entries AS e

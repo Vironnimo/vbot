@@ -683,6 +683,7 @@ def test_output_timing_breaks_answer_window_on_new_hidden_reasoning_meta_only(
         {"input_tokens": 250, "output_tokens": 80},
         {"reported_cost_usd": 0.0},
         {"output_tokens": 2572},
+        {"reasoning_tokens": 12},
         {
             "input_tokens": 250,
             "output_tokens": 80,
@@ -704,6 +705,7 @@ def test_output_timing_breaks_answer_window_on_new_hidden_reasoning_meta_only(
         "counts",
         "cost-only",
         "partial",
+        "detail-only",
         "token-details",
         "provider-rate-and-window",
         "provider-rate-only",
@@ -746,6 +748,26 @@ def test_usage_keeps_the_last_physical_request_across_partial_snapshots() -> Non
     )
     final_usage = accumulator.finalize_assistant_fields().usage
     assert final_usage is not None and final_usage["last_request_usage"] == {"output_tokens": 1}
+
+    total = 1_000_000_001
+    accumulator.add_delta(
+        {
+            "type": "usage",
+            "input_tokens": total,
+            "request_token_parts": {"input_tokens": [1_000_000_000, 1]},
+            "output_tokens": 2**80,
+            "last_request_usage": {"input_tokens": 1, "output_tokens": 2**80},
+            "reported_cost_usd": 0.25,
+        }
+    )
+    measured = accumulator.usage
+    assert measured is not None and measured["input_tokens"] == total
+    assert measured["request_token_parts"] == {"input_tokens": [1_000_000_000, 1]}
+    assert measured["output_tokens"] == 11 and measured["reported_cost_usd"] == 0.25
+    assert measured["last_request_usage"] == {"input_tokens": 1, "output_tokens": 1}
+    accumulator.add_delta({"type": "usage", "last_request_usage": {"output_tokens": 2**80}})
+    accumulator.add_delta({"type": "usage", "input_tokens": 2**80})
+    assert accumulator.usage == measured
 
 
 @pytest.mark.parametrize("invalid", [None, [], {"input_tokens": -1}, {"output_tokens": True}])

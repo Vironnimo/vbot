@@ -370,7 +370,7 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
             model="test",
             content="measured",
             usage={
-                "input_tokens": 100,
+                "input_tokens": 1_000_000_000,
                 "output_tokens": 20,
                 "cache_read_tokens": 60,
                 "cache_write_tokens": 5,
@@ -381,7 +381,10 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
             model="test",
             content="estimated input",
             usage={
-                "input_tokens": 80,
+                "input_tokens": 1_000_000_080,
+                "request_token_parts": {"input_tokens": [1_000_000_000, 80]},
+                "cache_write_tokens": 2**80,
+                "reported_cost_usd": 0.15,
                 "output_tokens": 10,
                 "input_tokens_estimated": True,
                 "output_tokens_estimated": False,
@@ -407,12 +410,30 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
     session.append_many(messages[1:])
     complete_run(session, summary("second"))
 
+    # Older writers accepted arbitrary SQLite integers. Two such values overflow SUM.
+    manager.database.write(
+        lambda connection: connection.execute(
+            "UPDATE assistant_entries SET cache_write_tokens = 9223372036854775807 "
+            "WHERE entry_key IN (SELECT entry_key FROM entries WHERE entry_id IN (?, ?))",
+            (messages[1].id, messages[2].id),
+        )
+    )
     # The page contains only the footer. Both scopes include off-page steps.
     page = read(session, limit=1)
     assert page.session_usage == aggregate_session_usage(messages)
     assert page.run_usage == aggregate_session_usage(messages[1:])
+    assert page.session_usage["input_tokens"] == 2_000_000_130
+    assert page.session_usage["cache_write_tokens"] == 5
+    reloaded = session.load_since()
+    assert reloaded is not None
+    assert [m.usage for m in reloaded.messages if m.role == "assistant"] == [
+        m.usage for m in messages
+    ]
     fork = asyncio.run(manager.fork(session.address))
     assert read(fork, limit=1).run_usage == page.run_usage
+    asyncio.run(manager.archive(session.address))
+    exported = {row["message_id"]: row["usage"] for row in manager.usage_history()}
+    assert exported[messages[1].id] == messages[1].usage
 
 
 def test_output_measurements_follow_the_full_current_view_across_pages_forks_and_edits(manager):
@@ -426,6 +447,14 @@ def test_output_measurements_follow_the_full_current_view_across_pages_forks_and
     latency = {"first_token_ms": 20, "duration_ms": 25}
     short = ChatMessage.assistant(content="yes", model="provider/second", usage={"speed": latency})
     session.append_many([question, measured, next_question, short, ChatMessage.user("latest")])
+    manager.database.write(
+        lambda connection: connection.execute(
+            "UPDATE assistant_entries SET usage_extra_json=json_set(usage_extra_json,"
+            "'$.speed.tokens',1000000001,'$.speed.output_tokens_per_second',999) "
+            "WHERE entry_key=(SELECT entry_key FROM entries WHERE entry_id=?)",
+            (short.id,),
+        )
+    )
     expected_speed = {**speed, "model": measured.model, "message_id": measured.id}
     expected_latency = {**latency, "model": short.model, "message_id": short.id}
     newest = read(session, limit=1)

@@ -309,8 +309,12 @@ async def test_missing_usage_is_estimated_from_the_sent_request_and_answer(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reported",
-    [{"output_tokens": 2572}, {"input_tokens": 0, "output_tokens": 2572}],
-    ids=["output-only", "zero-input"],
+    [
+        {"output_tokens": 2572},
+        {"input_tokens": 0, "output_tokens": 2572},
+        {"input_tokens": 1_000_000_001, "output_tokens": 2572, "reported_cost_usd": 0.12},
+    ],
+    ids=["output-only", "zero-input", "oversized-input"],
 )
 async def test_unusable_provider_input_is_estimated_and_measured_output_kept(
     tmp_path: Path, reported: JsonObject
@@ -321,7 +325,9 @@ async def test_unusable_provider_input_is_estimated_and_measured_output_kept(
 
     assert answer.usage is not None
     estimated_input = answer.usage["input_tokens"]
-    assert estimated_input > 0
+    assert 0 < estimated_input < 1_000_000_000
+    if "reported_cost_usd" in reported:
+        assert answer.usage["cost"]["amount_usd"] == reported["reported_cost_usd"]
     assert _counters(answer.usage) == {
         "input_tokens": estimated_input,
         "input_tokens_estimated": True,

@@ -18,6 +18,7 @@ from core.sessions._types import (
     SessionMessagePage,
 )
 from core.sessions.errors import SessionPageCursorError
+from core.usage import MAX_REQUEST_TOKENS
 
 if TYPE_CHECKING:
     from core.sessions._store_lineage import ViewRange
@@ -73,6 +74,13 @@ def _output_measurement_rows(
         ("output_latency", "first_token_ms", ">="),
     ):
         value = f"json_extract(a.usage_extra_json, '$.speed.{field}')"
+        tokens = "json_extract(a.usage_extra_json, '$.speed.tokens')"
+        valid_rate = (
+            f"AND NOT (COALESCE(json_type(a.usage_extra_json, '$.speed.tokens'), '') "
+            f"IN ('integer','real') AND {tokens} > {MAX_REQUEST_TOKENS}) "
+            if name == "output_speed"
+            else ""
+        )
         rows = _store_lineage.ordered_rows(
             connection,
             ranges,
@@ -84,7 +92,7 @@ def _output_measurement_rows(
                 "e.role = 'assistant' AND EXISTS (SELECT 1 FROM assistant_entries AS a "
                 "WHERE a.entry_key = e.entry_key AND a.usage_present = 1 "
                 f"AND json_type(a.usage_extra_json, '$.speed.{field}') IN ('integer', 'real') "
-                f"AND {value} {comparison} 0 AND abs({value}) < 1e999)"
+                f"{valid_rate}AND {value} {comparison} 0 AND abs({value}) < 1e999)"
             ),
             descending=True,
             limit=1,
