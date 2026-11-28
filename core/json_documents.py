@@ -30,6 +30,7 @@ import fnmatch
 import json
 import os
 import stat
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -158,7 +159,8 @@ class JsonShape:
       not written: the owner keeps such an entry (``{}``) when this vBot models
       none of its fields, and it disappears only when it holds no field at all.
     - ``list``: an array of ``items``; entries are matched across versions by
-      their ``key`` field.
+      their ``key`` field. With ``retains_rejected`` the owner writes effective
+      rows first and appends every rejected sibling verbatim.
     - ``opaque``: the owner writes the whole value; nothing inside is preserved.
     """
 
@@ -171,6 +173,7 @@ class JsonShape:
     key: str | None = None
     drop_empty: bool = False
     retired: frozenset[str] = frozenset()
+    retains_rejected: bool = False
 
 
 OPAQUE = JsonShape("opaque")
@@ -209,10 +212,28 @@ def json_map(
     return JsonShape("map", values=values, known=dict(known or {}), drop_empty=drop_empty)
 
 
-def json_list(items: JsonShape, *, key: str) -> JsonShape:
+def json_list(items: JsonShape, *, key: str, retains_rejected: bool = False) -> JsonShape:
     """Return the shape of an array whose entries are identified by ``key``."""
 
-    return JsonShape("list", items=items, key=key)
+    return JsonShape("list", items=items, key=key, retains_rejected=retains_rejected)
+
+
+def has_retained_id(rejected: Iterable[Any], record_id: str) -> bool:
+    """Whether a raw record retained by a catalog also claims this ID."""
+    return any(isinstance(row, dict) and row.get("id") == record_id for row in rejected)
+
+
+def validate_unique_ids(
+    diagnostics: list[JsonDiagnostic], entries: Iterable[Any], path: str
+) -> None:
+    """Report repeated string IDs at their item paths, independently of record validation."""
+    seen: set[str] = set()
+    for index, row in enumerate(entries):
+        record_id = row.get("id") if isinstance(row, dict) else None
+        if isinstance(record_id, str):
+            if record_id in seen:
+                add_error(diagnostics, f"{path}[{index}].id", "Duplicate record ID")
+            seen.add(record_id)
 
 
 def json_document(
@@ -414,8 +435,13 @@ def preserve_unknown_fields(previous: Any, current: Any, shape: JsonShape) -> An
         if not isinstance(previous, list) or not isinstance(current, list):
             return current
         assert shape.items is not None and shape.key is not None
-        earlier = _unique_entries(previous, shape.key)
-        return [_preserve_entry(earlier, entry, shape.items, shape.key) for entry in current]
+        earlier, duplicates = _unique_entries(previous, shape.key)
+        result = [_preserve_entry(earlier, entry, shape.items, shape.key) for entry in current]
+        if duplicates and shape.retains_rejected:
+            _merge_retained_duplicates(
+                previous, current, result, duplicates, shape.items, shape.key
+            )
+        return result
     return current
 
 
@@ -682,7 +708,7 @@ def _preserve_child(
     return preserve_unknown_fields(previous[key], current, shape)
 
 
-def _unique_entries(entries: list[Any], key: str) -> dict[Any, Any]:
+def _unique_entries(entries: list[Any], key: str) -> tuple[dict[Any, Any], set[Any]]:
     """Index entries by identity, leaving out identities that are not unique."""
 
     index: dict[Any, Any] = {}
@@ -696,7 +722,48 @@ def _unique_entries(entries: list[Any], key: str) -> dict[Any, Any]:
         index[identity] = entry
     for identity in duplicates:
         del index[identity]
-    return index
+    return index, duplicates
+
+
+def _merge_retained_duplicates(
+    previous: list[Any],
+    current: list[Any],
+    result: list[Any],
+    duplicates: set[Any],
+    shape: JsonShape,
+    key: str,
+) -> None:
+    """Match the effective row after accounting for every rejected sibling verbatim.
+
+    Participating catalogs emit their effective rows first, then their raw
+    rejects. An unmatched reject (for instance after an external edit) leaves
+    the identity ambiguous and no fields are transferred.
+    """
+    originals: defaultdict[Any, list[Any]] = defaultdict(list)
+    for row in previous:
+        identity = _identity(row, key)
+        if identity in duplicates:
+            originals[identity].append(row)
+    positions: defaultdict[Any, list[int]] = defaultdict(list)
+    for index, row in enumerate(current):
+        identity = _identity(row, key)
+        if identity in originals:
+            positions[identity].append(index)
+    for identity, indices in positions.items():
+        rows = originals[identity]
+        if len(rows) != len(indices):
+            continue
+        rejects = Counter(json.dumps(current[i], sort_keys=True) for i in indices[1:])
+        unmatched = []
+        for row in rows:
+            signature = json.dumps(row, sort_keys=True)
+            if rejects[signature]:
+                rejects[signature] -= 1
+            else:
+                unmatched.append(row)
+        if len(unmatched) == 1:
+            first = indices[0]
+            result[first] = preserve_unknown_fields(unmatched[0], current[first], shape)
 
 
 def _preserve_entry(earlier: Mapping[Any, Any], entry: Any, shape: JsonShape, key: str) -> Any:

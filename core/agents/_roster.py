@@ -31,7 +31,7 @@ from core.json_documents import (
     write_json_document,
 )
 from core.settings import is_valid_agent_id
-from core.utils.file_status import exists_strict
+from core.utils.file_status import exists_strict, is_file_strict
 from core.utils.logging import get_logger
 from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
 
@@ -69,22 +69,34 @@ class AgentRoster:
     def _list_with_order(self, personal_only: bool) -> AgentListResult:
         """:meth:`list_with_order` under the store lock."""
         agents_dir = self._owner._data_dir / "agents"
-        if not agents_dir.exists():
-            return AgentListResult(agents=(), order_revision=0)
-
         defaults = self._owner._agent_defaults()
         try:
-            agent_paths = sorted(agents_dir.glob("*/agent.json"))
+            entries = sorted(agents_dir.iterdir())
+        except FileNotFoundError:
+            return AgentListResult(agents=(), order_revision=0)
         except OSError as error:
             _LOGGER.warning("Could not scan Agent configs in %s: %s", agents_dir, error)
-            agent_paths = []
+            return AgentListResult(agents=(), order_revision=0, complete=False)
 
+        complete = True
         loaded: list[tuple[Path, Agent]] = []
         owners: dict[str, Agent] = {}
-        for agent_path in agent_paths:
+        for entry in entries:
+            agent_path = entry / "agent.json"
             try:
+                if not is_file_strict(agent_path):
+                    continue
                 agent = self._owner._load_seeded_agent(agent_path)
             except (AgentError, OSError) as error:
+                if (
+                    isinstance(error, OSError)
+                    or isinstance(error.__cause__, JsonDocumentWriteError)
+                    or (
+                        isinstance(error.__cause__, JsonConfigValidationError)
+                        and isinstance(error.__cause__.__cause__, OSError)
+                    )
+                ):
+                    complete = False
                 _LOGGER.warning("Skipping invalid Agent config %s: %s", agent_path, error)
                 continue
             if agent.builtin is not None:
@@ -106,6 +118,7 @@ class AgentRoster:
                 collection.append(_apply_defaults(raw_agent, defaults))
                 persisted[raw_agent.id] = raw_agent
             except (AgentError, OSError) as error:
+                complete = False
                 _LOGGER.warning("Skipping invalid Agent config %s: %s", agent_path, error)
 
         order = self._load_agent_order()
@@ -117,11 +130,13 @@ class AgentRoster:
             if personal_only
             else {}
         )
-        if not agents and order is None:
+        if not complete or (not agents and order is None):
             return AgentListResult(
-                agents=tuple(extension_agents),
-                order_revision=0,
+                agents=(*ordered_agents, *extension_agents),
+                order_revision=order.revision if order is not None else 0,
                 persisted=persisted,
+                placements=placements,
+                complete=complete,
             )
 
         effective_ids = tuple(agent.id for agent in ordered_agents)
@@ -176,7 +191,7 @@ class AgentRoster:
             except ValueError as error:
                 raise InvalidAgentOrderError(str(error)) from error
 
-            current = self.list_with_order(personal_only=True)
+            current = self.list_with_order(personal_only=True).require_complete()
             current_ids = [agent.id for agent in current.agents]
             state = reorder_state(
                 agent_ids,

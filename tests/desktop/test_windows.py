@@ -400,8 +400,17 @@ def test_a_restart_successor_hands_over_and_waits_for_the_guard(
         '{"created_at": true, "request": {"session": "session-1"}}',
         '{"created_at": 939.0, "request": {"session": "session-1"}}',
         '{"created_at": 1061.0, "request": {"session": "session-1"}}',
+        json.dumps({"created_at": 10**400, "request": {"session": "session-1"}}),
     ],
-    ids=["not-json", "not-an-object", "no-request", "bad-timestamp", "stale", "from-the-future"],
+    ids=[
+        "not-json",
+        "not-an-object",
+        "no-request",
+        "bad-timestamp",
+        "stale",
+        "from-the-future",
+        "huge-timestamp",
+    ],
 )
 def test_a_malformed_or_stale_request_only_brings_the_window_to_the_front(
     monkeypatch, tmp_path, content

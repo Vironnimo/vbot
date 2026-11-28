@@ -436,6 +436,8 @@ async def test_index_refuses_invalid_spaces_and_vectors_of_a_space_it_left(
     assert await index.count_pending(_candidates("one")) == 1
     with pytest.raises(PassageIndexError):
         await index.store_vectors(HEADER, {text_hash("alpha"): [1.0, 0.0]})
+    with pytest.raises(PassageIndexError):
+        await index.store_vectors(HEADER, {text_hash("alpha"): [0.0] * 3})
     index.close()
 
 
@@ -654,6 +656,12 @@ async def test_knn_returns_nearest_passages_by_cosine(tmp_path: Path) -> None:
         ("a", "alpha"),
         ("d", "delta"),
     ]
+    await _apply(index, _change("tiny", [_passage("tiny")]))
+    await index.store_vectors(HEADER, {text_hash("tiny"): [1e-240, 0.0, 0.0]})
+    assert await _nearest(index, [1e240, 0.0, 0.0], _candidates("b", "tiny")) == [
+        ("tiny", "tiny"),
+        ("b", "beta"),
+    ]
     with pytest.raises(PassageIndexError):
         await index.knn_search(
             header=VectorHeader(provider_id="p", model_id="other", dimension=3),
@@ -662,6 +670,26 @@ async def test_knn_returns_nearest_passages_by_cosine(tmp_path: Path) -> None:
             candidates=_candidates("a"),
         )
     index.close()
+
+
+async def test_unrankable_stored_vectors_requeue_only_the_affected_rows(tmp_path: Path) -> None:
+    with closing(PassageIndex(tmp_path)) as index:
+        await _index(index, {"one": [_passage("alpha"), _passage("beta")]})
+        ref = _refs(index.path)["alpha"]
+        # Reopen the index a previous version left with a zero vector.
+        await index.write(
+            lambda c: c.execute(
+                "UPDATE passage_vectors SET embedding = zeroblob(12) WHERE rowid = ?", (ref,)
+            )
+        )
+    with closing(PassageIndex(tmp_path)) as index:
+        candidates = _candidates("one")
+        with pytest.raises(PassageIndexError):
+            await _nearest(index, VECTORS["alpha"], candidates)
+        assert await index.pending_texts(limit=2) == [(text_hash("alpha"), "alpha")]
+        assert await _nearest(index, VECTORS["alpha"], candidates) == [("one", "beta")]
+        await _embed_waiting(index)
+        assert await _nearest(index, VECTORS["alpha"], candidates, limit=1) == [("one", "alpha")]
 
 
 async def test_knn_ranks_at_most_its_limit_and_reports_the_truncation(

@@ -86,7 +86,7 @@ export function createAutosaveParticipant({
   const coveredByReleasedSave = () =>
     activeSave !== null &&
     activeSave === releasedSave &&
-    (!hasChanges() || snapshotKey(getSnapshot()) === activeSnapshot);
+    snapshotKey(getSnapshot()) === activeSnapshot;
 
   function runSave(
     reason = 'auto',

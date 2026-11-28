@@ -661,11 +661,11 @@ def _json_value_from_payload(value: str, name: str, expected_type: type[Any]) ->
     return decoded
 
 
-def _optional_json(value: Any, name: str) -> str | None:
+def _optional_json(value: Any, name: str, *, ascii_only: bool = False) -> str | None:
     if value is None:
         return None
     try:
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(value, ensure_ascii=ascii_only, separators=(",", ":"))
     except (TypeError, ValueError) as exc:
         raise ChatSessionError(f"{name} is not JSON-serializable") from exc
 

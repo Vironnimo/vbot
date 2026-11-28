@@ -147,6 +147,26 @@ class AgentOrderConflictError(AgentError):
 
 
 @dataclass(frozen=True)
+class ScopedDelegationBinding:
+    """Proofs required by both the Identity Agent and its Session owner for a target.
+
+    A wildcard admits a Chat Agent without a proof. A Helper needs an explicit
+    entry on both sides. None means at least one side never granted that Helper.
+    """
+
+    chat: tuple[str | int, ...]
+    helper: tuple[str | int, ...] | None
+
+
+type RuntimeDelegationBinding = str | int | ScopedDelegationBinding
+
+
+def runtime_delegation_bindings(agent: Any) -> Mapping[str, RuntimeDelegationBinding]:
+    scoped = getattr(agent, "scoped_delegation_bindings", None)
+    return scoped if scoped is not None else getattr(agent, "delegation_bindings", {})
+
+
+@dataclass(frozen=True)
 class Agent:
     """Persisted agent configuration stored in ``agent.json``."""
 
@@ -299,6 +319,13 @@ class AgentListResult:
     # A personal listing resolves placements during its scan. A Private Agent's
     # verified owner may live outside the returned roster.
     placements: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    # A partial listing can be shown, but cannot establish absence for a mutation.
+    complete: bool = True
+
+    def require_complete(self) -> AgentListResult:
+        if not self.complete:
+            raise AgentError("The Agent roster is incomplete. Retry when all Agents are readable.")
+        return self
 
 
 @dataclass(frozen=True)

@@ -74,6 +74,8 @@ from core.agents._types import (
     InvalidAgentIdError,
     InvalidAgentOrderError,
     LibrarianProblem,
+    RuntimeDelegationBinding,
+    ScopedDelegationBinding,
     is_builtin_agent,
     is_librarian,
     is_live_agent,
@@ -646,8 +648,11 @@ class AgentStore:
 
     def agents_rooted_in(self, project_id: str) -> builtins.list[Agent]:
         """Return Identity Agents explicitly referencing one Project."""
+        roster = self.list_with_order().require_complete()
         return [
-            self.get_raw(agent.id) for agent in self.list() if agent.root_project_id == project_id
+            roster.persisted[agent.id]
+            for agent in roster.agents
+            if agent.root_project_id == project_id
         ]
 
     def archive_files(self, agent_id: str, tree: Path) -> AbstractContextManager[ArchivedAgent]:
@@ -933,7 +938,9 @@ class AgentStore:
     ) -> builtins.list[Agent]:
         """Return only verified Private Agents belonging to this owner."""
         with self._write_lock:
-            return _placement.private_agents(owner_id, self.list() if roster is None else roster)
+            if roster is None:
+                roster = self.list_with_order().require_complete().agents
+            return _placement.private_agents(owner_id, roster)
 
     def automatic_targets(
         self, caller_id: str, roster: Iterable[Agent] | None = None
@@ -970,7 +977,7 @@ class AgentStore:
                 for agent in (self.find(caller_id), self.find(target_id))
             )
 
-    def delegation_target_allowed(self, target_id: str, binding: str | int) -> bool:
+    def delegation_target_allowed(self, target_id: str, binding: RuntimeDelegationBinding) -> bool:
         """Whether a captured explicit grant still addresses this Identity Agent.
 
         Config loads exclude explicit Identity grants without bindings. This
@@ -978,6 +985,14 @@ class AgentStore:
         """
         with self._write_lock:
             try:
+                if isinstance(binding, ScopedDelegationBinding):
+                    target = self.find(target_id)
+                    if target is None:
+                        return False
+                    proofs = binding.helper if target.placement is not None else binding.chat
+                    return proofs is not None and all(
+                        _delegation.target_allowed(self, target_id, proof) for proof in proofs
+                    )
                 return _delegation.target_allowed(self, target_id, binding)
             except AgentError, OSError:
                 return False
@@ -997,8 +1012,8 @@ class AgentStore:
         """Bind a new temporary Agent's explicit Identity targets to their incarnations."""
         from core.tools.availability import subagent_allowed_agents
 
-        targets = subagent_allowed_agents(tools)
-        if "*" in targets:
+        targets = [target for target in subagent_allowed_agents(tools) if is_valid_agent_id(target)]
+        if not targets:
             return {}
         with self._change():
             return _delegation.capture_bindings(self, targets)

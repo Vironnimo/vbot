@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -13,6 +15,7 @@ from core.chat.content_blocks import ContentBlock, FileBlock, MediaBlock
 from core.chat.messages import GroupRole
 from core.extensions import InteractionButton
 from core.tools.availability import ToolAccess
+from core.utils.retry import retry_async
 
 if TYPE_CHECKING:
     from core.attachments import AttachmentRecord
@@ -435,6 +438,29 @@ def content_blocks_for_attachment(record: AttachmentRecord) -> list[ContentBlock
     return [file_block]
 
 
+_owed_before_first_part = ContextVar("channel_owed_before_first_part", default=False)
+
+
+@contextmanager
+def owed_reply_attempt() -> Iterator[None]:
+    """Let the durable sender release its claim before waiting on a confirmed refusal."""
+    with _owed_before_first_part.set(True):
+        yield
+
+
+async def retry_send_part[T](
+    operation: Callable[..., Awaitable[T]], *args: Any, **kwargs: Any
+) -> T:
+    if _owed_before_first_part.get():
+        return await operation(*args, **kwargs)
+    try:
+        return await retry_async(operation, *args, **kwargs)
+    except ChannelError as error:
+        # A standalone send cannot restart the whole message after exhausting a part.
+        error.retryable = False
+        raise
+
+
 class DeliveryProgress:
     """Mark a multi-part send's failure as possibly delivered once a part was shown.
 
@@ -448,6 +474,8 @@ class DeliveryProgress:
 
     def delivered(self) -> None:
         self._delivered = True
+        if _owed_before_first_part.get():
+            _owed_before_first_part.set(False)
 
     def __enter__(self) -> DeliveryProgress:
         return self

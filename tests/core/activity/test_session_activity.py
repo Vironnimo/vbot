@@ -276,11 +276,20 @@ async def test_a_run_that_finishes_before_the_first_recompute_still_records_its_
         "working", START, contributes_to_agent_activity=contributes
     )
     await _turns()
+
+    # A second fast Run in the same span supersedes the first idle time.
+    async def finish_again(_run: Run) -> str:
+        world.clock.seconds = 3.4
+        return "done"
+
+    second = await world.runs.start(PARENT, finish_again)
+    await second.wait()
+    await _turns()
     await world.clock.settle()
 
     assert world.states(PARENT) == ["working", "idle"]
     assert world.changes[-1][2] == FinishedWork(
-        started_at=START, finished_at=START + timedelta(seconds=3), duration_ms=3000
+        started_at=START, finished_at=START + timedelta(seconds=3.4), duration_ms=3400
     )
 
 

@@ -397,6 +397,17 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     )
     assert anonymous.message_id.endswith(f"@{_CHANNEL}.vbot.invalid>")
 
+    single = BytesParser(policy=policy.default).parsebytes(
+        make_mail(message_id="<scan@example.com>")
+    )
+    assert isinstance(single, EmailMessage)
+    single.set_content(report[1], maintype="application", subtype="pdf")
+    single.add_header("Content-Disposition", "attachment", filename=report[0])
+    await harness.deliver(single.as_bytes())
+    assert harness.engine.inbound[-1][2] == 1
+    [scan] = harness.engine.media_payloads[-1]
+    assert (scan["attachment"].filename, scan["attachment"].data) == report
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("charset", ["utf-8", "iso-8859-1", "x-vbot-unknown"])
@@ -790,13 +801,15 @@ def test_imap_checks_size_and_requires_a_successful_body_response(
 
 
 @pytest.mark.usefixtures("imap_client")
-@pytest.mark.parametrize("phase", ["login-network", "login-refused", "logout"])
+@pytest.mark.parametrize("phase", ["login-network", "login-abort", "login-refused", "logout"])
 def test_imap_connection_closes_after_setup_or_logout_failure(
     monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
     def fail(*_args: Any) -> None:
         if phase == "login-refused":
             raise imaplib.IMAP4.error("refused")
+        if phase == "login-abort":
+            raise imaplib.IMAP4.abort("socket EOF")
         raise OSError("connection lost")
 
     if phase == "logout":
@@ -806,7 +819,7 @@ def test_imap_connection_closes_after_setup_or_logout_failure(
         monkeypatch.setattr(FakeImapClient, "login", fail)
         with pytest.raises(ChannelError) as raised:
             ImapMailbox(_SETTINGS, "secret")
-        assert raised.value.retryable is (phase == "login-network")
+        assert raised.value.retryable is (phase != "login-refused")
     assert FakeImapClient.last.closed
 
 

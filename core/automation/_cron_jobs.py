@@ -43,6 +43,7 @@ from core.json_documents import (
     json_list,
     json_object,
     validate_collection_root,
+    validate_unique_ids,
 )
 from core.permissions import PermissionCeiling, PermissionRulesError
 from core.projects import (
@@ -218,7 +219,9 @@ CRON_JOB_SHAPE = json_object(
     },
 )
 
-CRON_JOBS_SHAPE = json_document({"jobs"}, {"jobs": json_list(CRON_JOB_SHAPE, key="id")})
+CRON_JOBS_SHAPE = json_document(
+    {"jobs"}, {"jobs": json_list(CRON_JOB_SHAPE, key="id", retains_rejected=True)}
+)
 
 
 def _cron_is_schedulable(expression: str, reference: datetime) -> bool:
@@ -385,6 +388,7 @@ def validate_cron_jobs_data(data: Any) -> list[JsonDiagnostic]:
     )
     for index, item in enumerate(entries or []):
         _validate_cron_job_data(diagnostics, f"$.jobs[{index}]", item)
+    validate_unique_ids(diagnostics, entries or [], "$.jobs")
     return diagnostics
 
 

@@ -200,20 +200,7 @@ class TeamResolution:
                     status="overridden",
                     detail="The explicit vBot Tool policy replaces this imported restriction.",
                 )
-                if setting == "tool_access"
-                and entry.setting not in {"permission.skill", "permission.task"}
-                and entry.setting.startswith(
-                    (
-                        "tools",
-                        "permission",
-                        "disallowedTools",
-                        "hooks",
-                        "sandbox",
-                        "approval",
-                        "isolation",
-                        "readonly",
-                    )
-                )
+                if setting == "tool_access" and entry.tool_selection
                 else entry
                 for entry in reports
                 if entry.setting != setting

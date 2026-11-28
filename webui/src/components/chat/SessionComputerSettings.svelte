@@ -28,7 +28,7 @@
   const computers = $derived(
     computersWithSelection(
       catalog?.computers ?? [],
-      policy?.allowed_computer_ids ?? [],
+      policy ? [policy.computer_id, ...policy.allowed_computer_ids] : [],
     ),
   );
   const selected = $derived(
@@ -39,12 +39,7 @@
       policy && !policy.allowed_computer_ids.includes(policy.computer_id),
     ),
   );
-  const options = $derived(
-    computerOptions(
-      catalog?.computers ?? [],
-      policy?.allowed_computer_ids ?? [],
-    ),
-  );
+  const options = $derived(computerOptions(computers));
 
   function changeDefault(computerId) {
     onChange(

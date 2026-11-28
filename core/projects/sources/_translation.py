@@ -130,7 +130,10 @@ def restrict(agent: AgentProfile, setting: str, tools: frozenset[str], detail: s
     return replace(
         agent,
         denied_tools=agent.denied_tools | tools,
-        translations=(*agent.translations, Translation(setting, "translated", detail)),
+        translations=(
+            *agent.translations,
+            Translation(setting, "translated", detail, tool_selection=True),
+        ),
     )
 
 
@@ -179,7 +182,12 @@ def tool_list(
                     raise SourceError("Malformed Tool scope.")
                 continue
             reports.append(
-                Translation(f"{setting}.{entry}", "not_supported", "No matching vBot Tool.")
+                Translation(
+                    f"{setting}.{entry}",
+                    "not_supported",
+                    "No matching vBot Tool.",
+                    tool_selection=True,
+                )
             )
             continue
         if separator:
@@ -205,6 +213,7 @@ def tool_list(
                         "The whole vBot Tool "
                         + ("stays available" if deny else "is granted")
                         + "; its command or path scope is not translated.",
+                        tool_selection=True,
                     )
                 )
         elif deny:
@@ -226,6 +235,7 @@ def tool_list(
             "Mapped to an exact vBot Tool selection."
             if not deny
             else "Mapped to vBot Tool denials.",
+            tool_selection=True,
         )
     )
     return replace(

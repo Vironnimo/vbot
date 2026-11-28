@@ -11,6 +11,7 @@ from core.chat import (
     compaction_projection_without_active_skills,
     effective_compaction_messages,
     latest_compaction_checkpoint,
+    project_compaction_messages,
     system_reminder_request_message,
 )
 from core.chat.messages import (
@@ -63,7 +64,6 @@ from core.sessions import (
     is_prompt_block_change_note,
     is_skill_context_note,
     is_tool_change_note,
-    skill_tool_activation,
 )
 from core.settings.normalizers import normalize_compaction_policy
 
@@ -235,7 +235,6 @@ class _PreparedCompaction:
     context: CompactionContext
     strategy_id: str
     active_skill_names: tuple[str, ...]
-    activation_result_names: tuple[tuple[str, str], ...]
 
 
 class CompactionStrategy(Protocol):
@@ -419,9 +418,16 @@ class CompactionService:
             new_context = [
                 message for message in effective if not _is_compaction_checkpoint_note(message)
             ]
-            return bool(new_context) and _history_tokens(
-                new_context, request or (), estimate
-            ) >= max(minimum_reclaim_tokens, 1)
+            if not new_context:
+                return False
+            retained = project_compaction_messages(effective, [])
+            reclaimable = _history_tokens(
+                new_context, request or (), estimate, canonical_history=effective
+            )
+            reclaimable -= _history_tokens(
+                retained, request or (), estimate, canonical_history=effective
+            )
+            return reclaimable >= max(minimum_reclaim_tokens, 1)
         try:
             tail_plan = _plan_working_tail(
                 effective,
@@ -652,17 +658,11 @@ class CompactionService:
         plan = strategy.plan(context, settings)
         _validate_plan(plan)
         active_skill_names = tuple(current_skill_activation_contents(messages))
-        activation_result_names = tuple(
-            (message.id, activation[0])
-            for message in effective
-            if (activation := skill_tool_activation(message)) is not None
-        )
         return _PreparedCompaction(
             plan=plan,
             context=context,
             strategy_id=strategy.id,
             active_skill_names=active_skill_names,
-            activation_result_names=activation_result_names,
         )
 
 
@@ -709,7 +709,7 @@ def _finalize_compaction(
     # Tool pin lists every Tool they announced.
     projection = compaction_projection_without_active_skills(
         [message for message in projection if not _is_epoch_bound_note(message)],
-        activation_result_names=dict(prepared.activation_result_names),
+        source_messages=prepared.context.messages,
     )
     if prepared.active_skill_names:
         guidance = SKILL_COMPACTION_GUIDANCE.format(
@@ -722,13 +722,17 @@ def _finalize_compaction(
         projection = _append_compaction_skill_guidance(projection, guidance)
     _validate_projection(projection)
     context = prepared.context
-    reclaimed_tokens = context.history_tokens(context.messages) - context.history_tokens(projection)
-    if minimum_reclaim_tokens > 0 and reclaimed_tokens < minimum_reclaim_tokens:
-        raise CompactionInsufficientReclaimError(
-            "Compaction projection reclaimed "
-            f"{max(0, reclaimed_tokens)} tokens; "
-            f"minimum is {minimum_reclaim_tokens}"
+    if minimum_reclaim_tokens > 0:
+        effective = project_compaction_messages(context.messages, projection)
+        reclaimed_tokens = context.history_tokens(context.messages) - context.history_tokens(
+            effective
         )
+        if reclaimed_tokens < minimum_reclaim_tokens:
+            raise CompactionInsufficientReclaimError(
+                "Compaction projection reclaimed "
+                f"{max(0, reclaimed_tokens)} tokens; "
+                f"minimum is {minimum_reclaim_tokens}"
+            )
     return ChatMessage.compaction_checkpoint(
         summary=summary,
         projection=projection,

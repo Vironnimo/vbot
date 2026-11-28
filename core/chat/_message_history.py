@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import cast
 
@@ -16,30 +16,48 @@ from core.sessions import (
 )
 
 
+def _projection_key(message: _records.ChatMessage) -> tuple[str | None, ...]:
+    """Match a retained message across serialization or a Strategy's content rewrite."""
+    return (
+        message.role,
+        message.id,
+        message.timestamp,
+        message.run_id,
+        message.name,
+        message.tool_call_id,
+        *(call.id for call in message.tool_calls or ()),
+    )
+
+
 def compaction_projection_without_active_skills(
     projection: Sequence[_records.ChatMessage],
     *,
-    activation_result_names: Mapping[str, str] | None = None,
+    source_messages: Sequence[_records.ChatMessage] = (),
 ) -> list[_records.ChatMessage]:
     """Expire Skill instructions while preserving complete Tool-call cycles."""
-    known_result_names = activation_result_names or {}
+    source_results: dict[tuple[str | None, ...], list[_records.ChatMessage]] = {}
+    for message in source_messages:
+        if message.role == "tool":
+            source_results.setdefault(_projection_key(message), []).append(message)
     projected: list[_records.ChatMessage] = []
-    for message in projection:
+    for message in reversed(projection):
         if is_skill_context_note(message):
             continue
+        originals = source_results.get(_projection_key(message)) if message.role == "tool" else None
+        original = originals.pop() if originals else message
         activation = skill_tool_activation(message)
-        skill_name = known_result_names.get(message.id)
-        if skill_name is None and activation is not None:
-            skill_name = activation[0]
-        if skill_name is not None:
+        if activation is None and original is not message:
+            activation = skill_tool_activation(original)
+        if activation is not None:
             projected.append(
                 replace(
                     message,
-                    content=_compacted_skill_activation_result(message, skill_name),
+                    content=_compacted_skill_activation_result(message, activation[0]),
                 )
             )
             continue
         projected.append(message)
+    projected.reverse()
     return projected
 
 
@@ -297,13 +315,13 @@ def effective_compaction_messages(
         for message in messages[checkpoint_index + 1 :]
         if message.role != "compaction_checkpoint"
     ]
-    return _overlay_pending_tool_batch(messages, projection, appended)
+    return project_compaction_messages(messages, projection, appended)
 
 
-def _overlay_pending_tool_batch(
+def project_compaction_messages(
     canonical_messages: Sequence[_records.ChatMessage],
     projection: list[_records.ChatMessage],
-    appended: list[_records.ChatMessage],
+    appended: Sequence[_records.ChatMessage] = (),
 ) -> list[_records.ChatMessage]:
     """Keep the latest complete unconsumed Tool batch in post-Compaction Context.
 
@@ -338,11 +356,19 @@ def _overlay_pending_tool_batch(
         return effective_messages
 
     batch = [carrier, *(results_by_id[tool_call_id] for tool_call_id in expected_ids)]
-    batch_ids = {message.id for message in batch}
-    if batch_ids.issubset({message.id for message in effective_messages}):
+    missing = {_projection_key(message) for message in batch}
+    present: set[int] = set()
+    for message in reversed(effective_messages):
+        key = _projection_key(message)
+        if key in missing:
+            missing.remove(key)
+            present.add(id(message))
+        if not missing:
+            break
+    if not missing:
         return effective_messages
     canonical_positions = {id(message): index for index, message in enumerate(canonical_messages)}
-    kept_appended = [message for message in appended if message.id not in batch_ids]
+    kept_appended = [message for message in appended if id(message) not in present]
     later = next(
         (
             index
@@ -352,7 +378,7 @@ def _overlay_pending_tool_batch(
         len(kept_appended),
     )
     return [
-        *(message for message in projection if message.id not in batch_ids),
+        *(message for message in projection if id(message) not in present),
         *kept_appended[:later],
         *compaction_projection_without_active_skills(batch),
         *kept_appended[later:],

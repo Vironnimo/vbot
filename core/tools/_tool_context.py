@@ -43,6 +43,7 @@ from core.utils.file_status import is_link_status
 from core.utils.paths import file_url_path
 
 if TYPE_CHECKING:
+    from core.agents._types import RuntimeDelegationBinding, ScopedDelegationBinding
     from core.chat.messages import ReplySurface
     from core.memory import MemoryPromptMode
 
@@ -375,6 +376,9 @@ class ToolContext:
     tool_settings: Mapping[str, Any] | None = None
     # Identity proof captured from the calling Agent, never Model arguments.
     delegation_bindings: Mapping[str, str | int] = field(default_factory=dict)
+    _scoped_delegation_bindings: Mapping[str, ScopedDelegationBinding] | None = field(
+        default=None, kw_only=True, repr=False
+    )
     # Delegated capabilities must inherit the same Run restrictions as direct calls.
     tool_restriction: Sequence[str] | None = None
     tool_denial_resolver: Callable[[str], str | None] | None = field(
@@ -445,6 +449,13 @@ class ToolContext:
         repr=False,
         compare=False,
     )
+
+    @property
+    def effective_delegation_bindings(self) -> Mapping[str, RuntimeDelegationBinding]:
+        """Internal admission proofs, including the owner's constraints on an Identity Agent."""
+        if self._scoped_delegation_bindings is not None:
+            return self._scoped_delegation_bindings
+        return self.delegation_bindings
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1147,6 +1158,9 @@ class ToolExecutionConfig:
     skill_env_keys: Sequence[str] = field(default_factory=tuple)
     tool_settings: Mapping[str, Any] | None = None
     delegation_bindings: Mapping[str, str | int] = field(default_factory=dict)
+    scoped_delegation_bindings: Mapping[str, ScopedDelegationBinding] | None = field(
+        default=None, kw_only=True
+    )
     session_tool_grants: Sequence[str] = field(default_factory=tuple)
     # Model-facing contracts of the Tools in this cycle's Model request, by registry
     # name; empty when the group runs without a Model request. On-demand Tools

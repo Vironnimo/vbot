@@ -52,6 +52,7 @@ class CronProjection:
     timezone: ZoneInfo
     now: datetime
     calendar: CalendarProjection
+    incomplete: bool = False
 
     def project_occurrences(
         self,
@@ -67,7 +68,7 @@ class CronProjection:
         if isinstance(max_per_job, bool) or not isinstance(max_per_job, int) or max_per_job < 1:
             raise CronJobValidationError("max_per_job must be a positive integer")
         occurrences: list[CronOccurrence] = []
-        incomplete = False
+        incomplete = self.incomplete
         work = _PreviewWork(MAX_PREVIEW_STEPS)
         for job in self.jobs:
             if job.status != "active" or job.remaining_runs == 0:

@@ -25,13 +25,14 @@ drops the vector table and queues every Passage again.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, override
+from typing import Any, cast, override
 
 from core.database import APPLICATION_IDS, DISPOSABLE, DatabaseCorruptError, DatabaseSpec
 from core.model_tasks import EmbeddingResult, EmbeddingSpaceIdentity, EmbeddingUsage
@@ -84,6 +85,21 @@ TRIGRAM_RANKING = "bm25_trigram"
 _TOKEN_RANKING = "bm25_token"
 
 _INDEX_SCHEMA = """
+CREATE TABLE passage_rank_revision (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  revision TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER passages_rank_insert AFTER INSERT ON passages BEGIN
+  INSERT INTO passage_rank_revision (singleton, revision) VALUES (1, lower(hex(randomblob(16))))
+    ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision;
+END;
+
+CREATE TRIGGER passages_rank_delete AFTER DELETE ON passages BEGIN
+  INSERT INTO passage_rank_revision (singleton, revision) VALUES (1, lower(hex(randomblob(16))))
+    ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision;
+END;
+
 CREATE TABLE store_header (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   provider_id TEXT NOT NULL,
@@ -169,6 +185,23 @@ class PassageIndexError(RuntimeError):
 
     It is never a SQLite error, so the kernel never takes it for damage.
     """
+
+
+class _UnrankableVectorsError(PassageIndexError):
+    """A legacy stored vector has no cosine distance to a valid query."""
+
+    def __init__(self, generation: str, refs: list[int]) -> None:
+        super().__init__("stored embeddings returned an undefined cosine distance")
+        self.generation = generation
+        self.refs = refs
+
+
+def _cosine_blob(vector: Sequence[float]) -> bytes:
+    # Positive scaling preserves cosine and keeps float32 products in range.
+    scale = max(map(abs, vector), default=0.0)
+    if not scale or not all(map(math.isfinite, vector)):
+        raise PassageIndexError("cosine search requires a finite, nonzero embedding")
+    return cast(bytes, _sqlite_vec().serialize_float32([value / scale for value in vector]))
 
 
 @dataclass(frozen=True)
@@ -566,7 +599,7 @@ class PassageIndex(PassageCatalog):
                     f"vector length {len(vector)} does not match pinned dimension "
                     f"{header.dimension} for model {header.provider_id}/{header.model_id}"
                 )
-            serialized[text_hash] = _sqlite_vec().serialize_float32([float(v) for v in vector])
+            serialized[text_hash] = _cosine_blob(vector)
 
         def store(connection: sqlite3.Connection) -> bool:
             if _read_header(connection) != header:
@@ -688,7 +721,7 @@ class PassageIndex(PassageCatalog):
                 f"query vector length {len(query_vector)} does not match pinned dimension "
                 f"{header.dimension} for model {header.provider_id}/{header.model_id}"
             )
-        embedding = _sqlite_vec().serialize_float32([float(value) for value in query_vector])
+        embedding = _cosine_blob(query_vector)
 
         def search(connection: sqlite3.Connection) -> KnnMatches:
             pinned = _read_header(connection)
@@ -728,6 +761,13 @@ class PassageIndex(PassageCatalog):
             try:
                 while True:
                     rows = connection.execute(sql, (embedding, k, *parameters)).fetchall()
+                    invalid = [
+                        int(row["passage_ref"])
+                        for row in rows
+                        if row["distance"] is None or not math.isfinite(row["distance"])
+                    ]
+                    if invalid:
+                        raise _UnrankableVectorsError(pinned.generation, invalid)
                     # vec0 can cut an equal-distance group before our tie-break.
                     # Expand only if this page ends inside such a group.
                     if (
@@ -755,7 +795,32 @@ class PassageIndex(PassageCatalog):
                 pending=_count_pending(connection, refs, since, until),
             )
 
-        return await self.read(search)
+        try:
+            return await self.read(search)
+        except _UnrankableVectorsError as error:
+            # Older versions admitted zero vectors. Requeue only affected rows
+            # still invalid under the same pin; another search may have fixed them.
+            generation, refs = error.generation, error.refs
+
+            def requeue(connection: sqlite3.Connection) -> None:
+                current = _read_header(connection)
+                if current is None or current.generation != generation:
+                    return
+                for ref in refs:
+                    row = connection.execute(
+                        f"SELECT vec_distance_cosine(embedding, ?) FROM {_VECTOR_TABLE} "
+                        "WHERE rowid = ?",
+                        (embedding, ref),
+                    ).fetchone()
+                    if row is None or (row[0] is not None and math.isfinite(row[0])):
+                        continue
+                    connection.execute(f"DELETE FROM {_VECTOR_TABLE} WHERE rowid = ?", (ref,))
+                    connection.execute(
+                        "INSERT INTO pending_vectors (passage_ref) VALUES (?)", (ref,)
+                    )
+
+            await self.write(requeue)
+            raise
 
     async def literal_search(
         self,
@@ -763,11 +828,17 @@ class PassageIndex(PassageCatalog):
         candidates: Candidates,
         query: LiteralQuery,
         wanted: int,
-    ) -> list[tuple[StoredPassage, str, float]]:
-        """Return up to *wanted* ranked Passages whose text matches the query literally."""
-        return await self.read(
-            lambda connection: _matching_passages(connection, request, candidates, query, wanted)
-        )
+    ) -> tuple[list[tuple[StoredPassage, str, float]], str]:
+        """Read the literal matches and their BM25 corpus in one transaction."""
+
+        def search(
+            connection: sqlite3.Connection,
+        ) -> tuple[list[tuple[StoredPassage, str, float]], str]:
+            revision = connection.execute("SELECT revision FROM passage_rank_revision").fetchone()
+            matches = _matching_passages(connection, request, candidates, query, wanted)
+            return matches, str(revision[0]) if revision else "initial"
+
+        return await self.read(search)
 
     # -- Scopes ------------------------------------------------------------------------
 

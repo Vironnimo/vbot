@@ -6,6 +6,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -328,6 +329,6 @@ def _append_query_params(url: str, params: dict[str, str]) -> str:
     """Append query parameters to a URL, preserving any existing query string."""
     if not params:
         return url
-    separator = "&" if "?" in url else "?"
-    encoded = "&".join(f"{k}={v}" for k, v in params.items())
-    return f"{url}{separator}{encoded}"
+    parts = urlsplit(url)
+    query = "&".join(filter(None, (parts.query, urlencode(params))))
+    return parts._replace(query=query).geturl()

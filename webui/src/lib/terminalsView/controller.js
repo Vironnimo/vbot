@@ -22,13 +22,16 @@ import {
   visibleTerminals,
   terminalIsFinished,
   reconcileTerminalList,
+  reconcileTerminalSelection,
   mergeTerminalSummary,
   errorMessage,
 } from './state.js';
 import {
   closingIds,
   closeFailureListeners,
+  noteTerminalRemoved,
   notifyCloseFailed,
+  removalRevision,
 } from './closeTracking.js';
 import { createTerminalSpeech } from './speech.js';
 import { createTerminalManagement } from './management.js';
@@ -90,6 +93,7 @@ export function createTerminalsController({
     isUnavailable: () => serverUnavailable,
     loadTerminals,
     reconcileStreams,
+    selectGroup,
   });
 
   function streamView(terminalId) {
@@ -142,10 +146,13 @@ export function createTerminalsController({
     }
     state.listError = '';
     try {
-      const result = await api.listTerminals();
-      if (destroyed || requestId !== listRequestId) {
-        return;
-      }
+      let result;
+      let revision;
+      do {
+        revision = removalRevision;
+        result = await api.listTerminals();
+        if (destroyed || requestId !== listRequestId) return;
+      } while (revision !== removalRevision);
       reconcileTerminalList(state, filterClosingTerminals(result));
       reconcileStreams();
     } catch (error) {
@@ -184,17 +191,7 @@ export function createTerminalsController({
     state.historyTerminalId = '';
     state.selectedGroupId = groupId;
     state.actionError = '';
-    const firstVisible = visibleTerminals(state)[0];
-    if (
-      state.selectedTerminalId &&
-      !state.terminals.some(
-        (terminal) =>
-          terminal.terminal_id === state.selectedTerminalId &&
-          terminal.group_id === groupId,
-      )
-    ) {
-      state.selectedTerminalId = firstVisible?.terminal_id ?? '';
-    }
+    reconcileTerminalSelection(state);
     reconcileStreams();
   }
 
@@ -494,6 +491,7 @@ export function createTerminalsController({
         await api.killTerminal(terminalId);
       }
       await api.forgetTerminal(terminalId);
+      noteTerminalRemoved();
       return true;
     } catch (error) {
       closingIds.delete(terminalId);

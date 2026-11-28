@@ -534,11 +534,11 @@ def _run_desktop(
         else:
             webview.start(**start_kwargs)
     finally:
-        # First, so a launch connect still waiting never retargets a closed Voice.
-        controller.close()
-        computer_sharing.close()
         if desktop_restart is not None:
             desktop_restart.close()
+        # End a waiting connect before it can retarget a closed Voice.
+        controller.close()
+        computer_sharing.close()
         live_hotkey.stop()
         dictation.stop()
         voice.close()

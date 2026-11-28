@@ -25,7 +25,9 @@ from core.chat.usage import ContextTarget, RequestContextEstimate, RequestContex
 from core.chat.wire_shaping import (
     RequestImageBudget,
     _embed_notes_into_request,
+    history_request_positions,
     limit_request_images,
+    matching_live_messages,
 )
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.reasoning import ReasoningReplayPolicy
@@ -109,12 +111,19 @@ def _prepare_request_messages(
 
 def _request_content_resolution_inputs(
     effective_messages: list[ChatMessage],
-) -> tuple[ChatMessage | None, list[JsonObject]]:
+    request_messages: list[JsonObject],
+) -> tuple[ChatMessage | None, dict[int, list[JsonObject]]]:
     """Find attachment boundaries and Tool media without loop-bound scans."""
     current_user_message: ChatMessage | None = None
     if _session_has_any_content_blocks(effective_messages):
         current_user_message = _last_user_message(effective_messages)
-    return current_user_message, _tool_media_outputs(effective_messages)
+    stored = _tool_media_outputs(effective_messages)
+    if not stored:
+        return current_user_message, {}
+    positions = history_request_positions(effective_messages, request_messages)
+    return current_user_message, {
+        positions[index]: media for index, media in stored.items() if index in positions
+    }
 
 
 def _assign_session_image_references(
@@ -150,14 +159,14 @@ def _assign_session_image_references(
 
 def _tool_media_outputs(
     messages: list[ChatMessage],
-) -> list[JsonObject]:
+) -> dict[int, list[JsonObject]]:
     """Collect the stored images of every Tool Result the request still carries.
 
     *messages* is the effective history since the latest Compaction checkpoint, so
     Tool images stay in context across Runs until Compaction replaces them.
     """
-    outputs: list[JsonObject] = []
-    for message in messages:
+    by_position: dict[int, list[JsonObject]] = {}
+    for index, message in enumerate(messages):
         if message.role != "tool" or not isinstance(message.tool_call_id, str):
             continue
         content = message.content
@@ -175,6 +184,7 @@ def _tool_media_outputs(
             result = json.loads(content)
         except ValueError:
             result = None
+        outputs: list[JsonObject] = []
         if isinstance(result, dict):
             if result.get(TOOL_RESULT_COMPACTED_FIELD) is True:
                 continue
@@ -189,7 +199,9 @@ def _tool_media_outputs(
             {**media, "tool_call_id": message.tool_call_id, "tool_message_id": message.id}
             for media in message.tool_media or ()
         )
-    return outputs
+        if outputs:
+            by_position[index] = outputs
+    return by_position
 
 
 async def _restore_in_run_tool_result_content(
@@ -261,27 +273,19 @@ def _restore_live_tool_content(
     """
     from core.compaction import is_compacted_tool_result_content
 
-    rich_content_by_message_id = {
-        message["id"]: message[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
-        for message in live_messages
-        if message.get("role") == "tool"
-        and isinstance(message.get("id"), str)
-        and isinstance(message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD), list)
-    }
     pending: list[tuple[list[JsonObject], int]] = []
-    for message in rebuilt_messages:
-        message_id = message.get("id")
+    for position, live in matching_live_messages(rebuilt_messages, live_messages, "tool"):
+        message = rebuilt_messages[position]
+        rich = live.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
         if (
-            message.get("role") != "tool"
-            or not isinstance(message_id, str)
-            or message_id not in rich_content_by_message_id
+            not isinstance(rich, list)
             or is_compacted_tool_result_content(message.get("content"))
             or (input_modalities is not None and TOOL_RESULT_CONTENT_BLOCKS_FIELD in message)
         ):
             continue
         content = [
             block
-            for block in rich_content_by_message_id[message_id]
+            for block in rich
             if block.get("type") != "media"
             or input_modalities is None
             or "image" in input_modalities

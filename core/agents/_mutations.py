@@ -119,7 +119,7 @@ class AgentMutations:
             agent_dir = self._owner._agent_dir(agent_id)
             if exists_strict(agent_dir):
                 raise AgentAlreadyExistsError(f"Agent already exists: {agent_id}")
-            if agent_id in self._owner._renames._pending_rename_ids():
+            if agent_dir in self._owner._renames._pending_rename_paths():
                 raise AgentError(
                     f"Agent id {agent_id} belongs to an unfinished rename; "
                     "restart vBot to finish it"

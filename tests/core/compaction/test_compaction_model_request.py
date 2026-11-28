@@ -24,7 +24,11 @@ from core.chat.wire_shaping import system_reminder_request_message
 from core.compaction import CompactionError, CompactionService, CompactionSettings
 from core.compaction._model_request import _send_streaming_model_request
 from core.compaction.compaction import COMPACTION_REFERENCE_PREFIX, COMPACTION_SUMMARY_END_MARKER
-from core.providers.adapter import is_request_context_message, resolve_request_input_budget
+from core.providers.adapter import (
+    TOOL_RESULT_CONTENT_BLOCKS_FIELD,
+    is_request_context_message,
+    resolve_request_input_budget,
+)
 from core.providers.anthropic import AnthropicAdapter
 from core.providers.errors import NetworkError, ProviderContextOverflowError
 from core.providers.ollama import OllamaAdapter
@@ -552,9 +556,15 @@ async def test_compaction_reduces_only_rejected_requests_and_preserves_tool_cycl
             self.estimates: list[int] = []
 
         def estimate_request_input_tokens(self, messages, *, model_id, tools=None):
-            return sum(len(str(item.get("content", ""))) // 4 + 1 for item in messages) + 5 * len(
-                tools or []
-            )
+            return sum(
+                (
+                    len(str(item.get("content", "")))
+                    + len(str(item.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD, "")))
+                )
+                // 4
+                + 1
+                for item in messages
+            ) + 5 * len(tools or [])
 
         @override
         async def stream(self, messages, **kwargs):
@@ -585,6 +595,12 @@ async def test_compaction_reduces_only_rejected_requests_and_preserves_tool_cycl
     ]
     original = copy.deepcopy([item.to_dict() for item in messages])
     request = provider_request(messages)
+    result = next(item for item in request if item["role"] == "tool")
+    media = {"type": "media", "media_type": "image/png", "base64": "AA=="}
+    result[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = [
+        {"type": "text", "text": "first" + "y" * 20_000 + "last"},
+        media,
+    ]
     request_before = copy.deepcopy(request)
     tools = [{"type": "function", "function": {"name": "read", "parameters": {}}}]
     operation = compact(
@@ -620,7 +636,7 @@ async def test_compaction_reduces_only_rejected_requests_and_preserves_tool_cycl
         for item in reversed(first)
         if item["role"] == "user" and not is_request_context_message(item)
     )
-    for sent in adapter.requests:
+    for index, sent in enumerate(adapter.requests):
         assert latest in sent["messages"]
         if earlier_user_characters:
             # Even when clipping observations alone misses a sizing target,
@@ -632,6 +648,11 @@ async def test_compaction_reduces_only_rejected_requests_and_preserves_tool_cycl
         assert result["tool_call_id"] == call["tool_calls"][0]["id"] == "call-large"
         assert result["name"] == "read"
         assert "HEAD SENTINEL" in result["content"] and "TAIL SENTINEL" in result["content"]
+        text_block, media_block = result[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
+        assert media_block == media
+        assert text_block["text"].startswith("first") and text_block["text"].endswith("last")
+        if index:
+            assert len(text_block["text"]) < 20_000
     assert adapter.budgets == [
         RequestInput.estimate(round(count * 1.5)) for count in adapter.estimates
     ]

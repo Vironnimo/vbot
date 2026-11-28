@@ -392,7 +392,7 @@ class ConnectionController:
         choice wins.
         """
 
-        revision = self._end_pending("user_connect")
+        revision, _ = self._end_pending("user_connect")
         target = self._build_target(host, port)
         attempt = self._attempt(target, self._app_path(None))
         with self._lock:
@@ -419,7 +419,7 @@ class ConnectionController:
         for) and the screen shows a pairing that fails.
         """
 
-        revision = self._end_pending("user_connect")
+        revision, offer = self._end_pending("user_connect")
         target = self._build_target(host, port)
         address = target.address
         if address is None or self._access is None:
@@ -427,10 +427,8 @@ class ConnectionController:
                 DesktopProbeResult(PROBE_INVALID_TARGET, target), PROBE_INVALID_TARGET
             )
         result = DesktopProbeResult(PROBE_WEBUI_AVAILABLE, target, ACCESS_MODE_AUTHENTICATED)
-        with self._window_lock:
-            offer = self._offer
-            if offer is None or offer.target.address != address:
-                offer = None
+        if offer is not None and offer.target.address != address:
+            offer = None
         try:
             request = self._access.start_pairing(address, name)
         except AccessFailure as exc:
@@ -485,54 +483,64 @@ class ConnectionController:
         alone.
         """
 
-        window = self._window
-        if window is None:
-            return
+        with self._lock:
+            window = self._window
+            if self._closed or window is None:
+                return
+            with self._window_lock:
+                if self._landing is None and (
+                    self._offer is None or self._offer.screen_due is None
+                ):
+                    return
+            revision = self._connect_revision
+        # pywebview may wait for the next loaded event when navigation has already begun.
         try:
             url = window.get_current_url()
         except Exception:
             logger.debug("The Desktop window has no current URL", exc_info=True)
             return
-        show_offer: PairingOffer | None = None
+        with self._lock:
+            if revision == self._connect_revision:
+                self._continue_sign_in(window, url)
+
+    def _continue_sign_in(self, window: state.WindowProtocol, url: str | None) -> None:
+        blank = url in (None, state.SIGN_IN_PAGE)
         with self._window_lock:
             offer = self._offer
-            if offer is not None and offer.screen_due is not None:
-                if self._clock() > offer.screen_due:
-                    offer.screen_due = None
-                elif url in (None, state.SIGN_IN_PAGE):
-                    # The page that started the connect left: offer pairing natively.
-                    offer.screen_due = None
-                    show_offer = offer.view
-                else:
-                    return
-        if show_offer is not None:
-            self._show_connection_screen(probe_result=None, offer=show_offer)
-            return
-        with self._window_lock:
             landing = self._landing
-            if landing is None:
+        if offer is not None and offer.screen_due is not None:
+            if blank:
+                if self._clock() > offer.screen_due:
+                    self._show_connection_screen(
+                        DesktopProbeResult(STATUS_SIGN_IN_FAILED, offer.target)
+                    )
+                else:
+                    self._show_connection_screen(probe_result=None, offer=offer.view)
+            return
+        if landing is None:
+            return
+        if not landing.redeeming:
+            if not blank:
                 return
             if self._clock() > landing.expires_at:
-                self._landing = None
-                return
-            if not landing.redeeming:
-                if url not in (None, state.SIGN_IN_PAGE):
-                    return
+                step = "refused"
+            else:
                 landing.redeeming = True
                 step = "ticket"
-            else:
-                if url is None or url_origin(url) != landing.address.origin:
-                    return
+        else:
+            if url is None or url_origin(url) != landing.address.origin:
+                return
+            with self._window_lock:
                 self._landing = None
-                parts = urlsplit(url)
-                if parts.path.startswith(TICKET_PATH_PREFIX):
-                    step = "refused"
-                elif parse_qs(parts.query).get(DESKTOP_SESSION_QUERY_PARAM) == [
-                    self._desktop_session_id
-                ]:
-                    return
-                else:
-                    step = "app"
+            parts = urlsplit(url)
+            if parts.path.startswith(TICKET_PATH_PREFIX):
+                step = "refused"
+            elif self._clock() > landing.expires_at or parse_qs(parts.query).get(
+                DESKTOP_SESSION_QUERY_PARAM
+            ) == [self._desktop_session_id]:
+                return
+            else:
+                step = "app"
         if step == "ticket":
             window.load_url(landing.ticket_url)
         elif step == "refused":
@@ -882,10 +890,12 @@ class ConnectionController:
         except Exception:
             logger.exception("Desktop could not connect the window to %s again", address.display)
 
-    def _end_pending(self, reason: str) -> int:
+    def _end_pending(self, reason: str) -> tuple[int, state._Offer | None]:
         with self._lock:
             if reason == "closed":
                 self._closed = True
+            with self._window_lock:
+                offer = self._offer
             pending = self._end_pending_locked()
             revision = self._connect_revision
         if isinstance(pending, state._LaunchConnect) and pending.waiting:
@@ -898,10 +908,13 @@ class ConnectionController:
                 pending.target.display,
                 reason,
             )
-        return revision
+        return revision, offer
 
     def _end_pending_locked(self) -> state._LaunchConnect | state._PairingWait | None:
         self._connect_revision += 1
+        with self._window_lock:
+            self._landing = None
+            self._offer = None
         pending, self._pending = self._pending, None
         if pending is not None:
             pending.stop.set()

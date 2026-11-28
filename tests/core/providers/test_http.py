@@ -494,7 +494,12 @@ async def test_iter_sse_events_keeps_unicode_line_separators_inside_json_data(
 ) -> None:
     payload = json.dumps({"delta": f"one{_UNICODE_SEPARATORS}two"}, ensure_ascii=False)
     response = _chunked_response(
-        f"data: {payload}\r".encode(), *boundary, b": keepalive\n", b"data: [DONE]\n\n"
+        b"\xef",
+        b"\xbb",
+        b"\xbf" + f"data: {payload}\r".encode(),
+        *boundary,
+        b": keepalive\n",
+        b"data: [DONE]\n\n",
     )
 
     events = [event async for event in iter_sse_events(response)]

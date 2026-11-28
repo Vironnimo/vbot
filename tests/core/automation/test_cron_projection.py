@@ -145,7 +145,9 @@ class TestProjectOccurrences:
         assert live == projected
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("day", ["2026-09-10", "2026-03-29", "2026-10-25"])
+    @pytest.mark.parametrize(
+        "day", ["2026-09-10", "2026-03-29", "2026-10-25", "3000-02-01", "9700-02-01"]
+    )
     async def test_cron_midnight_includes_start_and_excludes_end(self, service, day):
         service.set_timezone("Europe/Berlin")
         await service.create_job(

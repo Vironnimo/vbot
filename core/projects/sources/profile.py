@@ -16,6 +16,8 @@ class Translation:
     setting: str
     status: TranslationStatus
     detail: str
+    # Only these rows describe which Tools the repository made available.
+    tool_selection: bool = False
 
     def to_dict(self) -> dict[str, str]:
         return {"setting": self.setting, "status": self.status, "detail": self.detail}

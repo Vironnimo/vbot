@@ -40,7 +40,7 @@ from core.models._discovery_projection import (
     _tag_fresh_models,
 )
 from core.models.assembly import load_canonical_layer
-from core.models.database import MODEL_DB_WORKERS
+from core.models.database import MODEL_DB_WORKERS, provider_catalog_filename
 from core.models.models import (
     Model,
     ModelRegistry,
@@ -385,7 +385,7 @@ def _persist_projection(
     # Refresh writes the PURE provider projection — NO override baking (that
     # cross-file merge moved to LOAD in Phase 2). Each model is serialized to
     # data and enriched with a models.dev canonical pointer / deviating ladder.
-    output_path = models_dir / f"{provider_config.id}.json"
+    output_path = models_dir / provider_catalog_filename(provider_config.id)
     existing_models = _read_existing_provider_models(output_path)
     projected_models = _project_provider_models(
         normalized_models,

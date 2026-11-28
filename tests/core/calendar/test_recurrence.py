@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -50,6 +51,9 @@ def test_rule_text_is_stored_in_one_form(
         ("2030-01-10T09:00", "FREQ=DAILY;COUNT=2;UNTIL=20300120", "COUNT or UNTIL, not both"),
         ("2030-01-10T09:00", "FREQ=DAILY;UNTIL=2030-01-20", "UNTIL must be a date such as"),
         ("2030-01-10T09:00", "FREQ=DAILY;BYDAY=XX", "rrule is not valid"),
+        ("2030-01-10T09:00", "FREQ=WEEKLY;BYDAY=2MO", "BYDAY"),
+        ("2030-01-10T09:00", "FREQ=MONTHLY;BYDAY=10MO", "produces no occurrence"),
+        ("2030-01-10T09:00", "FREQ=YEARLY;BYWEEKNO=3;BYDAY=1MO", "BYDAY"),
         ("2030-01-10T09:00", "FREQ=DAILY;BYMONTHDAY=0", "BYMONTHDAY"),
         ("2030-01-10T09:00", "FREQ=DAILY;BYMONTH=1,13", "BYMONTH"),
         ("2030-01-10T09:00", "FREQ=YEARLY;BYYEARDAY=1,367", "BYYEARDAY"),
@@ -94,6 +98,18 @@ def test_timed_rule_keeps_its_wall_clock_time_across_dst(service: CalendarServic
     assert [item.start_utc.hour for item in occurrences] == [7, 8, 8]
 
 
+def test_stored_weekly_weekday_ordinals_keep_their_previous_schedule(tmp_path: Path) -> None:
+    service = CalendarService(tmp_path, tz="UTC")
+    event = service.create_event(title="Weekly", start="2030-01-07", rrule="FREQ=WEEKLY;BYDAY=MO")
+    path = tmp_path / "calendar" / "events.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["events"][0]["rrule"] = "FREQ=WEEKLY;BYDAY=2MO"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    service = CalendarService(tmp_path, tz="UTC")
+    asyncio.run(service.update_event(event.id, start="2030-01-14"))
+    assert _starts(service, "2030-01-10", "2030-01-22") == ["2030-01-14", "2030-01-21"]
+
+
 @pytest.mark.parametrize(
     ("zone", "start", "minutes", "rule", "expected"),
     [
@@ -121,6 +137,18 @@ def test_timed_rule_keeps_its_wall_clock_time_across_dst(service: CalendarServic
                 ("2026-03-29T03:30:00", "2026-03-29T01:30:00+00:00"),
             ],
             id="one-hour-gap",
+        ),
+        pytest.param(
+            "Europe/Berlin",
+            "2026-03-29T02:45",
+            5,
+            "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=15,45;COUNT=3",
+            [
+                ("2026-03-29T02:45:00", "2026-03-29T01:45:00+00:00"),
+                ("2026-03-29T03:45:00", "2026-03-29T01:45:00+00:00"),
+                ("2026-03-30T02:15:00", "2026-03-30T00:15:00+00:00"),
+            ],
+            id="count-from-shifted-start",
         ),
         pytest.param(
             "Australia/Lord_Howe",
@@ -244,6 +272,12 @@ def test_until_bounds_the_repetition_inclusively(
 @pytest.mark.parametrize(
     ("rule", "lower", "upper", "expected"),
     [
+        (
+            "FREQ=MONTHLY;BYDAY=10MO,1MO;COUNT=2",
+            "2030-01-01",
+            "2030-02-28",
+            ["2030-01-07T17:00:00", "2030-02-04T17:00:00"],
+        ),
         (
             "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2",
             "2030-01-01",

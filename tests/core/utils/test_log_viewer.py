@@ -311,8 +311,9 @@ async def test_read_file_pages_from_the_newest_entries_to_the_file_start(
     # Following next_before yields every visible entry once, in file order.
     paged = [entry for page in reversed(pages) for entry in page["entries"]]
     assert paged == parse_log_entries(text)
-    with pytest.raises(ValueError):
-        await viewer.read_file("2026-05-11", before=len(text.encode("utf-8")) + 1)
+    for invalid in (-1, 0, True, len(text.encode("utf-8")) + 1):
+        with pytest.raises(ValueError):
+            await viewer.read_file("2026-05-11", before=invalid)
 
 
 @pytest.mark.asyncio
@@ -658,7 +659,7 @@ async def test_subscribe_tails_only_the_open_entry_and_the_appended_bytes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["truncated", "replaced", "replaced_same_stamp"])
+@pytest.mark.parametrize("change", ["truncated", "rewritten", "replaced", "replaced_same_stamp"])
 async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -668,6 +669,12 @@ async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     def rewrite() -> None:
         if change == "truncated":
             live.replace(_text(_line(5, "Restarted")))
+            return
+        if change == "rewritten":
+            original = live.path.stat()
+            live.path.write_bytes(live.path.read_bytes().replace(b"Ready", b"Other"))
+            os.utime(live.path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000))
+            live.changed()
             return
         # A replacement larger than the old file still counts as a new file.
         replacement = live.path.with_name("replacement")

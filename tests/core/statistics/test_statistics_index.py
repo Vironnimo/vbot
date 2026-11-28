@@ -7,7 +7,7 @@ import json
 import logging
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
@@ -20,6 +20,7 @@ from core.database import (
     APPLICATION_IDS,
     DatabaseUnavailableError,
     create_data_snapshot,
+    open_database,
     restore_data_snapshot,
 )
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
@@ -620,7 +621,6 @@ def test_report_recovery_discards_partial_aggregation(
     index: StatisticsIndex,
     session: ChatSession,
     statistics: StatisticsFactory,
-    monkeypatch: pytest.MonkeyPatch,
     recovery: str,
 ) -> None:
     service = statistics(index=index)
@@ -629,16 +629,11 @@ def test_report_recovery_discards_partial_aggregation(
     original_id = database.database_id
     # Keep the live handle open so the missing fact table fails during report
     # aggregation, after earlier sections have already accumulated totals.
-    database.write(lambda connection: connection.execute("DROP TABLE stat_skills"))
-    if recovery == "transient":
-
-        def unavailable_discard() -> None:
-            raise DatabaseUnavailableError("cannot discard the damaged index")
-
-        monkeypatch.setattr(index._database, "discard", unavailable_discard)
-
-    assert _without_generated_at(service.report()) == expected
-    assert (_index_identity(tmp_path)["database_id"] != original_id) == (recovery == "rebuild")
+    # A second handle prevents the kernel from deleting the projection.
+    with closing(open_database(database.spec)) if recovery == "transient" else nullcontext():
+        database.write(lambda connection: connection.execute("DROP TABLE stat_skills"))
+        assert _without_generated_at(service.report()) == expected
+        assert (_index_identity(tmp_path)["database_id"] != original_id) == (recovery == "rebuild")
     assert _without_generated_at(service.report()) == expected
 
 

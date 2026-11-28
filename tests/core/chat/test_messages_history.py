@@ -126,7 +126,8 @@ def test_compaction_overlay_skips_a_consumed_or_incomplete_tool_batch(consumed: 
 
 def test_compaction_overlay_precedes_messages_appended_after_the_checkpoint() -> None:
     carrier, result = _tool_batch("Checking")
-    steered = ChatMessage.user("Steer")
+    # A public Message id can recur in imported or forked history.
+    steered = replace(ChatMessage.user("Steer"), id=carrier.id)
 
     effective = effective_compaction_messages(
         [ChatMessage.user("Original"), carrier, result, _checkpoint(), steered]

@@ -197,6 +197,26 @@ def test_a_clipboard_that_cannot_be_written_fails_the_insert() -> None:
     assert host.pastes == 0
 
 
+def test_a_modifier_pressed_while_publishing_the_transcript_prevents_paste(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host, scheduler = FakeHost(), Scheduler()
+    write = host.write_clipboard_text
+
+    def publish(text: str, *, expected_sequence: int) -> int | None:
+        host.modifier_polls = 1
+        return write(text, expected_sequence=expected_sequence)
+
+    monkeypatch.setattr(host, "write_clipboard_text", publish)
+    assert (
+        _inserter(host, scheduler).insert("hello", TARGET, cancel=threading.Event())
+        == INSERT_CLIPBOARD
+    )
+    assert host.clipboard == "hello"
+    assert host.pastes == 0
+    assert scheduler.pending == []
+
+
 @pytest.mark.parametrize("copied_at", ["before-publishing", "after-publishing"])
 def test_a_copy_around_publication_is_preserved_and_not_pasted(
     copied_at: str, monkeypatch: pytest.MonkeyPatch

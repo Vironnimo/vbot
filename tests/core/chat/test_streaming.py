@@ -160,14 +160,23 @@ def test_batcher_preserves_delta_order_and_tool_call_identity() -> None:
     batcher = StreamingDeltaBatcher(interval_seconds=1.0)
     for now, event_type, payload in (
         (1.0, REASONING_DELTA_EVENT, {"reasoning_delta": "First"}),
-        (1.1, TOOL_CALL_DELTA_EVENT, {"tool_call_id": "one", "name_delta": "re"}),
+        (1.1, TOOL_CALL_DELTA_EVENT, {"tool_call_id": "tool_call_0", "name_delta": "re"}),
+        (
+            1.15,
+            TOOL_CALL_DELTA_EVENT,
+            {"tool_call_id": "one", "previous_tool_call_id": "tool_call_0"},
+        ),
         (1.2, TOOL_CALL_DELTA_EVENT, {"tool_call_id": "one", "name_delta": "ad"}),
         (1.3, TOOL_CALL_DELTA_EVENT, {"tool_call_id": "two", "arguments_delta": "{}"}),
     ):
         batcher.add(StreamingVisibleDelta(event_type, payload), now=now)
 
     assert [(delta.event_type, delta.payload) for delta in batcher.flush()] == [
-        (TOOL_CALL_DELTA_EVENT, {"tool_call_id": "one", "name_delta": "read"}),
+        (TOOL_CALL_DELTA_EVENT, {"tool_call_id": "tool_call_0", "name_delta": "re"}),
+        (
+            TOOL_CALL_DELTA_EVENT,
+            {"tool_call_id": "one", "previous_tool_call_id": "tool_call_0", "name_delta": "ad"},
+        ),
         (TOOL_CALL_DELTA_EVENT, {"tool_call_id": "two", "arguments_delta": "{}"}),
     ]
 

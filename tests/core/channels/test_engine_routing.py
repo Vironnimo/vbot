@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import threading
 from dataclasses import replace
@@ -282,3 +283,31 @@ async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(tmp_path
         assert metadata["source_channel_id"] == routing._config.id
         assert metadata["last_reply_target"]["platform_target"] == str(chat_id)
     sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["main", "per_conversation"])
+async def test_long_channel_ids_can_route_and_keep_existing_continuations(
+    tmp_path: Path, scope: str
+) -> None:
+    channel = "a" * 125
+    pointers = channel_state(tmp_path, channel)
+    sessions = ChatSessionManager(tmp_path)
+    try:
+        router = ChannelSessionRouting(
+            replace(make_config(dm_scope=scope), id=channel), sessions, pointers
+        )
+        chat = replace(make_conversation(), channel_id=channel)
+        route = await router.ensure_channel_session(chat)
+        assert route == await router.ensure_channel_session(chat)
+        # Older engines could already bind an origin Session to the long lookup key.
+        old_part = (
+            "main" if scope == "main" else "h" + hashlib.sha256(chat.chat_id.encode()).hexdigest()
+        )
+        pointers.point_conversation(
+            channel, f"ch-{channel}-{old_part}", "direct", "existing-origin"
+        )
+        continued = await router.ensure_channel_session(chat)
+        assert continued.session_id == "existing-origin" and continued != route
+    finally:
+        sessions.close()

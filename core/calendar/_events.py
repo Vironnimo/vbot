@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from core.calendar._time import _resolve_zone, _utc_now_iso
 from core.calendar.errors import CalendarStorageError, CalendarValidationError
-from core.calendar.recurrence import normalize_rrule
+from core.calendar.recurrence import FIRST_EVENT_YEAR, LAST_EVENT_YEAR, normalize_rrule
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -40,6 +40,7 @@ from core.json_documents import (
     json_object,
     strip_unknown_fields,
     validate_collection_root,
+    validate_unique_ids,
     warn_unknown_fields,
 )
 
@@ -95,7 +96,7 @@ CALENDAR_EVENT_SHAPE = json_object(
     },
 )
 CALENDAR_EVENTS_SHAPE = json_document(
-    {"events"}, {"events": json_list(CALENDAR_EVENT_SHAPE, key="id")}
+    {"events"}, {"events": json_list(CALENDAR_EVENT_SHAPE, key="id", retains_rejected=True)}
 )
 
 # ``<event id>_YYYYMMDD`` for an all-day occurrence, ``<event id>_YYYYMMDDTHHMM[SS]``
@@ -290,6 +291,7 @@ def validate_calendar_events_data(data: Any) -> list[JsonDiagnostic]:
     """Validate a decoded raw ``calendar/events.json`` document."""
     diagnostics: list[JsonDiagnostic] = []
     entries = _validate_events_root(diagnostics, data)
+    validate_unique_ids(diagnostics, entries or [], "$.events")
     for index, item in enumerate(entries or []):
         _read_event(diagnostics, f"$.events[{index}]", item)
     return diagnostics
@@ -308,7 +310,7 @@ def _read_event(
             cast("dict[str, Any]", strip_unknown_fields(item, CALENDAR_EVENT_SHAPE))
         )
         _check_event(event)
-    except (CalendarValidationError, TypeError, ValueError) as error:
+    except (CalendarValidationError, TypeError, ValueError, OverflowError) as error:
         add_error(diagnostics, item_path, str(error))
         return None
     return event
@@ -432,6 +434,7 @@ def _check_event(event: CalendarEvent) -> None:
     zone = None if event.tz_name is None else _resolve_zone(event.tz_name)
     start = _stored_time(event.start, "start", all_day=all_day)
     end = _stored_time(event.end, "end", all_day=all_day)
+    _check_year(start.year, "start")
     _check_stored_span(start, end, event.start_utc, event.end_utc, all_day=all_day, zone=zone)
     if all_day and end == start:
         raise CalendarValidationError("end must be after start")
@@ -518,6 +521,13 @@ def _check_span(start: datetime, end: datetime, *, all_day: bool) -> None:
     if end - start > timedelta(minutes=MAX_DURATION_MINUTES):
         raise CalendarValidationError(
             f"a timed event lasts at most {MAX_DURATION_MINUTES // 1440} days"
+        )
+
+
+def _check_year(year: int, field_name: str) -> None:
+    if not FIRST_EVENT_YEAR <= year <= LAST_EVENT_YEAR:
+        raise CalendarValidationError(
+            f"{field_name} must be between the years {FIRST_EVENT_YEAR} and {LAST_EVENT_YEAR}"
         )
 
 

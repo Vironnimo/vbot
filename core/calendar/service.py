@@ -30,6 +30,7 @@ from core.calendar._events import (
     FreeSlot,
     _check_event,
     _check_stored_span,
+    _check_year,
     _clone_event,
     _load_events_document,
     _optional_text,
@@ -69,6 +70,7 @@ from core.calendar.when import looks_like_date
 from core.config_validation import JsonDiagnostic
 from core.json_documents import (
     JsonDocumentWriteError,
+    has_retained_id,
     write_json_document,
 )
 from core.utils.file_status import exists_strict
@@ -227,7 +229,13 @@ class CalendarService(CalendarProjection):
         start_text, end_text, tz_name, start_utc, end_utc = self._event_times(fields, None)
         now = _utc_now_iso()
         event = CalendarEvent(
-            id=new_id("evt", claim=lambda candidate: candidate not in self._events),
+            id=new_id(
+                "evt",
+                claim=lambda candidate: (
+                    candidate not in self._events
+                    and not has_retained_id(self._invalid_event_entries, candidate)
+                ),
+            ),
             title=_required_text(title, "title", MAX_TITLE_LENGTH),
             description=_optional_text(description, "description", MAX_DESCRIPTION_LENGTH),
             location=_optional_text(location, "location", MAX_LOCATION_LENGTH),
@@ -320,6 +328,11 @@ class CalendarService(CalendarProjection):
         await self.load()
         async with self._edits:
             self._event(event_id)
+            if has_retained_id(self._invalid_event_entries, event_id):
+                raise CalendarStorageError(
+                    f"Calendar event {event_id} has a duplicate ID in {self._events_path}. "
+                    "Repair the duplicate before deleting the event."
+                )
             return await settle_before_cancelling(self._delete_event(event_id, actor=actor))
 
     async def _delete_event(self, event_id: str, *, actor: str) -> tuple[BoundJob, ...]:
@@ -456,7 +469,11 @@ class CalendarService(CalendarProjection):
             ) = self._event_times(fields, event)
         if "rrule" in fields:
             candidate.rrule = _event_rule(
-                fields["rrule"], candidate.start, candidate.tz_name, candidate.start_utc
+                fields["rrule"],
+                candidate.start,
+                candidate.tz_name,
+                candidate.start_utc,
+                new_rule=fields["rrule"] != event.rrule,
             )
         elif candidate.rrule is not None and (
             candidate.start != event.start
@@ -465,7 +482,11 @@ class CalendarService(CalendarProjection):
         ):
             # The rule's meaning depends on the start (its weekday, UNTIL, BYHOUR).
             candidate.rrule = _event_rule(
-                candidate.rrule, candidate.start, candidate.tz_name, candidate.start_utc
+                candidate.rrule,
+                candidate.start,
+                candidate.tz_name,
+                candidate.start_utc,
+                new_rule=False,
             )
         if candidate.rrule is None:
             candidate.exdates, candidate.overrides = [], {}
@@ -634,7 +655,12 @@ class CalendarService(CalendarProjection):
         parsed = _parse_iso_datetime(text, field_name=field_name)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=input_zone)
-        local = parsed.astimezone(event_zone).replace(tzinfo=None)
+        try:
+            local = parsed.astimezone(event_zone).replace(tzinfo=None)
+        except OverflowError as error:
+            raise CalendarValidationError(
+                f"{field_name} must be between the years {FIRST_EVENT_YEAR} and {LAST_EVENT_YEAR}"
+            ) from error
         local = local.replace(microsecond=0)
         _check_year(local.year, field_name)
         return local, event_zone
@@ -701,12 +727,15 @@ class CalendarService(CalendarProjection):
             events[event.id] = event
         return events
 
-    async def _commit_events(self, events: dict[str, CalendarEvent]) -> None:
-        """Persist a detached catalog before exposing it or notifying loop-owned consumers."""
-        payload = [
+    def _events_payload(self, events: dict[str, CalendarEvent]) -> list[Any]:
+        return [
             event.to_dict()
             for event in sorted(events.values(), key=lambda item: (item.created_at, item.id))
-        ] + list(self._invalid_event_entries)
+        ] + self._invalid_event_entries
+
+    async def _commit_events(self, events: dict[str, CalendarEvent]) -> None:
+        """Persist a detached catalog before exposing it or notifying loop-owned consumers."""
+        payload = self._events_payload(events)
         await _CALENDAR_WORKERS.run(self._write_events, payload, self._replace_legacy_document)
         self._replace_legacy_document = False
         self._events = events
@@ -733,10 +762,7 @@ class CalendarService(CalendarProjection):
         version is replaced.
         """
         self._ensure_storage_exists()
-        events = [
-            event.to_dict()
-            for event in sorted(self._events.values(), key=lambda item: (item.created_at, item.id))
-        ] + list(self._invalid_event_entries)
+        events = self._events_payload(self._events)
         try:
             write_json_document(
                 self._events_path,
@@ -795,10 +821,17 @@ class CalendarService(CalendarProjection):
 
 
 def _event_rule(
-    value: object, start: str, tz_name: str | None, anchor_utc: str | None = None
+    value: object,
+    start: str,
+    tz_name: str | None,
+    anchor_utc: str | None = None,
+    *,
+    new_rule: bool = True,
 ) -> str | None:
     zone = None if tz_name is None else _resolve_zone(tz_name)
-    return normalize_rrule(value, start=local_time(start), zone=zone, anchor_utc=anchor_utc)
+    return normalize_rrule(
+        value, start=local_time(start), zone=zone, anchor_utc=anchor_utc, new_rule=new_rule
+    )
 
 
 def _carry_occurrence_changes(candidate: CalendarEvent, event: CalendarEvent) -> None:
@@ -827,13 +860,19 @@ def _carry_occurrence_changes(candidate: CalendarEvent, event: CalendarEvent) ->
         return datetime.combine(moment.date(), time.min if all_day else new_start.time())
 
     shift = new_start - own_slot(event.start)
-    moved = {key: occurrence_key(own_slot(key) + shift, all_day=all_day) for key in keys}
+    moved = {}
+    for key in keys:
+        try:
+            moved[key] = occurrence_key(own_slot(key) + shift, all_day=all_day)
+        except OverflowError:
+            # This shifted key cannot occur. Its original slot may still exist.
+            continue
     kept = {key: occurrence_key(own_slot(key), all_day=all_day) for key in keys}
     produced = occurrence_keys(candidate, [*moved.values(), *kept.values()])
     targets: dict[str, str] = {}
     sources: dict[str, str] = {}
     for key in keys:
-        if moved[key] in produced:
+        if key in moved and moved[key] in produced:
             target = moved[key]
         elif kept[key] in produced:
             target = kept[key]
@@ -891,18 +930,24 @@ def _without_series_values(
     if "start" in result:
         own_start = local_time(key)
         own_end = own_start + span_length(event.start, event.end, event.start_utc, event.end_utc)
-        if (result["start"], result["end"]) == (
-            occurrence_key(own_start, all_day=event.all_day),
-            occurrence_key(own_end, all_day=event.all_day),
-        ):
-            # Equal wall times can still name different overlap instants.
-            first, last = (event.start_utc, event.end_utc) if key == event.start else (None, None)
-            if first is None and event.tz_name is not None:
+        if event.tz_name is not None and "start_utc" in result:
+            # Resolved wall times can differ from the key inside a gap, and
+            # equal wall times can denote distinct instants during an overlap.
+            first, last = event.start_utc, event.end_utc
+            if key != event.start or first is None or last is None:
                 first, last = input_span(own_start, own_end, _resolve_zone(event.tz_name))
-            if result.get("start_utc", first) == first and result.get("end_utc", last) == last:
-                del result["start"], result["end"]
-                result.pop("start_utc", None)
-                result.pop("end_utc", None)
+            same_span = datetime.fromisoformat(result["start_utc"]) == datetime.fromisoformat(
+                first
+            ) and datetime.fromisoformat(result["end_utc"]) == datetime.fromisoformat(last)
+        else:
+            same_span = (result["start"], result["end"]) == (
+                occurrence_key(own_start, all_day=event.all_day),
+                occurrence_key(own_end, all_day=event.all_day),
+            )
+        if same_span:
+            del result["start"], result["end"]
+            result.pop("start_utc", None)
+            result.pop("end_utc", None)
     return result
 
 
@@ -913,10 +958,3 @@ def _changed_fields(before: CalendarEvent, after: CalendarEvent) -> list[str]:
         for name in new.keys() | old.keys()
         if name != "updated_at" and new.get(name) != old.get(name)
     )
-
-
-def _check_year(year: int, field_name: str) -> None:
-    if not FIRST_EVENT_YEAR <= year <= LAST_EVENT_YEAR:
-        raise CalendarValidationError(
-            f"{field_name} must be between the years {FIRST_EVENT_YEAR} and {LAST_EVENT_YEAR}"
-        )

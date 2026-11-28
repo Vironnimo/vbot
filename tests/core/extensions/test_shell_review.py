@@ -161,13 +161,21 @@ async def test_prior_operator_consent_covers_only_the_same_live_invocation(
 ) -> None:
     registry = _registry(tmp_path, "return {'decision': 'ask'}")
     approve = AsyncMock(return_value=True)
-    refresh = AsyncMock(return_value=(PermissionBoundary.UNRESTRICTED, {"computer_id": "server"}))
+    execution = {"computer_id": "desktop"}
+    refresh = AsyncMock(return_value=(PermissionBoundary.UNRESTRICTED, execution))
     context = replace(
-        tool_context("bash", tmp_path), approval_hook=approve, approval_refresh_hook=refresh
+        tool_context("bash", tmp_path),
+        execution=execution,
+        approval_hook=approve,
+        approval_refresh_hook=refresh,
     )
     arguments = {"command": "original-command", "workdir": str(tmp_path)}
     assert await context.authorize(
-        [ApprovalRequirement.review("prepared")],
+        [
+            ApprovalRequirement.review(
+                "prepared", computer_id="desktop" if change == "computer" else "server"
+            )
+        ],
         reason="Permission Rules",
         arguments=arguments,
         cwd=tmp_path,
@@ -177,9 +185,6 @@ async def test_prior_operator_consent_covers_only_the_same_live_invocation(
         arguments["command"] = "changed-command"
     elif change == "cwd":
         tmp_path = tmp_path / "changed"
-    elif change == "computer":
-        context.execution["computer_id"] = "other"
-        refresh.return_value = (PermissionBoundary.UNRESTRICTED, context.execution)
     elif change == "call":
         context = replace(context, tool_call_id="sibling")
     elif change == "revoked":

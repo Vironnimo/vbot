@@ -198,6 +198,7 @@ class MarkdownAdapter:
                             "permissionMode",
                             "translated",
                             "Plan mode permits only read and search capabilities.",
+                            tool_selection=True,
                         ),
                     ),
                 )
@@ -261,6 +262,7 @@ class MarkdownAdapter:
                             "translated",
                             "File edits and shell Tools are disabled; only read capabilities "
                             "remain.",
+                            tool_selection=True,
                         ),
                     ),
                 )

@@ -243,6 +243,7 @@ class ToolRound:
             skill_env_keys=_active_skill_env_keys(session, context.skill_registry),
             tool_settings=agent_tool_settings(getattr(agent, "tools", {})),
             delegation_bindings=dict(getattr(agent, "delegation_bindings", {})),
+            scoped_delegation_bindings=getattr(agent, "scoped_delegation_bindings", None),
             emit_hook=lambda event_type, payload: _emit_tool_context_event(
                 run,
                 event_type,

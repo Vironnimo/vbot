@@ -17,9 +17,9 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
     path.write_text(
         json.dumps(
             {
-                "session": {"id": "s", "title": "Previous work"},
+                "session": {"id": "s", "title": "Previous\ud800work", "cwd": "/old\ud800"},
                 "messages": [
-                    {"role": "user", "content": "hello"},
+                    {"role": "user", "content": "hello\ud800"},
                     {"role": "assistant", "content": "prior answer"},
                 ],
             }
@@ -34,7 +34,8 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
     saved = state.runtime.chat_sessions.get(
         SessionAddress(None, "coder", result["session_id"])
     ).load()
-    assert [m.content for m in saved] == ["hello", "prior answer"]
+    assert [m.content for m in saved] == ["hello\ufffd", "prior answer"]
+    assert saved[0].external_history["raw"]["content"] == "hello\ud800"
     assert all(m.external_history["source"] == "hermes" for m in saved)
     error = await rpc_error(
         state, "external.import_session", **{**params, "source_session_id": "missing"}

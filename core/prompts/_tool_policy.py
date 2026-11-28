@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from core.agents._types import runtime_delegation_bindings
 from core.agents.app_chats import app_chat_tool_grants
 from core.prompts._types import JsonObject, PromptAgent, PromptAgentStore, ToolPromptRegistry
 from core.prompts.blocks import ToolAvailability
@@ -37,7 +38,7 @@ class PromptToolPolicy:
 
     def _subagent_targets(self, agent: PromptAgent) -> list[str]:
         allowed = subagent_allowed_agents(agent_tool_settings(getattr(agent, "tools", {})))
-        bindings = getattr(agent, "delegation_bindings", {})
+        bindings = runtime_delegation_bindings(agent)
         if "*" in allowed or getattr(agent, "project_id", None) is not None:
             return allowed
         if self._agents is None:

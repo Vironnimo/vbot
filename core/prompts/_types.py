@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from core.agents._types import RuntimeDelegationBinding
 from core.memory import (
     MemoryPromptMode,
     MemoryScope,
@@ -214,7 +215,7 @@ class PromptAgentStore(Protocol):
         """Return all Agents."""
         ...
 
-    def delegation_target_allowed(self, target_id: str, binding: str | int) -> bool:
+    def delegation_target_allowed(self, target_id: str, binding: RuntimeDelegationBinding) -> bool:
         """Whether an explicit grant still addresses the current Identity Agent."""
         ...
 

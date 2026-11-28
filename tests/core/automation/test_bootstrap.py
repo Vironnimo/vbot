@@ -482,11 +482,15 @@ def test_save_keeps_invalid_entries_and_unknown_fields(tmp_path: Path) -> None:
     payload["jobs"][0]["future_field"] = "kept"
     invalid = {"id": "broken", "mode": "sometimes"}
     payload["jobs"].append(invalid)
+    duplicate = {**payload["jobs"][0], "prompt": "Duplicate", "future_field": "other"}
+    payload["jobs"].append(duplicate)
     jobs_path.write_text(json.dumps(payload), encoding="utf-8")
 
     service = make_service(StubTriggerService(), tmp_path, "later")
     assert [job.id for job in service.list_jobs()] == [created.id]
     service.update_job(created.id, prompt="Changed")
+    with pytest.raises(BootstrapStorageError):
+        service.delete_job(created.id)
 
     rewritten = json.loads(jobs_path.read_text(encoding="utf-8"))
     assert rewritten["format_version"] == 1
@@ -494,6 +498,7 @@ def test_save_keeps_invalid_entries_and_unknown_fields(tmp_path: Path) -> None:
     assert rewritten["jobs"][0]["prompt"] == "Changed"
     assert rewritten["jobs"][0]["future_field"] == "kept"
     assert rewritten["jobs"][1] == invalid
+    assert rewritten["jobs"][2] == duplicate
 
 
 def test_jobs_written_by_a_newer_vbot_are_never_overwritten(tmp_path: Path) -> None:

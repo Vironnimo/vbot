@@ -73,7 +73,7 @@ def _notify[T](callbacks: list[Callable[[T], None]], run: T, failure: str) -> No
     for callback in list(callbacks):
         try:
             callback(run)
-        except Exception:
+        except Exception, asyncio.CancelledError:
             _LOGGER.warning(failure, exc_info=True)
 
 

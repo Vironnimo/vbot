@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -138,6 +139,12 @@ async def test_completion_run_relays_to_persisted_channel_target(
     try:
         await service.relay_completion_run(run, surface)
         await settle_replies(engine)
+        # A platform change saves the replacement config before draining this engine.
+        service._storage.save(replace(make_config(), platform="discord"))
+        with pytest.raises(ChannelConfigError):
+            await service.relay_completion_run(
+                run, replace(surface, platform="discord", platform_display_name="Discord")
+            )
     finally:
         await service.aclose()
         service.close()
@@ -174,6 +181,10 @@ async def test_a_run_relays_to_a_chat_of_its_agents_channel(
             await service.relay_run_to_chat(run, "tg-assistant", "555", thread_id="9")
         else:
             with pytest.raises(ChannelConfigError, match=refusal):
+                await service.relay_run_to_chat(run, "tg-assistant", "555")
+        if agent_id == "writer":
+            service._storage.save(replace(make_config(), agent_id=agent_id))
+            with pytest.raises(ChannelConfigError):
                 await service.relay_run_to_chat(run, "tg-assistant", "555")
         await settle_replies(engine)
     finally:

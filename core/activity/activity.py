@@ -329,6 +329,9 @@ class SessionActivity:
         entry = self._entries.get(address)
         if entry is None:
             entry = self._entries[address] = _Entry()
+        # An immediate Run may finish before the activity worker sees it.
+        # Its end must start a fresh idle confirmation for this span.
+        self._end_settle(entry)
         if entry.span is None:
             entry.span = (self._clock(), self._monotonic())
             entry.unpublished_run_contributes = run.contributes_to_agent_activity

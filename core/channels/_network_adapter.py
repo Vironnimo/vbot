@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
@@ -34,7 +34,6 @@ from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.utils.http_status import parse_retry_after
-from core.utils.retry import retry_async
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import BoundedWorkerPool
 
@@ -298,15 +297,3 @@ class NetworkChannelAdapter(ChannelAdapter):
     def message_chunks(message: str | None) -> list[str]:
         """Split outbound Markdown text at readable boundaries, keeping code fences intact."""
         return split_message(message or "", _MESSAGE_CHUNK_LIMIT)
-
-    async def _send_operation(
-        self, operation: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any
-    ) -> Any:
-        """Retry one wire operation without replaying acknowledged chunks or files."""
-        try:
-            return await retry_async(operation, *args, **kwargs)
-        except ChannelError as error:
-            # A caller cannot safely restart a multipart delivery after this
-            # operation exhausts its budget: earlier parts may already be visible.
-            error.retryable = False
-            raise

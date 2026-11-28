@@ -124,19 +124,24 @@ def _project(
     connection: sqlite3.Connection, keys_sql: str, params: Sequence[Any], *, delete: bool
 ) -> None:
     command = "'delete', " if delete else ""
-    connection.execute(
-        f"INSERT INTO {FTS_TABLE} ({FTS_TABLE + ', ' if delete else ''}rowid, {_COLUMNS}) "
-        f"SELECT {command}source.entry_key, {_COLUMNS} FROM {FTS_VIEW} AS source "
-        f"WHERE source.entry_key IN ({keys_sql})",
-        params,
-    )
-    if _fts_table_exists(connection, FTS_TRIGRAM_TABLE):
-        connection.execute(
-            f"INSERT INTO {FTS_TRIGRAM_TABLE} ({FTS_TRIGRAM_TABLE + ', ' if delete else ''}rowid, {_COLUMNS}) "
-            f"SELECT {command}source.entry_key, {_COLUMNS} FROM {FTS_TRIGRAM_VIEW} AS source "
+    for table, view in ((FTS_TABLE, FTS_VIEW), (FTS_TRIGRAM_TABLE, FTS_TRIGRAM_VIEW)):
+        if table == FTS_TRIGRAM_TABLE and not _fts_table_exists(connection, table):
+            continue
+        projected = connection.execute(
+            f"INSERT INTO {table} ({table + ', ' if delete else ''}rowid, {_COLUMNS}) "
+            f"SELECT {command}source.entry_key, {_COLUMNS} FROM {view} AS source "
             f"WHERE source.entry_key IN ({keys_sql})",
             params,
-        )
+        ).rowcount
+        if projected:
+            _set_fts_meta(connection, f"{table}_rank_revision", uuid.uuid4().hex)
+
+
+def rank_revision(connection: sqlite3.Connection, table: str) -> str | None:
+    """The BM25 corpus in this transaction, including a pre-revision index."""
+    return _fts_meta(connection, f"{table}_rank_revision") or _fts_meta(
+        connection, FTS_GENERATION_KEY
+    )
 
 
 def fts_forget(connection: sqlite3.Connection, keys_sql: str, params: Sequence[Any]) -> None:
@@ -296,8 +301,10 @@ def _ensure_fts_schema(connection: sqlite3.Connection) -> None:
             and _fts_table_exists(connection)
         ):
             _backfill_fts(connection)
-            _finish_fts_rebuild(connection)
-            return
+            if _finish_fts_rebuild(connection):
+                return
+            # The saved prefix changed while index maintenance was suspended.
+            # Newer keys cannot repair it; start one fresh rebuild.
         # One transaction replaces the indexes and records the rebuild markers.
         # executescript commits any pending transaction before it runs, so the
         # transaction opens inside the script and stays open for the markers.
@@ -376,7 +383,7 @@ def _backfill_fts(connection: sqlite3.Connection) -> None:
         time.sleep(_FTS_REBUILD_THROTTLE_S)
 
 
-def _finish_fts_rebuild(connection: sqlite3.Connection) -> None:
+def _finish_fts_rebuild(connection: sqlite3.Connection) -> bool:
     """Clear the rebuild markers only after an explicit coverage check.
 
     The check and the markers it clears share one transaction, so no write lands
@@ -385,18 +392,20 @@ def _finish_fts_rebuild(connection: sqlite3.Connection) -> None:
     with _write_transaction(connection):
         coverage_ok, coverage_reason = _fts_coverage_ok(connection)
         if not coverage_ok:
+            _set_fts_meta(connection, FTS_STALE_KEY, "1")
             _set_fts_meta(
                 connection,
                 FTS_DEGRADED_REASON_KEY,
                 coverage_reason or "FTS coverage is incomplete",
             )
-            return
+            return False
         final_target = _history_high_water(connection)
         _set_fts_meta(connection, FTS_TARGET_HIGH_WATER_KEY, str(final_target))
         _set_fts_meta(connection, FTS_COMPLETED_HIGH_WATER_KEY, str(final_target))
         _set_fts_meta(connection, FTS_DEGRADED_REASON_KEY, "")
         _fts_rebuild_boundary("before_stale_clear", final_target)
         connection.execute("DELETE FROM store_meta WHERE key = ?", (FTS_STALE_KEY,))
+        return True
 
 
 def _detach_fts(connection: sqlite3.Connection, reason: str = "FTS write failed") -> None:

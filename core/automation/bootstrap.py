@@ -27,10 +27,12 @@ from core.database import DatabaseError
 from core.json_documents import (
     JsonDocumentFormat,
     JsonDocumentWriteError,
+    has_retained_id,
     json_document,
     json_list,
     json_object,
     validate_collection_root,
+    validate_unique_ids,
     write_json_document,
 )
 from core.runs import RunKind, RunStatus
@@ -75,7 +77,9 @@ _JOB_FIELDS = _MUTABLE_FIELDS | {
 
 BOOTSTRAP_JOBS_FORMAT_VERSION = 1
 BOOTSTRAP_JOB_SHAPE = json_object(_JOB_FIELDS)
-BOOTSTRAP_JOBS_SHAPE = json_document({"jobs"}, {"jobs": json_list(BOOTSTRAP_JOB_SHAPE, key="id")})
+BOOTSTRAP_JOBS_SHAPE = json_document(
+    {"jobs"}, {"jobs": json_list(BOOTSTRAP_JOB_SHAPE, key="id", retains_rejected=True)}
+)
 
 _LOGGER = get_logger("automation.bootstrap")
 # Who caused a mutation when the caller does not say (direct in-process callers).
@@ -175,6 +179,7 @@ def validate_bootstrap_jobs_data(data: Any) -> list[JsonDiagnostic]:
     entries = _validate_root(diagnostics, data)
     for index, item in enumerate(entries or []):
         _validate_job_data(diagnostics, f"$.jobs[{index}]", item)
+    validate_unique_ids(diagnostics, entries or [], "$.jobs")
     return diagnostics
 
 
@@ -304,7 +309,13 @@ class BootstrapService:
                 f"Bootstrap stores at most {MAX_STORED_BOOTSTRAP_JOBS} jobs; delete history first"
             )
         job = BootstrapJob(
-            id=new_id("boot", claim=lambda candidate: candidate not in self._jobs),
+            id=new_id(
+                "boot",
+                claim=lambda candidate: (
+                    candidate not in self._jobs
+                    and not has_retained_id(self._invalid_entries, candidate)
+                ),
+            ),
             agent_id=agent_id,
             project_id=project_id,
             name=name if name is not None else _derive_name(prompt),
@@ -451,6 +462,11 @@ class BootstrapService:
     def delete_job(self, job_id: str, *, actor: str = _DEFAULT_ACTOR) -> None:
         self._ensure_loaded()
         self._require_not_running(job_id)
+        if job_id in self._jobs and has_retained_id(self._invalid_entries, job_id):
+            raise BootstrapStorageError(
+                f"Bootstrap job {job_id} has a duplicate ID in {self._jobs_path}. "
+                "Repair the duplicate before deleting the job."
+            )
         removed = self._jobs.pop(job_id, None)
         if removed is None:
             raise BootstrapJobNotFoundError(f"Bootstrap job not found: {job_id}")

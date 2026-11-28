@@ -133,7 +133,7 @@ class ClipboardTextInserter:
             return INSERT_CANCELLED
         if self._host.clipboard_sequence() != written:
             return INSERT_FAILED
-        if not may_paste:
+        if not may_paste or self._host.modifier_held():
             return INSERT_CLIPBOARD
         try:
             pasted = self._host.send_paste()

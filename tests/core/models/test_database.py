@@ -320,7 +320,17 @@ def test_system_refresh_is_unpublished_until_complete_commit(tmp_path: Path) -> 
     assert manifest.catalogs == {"openai.json": manifest.refreshed_at, "anthropic.json": _JULY_20}
 
 
-@pytest.mark.parametrize("unavailable", [None, "runtime-catalog", "system-catalog", "system-root"])
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        None,
+        "runtime-catalog",
+        "system-catalog",
+        "system-root",
+        "runtime-manifest",
+        "system-manifest",
+    ],
+)
 def test_load_combines_runtime_and_system_catalogs_under_bundled_overrides(
     tmp_path: Path, deny_access: Callable[[Path], None], unavailable: str | None
 ) -> None:
@@ -367,6 +377,8 @@ def test_load_combines_runtime_and_system_catalogs_under_bundled_overrides(
             "runtime-catalog": runtime_models_dir / "ollama.json",
             "system-catalog": system_models_dir / "anthropic.json",
             "system-root": system_models_dir,
+            "runtime-manifest": runtime_models_dir / "manifest.json",
+            "system-manifest": system_models_dir / "manifest.json",
         }[unavailable]
         deny_access(denied)
 
@@ -381,6 +393,8 @@ def test_load_combines_runtime_and_system_catalogs_under_bundled_overrides(
         assert registry.get("anthropic", "model").name == "Shipped by an update"
     if unavailable == "runtime-catalog":
         assert registry.list_for_provider("ollama") == []
+    elif unavailable == "runtime-manifest":
+        assert registry.get("ollama", "model").name == "Bundled seed"
     else:
         assert registry.get("ollama", "model").name == "Served locally"
     if unavailable == "system-root":

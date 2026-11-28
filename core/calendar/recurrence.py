@@ -58,6 +58,8 @@ _CALENDAR_SELECTORS = {
     "BYWEEKNO": (53, True),
 }
 _UNTIL = re.compile(r"(\d{8})(?:T(\d{6})(Z?))?")
+_WEEKDAY = r"(?:MO|TU|WE|TH|FR|SA|SU)"
+_ORDINAL_WEEKDAY = re.compile(rf"([+-]?[0-9]+){_WEEKDAY}|{_WEEKDAY}\(([+-]?[0-9]+)\)")
 _PREFIX = "RRULE:"
 _END_OF_DAY = time(23, 59, 59)
 # The Gregorian calendar repeats every 400 years, weekdays included.
@@ -78,7 +80,12 @@ def parse_date_string(value: object, *, field_name: str) -> date:
 
 
 def normalize_rrule(
-    value: object, *, start: datetime, zone: ZoneInfo | None, anchor_utc: str | None = None
+    value: object,
+    *,
+    start: datetime,
+    zone: ZoneInfo | None,
+    anchor_utc: str | None = None,
+    new_rule: bool = False,
 ) -> str | None:
     """Validate one RRULE text for an event starting at ``start``; return its stored form.
 
@@ -102,10 +109,22 @@ def normalize_rrule(
         raise CalendarValidationError(f"rrule must not exceed {MAX_RRULE_LENGTH} characters")
     parts = _rule_parts(text)
     _check_parts(parts, all_day=zone is None)
+    if new_rule and "BYDAY" in parts:
+        for item in parts["BYDAY"].split(","):
+            ordinal = _weekday_ordinal(item)
+            if ordinal is not None and (
+                not 1 <= abs(ordinal) <= 53
+                or parts["FREQ"] not in {"MONTHLY", "YEARLY"}
+                or "BYWEEKNO" in parts
+            ):
+                raise CalendarValidationError(
+                    "A numbered BYDAY needs an ordinal from 1 to 53 (positive or negative) "
+                    "and a MONTHLY or YEARLY rule without BYWEEKNO."
+                )
     if not text.isascii():
         raise CalendarValidationError(f"rrule must be plain ASCII text {_RULE_EXAMPLE}")
     rule = _build(parts, start, zone, anchor_utc)
-    _check_first_occurrence(rule, parts, start, zone)
+    _check_first_occurrence(rule, parts, start)
     ordered = {"FREQ": parts["FREQ"]} | parts
     return ";".join(f"{key}={item}" for key, item in ordered.items())
 
@@ -194,21 +213,38 @@ def _check_calendar_selector(name: str, values: str, maximum: int, *, signed: bo
         raise CalendarValidationError(f"rrule {name} value {value!r} must be from {allowed}")
 
 
+def _weekday_ordinal(day: str) -> int | None:
+    match = _ORDINAL_WEEKDAY.fullmatch(day)
+    return int(match[1] or match[2]) if match else None
+
+
 def _build(
     parts: dict[str, str], start: datetime, zone: ZoneInfo | None, anchor_utc: str | None = None
 ) -> rrulebase:
+    if "BYDAY" in parts and parts["FREQ"] in {"MONTHLY", "YEARLY"}:
+        # dateutil can index beyond the year for a weekday ordinal larger
+        # than its containing month or year.
+        maximum = 5 if parts["FREQ"] == "MONTHLY" or "BYMONTH" in parts else 53
+        weekdays = [
+            day
+            for day in parts["BYDAY"].split(",")
+            if (ordinal := _weekday_ordinal(day)) is None or abs(ordinal) <= maximum
+        ]
+        if not weekdays:
+            raise CalendarValidationError("rrule produces no occurrence")
+        parts = {**parts, "BYDAY": ",".join(weekdays)}
     anchor = None if anchor_utc is None else datetime.fromisoformat(anchor_utc)
-    exact_start = (
-        zone is not None
-        and anchor is not None
-        and (start.replace(tzinfo=zone, fold=0).astimezone(UTC) != anchor)
-    )
-    # COUNT counts actual starts, including when the selected second fold excludes
-    # another BYMINUTE candidate whose first fold lies before DTSTART.
+    bound_start = False
+    if zone is not None:
+        first_fold = start.replace(tzinfo=zone, fold=0).astimezone(UTC)
+        anchor = anchor or first_fold
+        # A later nominal key can resolve before DTSTART when the anchor
+        # selects the second fold or shifts forward out of a gap.
+        bound_start = first_fold != anchor or anchor.astimezone(zone).replace(tzinfo=None) != start
     expanded = ";".join(
         f"{key}={item}"
         for key, item in parts.items()
-        if key != "UNTIL" and not (exact_start and key == "COUNT")
+        if key != "UNTIL" and not (bound_start and key == "COUNT")
     )
     try:
         rule = cast(rrule, rrulestr(f"{_PREFIX}{expanded}", dtstart=start))
@@ -219,9 +255,9 @@ def _build(
     if limit is not None and limit.tzinfo is None:
         rule = rule.replace(until=limit)
         limit = None
-    if limit is not None or exact_start:
+    if limit is not None or bound_start:
         assert zone is not None
-        count = int(parts["COUNT"]) if exact_start and "COUNT" in parts else None
+        count = int(parts["COUNT"]) if bound_start and "COUNT" in parts else None
         return _InstantRule(rule, start, anchor, limit, zone, count)
     return rule
 
@@ -305,9 +341,7 @@ def _until(text: str, zone: ZoneInfo | None) -> datetime:
     return moment
 
 
-def _check_first_occurrence(
-    rule: rrulebase, parts: dict[str, str], start: datetime, zone: ZoneInfo | None
-) -> None:
+def _check_first_occurrence(rule: rrulebase, parts: dict[str, str], start: datetime) -> None:
     """Refuse a rule without any occurrence from the event's start on.
 
     dateutil looks for the next occurrence until the year 9999, which takes
@@ -332,7 +366,9 @@ def _check_first_occurrence(
     cycle_years = _CYCLE_YEARS * interval // math.gcd(_CYCLE_PERIODS[parts["FREQ"]], interval)
     shift = max(0, (_MAX_YEAR - 2 * cycle_years - start.year) // _CYCLE_YEARS * _CYCLE_YEARS)
     unbounded = {key: item for key, item in parts.items() if key not in {"COUNT", "UNTIL"}}
-    probe = _build(unbounded, start.replace(year=start.year + shift), zone)
+    # Only the Gregorian rule repeats here. Timezone transitions in the
+    # surrogate year must not exclude a key from the actual year.
+    probe = _build(unbounded, start.replace(year=start.year + shift), None)
     first = next(iter(probe), None)
     if first is None:
         raise CalendarValidationError("rrule produces no occurrence")

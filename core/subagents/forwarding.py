@@ -125,10 +125,12 @@ class SubAgentForwarding:
         runtime: RuntimeServices,
         trigger_service: Any,
         activities: SubAgentActivities,
+        admission_lock: asyncio.Lock,
     ) -> None:
         self._runtime = runtime
         self._trigger_service = trigger_service
         self._activities = activities
+        self._admission_lock = admission_lock
         # Followed Runs, so the tasks stay referenced and rename guards see them.
         self._followed: dict[str, tuple[Run, asyncio.Task[None]]] = {}
         # Runs whose Parent stopped them itself; their outcome is in its Tool result.
@@ -356,22 +358,22 @@ class SubAgentForwarding:
             facts=facts,
         )
         parent = link.parent
-        # Stop all can cross the awaited facts/sibling reads after the Run
-        # became terminal. A silenced answer must never start a new Parent Run.
-        if run.id in self._silenced:
-            return
-        delivery = self._trigger_service.submit_completion(
-            parent,
-            notice_id=f"subagent:{run.id}",
-            origin_run_id=run.id,
-            continuation_source=run.capture_continuation_source(),
-            expected_session_generation_id=link.parent_generation_id,
-            body=body,
-            execution_owner=run.execution_owner,
-            # A process restart ends temporary continuation settings. Record recovered
-            # answers in the Parent without starting an unsolicited fresh Run.
-            wake=recovered_parent is None,
-        )
+        # A tree stop decides whether to silence this answer after withdrawing
+        # queued inputs. If withdrawal fails, the running child still owes it.
+        async with self._admission_lock:
+            if run.id in self._silenced:
+                return
+            delivery = self._trigger_service.submit_completion(
+                parent,
+                notice_id=f"subagent:{run.id}",
+                origin_run_id=run.id,
+                continuation_source=run.capture_continuation_source(),
+                expected_session_generation_id=link.parent_generation_id,
+                body=body,
+                execution_owner=run.execution_owner,
+                # Record recovered answers without starting an unsolicited fresh Run.
+                wake=recovered_parent is None,
+            )
         self._awaiting_receipt.add(run.id)
 
         def settled(done: asyncio.Future[None]) -> None:
@@ -401,22 +403,30 @@ class SubAgentForwarding:
         """Name the Parent's other Sub-Agents whose answers are still to come, as of now.
 
         A sibling counts while it works or while a followed Run of it has not yet
-        handed its answer to delivery. ``None`` when the Parent has no other
-        Sub-Agent whose answers currently go to it.
+        handed its answer to delivery. Redirected siblings still count when
+        they already committed an answer for the Parent.
         """
         sessions = self._runtime.chat_sessions
+        links = await sessions.run_async(children, sessions, link.parent)
+        forwarding = {
+            _run_address(run)
+            for followed_id, (run, task) in self._followed.items()
+            if followed_id != run_id and followed_id not in self._silenced and not task.done()
+        }
         siblings = [
             sibling
-            for sibling in await sessions.run_async(children, sessions, link.parent)
-            if sibling.id != link.id and sibling.reply_target == "parent"
+            for sibling in links
+            if sibling.id != link.id
+            and (
+                sibling.reply_target == "parent"
+                or (
+                    sibling.session in forwarding
+                    and await self.parent_answer_pending(sibling.session)
+                )
+            )
         ]
         if not siblings:
             return None
-        forwarding = {
-            _run_address(run)
-            for followed_id, (run, _task) in self._followed.items()
-            if followed_id != run_id and followed_id not in self._silenced
-        }
         pending = [
             f"{sibling.id} ({_single_line(sibling.title)})" if sibling.title else sibling.id
             for sibling in siblings

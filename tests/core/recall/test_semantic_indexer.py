@@ -582,6 +582,29 @@ async def test_batch_whose_every_text_fails_alone_stops_without_skipping(
     assert status.next_attempt_at == _at(30)
 
 
+@pytest.mark.parametrize("all_zero", [False, True])
+async def test_zero_document_vectors_leave_valid_passages_searchable(
+    index: PassageIndex, sessions: ChatSessionManager, all_zero: bool
+) -> None:
+    class Zeros(_Embeddings):
+        @override
+        def vector_for(self, text: str) -> list[float]:
+            return (
+                [0.0] * self.dimension if all_zero or text == "empty" else super().vector_for(text)
+            )
+
+    _conversation(sessions, "one", "fruit", 1)
+    _conversation(sessions, "two", "empty", 2)
+    indexer = _indexer(index, sessions, Zeros())
+    await indexer.run_pass()
+    status = await indexer.status()
+    if all_zero:
+        assert (status.state, status.waiting, status.skipped) == ("error", 2, 0)
+        assert status.last_error is not None and status.last_error.code == "embedding_failed"
+    else:
+        assert (status.state, status.indexed, status.waiting, status.skipped) == ("idle", 1, 0, 1)
+
+
 @pytest.mark.parametrize("change", ["binding", "rebuild", "repin"])
 async def test_an_inflight_failure_cannot_change_a_new_pass(
     index: PassageIndex, sessions: ChatSessionManager, change: str

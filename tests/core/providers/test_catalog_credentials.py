@@ -102,6 +102,7 @@ async def test_oauth_credential_honors_explicit_account_suffix(
 @respx.mock
 async def test_private_catalog_selects_per_account_and_survives_an_offline_restart(
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     resources = Path(__file__).resolve().parents[3] / "resources"
     registry = ProviderRegistry.load(resources)
@@ -149,12 +150,15 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
     restarted = resolver()
     assert account_model_routes(restarted, provider, route)("one") is None
     assert account_model_routes(restarted, provider, route)("three") == route + ":default"
-    memberships["Bearer personal"] = [" "]
+    memberships["Bearer business"] = [" "]
     errors = await catalog_refresh.refresh_account_catalogs(
         runtime, provider_id=provider, force=True
     )
-    assert [error["connection_id"] for error in errors] == [route + ":default"]
+    assert [error["connection_id"] for error in errors] == [route + ":work"]
+    assert route in caplog.text and route + ":work" not in caplog.text
+    assert account_model_routes(credentials, provider, route)("two") == route + ":work"
     assert account_model_routes(credentials, provider, route)("three") == route + ":default"
+    memberships["Bearer business"] = ["two"]
     memberships["Bearer personal"] = []
     assert (
         await catalog_refresh.refresh_account_catalogs(runtime, provider_id=provider, force=True)

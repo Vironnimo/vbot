@@ -451,10 +451,16 @@ async def test_two_repaired_rejections_sum_usage_without_inventing_last_measurem
     assert [delta for delta in deltas if delta.get("type") == "usage"] == [
         {
             "type": "usage",
+            "input_tokens": 100,
+            "reported_cost_usd": 1.0,
+            "last_request_usage": {},
+        },
+        {
+            "type": "usage",
             "input_tokens": 300,
             "reported_cost_usd": 3.0,
             "last_request_usage": {},
-        }
+        },
     ]
 
 

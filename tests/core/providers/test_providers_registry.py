@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -536,21 +536,22 @@ def test_tolerant_load_skips_invalid_configs_and_keeps_valid_ones(
 
 def test_tolerant_load_survives_provider_directory_scan_failure(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     providers_dir = tmp_path / "providers"
     providers_dir.mkdir()
 
-    def fail_scan(*_args: object, **_kwargs: object) -> list[Path]:
-        raise OSError("scan failed")
-
-    monkeypatch.setattr(Path, "glob", fail_scan)
+    deny_access(providers_dir)
+    with pytest.raises(PermissionError):
+        ProviderRegistry.load(tmp_path)
 
     with caplog.at_level(logging.WARNING, logger="vbot.providers"):
-        registry = ProviderRegistry.load(tmp_path, custom_providers={}, tolerate_invalid=True)
+        registry = ProviderRegistry.load(
+            tmp_path, custom_providers={"local": _custom("none")}, tolerate_invalid=True
+        )
 
-    assert registry.list_ids() == []
+    assert registry.list_ids() == ["local"]
     assert str(providers_dir) in caplog.text
 
 

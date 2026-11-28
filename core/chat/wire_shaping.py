@@ -600,6 +600,32 @@ def _strip_assistant_reasoning_fields(messages: list[JsonObject]) -> None:
             message.pop("reasoning_scope", None)
 
 
+def matching_live_messages(
+    rebuilt: list[JsonObject], live: list[JsonObject], role: str
+) -> Iterator[tuple[int, JsonObject]]:
+    """Match retained occurrences, newest first, even when public Message ids recur."""
+
+    def key(message: JsonObject) -> tuple[Any, ...]:
+        return (
+            message["id"],
+            message.get("timestamp"),
+            message.get("tool_call_id"),
+            tuple(call.get("id") for call in message.get("tool_calls") or ()),
+            message.get("content") is None,
+        )
+
+    occurrences: dict[tuple[Any, ...], list[JsonObject]] = {}
+    for message in live:
+        if message.get("role") == role and isinstance(message.get("id"), str):
+            occurrences.setdefault(key(message), []).append(message)
+    for index in range(len(rebuilt) - 1, -1, -1):
+        message = rebuilt[index]
+        if message.get("role") != role or not isinstance(message.get("id"), str):
+            continue
+        if candidates := occurrences.get(key(message)):
+            yield index, candidates.pop()
+
+
 def _restore_in_run_assistant_reasoning(
     rebuilt_messages: list[JsonObject],
     current_messages: list[JsonObject],
@@ -614,30 +640,14 @@ def _restore_in_run_assistant_reasoning(
     the latest tool continuation. Under ``none`` the live entries carry no
     reasoning, so this is a no-op.
     """
-    reasoning_by_id: dict[str, JsonObject] = {}
-    for message in current_messages:
-        if message.get("role") != "assistant":
-            continue
-        message_id = message.get("id")
-        if not isinstance(message_id, str):
-            continue
-        reasoning_fields = {
-            key: message[key] for key in ("reasoning", "reasoning_meta") if message.get(key)
-        }
-        if reasoning_fields:
-            reasoning_by_id[message_id] = reasoning_fields
-    if not reasoning_by_id:
-        return rebuilt_messages
-
-    restored_messages: list[JsonObject] = []
-    for message in rebuilt_messages:
-        fields: JsonObject | None = None
-        if message.get("role") == "assistant":
-            message_id = message.get("id")
-            if isinstance(message_id, str):
-                fields = reasoning_by_id.get(message_id)
-        restored_messages.append({**message, **fields} if fields else message)
-    return restored_messages
+    restored = rebuilt_messages
+    for index, message in matching_live_messages(rebuilt_messages, current_messages, "assistant"):
+        fields = {key: message[key] for key in ("reasoning", "reasoning_meta") if message.get(key)}
+        if fields:
+            if restored is rebuilt_messages:
+                restored = list(rebuilt_messages)
+            restored[index] = {**restored[index], **fields}
+    return restored
 
 
 def _embed_notes_into_request(

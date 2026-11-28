@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from core.agents._types import ScopedDelegationBinding
 from core.chat._skill_activation import _activate_triggered_skills
 from core.chat.messages import ChatMessage, JsonObject
 from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT, RunKind
@@ -92,6 +94,13 @@ async def test_dispatch_builds_the_tool_context_from_the_run(
 ) -> None:
     tools, observed = _recording_tools("probe")
     harness = ToolDispatchHarness(tmp_path, tools)
+    identity_grants: dict[str, str | int] = {"helper": "identity-proof"}
+    scoped_grants = {"helper": ScopedDelegationBinding(chat=("identity-proof",), helper=None)}
+    harness.agent = replace(
+        harness.agent,
+        delegation_bindings=identity_grants,
+        scoped_delegation_bindings=None if project_run else scoped_grants,
+    )
     if project_run:
         harness.run.run_kind = RunKind.SKILL_REFLECTION
     harness.run.iteration_count = 3
@@ -110,6 +119,10 @@ async def test_dispatch_builds_the_tool_context_from_the_run(
     )
 
     [(_, context)] = observed
+    assert context.delegation_bindings == identity_grants
+    assert context.effective_delegation_bindings == (
+        identity_grants if project_run else scoped_grants
+    )
     assert context.session_generation_id == harness.session.generation_id
     assert context.iteration_number == 3
     assert (context.agent_model, context.agent_thinking_effort) == ("fixture/running", "high")

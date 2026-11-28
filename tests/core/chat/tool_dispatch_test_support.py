@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+from core.agents._types import ScopedDelegationBinding
 from core.chat.messages import ChatMessage, JsonObject, ToolCall
 from core.chat.tool_dispatch import ToolDispatchContext, ToolRound
 from core.permissions import PermissionBoundary
@@ -44,6 +45,8 @@ class StubDispatchAgent:
     tools: dict[str, object] | None = None
     memory_prompt_mode: str = "agent_user"
     project_memory_enabled: bool = False
+    delegation_bindings: dict[str, str | int] = field(default_factory=dict)
+    scoped_delegation_bindings: dict[str, ScopedDelegationBinding] | None = None
 
     @property
     def tool_access(self) -> ToolAccess:

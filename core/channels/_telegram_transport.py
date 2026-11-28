@@ -16,6 +16,7 @@ from core.channels.adapter import (
     QuotedMessageFacts,
     content_blocks_for_attachment,
     parse_bound_run_callback_data,
+    retry_send_part,
 )
 from core.channels.config import ChannelConfigError, ChannelError
 from core.chat.content_blocks import ContentBlock, MediaBlock, TextBlock
@@ -233,16 +234,7 @@ class TelegramTransport:
         if reply_parameters is not None:
             payload["reply_parameters"] = reply_parameters
 
-        async def send_chunk() -> None:
-            await self._send_request(bot.send_message, **payload)
-
-        try:
-            await retry_async(send_chunk)
-        except ChannelError as error:
-            # This chunk exhausted its retries. Retrying the whole transport
-            # call would duplicate all earlier, acknowledged chunks.
-            error.retryable = False
-            raise
+        await retry_send_part(self._send_request, bot.send_message, **payload)
 
     async def _send_with_files(
         self,

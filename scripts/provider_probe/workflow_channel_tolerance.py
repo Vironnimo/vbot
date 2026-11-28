@@ -119,6 +119,8 @@ async def channel_case(
         service.send = AsyncMock(side_effect=receive)
         service._chat_sessions = sessions
         service._connections = Mock()
+        engines = {config.id: Mock(config=config) for config in configs}
+        service._connections.active_engine.side_effect = engines.__getitem__
         service._connections.active_adapter.return_value.ensure_outbound_session = AsyncMock(
             return_value=RouteFacts(agent_id="probe-agent", session_id="target")
         )

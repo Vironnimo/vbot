@@ -29,6 +29,10 @@ Passage construction visits each Message once and advances offsets within its te
 
 An Embedding space is the provider, configured model, binding fingerprint (`EmbeddingSpaceIdentity`), index policy and dimension that `store_header` pins. The model name the provider reports serving (`response_model_id`) is recorded but is not part of the space: a router such as OpenRouter answers one configured model from several hosts that report different names (seen live with `baai/bge-m3`), and treating each name as a new space wiped the index on every alternation.
 
+Every Passage insertion or deletion advances the shared literal FTS corpus revision. Both Passage keyword rankings bind this revision from the same read transaction as their hits, including a Vector keyword fallback.
+
+Cosine search scales each new finite, nonzero vector by its largest absolute component before float32 conversion. Encountering an undefined distance from an older stored vector requeues the affected rows under their current pin, preserving the other vectors and allowing keyword fallback.
+
 The first space is pinned when vec0 is created. Until then, skipped texts record their provisional binding, including its fingerprint. A later pass, even after restart, clears unpinned skips from a different or unknown binding. Another space (`use_space`) drops vec0, skipped texts and spent usage, replaces the header and requeues every stored Passage while keeping the catalog. `reset_vectors` (rebuild) does the same without a new header. A header without its vec0 table is damage. `knn_search` asks vec0 for one additional candidate and widens only when equal distances cross the requested boundary, so page sizes agree on the equal-distance order. It never asks for more than `KNN_MAX_K` (4096, the sqlite-vec limit) and reports `truncated` when the limit cut the ranking. A KNN query sqlite-vec rejects as a parameter error raises `PassageIndexError`, which is not damage, so the index is never discarded for it.
 
 ## Source and tests

@@ -17,6 +17,7 @@ from core.channels.adapter import (
     ReplyPlanFacts,
     RouteFacts,
     RunButtonBindingRegistry,
+    owed_reply_attempt,
 )
 from core.channels.config import ChannelError
 from core.chat.content_blocks import ContentBlock
@@ -474,7 +475,7 @@ class ChannelReplies:
                         reply.route,
                         run_id,
                         reply_id=reply.id,
-                        retry_unavailable=bool(reply.retry_at),
+                        retry_unavailable=True,
                     )
                     break
                 except DatabaseUnavailableError, OSError:
@@ -634,7 +635,8 @@ class ChannelReplies:
                 if buttons is not None:
                     send_kwargs["buttons"] = buttons
                 if claimed and run_answer:
-                    await transport.send_text(reply_plan.platform_target, text, **send_kwargs)
+                    with owed_reply_attempt():
+                        await transport.send_text(reply_plan.platform_target, text, **send_kwargs)
                 else:
                     await retry_async(
                         transport.send_text, reply_plan.platform_target, text, **send_kwargs

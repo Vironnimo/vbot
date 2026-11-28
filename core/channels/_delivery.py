@@ -259,13 +259,11 @@ async def relay_completion_run(
     if thread_id is not None and (not isinstance(thread_id, str) or not thread_id):
         raise ChannelConfigError("Session Channel thread target is invalid")
 
-    config = service._storage.get(channel_id)
-    if config.agent_id != run.agent_id or config.platform != reply_surface.platform:
-        raise ChannelConfigError(f"Session reply surface no longer matches Channel {channel_id}")
     await _relay(
         service,
         run,
         ReplyPlanFacts(channel_id=channel_id, platform_target=platform_target, thread_id=thread_id),
+        expected_platform=reply_surface.platform,
     )
 
 
@@ -286,11 +284,6 @@ async def relay_run_to_chat(
     _check_chat_target(platform_target, thread_id)
     if run.project_id is not None:
         raise ChannelConfigError("Only Runs of an Identity Agent's Session reach a Channel chat")
-    config = await service.get_channel(normalized_id)
-    if config.agent_id != run.agent_id:
-        raise ChannelConfigError(
-            f"Channel {normalized_id} belongs to Agent {config.agent_id}, not {run.agent_id}"
-        )
     await _relay(
         service,
         run,
@@ -300,8 +293,25 @@ async def relay_run_to_chat(
     )
 
 
-async def _relay(service: ChannelService, run: Run, reply_plan: ReplyPlanFacts) -> None:
-    engine = service._connections.active_engine(reply_plan.channel_id)
+async def _relay(
+    service: ChannelService,
+    run: Run,
+    reply_plan: ReplyPlanFacts,
+    *,
+    expected_platform: str | None = None,
+) -> None:
+    channel_id = reply_plan.channel_id
+    saved = await service.get_channel(channel_id)
+    engine = service._connections.active_engine(channel_id)
+    for config in (saved, engine.config):
+        if config.agent_id != run.agent_id:
+            raise ChannelConfigError(
+                f"Channel {channel_id} belongs to Agent {config.agent_id}, not {run.agent_id}"
+            )
+        if config.platform != (expected_platform or saved.platform):
+            raise ChannelConfigError(
+                f"Session reply surface no longer matches Channel {channel_id}"
+            )
     await engine.relay_run(run, reply_plan)
 
 

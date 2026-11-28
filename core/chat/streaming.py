@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
@@ -249,8 +250,8 @@ _MODEL_SCOPED_FATAL_MARKERS = (
     "no such model",
     "invalid model",
     "not a valid model",
-    "does not exist",
 )
+_MISSING_MODEL = re.compile(r"""\bmodel(?:\s+[`"']?[\w./:@-]+[`"']?)?\s+does not exist\b""")
 
 
 # Message markers of a fatal error scoped to the account behind a Connection:
@@ -303,12 +304,14 @@ def model_fallback_scope(
     if error.retryable or getattr(error, "status_code", None) == 404:
         return "route"
     message = str(error).lower()
-    if any(marker in message for marker in _MODEL_SCOPED_FATAL_MARKERS):
-        return "route"
     if getattr(error, "status_code", None) == 402 or any(
         marker in message for marker in _ACCOUNT_SCOPED_FATAL_MARKERS
     ):
         return "connection"
+    if any(marker in message for marker in _MODEL_SCOPED_FATAL_MARKERS) or _MISSING_MODEL.search(
+        message
+    ):
+        return "route"
     return None
 
 
@@ -421,9 +424,13 @@ def _merge_adjacent_visible_deltas(
         return None
 
     existing_id = existing.payload.get("tool_call_id")
-    if not isinstance(existing_id, str) or incoming.payload.get("tool_call_id") != existing_id:
+    if (
+        not isinstance(existing_id, str)
+        or incoming.payload.get("tool_call_id") != existing_id
+        or "previous_tool_call_id" in incoming.payload
+    ):
         return None
-    payload: JsonObject = {"tool_call_id": existing_id}
+    payload = dict(existing.payload)
     for key in ("name_delta", "arguments_delta"):
         combined = f"{existing.payload.get(key, '')}{incoming.payload.get(key, '')}"
         if combined:

@@ -54,8 +54,11 @@ class SessionSearchRequest:
     use_fts: bool = True
     timeline_only: bool = False
     include_inherited: bool = True
+    with_agent_revisions: bool = False
 
     def __post_init__(self) -> None:
+        if self.with_agent_revisions and self.agent_id is None:
+            raise ValueError("A search with Session revisions requires an Agent")
         if self.timeline_only and not (self.agent_id and self.session_id):
             raise ValueError("Timeline search requires an exact Session address")
         if not self.include_inherited and not self.timeline_only:

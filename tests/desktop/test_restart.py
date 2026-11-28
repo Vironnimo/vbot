@@ -57,7 +57,12 @@ def test_only_a_complete_relaunch_contract_enables_restarts(value: Any, valid: b
     assert restart.relaunch_contract({}) is None
 
 
-def test_the_successor_takes_the_request_once_and_drops_invalid_parts(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "bad_server", [{"host": "pi.lan", "port": 0}, {"host": "https://pi.lan/app", "port": 443}]
+)
+def test_the_successor_takes_the_request_once_and_drops_invalid_parts(
+    tmp_path: Path, bad_server: dict[str, Any]
+) -> None:
     request = RestartRequest(
         nonce="a" * 32,
         server=("pi.lan", 9000),
@@ -75,7 +80,7 @@ def test_the_successor_takes_the_request_once_and_drops_invalid_parts(tmp_path: 
             {
                 "created_at": 1000.0,
                 "nonce": "b" * 32,
-                "server": {"host": "pi.lan", "port": 0},
+                "server": bad_server,
                 "location": "#has space",
                 "window": {"state": "minimized", "width": 900, "height": 700, "x": -32000},
             }
@@ -109,8 +114,9 @@ def test_the_successor_takes_the_request_once_and_drops_invalid_parts(tmp_path: 
         {"created_at": 1000.0, "nonce": "short"},
         {"created_at": 700.0, "nonce": "c" * 32},
         {"created_at": True, "nonce": "c" * 32},
+        {"created_at": 10**400, "nonce": "c" * 32},
     ],
-    ids=["no-nonce", "bad-nonce", "stale", "bad-timestamp"],
+    ids=["no-nonce", "bad-nonce", "stale", "bad-timestamp", "huge-timestamp"],
 )
 def test_a_stale_or_malformed_request_starts_no_handoff(
     tmp_path: Path, document: dict[str, Any]
@@ -128,17 +134,22 @@ class FakePage:
     ``then`` runs after a taken request, as the page's own ``restartDesktop``.
     """
 
-    def __init__(self, *, handles_restart: bool = True) -> None:
+    def __init__(self, *, handles_restart: bool = True, deferred: bool = False) -> None:
         self.updates: list[dict[str, Any]] = []
         self.restart_requests = 0
         self.handles_restart = handles_restart
+        self.deferred = deferred
         self.then: Callable[[], None] | None = None
+        self.reply: Callable[[bool], None] | None = None
 
     def publish_update(self, status: Mapping[str, Any]) -> None:
         self.updates.append(dict(status))
 
     def request_restart(self, on_result: Callable[[bool], None]) -> None:
         self.restart_requests += 1
+        self.reply = on_result
+        if self.deferred:
+            return
         on_result(self.handles_restart)
         if self.handles_restart and self.then is not None:
             self.then()
@@ -295,7 +306,7 @@ class ExpiringProcess(FakeProcess):
 def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
     harnesses: Callable[..., Harness], failure: str
 ) -> None:
-    harness = harnesses(close_error=failure == "close-window")
+    harness = harnesses(close_error=failure == "close-window", page=FakePage(deferred=True))
     harness.activate("v2")
     harness.restart.check()
     if failure == "exit-code":
@@ -318,6 +329,9 @@ def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
         assert not (harness.config / restart.RESTART_REQUEST_FILE_NAME).exists()
         assert harness.restart.status() == {"pending": True, "restarting": False, "failed": True}
         asked = harness.page.restart_requests
+        assert harness.page.reply is not None
+        harness.page.reply(False)
+        assert harness.restart.status()["restarting"] is False
         harness.now += delay - 1
         harness.restart.check()
         assert harness.page.restart_requests == asked
@@ -401,3 +415,59 @@ def test_local_terminal_work_holds_updates_until_the_programs_finish(
     harness.local_work = False
     harness.restart.check()
     assert harness.page.restart_requests == 1
+
+
+@pytest.mark.parametrize("stage", ["waiting_for_page", "reading_window_state"])
+def test_closing_discards_a_pending_page_restart(
+    harnesses: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    harness = harnesses(page=FakePage(deferred=True))
+    harness.activate("v2")
+    harness.restart.check()
+    if stage == "waiting_for_page":
+        harness.restart.close()
+        assert harness.page.reply is not None
+        harness.page.reply(False)
+        assert harness.restart.status()["restarting"] is False
+    else:
+        entered, release = threading.Event(), threading.Event()
+        workers = []
+
+        def read_placement() -> WindowPlacement | None:
+            workers.append(threading.current_thread())
+            entered.set()
+            assert release.wait(2)
+            return None
+
+        monkeypatch.setattr(harness.restart, "_placement", read_placement)
+        harness.restart.restart()
+        try:
+            assert entered.wait(2)
+            harness.restart.close()
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(2)
+                assert not worker.is_alive()
+
+    with pytest.raises(RestartError) as raised:
+        harness.restart.restart()
+    assert raised.value.error_code == "restart_unavailable"
+    assert harness.spawned == []
+    assert not (harness.config / restart.RESTART_REQUEST_FILE_NAME).exists()
+
+
+def test_a_successor_failure_only_delays_its_own_version(harnesses: Callable[..., Harness]) -> None:
+    harness = harnesses()
+    harness.activate("v2")
+    harness.restart.check()
+    harness.restart.restart()
+    assert harness.launch_ready.wait(2)
+
+    harness.activate("v3")
+    harness.restart.check()
+    harness.process.code = 1
+    assert harness.released_fence.wait(2)
+    assert harness.restart.status() == {"pending": True, "restarting": False, "failed": False}
+    harness.restart.check()
+    assert harness.page.restart_requests == 2

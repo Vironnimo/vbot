@@ -819,32 +819,34 @@ class ProviderRegistry:
         providers_dir = resources_dir / "providers"
         configs: dict[str, ProviderConfig] = {}
 
-        if providers_dir.is_dir():
+        try:
+            provider_files = sorted(
+                path for path in providers_dir.iterdir() if path.match("*.json")
+            )
+        except FileNotFoundError:
+            provider_files = []
+        except OSError as exc:
+            if not tolerate_invalid:
+                raise
+            _LOGGER.warning("Could not scan Provider configs in '%s': %s", providers_dir, exc)
+            provider_files = []
+
+        for json_file in provider_files:
             try:
-                provider_files = sorted(providers_dir.glob("*.json"))
-            except OSError as exc:
+                data = json.loads(json_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ConfigError("Provider config root must be an object")
+                config = cls._parse_config(data)
+                if config.id in configs:
+                    raise KeyError(
+                        f"Duplicate provider id '{config.id}' (from {json_file} and another file)"
+                    )
+            except _PROVIDER_CONFIG_ERRORS as exc:
                 if not tolerate_invalid:
                     raise
-                _LOGGER.warning("Could not scan Provider configs in '%s': %s", providers_dir, exc)
-                provider_files = []
-
-            for json_file in provider_files:
-                try:
-                    data = json.loads(json_file.read_text(encoding="utf-8"))
-                    if not isinstance(data, dict):
-                        raise ConfigError("Provider config root must be an object")
-                    config = cls._parse_config(data)
-                    if config.id in configs:
-                        raise KeyError(
-                            f"Duplicate provider id '{config.id}' "
-                            f"(from {json_file} and another file)"
-                        )
-                except _PROVIDER_CONFIG_ERRORS as exc:
-                    if not tolerate_invalid:
-                        raise
-                    _LOGGER.warning("Ignoring invalid Provider config '%s': %s", json_file, exc)
-                    continue
-                configs[config.id] = config
+                _LOGGER.warning("Ignoring invalid Provider config '%s': %s", json_file, exc)
+                continue
+            configs[config.id] = config
 
         for provider_id, custom_provider in sorted(custom_providers.items()):
             try:

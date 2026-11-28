@@ -711,7 +711,8 @@ async def iter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
     of their data line.
     """
 
-    text_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    # A stream may start with a UTF-8 BOM split over several transport chunks.
+    text_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
     line_decoder = _StreamLineDecoder()
     async for chunk in response.aiter_bytes():
         for line in line_decoder.decode(text_decoder.decode(chunk)):

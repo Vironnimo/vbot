@@ -138,6 +138,9 @@ class TestCreateEvent:
             pytest.param({"end": "2026-09-15"}, "end", id="end-kind"),
             pytest.param({"end": "2026-10-20T09:00"}, "at most 30 days", id="too-long"),
             pytest.param({"start": "0999-01-01T09:00"}, "between the years", id="year"),
+            pytest.param(
+                {"start": "0001-01-01T00:00+23:59"}, "between the years", id="zone-overflow"
+            ),
             pytest.param({"location": "x" * 501}, "location must not exceed", id="location"),
         ],
     )
@@ -367,6 +370,14 @@ class TestUpdateEvent:
         for key in overrides:
             assert service.get_occurrence(occurrence_id(event.id, key)).title == "Kept"
 
+    def test_unrepresentable_exception_shift_falls_back_to_its_original_key(self, service):
+        event = service.create_event(
+            title="Long series", start="8500-01-01", rrule="FREQ=YEARLY;INTERVAL=100"
+        )
+        asyncio.run(service.delete_occurrence(occurrence_id(event.id, "9900-01-01")))
+        changed = asyncio.run(service.update_event(event.id, start="9000-01-01"))
+        assert changed.exdates == ["9900-01-01"]
+
     @pytest.mark.parametrize("rrule", [None, ""])
     def test_stopping_repetition_drops_occurrence_changes(
         self, service: CalendarService, rrule: str | None
@@ -463,12 +474,21 @@ class TestOccurrences:
             ("2030-01-21T09:00:00", "Standup"),
         ]
 
-    def test_changing_an_occurrence_back_drops_its_change(self, service: CalendarService) -> None:
-        event = service.create_event(title="Standup", start="2030-01-07T09:00", rrule="FREQ=WEEKLY")
-        second = occurrence_id(event.id, "2030-01-14T09:00:00")
+    @pytest.mark.parametrize(
+        ("start", "key"),
+        [("2030-01-07T09:00", "2030-01-14T09:00:00"), ("2026-03-22T02:30", "2026-03-29T02:30:00")],
+    )
+    def test_changing_an_occurrence_back_drops_its_change(
+        self, service: CalendarService, start: str, key: str
+    ) -> None:
+        event = service.create_event(title="Standup", start=start, rrule="FREQ=WEEKLY")
+        second = occurrence_id(event.id, key)
+        original = service.get_occurrence(second)
         asyncio.run(service.update_occurrence(second, title="Other", start="2030-01-14T10:00"))
 
-        asyncio.run(service.update_occurrence(second, title="Standup", start="2030-01-14T09:00"))
+        asyncio.run(
+            service.update_occurrence(second, title="Standup", start=original.start_utc.isoformat())
+        )
 
         assert service.get_event(event.id).overrides == {}
         assert service.get_occurrence(second).overridden is False
@@ -768,6 +788,40 @@ def _events_path(root: Path) -> Path:
 
 
 class TestPersistence:
+    def test_duplicate_ids_keep_both_records_until_the_conflict_is_repaired(
+        self, tmp_path: Path
+    ) -> None:
+        service = CalendarService(tmp_path, tz="UTC")
+        event = service.create_event(title="Original", start="2030-01-01")
+        path = _events_path(tmp_path)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        first = raw["events"][0]
+        first["color"] = "blue"
+        second = {**first, "title": "Duplicate", "color": "red"}
+        raw["events"].append(second)
+        path.write_text(json.dumps(raw), encoding="utf-8")
+
+        report = validate_calendar_events_file(path)
+        assert [item.path for item in report.diagnostics if item.severity == "error"] == [
+            "$.events[1].id"
+        ]
+        service = CalendarService(tmp_path, tz="UTC")
+        assert service.get_event(event.id).title == first["title"]
+        service.create_event(title="Independent", start="2030-01-02")
+        asyncio.run(service.update_event(event.id, description="New description"))
+        with pytest.raises(CalendarStorageError):
+            asyncio.run(service.delete_event(event.id))
+        kept = [
+            item
+            for item in json.loads(path.read_text(encoding="utf-8"))["events"]
+            if item["id"] == event.id
+        ]
+        assert (kept[0]["color"], kept[0]["description"], kept[1]) == (
+            "blue",
+            "New description",
+            second,
+        )
+
     def test_a_stored_move_requires_a_real_occurrence_key(self, tmp_path: Path) -> None:
         service = CalendarService(tmp_path, tz="UTC")
         series = service.create_event(title="Weekly", start="2026-11-02T09:00", rrule="FREQ=WEEKLY")
@@ -801,6 +855,23 @@ class TestPersistence:
                 "rrule", "FREQ=DAILY;BYMONTHDAY=0", "$.events[0]", id="ignored-calendar-selector"
             ),
             pytest.param("start", "soon", "$.events[0]", id="start"),
+            pytest.param(
+                None,
+                {
+                    "start": "0001-01-01T00:00:00",
+                    "end": "0001-01-01T01:00:00",
+                    "rrule": None,
+                    "tz_name": "Europe/Berlin",
+                },
+                "$.events[0]",
+                id="unrepresentable-single",
+            ),
+            pytest.param(
+                "rrule",
+                "FREQ=MONTHLY;BYDAY=MO(+10)",
+                "$.events[0]",
+                id="impossible-monthly-weekday",
+            ),
             pytest.param("tz_name", "Mars/Olympus", "$.events[0]", id="zone"),
             pytest.param(
                 "overrides",
@@ -811,14 +882,14 @@ class TestPersistence:
         ],
     )
     def test_invalid_stored_event_is_reported_isolated_and_kept(
-        self, tmp_path: Path, field: str, value: Any, path: str
+        self, tmp_path: Path, field: str | None, value: Any, path: str
     ) -> None:
         service = CalendarService(tmp_path, tz="UTC")
         broken = service.create_event(title="Broken", start="2026-09-14T09:00", rrule="FREQ=DAILY")
         valid = service.create_event(title="Valid", start="2026-09-14")
         payload = json.loads(_events_path(tmp_path).read_text(encoding="utf-8"))
         invalid_entry = next(entry for entry in payload["events"] if entry["id"] == broken.id)
-        invalid_entry[field] = value
+        invalid_entry.update(value if field is None else {field: value})
         invalid_entry["future_field"] = {"retained": True}
         _events_path(tmp_path).write_text(json.dumps(payload), encoding="utf-8")
 
@@ -926,6 +997,7 @@ class TestPersistence:
         assert service.list_events() == []
         start, end = service.parse_window("2030-03-01", "2030-03-02")
         for calendar in (service, service.projection()):
+            assert calendar.preview_occurrences(start, end) == ([], True)
             with pytest.raises(CalendarStorageError):
                 calendar.find_free_slots(start, end, 30, now_utc=start)
         with pytest.raises(CalendarStorageError, match=message):

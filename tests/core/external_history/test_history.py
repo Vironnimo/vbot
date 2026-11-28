@@ -189,12 +189,16 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             db.execute("INSERT INTO part VALUES ('p','m',?)", ('{"type":"text","text":"hello"}',))
         else:
             db.executescript(
-                "CREATE TABLE session_windows (session_id TEXT, display_name TEXT); "
+                "CREATE TABLE session_windows (id INTEGER PRIMARY KEY, session_id TEXT, "
+                "display_name TEXT); "
                 "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT); "
                 "CREATE TABLE session_transcript_active_events "
                 "(session_id TEXT, event_seq INTEGER, active_position INTEGER);"
             )
-            db.execute("INSERT INTO session_windows VALUES ('s','OpenClaw display title')")
+            db.execute(
+                "INSERT INTO session_windows (session_id, display_name) "
+                "VALUES ('s','OpenClaw display title')"
+            )
             db.execute(
                 "INSERT INTO transcript_events VALUES ('s',1,?)",
                 (json.dumps({"type": "message", "message": {"role": "user", "content": "hello"}}),),
@@ -221,25 +225,27 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             reader.read(source, "s", path=str(path))
 
 
-@pytest.mark.parametrize("missing_row", [False, True])
-def test_openclaw_refuses_an_incomplete_active_path(tmp_path: Path, missing_row: bool) -> None:
+@pytest.mark.parametrize("missing", ["payload", "row", "damaged_compressed_payload"])
+def test_openclaw_refuses_an_incomplete_active_path(tmp_path: Path, missing: str) -> None:
     path = tmp_path / "openclaw-agent.sqlite"
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(
             "CREATE TABLE session_windows (session_id TEXT); "
-            "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT); "
+            "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, "
+            "event_zstd BLOB); "
             "CREATE TABLE session_transcript_active_events "
             "(session_id TEXT, event_seq INTEGER, active_position INTEGER); "
             "INSERT INTO session_windows VALUES ('s'); "
             "INSERT INTO session_transcript_active_events VALUES ('s',1,0), ('s',2,1);"
         )
         db.execute(
-            "INSERT INTO transcript_events VALUES ('s',1,?)",
+            "INSERT INTO transcript_events VALUES ('s',1,?,NULL)",
             ('{"type":"message","message":{"role":"user","content":"visible"}}',),
         )
-        if not missing_row:
-            db.execute("INSERT INTO transcript_events VALUES ('s',2,NULL)")
-    with pytest.raises(ExternalHistoryError, match="transcript is unavailable"):
+        if missing != "row":
+            compressed = b"damaged" if missing == "damaged_compressed_payload" else None
+            db.execute("INSERT INTO transcript_events VALUES ('s',2,NULL,?)", (compressed,))
+    with pytest.raises(ExternalHistoryError):
         ExternalHistory().read("openclaw", "s", path=str(path))
 
 
@@ -372,6 +378,12 @@ def test_import_fingerprints_an_escaped_lone_surrogate_in_source_provenance(
     session = reader.read("opencode", "s", path=str(path))
     assert session.entries[0].content == "before\ufffdafter"
     assert import_metadata(session) == import_metadata(reader.read("opencode", "s", path=str(path)))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["info"]["id"] = "s\ud800"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert reader.list("opencode", path=str(path))["warnings"]
+    with pytest.raises(ExternalHistoryError):
+        reader.read("opencode", "s\ud800", path=str(path))
 
 
 def test_directory_session_lookup_isolates_malformed_exports_and_rejects_duplicates(

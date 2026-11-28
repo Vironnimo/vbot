@@ -55,8 +55,9 @@ class BuiltinAgents:
             try:
                 agent_path = self._owner._stored_agent_path(agent_id)
                 if agent_path is None:
-                    if agent_id in self._owner._renames._pending_rename_ids() or exists_strict(
-                        self._owner._agent_dir(agent_id)
+                    agent_dir = self._owner._agent_dir(agent_id)
+                    if agent_dir in self._owner._renames._pending_rename_paths() or exists_strict(
+                        agent_dir
                     ):
                         return "agent_id_taken"
                     return "missing"
@@ -114,15 +115,21 @@ class BuiltinAgents:
         first free ``main-N`` id.
         """
         with self._owner._snapshot_barrier.compound_mutation(), self._owner._change():
-            if self._owner.personal_roster().agents:
+            roster = self._owner.personal_roster()
+            if roster.agents or not roster.complete:
                 return None
 
             candidate = _BOOTSTRAP_AGENT_ID
             suffix = 2
-            reserved = self._owner._renames._pending_rename_ids()
+            try:
+                reserved = self._owner._renames._pending_rename_paths()
+            except AgentError, OSError:
+                # Startup recovery reports the unreadable record. Leave the trees
+                # alone until it can establish which locations the rename owns.
+                return None
             while (
                 exists_strict(self._owner._agent_dir(candidate))
-                or candidate in reserved
+                or self._owner._agent_dir(candidate) in reserved
                 or self._owner.id_references(candidate)
             ):
                 candidate = f"{_BOOTSTRAP_AGENT_ID}-{suffix}"

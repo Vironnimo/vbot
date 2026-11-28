@@ -608,6 +608,8 @@ class SessionSearchResult:
     complete: bool
     method: Literal["fts", "scan"]
     fallback_reason: str | None = None
+    rank_revision: str | None = None
+    agent_revisions: tuple[SessionHistoryRevision, ...] = ()
 
 
 @dataclass(frozen=True)

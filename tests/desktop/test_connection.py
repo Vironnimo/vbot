@@ -708,6 +708,8 @@ def test_a_signed_in_window_opens_the_session_and_place_it_was_asked_for(
 
 
 def test_a_connect_the_page_starts_never_hands_the_ticket_to_the_page(rig: SignInRig) -> None:
+    # A second connect can succeed while the first offer still waits for the blank page.
+    rig.controller.prepare_connect(CLOUD_HOST, 443)
     rig.pair_earlier()
     rig.window.current_url = "https://other.example.com/"
 
@@ -728,15 +730,43 @@ def test_a_connect_the_page_starts_never_hands_the_ticket_to_the_page(rig: SignI
     assert len(rig.window.loaded_urls) == 1
 
 
-def test_a_sign_in_that_does_not_land_in_time_is_dropped(rig: SignInRig) -> None:
-    rig.pair_earlier()
+@pytest.mark.parametrize("paired", [True, False], ids=["ticket", "pairing-offer"])
+def test_a_late_sign_in_landing_can_retry_from_the_connection_screen(
+    rig: SignInRig, paired: bool
+) -> None:
+    if paired:
+        rig.pair_earlier()
     rig.controller.prepare_connect(CLOUD_HOST, 443)
-
     rig.clock.now += SIGN_IN_LANDING_SECONDS + 1
+    rig.window.current_url = "https://other.example.com/"
+    rig.controller.page_loaded()
+    assert rig.window.loaded_html == []
+
     rig.window.current_url = SIGN_IN_PAGE
+    rig.controller.page_loaded()
     rig.controller.page_loaded()
 
     assert rig.window.loaded_urls == []
+    [page] = rig.window.loaded_html
+    assert 'role="alert"' in page
+    assert CLOUD_OFFER not in page
+    assert rig.server.pairings == {}
+
+
+def test_closing_while_the_window_reads_its_url_discards_the_pending_ticket(
+    rig: SignInRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.pair_earlier()
+    rig.controller.prepare_connect(CLOUD_HOST, 443)
+
+    def read_url() -> str:
+        rig.controller.close()
+        return SIGN_IN_PAGE
+
+    monkeypatch.setattr(rig.window, "get_current_url", read_url)
+    rig.controller.page_loaded()
+
+    assert rig.window.loaded_urls == rig.window.loaded_html == []
 
 
 def test_a_ticket_the_server_refuses_shows_the_sign_in_failure(rig: SignInRig) -> None:

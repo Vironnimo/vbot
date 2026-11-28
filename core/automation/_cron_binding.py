@@ -85,6 +85,8 @@ class CronEventBinding:
             if not removed:
                 return ()
             for job_id in removed:
+                self._owner._check_deletion_id(job_id)
+            for job_id in removed:
                 del self._owner._jobs[job_id]
                 self._owner._scheduler._cancel_job_task(job_id)
 

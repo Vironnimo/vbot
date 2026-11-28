@@ -41,6 +41,7 @@ from core.models.assembly import (
     CANONICAL_FILE_NAME,
     CANONICAL_OVERRIDES_FILE_NAME,
 )
+from core.models.database import provider_catalog_filename
 from core.models.models import (
     REASONING_CONTROL_BUDGET,
     REASONING_CONTROL_LEVELS,
@@ -596,7 +597,7 @@ def _refresh_provider_prices(
 ) -> None:
     """Refresh public prices even when a Provider lacks discovery credentials."""
     for provider_id, catalog_id in provider_ids.items():
-        path = models_dir / f"{provider_id}.json"
+        path = models_dir / provider_catalog_filename(provider_id)
         if not path.is_file():
             continue
         payload = json.loads(path.read_text(encoding="utf-8"))

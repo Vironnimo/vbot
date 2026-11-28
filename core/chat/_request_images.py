@@ -35,7 +35,6 @@ class _RequestImage:
     message_index: int
     field: str
     block_index: int
-    address: _ImageAddress | None
     key: _ImageKey | None
     size: int
 
@@ -58,19 +57,15 @@ def _request_images(messages: list[JsonObject]) -> list[_RequestImage]:
                 and isinstance(block.get("base64"), str)
             ):
                 identity = message.get("id") or message.get("tool_call_id")
-                address: _ImageAddress | None = None
                 key: _ImageKey | None = None
                 if isinstance(identity, str) and identity:
-                    address = (str(role), identity, block_index)
                     # Hashes retain no pixels. Changed hook content or format conversion
                     # at the same address must be delivered before it becomes eligible.
                     digest = hashlib.sha256(block["media_type"].encode())
                     digest.update(block["base64"].encode())
-                    key = (*address, digest.hexdigest())
+                    key = (str(role), identity, block_index, digest.hexdigest())
                 images.append(
-                    _RequestImage(
-                        message_index, field, block_index, address, key, len(block["base64"])
-                    )
+                    _RequestImage(message_index, field, block_index, key, len(block["base64"]))
                 )
     return images
 
@@ -90,8 +85,8 @@ def _retirement_addresses(pin: JsonObject | None) -> set[_ImageAddress]:
     }
 
 
-def _delivery_keys(pin: JsonObject | None) -> set[_ImageKey]:
-    entries = pin.get("images") if isinstance(pin, dict) else None
+def _image_keys(pin: JsonObject | None, field_name: str = "images") -> set[_ImageKey]:
+    entries = pin.get(field_name) if isinstance(pin, dict) else None
     if not isinstance(entries, list):
         return set()
     return {
@@ -115,7 +110,7 @@ def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> J
         if message.get("role") in {"user", "tool"}
         and isinstance(message.get("id") or message.get("tool_call_id"), str)
     }
-    kept = sorted(key for key in _delivery_keys(pin) if key[:2] in identities)
+    kept = sorted(key for key in _image_keys(pin) if key[:2] in identities)
     return {"images": [list(key) for key in kept]} if kept else None
 
 
@@ -129,7 +124,7 @@ class RequestImageBudget:
     that limit, so retirements stay rare and the request prefix before the
     oldest retired image stays cached. Retired images render as a fixed note.
 
-    The retired addresses persist in the Session's prompt epoch
+    The retired addresses and payload hashes persist in the Session's prompt epoch
     (``PINNED_IMAGE_RETIREMENT_SLOT``), so later Runs render the same notes,
     and Compaction starts over. Exact image keys acknowledged by a successful
     response persist separately, including across Compaction; an image without
@@ -139,7 +134,7 @@ class RequestImageBudget:
     """
 
     _delivered: set[_ImageKey] = field(default_factory=set)
-    _retired: set[_ImageAddress] = field(default_factory=set)
+    _retired: set[_ImageKey] = field(default_factory=set)
     _restored: bool = False
     _unsaved: bool = False
     _unsaved_delivery: bool = False
@@ -155,8 +150,16 @@ class RequestImageBudget:
     ) -> None:
         """Restore retired addresses and exact acknowledged image keys."""
         self._restored = True
-        self._retired |= _retirement_addresses(retirement_pin)
-        self._delivered.update(_delivery_keys(delivery_pin))
+        self._delivered.update(_image_keys(delivery_pin))
+        if retirement_pin is not None and "payloads" in retirement_pin:
+            self._retired.update(_image_keys(retirement_pin, "payloads"))
+        else:
+            # Legacy pins recorded only addresses. Delivery evidence identifies
+            # the old bytes; without it an image must be delivered afresh.
+            addresses = _retirement_addresses(retirement_pin)
+            self._retired.update(key for key in self._delivered if key[:3] in addresses)
+            if addresses:
+                self._unsaved = True
 
     def new_epoch(self, delivery_pin: JsonObject | None) -> RequestImageBudget:
         """Project a fresh epoch without changing this epoch's retirement state."""
@@ -170,7 +173,10 @@ class RequestImageBudget:
         if not self._unsaved:
             return None
         self._unsaved = False
-        return {"images": [list(address) for address in sorted(self._retired)]}
+        return {
+            "images": [list(address) for address in sorted({key[:3] for key in self._retired})],
+            "payloads": [list(key) for key in sorted(self._retired)],
+        }
 
     def take_unsaved_delivery_pin(self) -> JsonObject | None:
         """Return acknowledged keys when new delivery evidence needs persisting."""
@@ -181,7 +187,7 @@ class RequestImageBudget:
 
     def can_retire(self, messages: list[JsonObject]) -> bool:
         return any(
-            image.key in self._delivered and image.address not in self._retired
+            image.key in self._delivered and image.key not in self._retired
             for image in _request_images(messages)
         )
 
@@ -191,7 +197,7 @@ class RequestImageBudget:
         # A hook or conversion can change pixels at one address. Only its latest
         # delivered payload needs evidence, so repeated changes cannot grow the pin.
         addresses = {key[:3] for key in delivered}
-        prior = {key for key in _delivery_keys(retained) if key[:3] not in addresses}
+        prior = {key for key in _image_keys(retained) if key[:3] not in addresses}
         updated = prior | delivered
         if updated != self._delivered:
             self._delivered = updated
@@ -234,7 +240,7 @@ class RequestImageBudget:
         max_bytes: int | None = None,
     ) -> list[JsonObject]:
         images = _request_images(messages)
-        active = [image for image in images if image.address not in self._retired]
+        active = [image for image in images if image.key not in self._retired]
         # Oldest first: retiring the oldest keeps the longest cached prefix intact.
         delivered = [image for image in active if image.key in self._delivered]
         retiring: list[_RequestImage] = []
@@ -253,14 +259,14 @@ class RequestImageBudget:
                     break
                 retiring.append(image)
                 image_bytes -= image.size
-        retired = self._retired | {image.address for image in retiring if image.address}
+        retired = self._retired | {image.key for image in retiring if image.key}
         if remember and len(retired) > len(self._retired):
             self._retired = retired
             self._unsaved = True
         result = list(messages)
         copied: set[int] = set()
         for image in images:
-            if image.address not in retired:
+            if image.key not in retired:
                 continue
             index, field_name = image.message_index, image.field
             if index not in copied:

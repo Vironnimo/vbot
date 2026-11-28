@@ -227,6 +227,13 @@ async def test_activity_counts_local_days_streaks_habits_and_records(
         "b",
         60_000,
     )
+    # A later clock correction can leave a recorded Run ahead of today.
+    future = NOW + timedelta(days=4)
+    _admit(manager, session.address, "future", at=future)
+    seed_history(session, [_summary("future", start=future)])
+    updated = service.report(timezone="Europe/Berlin", sections=["activity"])["activity"]
+    assert updated["days"][-1]["your_runs"] == 1
+    assert updated["streaks"] == activity["streaks"]
 
 
 # -- Windows and time ---------------------------------------------------------
@@ -239,6 +246,11 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
     def at(hour: int, minute: int = 0) -> datetime:
         return datetime(2026, 6, 1, hour, minute, tzinfo=UTC)
 
+    session = manager.create("main")
+    _admit(manager, session.address, "stop", at=at(6))
+    seed_history(
+        session, [_summary("stop", status="cancelled", start=at(6), duration_ms=8 * 3_600_000)]
+    )
     # The window [10:00, 13:00) and its previous span [07:00, 10:00).
     for moment, cost in [
         (at(6, 59), 9.0),
@@ -248,7 +260,14 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
         (at(12, 59), 8.0),
         (at(13), 16.0),
     ]:
-        await _call(ledger, {"reported_cost_usd": cost}, at=moment)
+        # Only the 10:00 request is independent of the cancelled Run.
+        await _call(
+            ledger,
+            {"reported_cost_usd": cost},
+            at=moment,
+            address=session.address if moment != at(10) else None,
+            run_id="stop" if moment != at(10) else None,
+        )
     service = statistics(usage_recorder=ledger, clock=_clock)
 
     report = service.report(since=at(10, 30), until=at(12, 10), sections=["overview"])
@@ -262,6 +281,13 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
     }
     overview = report["overview"]
     assert (overview["totals"]["calls"], overview["totals"]["cost_usd"]) == (2, 12.0)
+    assert overview["insights"] == [
+        {
+            "id": "cancelled_cost",
+            "severity": "warn",
+            "values": {"share": 8 / 12, "cost_usd": 8.0, "runs": 1},
+        }
+    ]
     assert (overview["previous"]["calls"], overview["previous"]["cost_usd"]) == (2, 3.0)
     assert overview["previous_runs"]["total"] == 0
     # Without ``until`` the window ends at the hour after now: [10:00, 01:00 next day)
@@ -544,16 +570,25 @@ async def test_errors_attribute_the_preceding_model_and_count_failed_attempts(
 
 @pytest.mark.asyncio
 async def test_totals_sum_money_exactly_and_keep_unknown_cost_null(
-    statistics: StatisticsFactory, ledger: UsageRecorder
+    manager: ChatSessionManager, statistics: StatisticsFactory, ledger: UsageRecorder
 ) -> None:
     for _ in range(3):
         await _call(ledger, {"input_tokens": 1, "output_tokens": 1, "reported_cost_usd": 0.1})
     # A catalog price snapshot estimates the cost; a call without a price stays unpriced.
     await _call(ledger, _priced({"input_tokens": 1000, "output_tokens": 0}), model="priced/m")
-    await _call(ledger, {"input_tokens": 5, "output_tokens": 1}, model="free/m")
+    address = _runs(manager, [("empty", "cancelled", 100, 1), ("unpriced", "cancelled", 100, 1)])
+    await _call(
+        ledger,
+        {"input_tokens": 5, "output_tokens": 1},
+        model="free/m",
+        address=address,
+        run_id="unpriced",
+    )
     service = statistics(usage_recorder=ledger, clock=_clock)
 
-    usage = service.report(sections=["usage"])["usage"]
+    report = service.report(sections=["usage", "runs"])
+    usage = report["usage"]
+    assert report["runs"]["cancelled"]["cost_usd"] is None
 
     totals = usage["totals"]
     # Three times 0.1 is exactly 0.3; the unpriced call adds nothing and is counted.
@@ -629,7 +664,7 @@ async def _tool_failure(
         [
             _tool(
                 name="edit",
-                at=BASE + timedelta(seconds=index),
+                at=BASE + timedelta(minutes=5 * index),
                 envelope=tool_failure("ambiguous_match", "choose")
                 if index < rejected
                 else tool_success({}),

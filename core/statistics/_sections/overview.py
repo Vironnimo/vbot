@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 
 from core.statistics._extensions import EXTENSION_ACTOR_PREFIX
 from core.statistics._projection import hour_sql
-from core.statistics._rollups import ORIGINS
+from core.statistics._rollups import _NUSD, ORIGINS
 from core.statistics._sections.common import (
     RUN_STATUSES,
     JsonObject,
@@ -299,21 +299,33 @@ def _insights(
             "uncached_value",
             {"share": uncached / estimated, "cost_usd": usd(uncached), "top_model": top_model},
         )
-    cancelled = [group for group in runs if group.status == "cancelled"]
-    cancelled_cost = sum(group.cost for group in cancelled)
-    if (
-        totals.cost_nusd > 0
-        and cancelled_cost > 0
-        and cancelled_cost / totals.cost_nusd >= CANCELLED_COST_SHARE
-    ):
-        emit(
-            "cancelled_cost",
-            {
-                "share": cancelled_cost / totals.cost_nusd,
-                "cost_usd": usd(cancelled_cost),
-                "runs": sum(group.runs for group in cancelled),
-            },
-        )
+    if totals.cost_nusd > 0:
+        # The denominator is request spend in this window. A cancelled Run
+        # can begin before it, or incur some of its cost after it.
+        cancelled_runs, cancelled_cost = context.query(
+            f"""
+            SELECT COUNT(*), COALESCE(SUM(cost), 0) FROM (
+                SELECT SUM({_NUSD}) AS cost FROM agg_runs r
+                CROSS JOIN stat_sessions s
+                    ON s.session_key = r.session_key AND s.generation_id <> ''
+                CROSS JOIN stat_usage_units u ON u.session_generation_id = s.generation_id
+                CROSS JOIN stat_usage_records ur
+                    ON ur.session_key = u.session_key AND ur.run_id = r.run_id
+                CROSS JOIN stat_usage_calls c ON c.session_key = ur.session_key AND c.seq = ur.seq
+                WHERE r.status = 'cancelled' AND {context.instant_condition("ur.instant")}
+                GROUP BY r.session_key, r.run_id
+            )
+            """
+        )[0]
+        if cancelled_cost / totals.cost_nusd >= CANCELLED_COST_SHARE:
+            emit(
+                "cancelled_cost",
+                {
+                    "share": cancelled_cost / totals.cost_nusd,
+                    "cost_usd": usd(cancelled_cost),
+                    "runs": cancelled_runs,
+                },
+            )
     priced_runs = sum(group.priced_runs for group in runs)
     run_cost = sum(group.cost for group in runs)
     if priced_runs >= TOP_RUNS_MIN_RUNS and run_cost > 0:
@@ -362,7 +374,7 @@ def _insights(
             SELECT t.name, SUM(t.calls) AS calls, SUM(t.rejected)
             FROM {context.aggregate("agg_tools")} t
             WHERE {context.hour_condition("t")}
-            GROUP BY t.name HAVING calls >= {TOOL_FAILURE_MIN_CALLS}
+            GROUP BY t.name HAVING SUM(t.calls) >= {TOOL_FAILURE_MIN_CALLS}
             """
         )
         if rejected / calls >= TOOL_FAILURE_RATE

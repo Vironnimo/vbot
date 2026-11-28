@@ -486,6 +486,7 @@ async def test_command_preflight_accounts_for_every_refused_access(
     )
     assert len(requests) == 1
     assert {item.kind for item in requests[0]} == {"command", "path", "url", "host"}
-    assert all(item.computer_id == "desktop" for item in requests[0])
+    # This command runs on the server even when the Session selects a Desktop.
+    assert all(item.computer_id == "server" for item in requests[0])
     await context.revalidate_permissions()
     assert len(requests) == 1

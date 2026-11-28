@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email import policy
@@ -327,7 +328,15 @@ def _attachments(message: Message) -> list[ParsedAttachment]:
     if not isinstance(message, EmailMessage):
         return []
     attachments: list[ParsedAttachment] = []
-    for part in message.iter_attachments():
+    # A mail can consist entirely of one file without a multipart wrapper.
+    parts: Iterable[EmailMessage]
+    if message.get_content_type() == "message/rfc822" or (
+        not message.is_multipart() and message.get_body() is None
+    ):
+        parts = (message,)
+    else:
+        parts = message.iter_attachments()
+    for part in parts:
         if part.get_content_type() == "message/rfc822":
             nested = part.get_payload()
             if isinstance(nested, list):

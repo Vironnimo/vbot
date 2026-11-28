@@ -10,7 +10,7 @@ import httpx
 
 from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._websocket import ChannelConnection
-from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData
+from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData, retry_send_part
 from core.channels.config import ChannelError
 from core.utils.tls import shared_ssl_context
 
@@ -186,7 +186,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         # A received message carries its sender and thread. Only the earlier
         # outbound lookup describes the destination independently of either.
         if known is None or known.message_id is not None:
-            known = await self._send_operation(self.target_facts, platform_target)
+            known = await retry_send_part(self.target_facts, platform_target)
         self.remember(known)
         with DeliveryProgress() as progress:
             for chunk in self.message_chunks(message):
@@ -198,11 +198,11 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                 }
                 if thread_id:
                     payload["thread_ts"] = thread_id
-                await self._send_operation(self.api, "chat.postMessage", payload)
+                await retry_send_part(self.api, "chat.postMessage", payload)
                 progress.delivered()
             for file in files or []:
                 # Slack retired files.upload; use the external upload flow.
-                upload = await self._send_operation(
+                upload = await retry_send_part(
                     self.api,
                     "files.getUploadURLExternal",
                     {"filename": file.filename, "length": len(file.data)},
@@ -210,14 +210,14 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                 url = urlsplit(upload["upload_url"])
                 if url.scheme != "https" or url.hostname != "files.slack.com":
                     raise ChannelError("Slack returned an invalid upload address")
-                await self._send_operation(self._upload_bytes, upload["upload_url"], file.data)
+                await retry_send_part(self._upload_bytes, upload["upload_url"], file.data)
                 complete: dict[str, Any] = {
                     "files": [{"id": upload["file_id"], "title": file.filename}],
                     "channel_id": platform_target,
                 }
                 if thread_id:
                     complete["thread_ts"] = thread_id
-                await self._send_operation(self.api, "files.completeUploadExternal", complete)
+                await retry_send_part(self.api, "files.completeUploadExternal", complete)
                 progress.delivered()
 
     async def _upload_bytes(self, url: str, data: bytes) -> None:

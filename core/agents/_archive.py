@@ -189,7 +189,7 @@ def restore_target_problem(store: AgentStore, target_id: str) -> str | None:
         target_id.casefold() in BUILTIN_AGENT_IDS.values()
         or has_id_entry(store.data_dir / "agents", target_id)
         or os.path.lexists(store._agent_dir(target_id))
-        or target_id in store._renames._pending_rename_ids()
+        or store._agent_dir(target_id) in store._renames._pending_rename_paths()
     ):
         return "agent_id_taken"
     return None
@@ -268,7 +268,7 @@ def _restored_agent(
         elif store.resolved_placement(agent)["orphaned"]:
             owners = [
                 candidate
-                for candidate in store.list()
+                for candidate in store.list_with_order().require_complete().agents
                 if candidate.placement is None and candidate.created_at == placement.owner_binding
             ]
             if len(owners) == 1:

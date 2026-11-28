@@ -396,15 +396,14 @@ class AgentRenames:
                 f"No such pending Agent rename: {rename.source_id} -> {rename.target_id}"
             )
 
-    def _pending_rename_ids(self) -> frozenset[str]:
-        """Both ids of a readable pending rename, which no new Agent may take."""
-        try:
-            rename = self._load_rename_record()
-        except AgentError, OSError:
-            return frozenset()
+    def _pending_rename_paths(self) -> frozenset[Path]:
+        """The reserved tree locations, compared with the host's path case rules."""
+        rename = self._load_rename_record()
         if rename is None:
             return frozenset()
-        return frozenset((rename.source_id, rename.target_id))
+        return frozenset(
+            self._owner._agent_dir(agent_id) for agent_id in (rename.source_id, rename.target_id)
+        )
 
     def _rename_record_path(self) -> Path:
         return self._owner._data_dir / "agents" / _AGENT_RENAME_FILE_NAME

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol, cast
 
 from core.automation._cron_jobs import (
@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 _EVENT_TIME = re.compile(r"^(start|end)(?:\s*([+-])\s*([1-9][0-9]*)\s*([mhd]))?$")
 _UNIT_MINUTES = {"m": 1, "h": 60, "d": 24 * 60}
 _ONE_DAY = timedelta(days=1)
+_UTC_MIN = datetime.min.replace(tzinfo=UTC)
+_UTC_MAX = datetime.max.replace(tzinfo=UTC)
 EVENT_TIME_GRAMMAR = "start or end, optionally + or - a duration such as 'start - 30m'"
 
 
@@ -136,13 +138,29 @@ def owed_occurrence(
     consumed = _consumed_at(job, floor)
     # A settled scan covers its whole boundary; a fire covers only its own id.
     include_boundary = consumed is not None and (after is None or after < floor)
-    scan_after = floor - timedelta(microseconds=1) if include_boundary else floor
+    scan_after = _scan_start(floor, timedelta(microseconds=1)) if include_boundary else floor
+    latest_start: datetime | None = None
     for occurrence, due_at in _dues_between(calendar, event, job, scan_after, now):
         if due_at == floor and consumed is not None and occurrence.id in consumed:
             continue
-        closes_at = _closes_at(calendar, event, occurrence, due_at)
-        if closes_at is None or closes_at > now:
-            return _event_due(calendar, event, occurrence, due_at)
+        if due_at < occurrence.end_utc:
+            closes_at = (
+                occurrence.start_utc if due_at < occurrence.start_utc else occurrence.end_utc
+            )
+            if closes_at <= now:
+                continue
+        else:
+            # Each past post-event reminder expires at the next start strictly
+            # after its due time. One scan serves all candidates in due order.
+            if latest_start is None:
+                latest_start = due_at
+                for following in calendar.iter_occurrences(event, due_at):
+                    if following.start_utc > now:
+                        break
+                    latest_start = max(latest_start, following.start_utc)
+            if due_at < latest_start:
+                continue
+        return _event_due(calendar, event, occurrence, due_at)
     return None
 
 
@@ -171,13 +189,15 @@ def next_due(
     """The occurrence the job is next due for strictly after ``after``; None after the last."""
     offset = _offset(job)
     best: tuple[EventOccurrence, datetime] | None = None
-    for occurrence in calendar.iter_occurrences(event, after - offset):
+    for occurrence in calendar.iter_occurrences(event, _scan_start(after, offset)):
         # A later occurrence starts later, so it is due no earlier than this bound.
-        if best is not None and occurrence.start_utc + offset >= best[1]:
+        if best is not None and offset >= best[1] - occurrence.start_utc:
             break
-        due_at = _due_at(job, occurrence)
-        if due_at > after and (best is None or due_at < best[1]):
-            best = (occurrence, due_at)
+        edge = _edge(job, occurrence)
+        if after - edge < offset <= _UTC_MAX - edge:
+            due_at = edge + offset
+            if best is None or due_at < best[1]:
+                best = (occurrence, due_at)
     return None if best is None else _event_due(calendar, event, *best)
 
 
@@ -192,15 +212,16 @@ def dues_in_window(
     """Stream due candidates for a bounded preview; the consumer sorts their due times."""
     tick = timedelta(microseconds=1)
     offset = _offset(job)
-    occurrences = calendar.iter_occurrences(event, window_start - tick - offset)
+    scan_start = _scan_start(window_start, tick + offset)
+    occurrences = calendar.iter_occurrences(event, scan_start)
     while True:
         step()
         occurrence = next(occurrences, None)
-        if occurrence is None or occurrence.start_utc + offset >= window_end:
+        if occurrence is None or offset >= window_end - occurrence.start_utc:
             return
-        due_at = _due_at(job, occurrence)
-        if window_start <= due_at < window_end:
-            yield _event_due(calendar, event, occurrence, due_at)
+        edge = _edge(job, occurrence)
+        if window_start - edge <= offset < window_end - edge:
+            yield _event_due(calendar, event, occurrence, edge + offset)
 
 
 def can_fire(
@@ -244,35 +265,24 @@ def _dues_between(
     offset = _offset(job)
     found: list[tuple[EventOccurrence, datetime]] = []
     # An occurrence due after ``after`` ends after ``after - offset``.
-    for occurrence in calendar.iter_occurrences(event, after - offset):
+    for occurrence in calendar.iter_occurrences(event, _scan_start(after, offset)):
         # Its due time and every later occurrence's lie beyond ``until``.
-        if occurrence.start_utc + offset > until:
+        if offset > until - occurrence.start_utc:
             break
-        due_at = _due_at(job, occurrence)
-        if after < due_at <= until:
-            found.append((occurrence, due_at))
+        edge = _edge(job, occurrence)
+        if after - edge < offset <= until - edge:
+            found.append((occurrence, edge + offset))
     found.sort(key=lambda item: (item[1], item[0].start_utc, item[0].id))
     return found
 
 
-def _closes_at(
-    calendar: EventCalendarRead, event: CalendarEvent, occurrence: EventOccurrence, due_at: datetime
-) -> datetime | None:
-    """Until when an occurrence due at ``due_at`` can still start; None for no limit."""
-    if due_at < occurrence.start_utc:
-        return occurrence.start_utc
-    if due_at < occurrence.end_utc:
-        return occurrence.end_utc
-    # The next occurrence replaces it; one starting exactly at the due time does not.
-    for following in calendar.iter_occurrences(event, due_at):
-        if following.start_utc > due_at:
-            return following.start_utc
-    return None
+def _scan_start(reference: datetime, offset: timedelta) -> datetime:
+    """Subtract the event offset within the range Calendar can scan."""
+    return reference - max(reference - _UTC_MAX, min(offset, reference - _UTC_MIN))
 
 
-def _due_at(job: CronJob, occurrence: EventOccurrence) -> datetime:
-    edge = occurrence.start_utc if job.event_edge == "start" else occurrence.end_utc
-    return edge + _offset(job)
+def _edge(job: CronJob, occurrence: EventOccurrence) -> datetime:
+    return occurrence.start_utc if job.event_edge == "start" else occurrence.end_utc
 
 
 def _offset(job: CronJob) -> timedelta:

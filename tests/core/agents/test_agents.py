@@ -3,7 +3,7 @@
 import json
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -142,18 +142,29 @@ def test_agent_roster_scan_failure_returns_empty_roster(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     agents_dir = store.data_dir / "agents"
-    agents_dir.mkdir(parents=True)
+    store.create("beta")
+    store.create("alpha")
+    order_path = agents_dir / "order.json"
+    original = order_path.read_bytes()
+    original_iterdir = Path.iterdir
 
-    def fail_scan(*_args: object, **_kwargs: object) -> list[Path]:
-        raise OSError("scan failed")
+    def fail_scan(path: Path) -> Iterator[Path]:
+        if path == agents_dir:
+            raise OSError("scan failed")
+        return original_iterdir(path)
 
-    monkeypatch.setattr(Path, "glob", fail_scan)
+    monkeypatch.setattr(Path, "iterdir", fail_scan)
 
     with caplog.at_level("WARNING", logger="vbot.agents"):
         result = store.list_with_order()
 
     assert result.agents == ()
     assert str(agents_dir) in caplog.text
+    assert store.ensure_bootstrap() is None
+    assert not (agents_dir / "main").exists()
+    with pytest.raises(AgentError):
+        store.reorder([], expected_revision=result.order_revision)
+    assert order_path.read_bytes() == original
 
 
 def test_minimal_agent_config_loads_all_optional_field_defaults(store: AgentStore) -> None:
@@ -803,7 +814,9 @@ def test_create_appends_agents_to_persisted_order(store: AgentStore) -> None:
     assert fallback.order_revision == 1
 
 
-def test_reorder_persists_complete_roster_with_revision(store: AgentStore) -> None:
+def test_reorder_persists_complete_roster_with_revision(
+    store: AgentStore, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     store.create("alpha", "Alpha Agent")
     store.create("beta", "Beta Agent")
     initial = store.personal_roster()
@@ -827,6 +840,13 @@ def test_reorder_persists_complete_roster_with_revision(store: AgentStore) -> No
     assert [agent.id for agent in migrated.agents] == ["beta", "alpha"]
     assert migrated.order_revision == reordered.order_revision + 1
     original = order_path.read_bytes()
+    deny_access(agent_path(store, "beta"))
+    partial = store.personal_roster()
+    assert [agent.id for agent in partial.agents] == ["alpha"]
+    with pytest.raises(AgentError):
+        store.reorder(["alpha"], expected_revision=partial.order_revision)
+    assert order_path.read_bytes() == original
+    monkeypatch.undo()
     repeated = store.reorder(["beta", "alpha"], expected_revision=0)
     assert (repeated.order_revision, repeated.order_changed) == (
         migrated.order_revision,

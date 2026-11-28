@@ -10,7 +10,7 @@ Owned completion delivery carries an optional expected target Session generation
 
 Closing a group fences admission while owned Runs settle and resources drain. An error waits for other drains in the same phase to finish. A later close or open retries a failed drain in the same epoch with its original reason and retained Run ids. A successful close is shared until the group opens a new epoch.
 
-For new temporary Sessions outside a Project, Runtime injects `AgentStore.capture_delegation_bindings` so explicit Identity targets carry the same incarnation evidence as new Identity grants (`delegation.md`). The optional private `delegation_bindings` snapshot persists and resolves with the temporary Agent; replay of the same creation request keeps its first evidence after target replacement or repository edits. Existing snapshots without the field retain their legacy meaning. Wildcard/unrestricted and Project-qualified grants keep their scope rules, and Project-scoped temporary Agents capture no Identity evidence.
+For new temporary Sessions outside a Project, Runtime injects `AgentStore.capture_delegation_bindings` so explicit Identity targets carry the same incarnation evidence as new Identity grants (`delegation.md`). The optional private `delegation_bindings` snapshot persists and resolves with the temporary Agent; replay of the same creation request keeps its first evidence after target replacement or repository edits. Existing snapshots without the field retain their legacy meaning. Explicit bare names are bound even beside `*`, since a Helper needs the literal grant. Wildcard/unrestricted and Project-qualified grants keep their scope rules, and Project-scoped temporary Agents capture no Identity evidence.
 
 `TemporaryAgentConfig.permission_rules` (the Agent's own rules, normalized like `agent.json`) and `permission_ceiling` (a strict `PermissionCeiling` dict, `source` `extension`) round-trip through the snapshot; an invalid one makes the config invalid. They resolve onto `RuntimeAgent.permission_rules` / `.permission_ceiling` (`../projects/resolution.md` -> Permission Rules). Test: `test_temporary_agent_permission_rules_and_ceiling_round_trip`.
 
@@ -71,8 +71,15 @@ An actual binding has the identity address anchor (`project_id=None`, actual
 Agent id), a new canonical Session, and its selected Working Project. Each
 binding keeps the owner's instructions, cwd, Tool/Skill selection, optional Model
 choices and Permission Ceiling. Identity resolution retains Workspace, personal
-Memory, private Skills, SOUL and live identity settings. Tool policies intersect;
-the owner's ceiling remains independent of Session Permission Rules. Ordinary
+Memory, private Skills, SOUL and live identity settings. When the owner selects
+delegation targets, the live identity and Session owner must both admit each
+target. A wildcard admits Chat Agents. A Helper needs an explicit grant from
+both sides, and their captured bindings must match its current incarnation.
+Extension Tools receive the Identity Agent's ordinary string or integer
+bindings in the public `ToolContext.delegation_bindings` field. Delegation
+admission and target selection use the combined proofs internally.
+These Identity grants also apply in a Working Project. Tool policies intersect.
+The owner's ceiling remains independent of Session Permission Rules. Ordinary
 Sessions receive none of the binding's private capabilities. Exact Session
 lookups retain the bound configuration; Agent-wide temporary lookup excludes
 actual identity bindings, so another Session cannot inherit one accidentally.

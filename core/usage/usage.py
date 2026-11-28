@@ -34,7 +34,7 @@ from core.usage._calibration import InputEstimateCalibration, LearnedSample
 from core.usage._chat_origin import ChatOrigin, classify_chat_origin
 from core.usage._failures import classify_failure
 from core.usage._request_usage import bounded_usage_count, last_request_usage
-from core.usage._schema import usage_database_spec
+from core.usage._schema import HISTORY_IMPORT, usage_database_spec
 from core.utils.errors import FailureClass
 from core.utils.ids import new_id
 from core.utils.timestamps import utc_now_timestamp
@@ -53,7 +53,6 @@ _COUNTERS = (
     "cache_write_tokens",
 )
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated", "estimated")
-_IMPORT_NAME = "session-history-v2"
 _CHAT_ORIGIN_IMPORT = "retained-chat-origins"
 READ_PAGE_SIZE = 1000
 
@@ -143,7 +142,7 @@ def _import_cursor(
     source_restore_id: str | None,
     cursor: int,
     *,
-    name: str = _IMPORT_NAME,
+    name: str = HISTORY_IMPORT,
 ) -> None:
     connection.execute(
         "INSERT INTO usage_imports (name,source_id,source_restore_id,cursor) VALUES (?,?,?,?) "
@@ -274,15 +273,21 @@ def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[st
 
     old_cost = _cost_snapshot(previous.get("cost"))
     new_cost = _cost_snapshot(incoming.get("cost"))
-    if "reported_cost_usd" in previous:
-        merged["cost"] = price_usage(previous, None)
-    elif old_cost is not None and old_cost["source"] == "provider":
-        merged["cost"] = old_cost
-    elif "reported_cost_usd" in incoming:
-        merged["reported_cost_usd"] = incoming["reported_cost_usd"]
-        merged["cost"] = price_usage(incoming, None)
-    elif new_cost is not None and new_cost["source"] == "provider":
-        merged["cost"] = new_cost
+    # Keep the ledger's bill at equal strength. An actual charge from either
+    # source outranks a Provider estimate, including a duplicated scalar estimate.
+    provider_report = None
+    for report, cost in ((previous, old_cost), (incoming, new_cost)):
+        if _has_provider_charge(report, cost):
+            provider_report = report
+            break
+        if provider_report is None and cost is not None and cost["source"] == "provider":
+            provider_report = report
+    if provider_report is not None:
+        if "reported_cost_usd" in provider_report:
+            merged["reported_cost_usd"] = provider_report["reported_cost_usd"]
+        else:
+            merged.pop("reported_cost_usd", None)
+        merged["cost"] = price_usage(provider_report, None)
     elif provider_cost_evidence(old_cost):
         merged["cost"] = old_cost
     elif provider_cost_evidence(new_cost):
@@ -796,7 +801,7 @@ class UsageRecorder:
         with self.database.read() as connection:
             row = connection.execute(
                 "SELECT source_id,source_restore_id,cursor FROM usage_imports WHERE name=?",
-                (_IMPORT_NAME,),
+                (HISTORY_IMPORT,),
             ).fetchone()
         resumed = (
             row is not None

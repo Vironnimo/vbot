@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from random import Random
 from types import SimpleNamespace
@@ -23,7 +22,7 @@ from core.channels.adapter import FileData
 from core.channels.discord import DISCORD_MESSAGE_LIMIT
 from core.chat.content_blocks import MediaBlock, TextBlock
 from core.extensions import InteractionButton
-from core.utils.retry import retry_async
+from core.utils.retry import MAX_RETRIES, retry_async
 
 from .discord_test_support import (
     FakeAttachment,
@@ -58,24 +57,12 @@ def _fake_discord_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _fast_payload_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Retry payloads without waiting; a rate limit is the write failure that retries."""
-
-    async def retry_payload(
-        function: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any
-    ) -> Any:
-        return await retry_async(function, *args, max_retries=2, initial_delay=0, **kwargs)
-
-    monkeypatch.setattr(discord_module, "retry_async", retry_payload)
-    _fake_discord_errors(monkeypatch)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exhaust_retries", [False, True])
 async def test_reply_is_split_and_retries_only_the_failed_chunk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exhaust_retries: bool
 ) -> None:
-    _fast_payload_retries(monkeypatch)
+    _fake_discord_errors(monkeypatch)
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel)
     attempts: list[dict[str, Any]] = []
@@ -101,7 +88,9 @@ async def test_reply_is_split_and_retries_only_the_failed_chunk(
                 )
             assert failure.value.retryable is False
             assert failure.value.possibly_delivered is True
-            assert [entry["content"] for entry in attempts] == [first_chunk, "tail", "tail", "tail"]
+            assert [entry["content"] for entry in attempts] == [first_chunk] + ["tail"] * (
+                1 + MAX_RETRIES
+            )
             assert [entry["content"] for entry in channel.sent] == [first_chunk]
         else:
             await h.adapter.send_text("100", first_chunk + "tail", reply_to_message_id="200")
@@ -139,7 +128,7 @@ async def test_send_batches_files_ten_per_message(tmp_path: Path) -> None:
 async def test_file_retry_recreates_consumed_sdk_file_handles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _fast_payload_retries(monkeypatch)
+    _fake_discord_errors(monkeypatch)
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel)
     uploads: list[Any] = []
@@ -338,7 +327,6 @@ async def test_sdk_failures_are_classified_for_retry(
     # A permanent lookup failure names the unusable target instead.
     assert isinstance(failure.value, ChannelConfigError) is not lookup_retryable
 
-    _fast_payload_retries(monkeypatch)
     h.client.fetch_channel = AsyncMock(return_value=channel)
     posts = AsyncMock(side_effect=error)
     monkeypatch.setattr(channel, "send", posts)
@@ -346,7 +334,7 @@ async def test_sdk_failures_are_classified_for_retry(
     with pytest.raises(ChannelError) as failure:
         await h.adapter.send("hello", "100")
 
-    assert posts.await_count == (3 if post_retryable else 1)
+    assert posts.await_count == (1 + MAX_RETRIES if post_retryable else 1)
     assert failure.value.possibly_delivered is post_maybe_shown
     await h.adapter.stop()
 

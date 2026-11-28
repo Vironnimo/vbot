@@ -359,14 +359,14 @@ def test_rebuilt_requests_restore_reasoning_only_for_live_in_run_turns() -> None
     live = [
         turn("assistant-one", "call_one", reasoning="First step.", reasoning_meta={"s": "one"}),
         {"id": "tool-one", "role": "tool", "tool_call_id": "call_one", "content": "{}"},
-        turn("assistant-two", "call_two", reasoning="Second step.", reasoning_meta={"s": "two"}),
+        turn("assistant-one", "call_one", reasoning="Second step.", reasoning_meta={"s": "two"}),
     ]
     rebuilt = [
         {"role": "user", "content": "<system-reminder>\nSummary.\n</system-reminder>"},
-        turn("assistant-old", "call_old"),
+        turn("assistant-one", "call_one"),
         turn("assistant-one", "call_one"),
         {"id": "tool-one", "role": "tool", "tool_call_id": "call_one", "content": "{}"},
-        turn("assistant-two", "call_two"),
+        turn("assistant-one", "call_one"),
     ]
 
     restored = _restore_in_run_assistant_reasoning(rebuilt, live)

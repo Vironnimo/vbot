@@ -143,6 +143,7 @@ class CodexAdapter:
                         "default_permissions",
                         "permissions",
                         "web_search",
+                        "features",
                     },
                 )
                 result.append(agent)
@@ -175,9 +176,24 @@ def _restrictions(agent: AgentProfile, fields: dict[str, Any]) -> AgentProfile:
         agent = restrict(
             agent, "web_search", frozenset({"web_search", "web_fetch"}), "Web access is disabled."
         )
-    features = fields.get("features")
-    if isinstance(features, dict) and features.get("shell_tool") is False:
-        agent = restrict(agent, "features.shell_tool", SHELL_TOOLS, "The shell is disabled.")
+    if "features" in fields:
+        features = fields["features"]
+        if not isinstance(features, dict):
+            raise reading.SourceError("features must be a table.")
+        if "shell_tool" in features:
+            if reading.boolean(features, "shell_tool"):
+                agent = _translated(
+                    agent, "features.shell_tool", "The repository enables the shell."
+                )
+            else:
+                agent = restrict(
+                    agent, "features.shell_tool", SHELL_TOOLS, "The shell is disabled."
+                )
+        agent = unsupported(
+            agent,
+            {f"features.{key}": value for key, value in features.items()},
+            {"features.shell_tool"},
+        )
     return agent
 
 
