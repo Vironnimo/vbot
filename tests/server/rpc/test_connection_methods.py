@@ -845,6 +845,7 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
             "id": "ollama:local",
             "type": "none",
             "label": "Local",
+            "model_probe_available": True,
             "added": False,
             "configured": True,
             "enabled": False,
