@@ -182,10 +182,12 @@ class SubAgentCoordinator:
         self._secrets = secrets
         self._trigger_service = trigger_service
         self._activities = SubAgentActivities(runtime)
-        self._forwarding = SubAgentForwarding(runtime, trigger_service, self._activities)
         # One Sub-Agent start at a time: the limit checks count working Sub-Agents,
         # a count that is stale once another start has finished meanwhile.
         self._admission_lock = asyncio.Lock()
+        self._forwarding = SubAgentForwarding(
+            runtime, trigger_service, self._activities, self._admission_lock
+        )
         self._tree = SubAgentTreeControl(
             self._runtime,
             self._admission_lock,

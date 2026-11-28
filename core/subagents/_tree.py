@@ -394,6 +394,9 @@ class SubAgentTreeControl:
             silenced_addresses = {
                 address for address in addresses if address != root or silence_root
             }
+            stopped += await manager.clear_queued_many(
+                [address for address in addresses if address != root or clear_root_queue]
+            )
             for followed in self._forwarding.followed_runs():
                 followed_address = SessionAddress(
                     followed.project_id, followed.agent_id, followed.session_id
@@ -401,9 +404,6 @@ class SubAgentTreeControl:
                 if followed_address in silenced_addresses and self._forwarding.silence(followed.id):
                     silenced_runs.append(followed)
                     stopped += followed.status != RunStatus.RUNNING
-            stopped += await manager.clear_queued_many(
-                [address for address in addresses if address != root or clear_root_queue]
-            )
             for address in addresses:
                 run = manager.active_run(
                     agent_id=address.agent_id,

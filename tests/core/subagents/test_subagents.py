@@ -881,11 +881,22 @@ async def test_answer_names_the_work_the_subagent_still_runs(
     ) in body
 
 
+@pytest.mark.parametrize("redirect_after_answer", [False, True])
 async def test_answer_names_the_parents_other_subagents_whose_answers_are_still_to_come(
     harness: SubAgentHarness,
+    redirect_after_answer: bool,
 ) -> None:
     gate = harness.loop.hold("slow")
     slow = await harness.spawn("slow")
+    if redirect_after_answer:
+        turn = harness.loop.turns[0]
+        await turn.input_persisted.wait()
+        assert turn.run is not None
+        child = harness.sessions.get(harness.subagent_session(slow["id"])).for_run(turn.run.id)
+        await child.append_many_async([ChatMessage.assistant(model="fixture", content="Report")])
+        await child.append_many_async(
+            [ChatMessage.user("Continue here")], subagent_reply_target="user"
+        )
     await harness.spawn("fast")
     await harness.until(lambda: len(harness.triggers.to(harness.parent)) == 1)
 
@@ -1565,10 +1576,11 @@ async def test_work_snapshot_refuses_unreadable_tree_instead_of_reporting_idle(
         await harness.coordinator.work_snapshot(harness.parent)
 
 
-async def test_stop_all_survives_caller_cancellation_during_queue_withdrawal(
-    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("withdrawal_fails", [False, True])
+async def test_stop_all_keeps_cancellation_and_forwarding_consistent_with_queue_withdrawal(
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, withdrawal_fails: bool
 ) -> None:
-    harness.loop.hold("child")
+    gate = harness.loop.hold("child")
     child = await harness.spawn("child")
     child_session = harness.subagent_session(child["id"])
     [run] = harness.manager.active_runs()
@@ -1585,20 +1597,35 @@ async def test_stop_all_survives_caller_cancellation_during_queue_withdrawal(
         assert (address, input_id) == (child_session, "input")
         withdrawing.set()
         await release.wait()
+        if withdrawal_fails:
+            raise OSError("Queue receipt unavailable")
         return True
 
     monkeypatch.setattr(harness.manager, "_input_withdrawer", remove_input)
     stop = asyncio.create_task(harness.coordinator.stop_tree(harness.parent))
     try:
         await withdrawing.wait()
-        stop.cancel()
+        if not withdrawal_fails:
+            stop.cancel()
     finally:
         release.set()
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(OSError if withdrawal_fails else asyncio.CancelledError):
             await stop
 
-    assert queued.future.cancelled()
-    assert run.status is RunStatus.CANCELLED
+    if withdrawal_fails:
+        assert run.status is RunStatus.RUNNING and not queued.future.done()
+        assert harness.manager.remove_queued(
+            child_session.agent_id,
+            child_session.session_id,
+            queued.item_id,
+            project_id=child_session.project_id,
+        )
+        gate.set()
+        notice = await asyncio.wait_for(harness.triggers.wait_for_notice(f"subagent:{run.id}"), 3)
+        assert notice.target == harness.parent
+    else:
+        assert queued.future.cancelled()
+        assert run.status is RunStatus.CANCELLED
 
 
 async def test_stop_all_includes_a_child_whose_admission_is_in_flight(
