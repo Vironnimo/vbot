@@ -17,7 +17,6 @@ import importlib
 import ipaddress
 import json
 import logging
-import math
 import os
 import sys
 import tempfile
@@ -575,8 +574,11 @@ def _take_activation_request(path: Path, *, now: float) -> ActivationRequest | N
     ):
         logger.warning("Ignoring a malformed request from another Desktop launch")
         return None
-    age = now - created_at
-    if not math.isfinite(age) or abs(age) > ACTIVATION_REQUEST_MAX_AGE_SECONDS:
+    if (
+        not now - ACTIVATION_REQUEST_MAX_AGE_SECONDS
+        <= created_at
+        <= now + ACTIVATION_REQUEST_MAX_AGE_SECONDS
+    ):
         logger.info("Ignoring a stale request from another Desktop launch")
         return None
     return request

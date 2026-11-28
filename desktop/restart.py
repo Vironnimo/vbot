@@ -42,7 +42,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import math
 import os
 import secrets
 import subprocess
@@ -54,6 +53,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeGuard, cast
+
+from desktop.server_address import parse_server_address
 
 logger = logging.getLogger("vbot.desktop.restart")
 
@@ -246,8 +247,11 @@ def take_restart_request(config_directory: Path, *, now: float) -> RestartReques
     ):
         logger.warning("Ignoring a malformed restart request of the previous Desktop")
         return None
-    age = now - created_at
-    if not math.isfinite(age) or abs(age) > RESTART_REQUEST_MAX_AGE_SECONDS:
+    if (
+        not now - RESTART_REQUEST_MAX_AGE_SECONDS
+        <= created_at
+        <= now + RESTART_REQUEST_MAX_AGE_SECONDS
+    ):
         logger.info("Ignoring a stale restart request of an earlier Desktop")
         return None
     location = document.get("location")
@@ -271,7 +275,11 @@ def _server(value: Any) -> tuple[str, int] | None:
         and not isinstance(port, bool)
         and 1 <= port <= 65535
     ):
-        return host, port
+        try:
+            address = parse_server_address(host, port)
+        except ValueError:
+            return None
+        return address.bridge_host, address.port
     return None
 
 
@@ -347,6 +355,11 @@ def _spawn(command: tuple[str, ...]) -> RelaunchProcess:
         return subprocess.Popen(arguments, creationflags=flags, **streams)
 
 
+@dataclass(frozen=True, eq=False)
+class _PageRequest:
+    deadline: float
+
+
 class DesktopRestart:
     """Watch for a newer active version and hand the Desktop over to it.
 
@@ -401,12 +414,12 @@ class DesktopRestart:
         self._failed = False
         self._nonce: str | None = None
         self._next_automatic = clock()
-        self._failures = 0
+        self._retry_delay = 0.0
         # The current due period: when it began, whether it waits for Voice,
         # and when the page that was asked must have restarted.
         self._due_since: float | None = None
         self._waiting_for_voice = False
-        self._page_deadline: float | None = None
+        self._page_request: _PageRequest | None = None
 
     @property
     def running_version(self) -> str:
@@ -422,7 +435,7 @@ class DesktopRestart:
         """Start watching once; checks the version file right away."""
 
         with self._lock:
-            if self._thread is not None:
+            if self._thread is not None or self._stop.is_set():
                 return
             self._thread = threading.Thread(
                 target=self._watch, name="vbot-desktop-restart", daemon=True
@@ -432,8 +445,9 @@ class DesktopRestart:
     def close(self) -> None:
         """Stop watching; an ongoing handoff is abandoned."""
 
-        self._stop.set()
-        self._handoff.set()
+        with self._lock:
+            self._stop.set()
+            self._handoff.set()
 
     def restart(self) -> None:
         """Start the handoff to the active version; raises :class:`RestartError`."""
@@ -444,33 +458,34 @@ class DesktopRestart:
         """Accept a successor's signal; ``True`` when it belongs to the current restart."""
 
         with self._lock:
-            matches = self._restarting and isinstance(nonce, str) and nonce == self._nonce
-        if matches:
-            self._handoff.set()
-        else:
-            logger.warning("Ignoring a Desktop handoff that belongs to no current restart")
-        return matches
+            if self._restarting and isinstance(nonce, str) and nonce == self._nonce:
+                self._handoff.set()
+                return True
+        logger.warning("Ignoring a Desktop handoff that belongs to no current restart")
+        return False
 
     def check(self) -> None:
         """Run one watcher step: the version file, then a due automatic restart."""
 
+        if self._stop.is_set():
+            return
         self._check_version()
         if self._automatic_hold():
             with self._lock:
-                self._due_since, self._page_deadline = None, None
+                self._due_since, self._page_request = None, None
             return
         now = self._clock()
         with self._lock:
             if not self._pending or self._restarting or now < self._next_automatic:
-                self._due_since, self._page_deadline = None, None
+                self._due_since, self._page_request = None, None
                 self._waiting_for_voice = False
                 return
             if self._due_since is None:
                 self._due_since = now
-            due_since, page_deadline = self._due_since, self._page_deadline
-        if page_deadline is not None:
-            if now >= page_deadline:
-                self._begin_automatic("page_timeout")
+            due_since, request = self._due_since, self._page_request
+        if request is not None:
+            if now >= request.deadline:
+                self._begin_automatic("page_timeout", request)
             return
         if now - due_since < RESTART_GRACE_SECONDS and self._voice_busy():
             with self._lock:
@@ -482,8 +497,9 @@ class DesktopRestart:
                 )
             return
         with self._lock:
-            self._page_deadline = now + RESTART_GRACE_SECONDS
-        self._page.request_restart(self._page_answered)
+            request = _PageRequest(now + RESTART_GRACE_SECONDS)
+            self._page_request = request
+        self._page.request_restart(lambda handled: self._page_answered(request, handled))
 
     def _voice_busy(self) -> bool:
         try:
@@ -494,17 +510,17 @@ class DesktopRestart:
             logger.log(level, "Voice state is unavailable; counting it as busy", exc_info=True)
             return True
 
-    def _page_answered(self, handled: bool) -> None:
+    def _page_answered(self, request: _PageRequest, handled: bool) -> None:
         if handled:
             logger.info("The page took the restart request (timeout=%ds)", RESTART_GRACE_SECONDS)
             return
-        self._begin_automatic("update")
+        self._begin_automatic("update", request)
 
-    def _begin_automatic(self, reason: str) -> None:
+    def _begin_automatic(self, reason: str, request: _PageRequest) -> None:
         if self._automatic_hold():
             return
         try:
-            self._begin(reason)
+            self._begin(reason, request=request)
         except RestartError:
             logger.debug("The automatic restart no longer applies", exc_info=True)
 
@@ -542,7 +558,8 @@ class DesktopRestart:
             self._pending, self._active_version = pending, active
             if changed:
                 # A failure and its retry delay belong to the version it tried to start.
-                self._failed, self._failures = False, 0
+                self._due_since, self._page_request = None, None
+                self._failed, self._retry_delay = False, 0.0
                 self._next_automatic = self._clock()
             status = self._status_locked()
         if not changed:
@@ -556,8 +573,12 @@ class DesktopRestart:
             )
         self._page.publish_update(status)
 
-    def _begin(self, reason: str) -> None:
+    def _begin(self, reason: str, *, request: _PageRequest | None = None) -> None:
         with self._lock:
+            if request is not None and request is not self._page_request:
+                return
+            if self._stop.is_set():
+                raise RestartError("The Desktop is closing", error_code="restart_unavailable")
             if not self._pending:
                 raise RestartError(
                     "The Desktop already runs the active vBot version",
@@ -570,6 +591,7 @@ class DesktopRestart:
                     "Stop this Desktop's local terminals before restarting it",
                     error_code="computer_terminals_running",
                 )
+            self._due_since, self._page_request = None, None
             self._restarting, self._failed = True, False
             self._nonce = secrets.token_hex(16)
             nonce = self._nonce
@@ -584,34 +606,42 @@ class DesktopRestart:
         ).start()
 
     def _hand_over(self, nonce: str, reason: str) -> None:
+        request = RestartRequest(
+            nonce=nonce,
+            server=self._safe(self._active_server),
+            location=self._safe(self._location),
+            placement=self._safe(self._placement),
+        )
+        if request.location is not None and not is_location(request.location):
+            request = RestartRequest(nonce, request.server, None, request.placement)
         try:
-            request = RestartRequest(
-                nonce=nonce,
-                server=self._safe(self._active_server),
-                location=self._safe(self._location),
-                placement=self._safe(self._placement),
-            )
-            if request.location is not None and not is_location(request.location):
-                request = RestartRequest(nonce, request.server, None, request.placement)
-            write_restart_request(self._config_directory, request, created_at=self._wall_clock())
-            logger.info(
-                "Desktop restart started (reason=%s running=%s active=%s)",
-                reason,
-                self._contract.version,
-                self._active_version,
-            )
-            process = self._spawn(self._contract.command)
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                attempted_version = self._active_version
+                write_restart_request(
+                    self._config_directory, request, created_at=self._wall_clock()
+                )
+                logger.info(
+                    "Desktop restart started (reason=%s running=%s active=%s)",
+                    reason,
+                    self._contract.version,
+                    self._active_version,
+                )
+                process = self._spawn(self._contract.command)
         except OSError as exc:
-            self._fail(nonce, f"the relaunch could not start ({exc})")
+            self._fail(nonce, attempted_version, f"the relaunch could not start ({exc})")
             return
         deadline = self._clock() + HANDOFF_TIMEOUT_SECONDS
         while not self._handoff.wait(0.25):
             code = process.poll()
             if code not in {None, 0}:
-                self._fail(nonce, f"the relaunch command failed with exit code {code}")
+                self._fail(
+                    nonce, attempted_version, f"the relaunch command failed with exit code {code}"
+                )
                 return
             if self._clock() >= deadline:
-                self._fail(nonce, "the new Desktop did not report in time")
+                self._fail(nonce, attempted_version, "the new Desktop did not report in time")
                 return
         if self._stop.is_set():
             discard_restart_request(self._config_directory, nonce)
@@ -620,19 +650,32 @@ class DesktopRestart:
         try:
             self._close_window()
         except Exception as exc:
-            self._fail(nonce, "the previous Desktop window could not close", error=exc)
+            self._fail(
+                nonce, attempted_version, "the previous Desktop window could not close", error=exc
+            )
 
-    def _fail(self, nonce: str, reason: str, *, error: Exception | None = None) -> None:
+    def _fail(
+        self,
+        nonce: str,
+        attempted_version: str | None,
+        reason: str,
+        *,
+        error: Exception | None = None,
+    ) -> None:
         discard_restart_request(self._config_directory, nonce)
         with self._lock:
             if self._nonce != nonce:
                 return
-            self._restarting, self._failed, self._nonce = False, True, None
-            self._failures += 1
-            retry = min(FAILED_RETRY_SECONDS * 2 ** (self._failures - 1), FAILED_RETRY_MAX_SECONDS)
-            self._next_automatic = self._clock() + retry
+            self._restart_failed()
+            self._restarting, self._nonce = False, None
+            self._failed = attempted_version == self._active_version
+            if self._failed:
+                self._retry_delay = min(
+                    max(FAILED_RETRY_SECONDS, 2 * self._retry_delay), FAILED_RETRY_MAX_SECONDS
+                )
+                self._next_automatic = self._clock() + self._retry_delay
+            retry = self._retry_delay
             status = self._status_locked()
-        self._restart_failed()
         logger.log(
             logging.ERROR if error is not None else logging.WARNING,
             "Desktop restart failed: %s; the window stays open (retry_in=%ds)",
