@@ -128,16 +128,22 @@ def validate_appendable(message: ChatMessage) -> None:
 
 
 def storable(message: ChatMessage) -> ChatMessage:
-    """Return *message* as SQLite can store it: every lone surrogate replaced with U+FFFD.
+    """Replace lone surrogates in Message text before binding it to SQLite.
 
     UTF-8 cannot encode a lone surrogate, so one anywhere in a Message would
     fail its whole write, and the Run that writes it. Chat replaces them where
     Model output and Tool Results enter a Run; this guards every other path.
+    External source records have their own escaped JSON column preserving their exact data.
     """
     data = message.to_dict()
+    source = message.external_history
+    if source is not None and "raw" in source:
+        data["external_history"] = {key: value for key, value in source.items() if key != "raw"}
     replaced = without_lone_surrogates(data)
     if replaced is data:
         return message
+    if source is not None and "raw" in source:
+        replaced["external_history"]["raw"] = source["raw"]
     from core.chat.messages import ChatMessage
 
     return ChatMessage.from_dict(replaced)
@@ -236,7 +242,9 @@ def insert_entry(
             (
                 entry_key,
                 *text,
-                _store_values._optional_json(message.external_history, "external history"),
+                _store_values._optional_json(
+                    message.external_history, "external history", ascii_only=True
+                ),
             ),
         )
     match message.role:

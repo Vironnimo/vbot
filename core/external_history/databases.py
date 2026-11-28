@@ -63,7 +63,7 @@ def list_database(source: str, path: Path) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         for item in db.execute(f'SELECT {_columns(db, table)} FROM "{table}"'):
             row = dict(item)
-            identity = str(row.get("id", row.get("session_id", "")))
+            identity = str(row["session_id" if source == "openclaw" else "id"])
             updated = row.get(
                 "time_updated", row.get("ended_at") or row.get("started_at", row.get("updated_at"))
             )
@@ -195,7 +195,13 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                 if payload is None and raw.get("event_zstd") is not None:
                     from compression import zstd
 
-                    payload = zstd.decompress(raw["event_zstd"]).decode("utf-8")
+                    try:
+                        payload = zstd.decompress(raw["event_zstd"]).decode("utf-8")
+                    except zstd.ZstdError as exc:
+                        raise ExternalHistoryError(
+                            "Part of this OpenClaw transcript is damaged. "
+                            "Export the complete transcript with OpenClaw."
+                        ) from exc
                 if payload is None:
                     raise ExternalHistoryError(
                         "Part of this OpenClaw transcript is unavailable. Export "

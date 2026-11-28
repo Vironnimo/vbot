@@ -16,6 +16,7 @@ from core.external_history.records import (
     text,
     timestamp,
 )
+from core.utils.surrogates import replace_lone_surrogates
 
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 
@@ -85,6 +86,10 @@ def read_session(source: str, path: Path) -> ExternalSession:
             f"Unrecognized {source} transcript at {path.as_posix()}. Use that "
             f"application's conversation export."
         )
+    if replace_lone_surrogates(result.id) != result.id:
+        raise ExternalHistoryError("The transcript contains an invalid Unicode Session id.")
+    result.title = replace_lone_surrogates(result.title)
+    result.cwd = replace_lone_surrogates(result.cwd)
     if not result.entries:
         raise ExternalHistoryError(
             f"No conversation entries found in {path.as_posix()}. Nothing was imported."
