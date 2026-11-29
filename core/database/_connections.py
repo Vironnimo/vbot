@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import sqlite3
 import sys
 import threading
@@ -87,9 +88,9 @@ class UntrackableConnectionError(RuntimeError):
 
 def _key(path: Path | str) -> str:
     try:
-        return str(Path(path).resolve())
+        return os.path.normcase(Path(path).resolve())
     except OSError:
-        return str(path)
+        return os.path.normcase(path)
 
 
 def readonly_sqlite_uri(path: Path | str) -> str:
@@ -98,24 +99,14 @@ def readonly_sqlite_uri(path: Path | str) -> str:
     return f"{Path(path).expanduser().resolve().as_uri()}?mode=ro"
 
 
-def _canonical_db_path(conn: sqlite3.Connection) -> str | None:
-    try:
-        row = conn.execute("PRAGMA database_list").fetchone()
-    except sqlite3.Error:
-        return None
-    if not row or len(row) < 3 or not row[2]:
-        return None
-    return _key(str(row[2]))
-
-
 def has_live_connection(path: Path | str) -> bool:
-    with _live_lock:
-        return _key(path) in _live_connections
+    return tracked_connection_count(path) != 0
 
 
 def tracked_connection_count(path: Path | str) -> int:
+    key = _key(path)
     with _live_lock:
-        return _live_connections.get(_key(path), 0)
+        return _live_connections.get(key, 0)
 
 
 def _track(path: str) -> None:
@@ -161,10 +152,10 @@ def _tracking_factory(factory: type) -> type:
     if issubclass(factory, _TrackingMixin):
         return factory
     cached = _tracked_factory_cache.get(factory)
-    if cached is None:
-        cached = type(f"Tracked{factory.__name__}", (_TrackingMixin, factory), {})
-        _tracked_factory_cache[factory] = cached
-    return cached
+    if cached is not None:
+        return cached
+    tracked = type(f"Tracked{factory.__name__}", (_TrackingMixin, factory), {})
+    return _tracked_factory_cache.setdefault(factory, tracked)
 
 
 def _retrofit_tracking(conn: sqlite3.Connection, resolved: str) -> sqlite3.Connection:
@@ -184,31 +175,35 @@ def _retrofit_tracking(conn: sqlite3.Connection, resolved: str) -> sqlite3.Conne
 def connect_tracked(
     path: Path | str,
     *,
-    tracking_path: Path | str | None = None,
-    connect_fn: Callable[..., sqlite3.Connection] | None = None,
+    readonly: bool = False,
     **kwargs: Any,
 ) -> sqlite3.Connection:
-    """Open and register a connection while holding the registry lock."""
-    opener = connect_fn or sqlite3.connect
+    """Reserve the file before opening it, keeping unrelated files available."""
+    if not readonly and os.fspath(path) in ("", ":memory:"):
+        private_connection: sqlite3.Connection = sqlite3.connect(path, **kwargs)
+        return private_connection
+    filename = Path(path).resolve()
+    resolved = os.path.normcase(filename)
+    target = str(filename)
+    if readonly:
+        target = f"{filename.as_uri()}?mode=ro"
+        kwargs["uri"] = True
     kwargs["factory"] = _tracking_factory(kwargs.get("factory", sqlite3.Connection))
     conn: sqlite3.Connection | None = None
     with _live_lock:
-        try:
-            conn = opener(str(path), **kwargs)
-            resolved = (
-                _key(tracking_path) if tracking_path is not None else _canonical_db_path(conn)
-            )
-            if resolved is None:
-                return conn
-            conn = _retrofit_tracking(conn, resolved)
-            conn._vbot_tracked_path = resolved  # type: ignore[attr-defined]
-            _track(resolved)
-            return conn
-        except BaseException:
-            if conn is not None:
-                with contextlib.suppress(BaseException):
-                    conn.close()
-            raise
+        _track(resolved)
+    try:
+        conn = sqlite3.connect(target, **kwargs)
+        conn = _retrofit_tracking(conn, resolved)
+        conn._vbot_tracked_path = resolved  # type: ignore[attr-defined]
+        return conn
+    except BaseException:
+        if conn is not None:
+            with contextlib.suppress(BaseException):
+                conn.close()
+        with _live_lock:
+            _untrack(resolved)
+        raise
 
 
 def database_files(path: Path) -> tuple[Path, ...]:

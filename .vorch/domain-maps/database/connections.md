@@ -28,7 +28,7 @@ Journal policy is per SQLite build (`required_journal_mode()`): WAL unless the b
 
 ## Gotchas
 
-- Connection closure waits for SQLite outside the process-wide tracking lock; the connection remains registered until close succeeds, so a slow statement cannot block unrelated database tracking. A read interrupted by shutdown reports `DatabaseUnavailableError` at its transaction boundary; its callback can finish its statements before the leased connection closes.
+- The connection registry reserves the resolved database filename before SQLite opens it. Open failure releases the reservation. A live connection stays registered until close succeeds. SQLite opens and closes outside the registry lock, so an unavailable file leaves unrelated databases accessible. A read interrupted by shutdown reports `DatabaseUnavailableError` at its transaction boundary; its callback can finish its statements before the leased connection closes.
 - Both journal modes use independent read connections; `backup()` never holds the writer transaction lock. A rollback-journal copy necessarily delays commits, whose contention budget still applies, while other readers proceed. Decode large results after the read transaction ends.
 - `backup(dest, *, cancelled) -> bool` uses one `VACUUM INTO` read transaction (cancellable via a progress handler), never a stepped `Connection.backup`, which restarts on every concurrent commit. Publication claims a fresh destination atomically and refuses existing database files or sidecars. The caller syncs the copy when it needs durability.
 

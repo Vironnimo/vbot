@@ -23,7 +23,6 @@ from core.database._connections import (
     connect_tracked,
     copy_database,
     database_files,
-    readonly_sqlite_uri,
     remove_database_files,
     tracked_connection_count,
 )
@@ -134,7 +133,6 @@ class ConnectionRuntime:
             try:
                 connection = connect_tracked(
                     self.path,
-                    tracking_path=self.path,
                     isolation_level=None,
                     check_same_thread=False,
                     timeout=BUSY_TIMEOUT_MS / 1000,
@@ -386,9 +384,8 @@ class ConnectionRuntime:
         try:
             try:
                 connection = connect_tracked(
-                    readonly_sqlite_uri(self.path),
-                    tracking_path=self.path,
-                    uri=True,
+                    self.path,
+                    readonly=True,
                     isolation_level=None,
                     check_same_thread=False,
                     timeout=0.0,
@@ -523,9 +520,8 @@ class ConnectionRuntime:
                 self._reader_io_pending += 1
             try:
                 source = connect_tracked(
-                    readonly_sqlite_uri(self.path),
-                    tracking_path=self.path,
-                    uri=True,
+                    self.path,
+                    readonly=True,
                     isolation_level=None,
                     check_same_thread=False,
                     timeout=BUSY_TIMEOUT_MS / 1000,

@@ -758,6 +758,44 @@ def test_a_slow_connection_close_keeps_other_databases_available(tmp_path: Path)
     assert not has_live_connection(path)
 
 
+@pytest.mark.parametrize("fail_open", [False, True])
+def test_pending_open_reserves_only_its_file(tmp_path: Path, fail_open: bool) -> None:
+    entered, release = threading.Event(), threading.Event()
+    path = tmp_path / "opening.db"
+    other = tmp_path / "independent.db"
+
+    class SlowOpen(sqlite3.Connection):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            entered.set()
+            assert release.wait(5)
+            if fail_open:
+                raise sqlite3.OperationalError("failed to open")
+            super().__init__(*args, **kwargs)
+
+    def check_independent_open() -> None:
+        with closing(connections_module.connect_tracked(other)):
+            assert has_live_connection(path)
+            assert has_live_connection(other)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        opening = pool.submit(
+            connections_module.connect_tracked, path, factory=SlowOpen, check_same_thread=False
+        )
+        try:
+            assert entered.wait(5)
+            pool.submit(check_independent_open).result(timeout=1)
+        finally:
+            release.set()
+        if fail_open:
+            with pytest.raises(sqlite3.OperationalError, match="failed to open"):
+                opening.result(timeout=5)
+        else:
+            with closing(opening.result(timeout=5)):
+                assert has_live_connection(path)
+    assert not has_live_connection(path)
+    assert not has_live_connection(other)
+
+
 @pytest.mark.parametrize("phase", ["opening", "closing"])
 def test_close_waits_for_reader_connection_io(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, phase: str

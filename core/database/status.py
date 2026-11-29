@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.database._connections import classified_error, connect_tracked, readonly_sqlite_uri
+from core.database._connections import classified_error, connect_tracked
 from core.database.config_backups import config_backup_summary
 from core.database.errors import DatabaseError, DatabaseUnavailableError
 from core.database.marker import (
@@ -174,7 +174,7 @@ def inspect_registered_database(
 ) -> Iterator[sqlite3.Connection]:
     """Read the marker member in one transaction without creating, evolving or restoring it."""
     path = canonical_database_path(data_dir, name)
-    with closing(connect_tracked(readonly_sqlite_uri(path), uri=True, tracking_path=path)) as db:
+    with closing(connect_tracked(path, readonly=True)) as db:
         db.execute("BEGIN")
         application = int(db.execute("PRAGMA application_id").fetchone()[0])
         generation = int(db.execute("PRAGMA user_version").fetchone()[0])
