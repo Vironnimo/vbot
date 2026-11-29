@@ -12,11 +12,14 @@ from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_stream
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
+from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from typing import BinaryIO
 
     from core.attachments import AttachmentRecord
+
+_LOGGER = get_logger("attachments")
 
 
 def session_attachment_dir(data_dir: Path, generation_id: str) -> Path:
@@ -71,35 +74,49 @@ def publish(data_dir: Path, generation_id: str, record: AttachmentRecord) -> Pat
     return target
 
 
-def session_files_for_ids(data_dir: Path, attachment_ids: set[str]) -> dict[str, list[Path]]:
-    """Index candidate copies in one pass without following links or removing files."""
+def session_files_for_ids(
+    data_dir: Path, attachment_ids: set[str]
+) -> tuple[dict[str, list[Path]], bool]:
+    """Index candidate names and report whether every generation could be listed."""
     files: dict[str, list[Path]] = {}
     root = DataDirectoryLayout(data_dir).session_attachments
     try:
         _check_directory(root.parent)
         _check_directory(root)
     except FileNotFoundError:
-        return files
+        return files, True
+    complete = True
     for folder in root.iterdir():
-        status = folder.lstat()
-        if (
-            is_link_status(status)
-            or not stat.S_ISDIR(status.st_mode)
-            or not is_safe_id(folder.name)
-        ):
+        if not is_safe_id(folder.name):
             continue
-        for path in folder.iterdir():
-            if path.stem not in attachment_ids:
+        try:
+            status = folder.lstat()
+            if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
                 continue
-            entry = path.lstat()
-            if stat.S_ISREG(entry.st_mode) and not is_link_status(entry):
-                files.setdefault(path.stem, []).append(path)
-    return files
+            for path in folder.iterdir():
+                if path.stem in attachment_ids:
+                    files.setdefault(path.stem, []).append(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            complete = False
+            _LOGGER.warning(
+                "Session attachment inventory incomplete (generation=%s reason=%s)",
+                folder.name,
+                type(exc).__name__,
+            )
+    return files, complete
 
 
 def remove_session_files(paths: Iterable[Path]) -> None:
     """Remove the copies of one validated original and leave other files alone."""
     for path in paths:
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            continue
+        if is_link_status(entry) or not stat.S_ISREG(entry.st_mode):
+            continue
         path.unlink(missing_ok=True)
         try:
             path.parent.rmdir()

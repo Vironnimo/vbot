@@ -47,6 +47,7 @@ from core.utils.workers import BoundedWorkerPool
 JsonObject = dict[str, Any]
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from os import stat_result
 
     from core.sessions import ChatSessionManager
@@ -115,7 +116,6 @@ _CANONICAL_EXTENSION_BY_MEDIA_TYPE = {
     "application/vnd.ms-excel": ".xls",
     "application/vnd.ms-powerpoint": ".ppt",
 }
-_CANONICAL_BLOB_EXTENSIONS = frozenset(_CANONICAL_EXTENSION_BY_MEDIA_TYPE.values())
 
 ATTACHMENT_METADATA_FORMAT_VERSION = 1
 # The blob path is not stored: it follows from the data directory, id and type.
@@ -400,30 +400,43 @@ class AttachmentStore:
         return updated_record
 
     def delete(self, attachment_id: str) -> None:
-        """Delete one attachment blob and sidecar. Missing files are ignored."""
+        """Delete the files owned by one valid sidecar. Missing files are ignored."""
 
-        from core.attachments._session_files import remove_session_files, session_files_for_ids
+        from core.attachments._session_files import session_files_for_ids
 
         normalized_id = _normalize_attachment_id(attachment_id)
-        self._require_canonical_directory()
-        blob_paths = tuple(
-            self._attachments_dir / f"{normalized_id}{extension}"
-            for extension in _CANONICAL_BLOB_EXTENSIONS
-        )
-        copy_names = {path.name for path in blob_paths}
-        copies = session_files_for_ids(self._data_dir, {normalized_id})
-        remove_session_files(
-            copy for copy in copies.get(normalized_id, ()) if copy.name in copy_names
-        )
-        for target_path in (*blob_paths, self._sidecar_path(normalized_id)):
-            try:
-                target_path.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                raise AttachmentError(
-                    f"Cannot delete attachment file {target_path}: {exc}"
-                ) from exc
+        try:
+            record = self._get_record(normalized_id, require_blob=False)
+        except AttachmentNotFoundError:
+            return
+        try:
+            copies, complete = session_files_for_ids(self._data_dir, {normalized_id})
+            if not complete:
+                raise AttachmentError("Cannot check all Session attachment copies")
+            self._remove_record(record, copies.get(normalized_id, ()), all_generations_listed=True)
+        except OSError as exc:
+            raise AttachmentError(f"Cannot delete attachment {normalized_id}: {exc}") from exc
+
+    def _remove_record(
+        self, record: AttachmentRecord, copies: Iterable[Path], *, all_generations_listed: bool
+    ) -> bool:
+        from core.attachments._session_files import remove_session_files
+
+        blob = self._blob_path(record.id, record.media_type)
+        sidecar = self._sidecar_path(record.id)
+        if self._regular_file_status(sidecar) is None:
+            return False
+        status = self._regular_file_status(blob)
+        if status is not None and status.st_size != record.size_bytes:
+            raise AttachmentError("Attachment blob does not match its recorded size")
+        remove_session_files(copy for copy in copies if copy.name == blob.name)
+        blob.unlink(missing_ok=True)
+        if not all_generations_listed:
+            # Another generation may still hold a copy. Its exact basename must
+            # remain available until every copy is removed.
+            return False
+        sidecar.unlink()
+        return True
 
     def _require_canonical_directory(self) -> None:
         """A missing directory is fine; redirecting managed storage is not."""

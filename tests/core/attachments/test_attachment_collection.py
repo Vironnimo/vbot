@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import core.attachments._collection as collection
+import core.attachments.attachments as attachments
 from core.attachments import AttachmentRecord, AttachmentStore
 from core.chat import ChatMessage
 from core.chat.content_blocks import FileBlock
@@ -260,6 +261,49 @@ async def test_retained_history_roots_keep_their_attachments(
         assert not Path(unrelated.file_path).exists()
 
 
+@pytest.mark.parametrize("blocked_generation", [False, True], ids=["copy", "generation"])
+def test_unreadable_session_copy_allows_unrelated_collection_and_retries(
+    tmp_path: Path,
+    sessions: ChatSessionManager,
+    clock: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+    blocked_generation: bool,
+) -> None:
+    store = AttachmentStore(tmp_path)
+    blocked = store.store("blocked.txt", b"previously admitted")
+    session = sessions.create("coder")
+    session.append(ChatMessage.user(f"Path: {blocked.file_path}"))
+    sessions.delete(session.address)
+    blocked_copy = blocked.session_path(tmp_path, "blocked-generation")
+    other = _stored_at(
+        store.store("other.txt", b"expired upload"), (clock - timedelta(days=20)).isoformat()
+    )
+    other_copy = other.session_path(tmp_path, "accessible-generation")
+    blocked_sidecar = Path(blocked.file_path).with_suffix(".json")
+    other_sidecar = Path(other.file_path).with_suffix(".json")
+    lstat = Path.lstat
+
+    def fail_status(path: Path) -> os.stat_result:
+        if path == (blocked_copy.parent if blocked_generation else blocked_copy):
+            raise PermissionError("cannot inspect this entry")
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", fail_status)
+        assert store.collect_session_orphans(sessions) == (0 if blocked_generation else 1)
+    assert not Path(other.file_path).exists()
+    assert not other_copy.exists()
+    assert other_sidecar.exists() == blocked_generation
+    assert blocked_sidecar.is_file()
+    assert blocked_copy.read_bytes() == b"previously admitted"
+    assert blocked.id in sessions.unreferenced_attachment_ids()
+    assert store.collect_session_orphans(sessions) == (2 if blocked_generation else 1)
+    assert not blocked_copy.exists()
+    assert not blocked_sidecar.exists()
+    assert not other_sidecar.exists()
+    assert sessions.unreferenced_attachment_ids() == ()
+
+
 @pytest.mark.parametrize("admitted", [True, False], ids=["orphan", "unused-upload"])
 @pytest.mark.parametrize(
     "failure",
@@ -325,6 +369,7 @@ def test_uncertain_ownership_keeps_blobs_and_partial_collection_can_retry(
             return status
 
         monkeypatch.setattr(collection, "stat_or_none", link_status)
+        monkeypatch.setattr(attachments, "stat_or_none", link_status)
     assert store.collect_session_orphans(sessions) == 0
     if admitted and failure != "unreadable_snapshot":
         assert record.id in sessions.unreferenced_attachment_ids()
