@@ -45,11 +45,16 @@ def _validate_workspace(workspace: str | Path) -> Path:
         raise AgentError("workspace must be a path string")
     if not str(workspace).strip():
         raise AgentError("workspace must be a non-empty path string")
+    if "\x00" in str(workspace):
+        raise AgentError("workspace cannot contain a null character")
     return Path(workspace)
 
 
 def _resolve_workspace(workspace: str | Path, *, data_dir: str | Path) -> Path:
-    workspace_path = _validate_workspace(workspace).expanduser()
+    try:
+        workspace_path = _validate_workspace(workspace).expanduser()
+    except RuntimeError as error:
+        raise AgentError("workspace home directory cannot be resolved") from error
     if not workspace_path.is_absolute():
         workspace_path = Path(data_dir) / workspace_path
     return workspace_path.resolve()

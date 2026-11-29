@@ -13,7 +13,6 @@ from core.prompts._types import (
     ProjectContextSkill,
     ProjectPromptContext,
     PromptAgent,
-    PromptFragmentReader,
 )
 from core.prompts.blocks import (
     PromptFileIssue,
@@ -45,7 +44,7 @@ def render_soul(
 
 
 def render_working_project(
-    storage: PromptFragmentReader,
+    template: str,
     project_context: ProjectPromptContext,
     tool_available: ToolAvailability,
     on_read: Callable[[FileRead], None] | None,
@@ -54,7 +53,6 @@ def render_working_project(
         _indent_project_file_frame(block)
         for block in _project_file_blocks(project_context, tool_available, on_read)
     ]
-    template = storage.read_prompt_fragment("working_project.md")
     return apply_replacements(
         template,
         {

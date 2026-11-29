@@ -183,7 +183,6 @@ class SystemPromptManager:
         default_layout: Sequence[LayoutEntry] | None = None,
         agent_store: PromptAgentStore | None = None,
     ) -> None:
-        self._storage = storage
         self._tool_policy = PromptToolPolicy(tool_registry, agent_store)
         self._inputs = PromptRenderInputs(
             self._tool_policy,
@@ -648,7 +647,7 @@ class SystemPromptManager:
         blocks, so current registry membership and gates cannot edit the prefix.
         """
         contributed = self._catalog.definitions
-        core = self._catalog.core_text_definitions(prompt_scope, agent.id, text_ids=core_text_ids)
+        core = self._catalog.core_text_definitions(prompt_scope, text_ids=core_text_ids)
         definitions = [
             *core,
             memory_block_definition(),
@@ -758,7 +757,10 @@ class SystemPromptManager:
         if context.project_context is None:
             return ""
         return render_working_project(
-            self._storage, context.project_context, context.tool_available, context.read_observer
+            self._catalog.read_fragment("working_project.md"),
+            context.project_context,
+            context.tool_available,
+            context.read_observer,
         )
 
     def render_working_project_context(
@@ -774,7 +776,10 @@ class SystemPromptManager:
         auto-load file names ``read`` only when its current Tool policy offers it.
         """
         return render_working_project(
-            self._storage, project_context, self._tool_policy.tool_availability(agent), on_read
+            self._catalog.read_fragment("working_project.md"),
+            project_context,
+            self._tool_policy.tool_availability(agent),
+            on_read,
         )
 
     async def render_working_project_context_async(

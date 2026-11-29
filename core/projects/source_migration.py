@@ -20,7 +20,7 @@ def project_sources_v1(data: dict[str, Any]) -> dict[str, Any]:
     if "ssh_directory" in data:
         return {**data, "sources": []}
     previous = data.get("source_format") or "opencode"
-    if previous not in {"opencode", "claude"}:
+    if previous not in ("opencode", "claude"):
         raise ValueError("Cannot backfill Project sources from an invalid source_format.")
     selected = [
         source

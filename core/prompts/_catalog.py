@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -57,12 +57,15 @@ from core.prompts.blocks import (
     resolve_layout,
 )
 from core.settings import is_valid_agent_id
+from core.utils.errors import StorageError
 from core.utils.ids import is_reserved_name, reserved_name_message
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 _RESOURCES_PROMPTS_DIR = Path(__file__).resolve().parents[2] / "resources" / "prompts"
 _LAYOUT_FILENAME = "layout.json"
 _LOGGER = get_logger("prompts")
+_DEFAULT_SCOPE = PromptScope(DEFAULT_SCOPE_KEY)
 
 
 class PromptBlockCatalog:
@@ -80,6 +83,7 @@ class PromptBlockCatalog:
         self._block_store = block_store
         self._default_layout = tuple(default_layout)
         self._agent_store = agent_store
+        self._read_failures = LoggedConditions()
         self.definitions = tuple(definitions)
 
     def list_scopes(self) -> list[JsonObject]:
@@ -344,10 +348,9 @@ class PromptBlockCatalog:
         their owner/kind suffice, and they are non-editable so their effective text
         is never part of the edit payload.
         """
-        agent_id = prompt_scope.agent_id or ""
         layout = self.resolve_layout(self.scope_key(prompt_scope))
         definitions = [
-            *self.core_text_definitions(prompt_scope, agent_id),
+            *self.core_text_definitions(prompt_scope, for_build=False),
             memory_block_definition(),
             *self._data_listing_definitions(),
             *self.definitions,
@@ -356,7 +359,11 @@ class PromptBlockCatalog:
         return dedupe_definitions(definitions)
 
     def core_text_definitions(
-        self, prompt_scope: PromptScope, agent_id: str, *, text_ids: Collection[str] | None = None
+        self,
+        prompt_scope: PromptScope,
+        *,
+        text_ids: Collection[str] | None = None,
+        for_build: bool = True,
     ) -> list[BlockDefinition]:
         """Keep every core block in the layout; read defaults only for the requested texts."""
 
@@ -369,8 +376,9 @@ class PromptBlockCatalog:
             default_enabled: bool = True,
             requires_generated: str | None = None,
         ) -> BlockDefinition:
+            scope = _DEFAULT_SCOPE if shared and prompt_scope.type == "agent" else prompt_scope
             text = (
-                self._read_prompt_fragment(prompt_scope, agent_id, filename, shared=shared)
+                self.read_fragment(filename, scope, for_build=for_build)
                 if text_ids is None or block_id in text_ids
                 else ""
             )
@@ -551,18 +559,17 @@ class PromptBlockCatalog:
         )
 
     def _resolve_override(
-        self, definition: BlockDefinition, prompt_scope: PromptScope
+        self, definition: BlockDefinition, prompt_scope: PromptScope, *, for_build: bool = False
     ) -> tuple[str | None, str]:
         """Resolve the same override cascade for editing and prompt assembly."""
+        scopes = [(DEFAULT_SCOPE_KEY, INHERITANCE_DEFAULT_OVERRIDE)]
         if prompt_scope.type == "agent":
-            agent_override = self._block_store.read_block_override(
-                self.scope_key(prompt_scope), definition.id
-            )
-            if agent_override is not None:
-                return agent_override, INHERITANCE_AGENT_OVERRIDE
-        default_override = self._block_store.read_block_override(DEFAULT_SCOPE_KEY, definition.id)
-        if default_override is not None:
-            return default_override, INHERITANCE_DEFAULT_OVERRIDE
+            scopes.insert(0, (self.scope_key(prompt_scope), INHERITANCE_AGENT_OVERRIDE))
+        for scope, inheritance in scopes:
+            read = partial(self._block_store.read_block_override, scope, definition.id)
+            override = self._read_for_build(scope, definition.id, read) if for_build else read()
+            if override is not None:
+                return override, inheritance
         return None, INHERITANCE_OWNER_DEFAULT
 
     @staticmethod
@@ -656,7 +663,9 @@ class PromptBlockCatalog:
             return MappingOverrideResolver()
 
         def resolve(definition: BlockDefinition, _scope: str) -> str | None:
-            override, _inheritance = self._resolve_override(definition, prompt_scope)
+            override, _inheritance = self._resolve_override(
+                definition, prompt_scope, for_build=True
+            )
             return override
 
         return resolve
@@ -673,19 +682,44 @@ class PromptBlockCatalog:
             return f"{AGENT_SCOPE_KEY_PREFIX}{prompt_scope.agent_id}"
         return BUILTIN_SCOPE_KEY if prompt_scope.type == BUILTIN_SCOPE_KEY else DEFAULT_SCOPE_KEY
 
-    def _read_prompt_fragment(
+    def read_fragment(
         self,
-        scope: PromptScope,
-        agent_id: str,
         fragment_name: str,
+        scope: PromptScope = _DEFAULT_SCOPE,
         *,
-        shared: bool = False,
+        for_build: bool = True,
     ) -> str:
+        """Read a block default. Only assembly falls back when a file cannot be read."""
         if scope.type == BUILTIN_SCOPE_KEY:
-            return _bundled_fragment(fragment_name)
-        if scope.type == "agent" and not shared:
-            return self._storage.read_agent_prompt_fragment(agent_id, fragment_name)
-        return self._storage.read_prompt_fragment(fragment_name)
+            read = partial(_bundled_fragment, fragment_name)
+        elif scope.type == "agent":
+            read = partial(
+                self._storage.read_agent_prompt_fragment,
+                _require_scope_agent_id(scope),
+                fragment_name,
+            )
+        else:
+            read = partial(self._storage.read_prompt_fragment, fragment_name)
+        if not for_build:
+            return read()
+        text = self._read_for_build(self.scope_key(scope), fragment_name, read)
+        if text is None and scope.type != BUILTIN_SCOPE_KEY:
+            text = self._read_for_build(
+                BUILTIN_SCOPE_KEY, fragment_name, partial(_bundled_fragment, fragment_name)
+            )
+        return text or ""
+
+    def _read_for_build(self, scope: str, name: str, read: Callable[[], str | None]) -> str | None:
+        key = (scope, name)
+        try:
+            text = read()
+        except (StorageError, OSError, UnicodeError) as error:
+            if self._read_failures.started(key, type(error).__name__):
+                _LOGGER.warning("Skipped unreadable prompt file (scope=%s file=%s)", scope, name)
+            return None
+        if self._read_failures.ended(key):
+            _LOGGER.info("Resolved prompt file read failure (scope=%s file=%s)", scope, name)
+        return text
 
 
 @cache
@@ -750,7 +784,7 @@ def load_bundled_default_layout() -> list[LayoutEntry]:
     except FileNotFoundError:
         _LOGGER.warning("Bundled prompt layout not found: %s", layout_path)
         return []
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         _LOGGER.warning("Skipping unreadable bundled prompt layout %s: %s", layout_path, exc)
         return []
     return load_layout_entries(raw)
