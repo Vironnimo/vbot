@@ -76,6 +76,19 @@ def _notes(tmp_path: Path, messages: list[ChatMessage]) -> list[ChatMessage]:
 
 
 @pytest.mark.asyncio
+async def test_ssh_scratch_never_creates_or_announces_a_server_folder(tmp_path: Path) -> None:
+    from core.computers.ssh import SshDirectory
+
+    runtime = _runtime(tmp_path)
+    session = runtime.chat_sessions.create(
+        "coder", session_id="remote", ssh_directory=SshDirectory("host", "/work")
+    )
+    await build_chat_loop(runtime).send("coder", "Work", session_id=session.id)
+    assert not runtime.scratch_areas.calls
+    assert not _notes(tmp_path, session.load_active())
+
+
+@pytest.mark.asyncio
 async def test_scratch_announces_once_and_forks_announce_their_own_folder(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     session = runtime.chat_sessions.create("coder", session_id="source")

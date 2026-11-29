@@ -6,6 +6,10 @@ The server's Bootstrap bridge in `server/_app_lifecycle.py` publishes the `boots
 
 Coverage: `tests/core/automation/test_bootstrap.py`, `tests/server/test_app_events.py`, and `webui/src/lib/__tests__/appController.test.js`. Job scheduling and persistence contracts remain in `automation/cron.md`.
 
+## SSH targets
+
+Creating, updating and enabling a Bootstrap job resolve its actual SSH directory from the existing Session, its address Project or the Identity Agent's current default. Remote targets require operator authority. The job stores its approved host, directory and platform. Startup checks the current binding under that exact authorization before Chat admission, including for a queued Run. A job with no recorded SSH target can run locally. An operator can authorize a changed or legacy SSH target by updating or enabling the job.
+
 ## Once recovery
 
 Bootstrap writes a private `last_work_id` before sending a once job to Chat. Immediate, fresh-Session and queued Runs carry it through the usual admission. Sessions saves its receipt with Run admission and updates it with Run completion (including startup interruption). The receipt stores the exact Run and Session generation and survives history removal. The job's own Run reference can therefore be saved later.

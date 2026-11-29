@@ -58,6 +58,7 @@ CREATE TABLE session_takeovers (
   target_updated_at TEXT,
   target_current_session_id TEXT,
   sealed_task TEXT,
+  ssh_authority_json TEXT,
   reply_surface TEXT NOT NULL
 ) STRICT;
 

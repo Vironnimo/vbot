@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from typing import IO
 
 from core.utils.processes import subprocess_creation_flags
@@ -23,23 +24,39 @@ class SshPipe:
         self.process = process
         self.reader: IO[bytes] = process.stdout
         self.writer: IO[bytes] = process.stdin
-        self.stderr: IO[bytes] = process.stderr
         self._diagnostic = bytearray()
-        self._drain = threading.Thread(target=self._read_stderr, name="ssh-stderr", daemon=True)
+        self._diagnostic_lock = threading.Lock()
+        self._stop_drain = threading.Event()
+        self._expired = threading.Event()
+        # A local helper can inherit ssh's stderr. Its lifetime must not keep a
+        # worker or the diagnostic reader waiting for EOF after ssh exits.
+        os.set_blocking(process.stderr.fileno(), False)
+        self._drain = threading.Thread(
+            target=self._read_stderr, args=(process.stderr,), name="ssh-stderr", daemon=True
+        )
         self._timer = threading.Timer(timeout, self._expire)
         self._timer.daemon = True
-        self._expired = False
         self._drain.start()
         self._timer.start()
 
-    def _read_stderr(self) -> None:
-        while chunk := self.stderr.read(8192):
-            # SSH errors are for classification only. Do not relay a server's
-            # banner, private-key paths or arbitrary remote-controlled stderr.
-            self._diagnostic += chunk[: max(0, 4096 - len(self._diagnostic))]
+    def _read_stderr(self, stream: IO[bytes]) -> None:
+        with stream:
+            while not self._stop_drain.is_set():
+                try:
+                    chunk = os.read(stream.fileno(), 8192)
+                except BlockingIOError:
+                    self._stop_drain.wait(0.05)
+                    continue
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                # Classify locally. Never relay a server's banner, key paths or stderr.
+                with self._diagnostic_lock:
+                    self._diagnostic += chunk[: max(0, 4096 - len(self._diagnostic))]
 
     def _expire(self) -> None:
-        self._expired = True
+        self._expired.set()
         with suppress(ProcessLookupError):
             self.process.kill()
 
@@ -48,11 +65,18 @@ class SshPipe:
             written = self.writer.write(data)
             self.writer.flush()
             return written
-        except (BrokenPipeError, ConnectionError) as exc:
+        # The Windows CRT reports an already closed peer as OSError(EINVAL).
+        except OSError as exc:
+            raise self.failure() from exc
+
+    def read(self, size: int) -> bytes:
+        try:
+            return self.reader.read(size)
+        except OSError as exc:
             raise self.failure() from exc
 
     def recv(self, size: int) -> bytes:
-        data = self.reader.read(size)
+        data = self.read(size)
         if not data:
             raise self.failure()
         return data
@@ -62,16 +86,17 @@ class SshPipe:
 
     def close(self) -> None:
         # End channel input. The owner always reaps this process in finish().
-        with suppress(BrokenPipeError):
+        with suppress(OSError):
             self.writer.close()
 
     def failure(self) -> SshError:
-        if self._expired:
+        if self._expired.is_set():
             return SshError("The SSH connection timed out.")
         # stdout EOF can precede both the waitable process exit and the
         # stderr-reader's final chunk. Give the local reader a bounded drain.
         self._drain.join(timeout=0.5)
-        detail = bytes(self._diagnostic).lower()
+        with self._diagnostic_lock:
+            detail = bytes(self._diagnostic).lower()
         if (
             b"host key verification failed" in detail
             or b"host identification has changed" in detail
@@ -89,13 +114,15 @@ class SshPipe:
 
     def finish(self) -> None:
         self._timer.cancel()
-        with suppress(ProcessLookupError):
-            self.process.kill()
-        self.process.wait()
-        self.close()
-        self.reader.close()
-        self._drain.join()
-        self.stderr.close()
+        self._stop_drain.set()
+        try:
+            with suppress(ProcessLookupError):
+                self.process.kill()
+            self.process.wait()
+        finally:
+            self.close()
+            self.reader.close()
+            self._drain.join(timeout=0.5)
 
 
 @contextmanager
@@ -109,23 +136,32 @@ def open_ssh(argv: list[str], *, timeout: float) -> Iterator[SshPipe]:
         env=ssh_client_env(),
         creationflags=subprocess_creation_flags(),
     )
-    channel = SshPipe(process, timeout)
+    with ExitStack() as startup:
+        # Also reap the child and release its pipes if channel setup fails.
+        startup.enter_context(process)
+        startup.callback(process.kill)
+        channel = SshPipe(process, timeout)
+        startup.pop_all()
     try:
         yield channel
     finally:
         channel.finish()
 
 
-def probe_command(argv: list[str], marker: bytes, *, request: bytes | None = None) -> bool:
-    """Require the expected marker and exit status from a bounded, noninteractive probe."""
+def probe_output(argv: list[str], *, request: bytes | None = None) -> bytes | None:
+    """Return a bounded, successful probe response, or None when the command was refused."""
     with open_ssh(argv, timeout=15) as channel:
         if request is not None:
             channel.send(request)
         channel.close()
-        output = channel.reader.read(4097)
+        output = channel.read(4097)
         if len(output) > 4096:
-            return False
+            return None
         status = channel.process.wait()
-        if status == 255 or channel._expired:
+        if status == 255 or channel._expired.is_set():
             raise channel.failure()
-        return status == 0 and output.strip() == marker
+        return output.strip() if status == 0 else None
+
+
+def probe_command(argv: list[str], marker: bytes, *, request: bytes | None = None) -> bool:
+    return probe_output(argv, request=request) == marker

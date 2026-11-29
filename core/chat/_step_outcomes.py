@@ -229,7 +229,7 @@ def _offered_tool_calls(
             rejection = ToolCallRejection.from_dict(
                 build_tool_call_rejection(
                     code="invalid_arguments",
-                    message=invalid_unicode_arguments(model_tool_name(name)),
+                    message=invalid_unicode_arguments(model_tool_name(name, shell_name=shell_name)),
                     name=name,
                     arguments=call.arguments,
                 )
@@ -264,7 +264,9 @@ class _RepeatedToolCalls:
     _last_signature: tuple[str, str] | None = None
     _consecutive_count: int = 0
 
-    def observe(self, name: str, arguments: JsonObject) -> str | None:
+    def observe(
+        self, name: str, arguments: JsonObject, *, shell_name: str | None = None
+    ) -> str | None:
         signature = (
             name,
             json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
@@ -282,7 +284,8 @@ class _RepeatedToolCalls:
             else TOOL_REPETITION_ESCALATED_NOTE
         )
         return template.format(
-            tool=quote_external_value(model_tool_name(name)), count=self._consecutive_count
+            tool=quote_external_value(model_tool_name(name, shell_name=shell_name)),
+            count=self._consecutive_count,
         )
 
     def reset(self) -> None:

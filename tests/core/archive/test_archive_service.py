@@ -68,6 +68,18 @@ async def test_restore_requires_authority_for_an_ssh_default_project(world: Arch
     world.agents.create("owner")
     world.agents.create("worker", placement=AgentPlacement("private", "owner"))
     world.agents.update("worker", root_project_id="remote")
+    for binding, error in (
+        ({"ssh_directory": directory}, PermissionError),
+        ({"working_project_id": "remote"}, SshProjectAccessError),
+    ):
+        session = world.sessions.create("owner", **binding)
+        archived = await world.service.archive_session(session.address)
+        with ssh_work_scope(False), pytest.raises(error):
+            await world.service.restore(archived.entry_id)
+        assert not world.sessions.exists(session.address)
+        with ssh_work_scope(directory):
+            await world.service.restore(archived.entry_id)
+        assert world.sessions.exists(session.address)
     group = await world.service.archive_agent("owner")
     with ssh_work_scope(False), pytest.raises(SshProjectAccessError):
         await world.service.restore(group.entry_id)

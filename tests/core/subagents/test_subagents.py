@@ -385,7 +385,9 @@ async def test_a_subagent_whose_project_is_gone_cannot_continue(
     assert [turn.content for turn in harness.loop.turns] == ["review"]
 
 
-async def test_a_subagent_cannot_select_another_ssh_target(harness: SubAgentHarness) -> None:
+async def test_a_subagent_cannot_select_another_ssh_target(
+    harness: SubAgentHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from core.computers.policy import delegated_ssh_authority
     from core.computers.ssh import SshDirectory
 
@@ -393,6 +395,26 @@ async def test_a_subagent_cannot_select_another_ssh_target(harness: SubAgentHarn
     harness.resolver.projects.add("team")
     harness.resolver.ssh_directories["team"] = directory
     task = {"description": "Review", "content": "review", "agent_id": "worker@team"}
+    rules = normalize_permission_rules({"write": "scratch"})
+    restricted = PermissionBoundary.build(
+        rules, BoundaryContext(workdir=tmp_path, home=tmp_path, data_dir=tmp_path / "data")
+    )
+    identity = {**task, "agent_id": "worker"}
+    denied = await harness.call(identity, ssh_directory=directory, permissions=restricted)
+    assert denied["error"]["code"] == "permission_denied"
+    original_get = harness.runtime.agents.get
+
+    def restricted_child(agent_id):
+        agent = original_get(agent_id)
+        if agent_id == "worker":
+            agent.permission_rules = rules
+        return agent
+
+    with monkeypatch.context() as configured:
+        configured.setattr(harness.runtime.agents, "get", restricted_child)
+        denied = await harness.call(identity, ssh_directory=directory)
+        assert denied["error"]["code"] == "agent_unavailable"
+    assert not harness.loop.turns
     for other in (None, SshDirectory("another", "/srv/app"), SshDirectory("devbox", "/elsewhere")):
         result = await harness.call(task, ssh_directory=other)
         assert result["error"]["code"] == "computer_not_allowed"

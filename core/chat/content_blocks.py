@@ -49,7 +49,7 @@ class FileBlock:
 
 # Snapshot outcomes for a file the user referenced with an ``@``-mention:
 # ``inlined`` carries the file content, the others degrade to a reference note.
-FILE_MENTION_STATUSES = ("inlined", "too_large", "not_text", "missing")
+FILE_MENTION_STATUSES = ("inlined", "too_large", "not_text", "missing", "unreadable")
 
 
 @dataclass(frozen=True)

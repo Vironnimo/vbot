@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.model_tasks import (
     SpeechConfigurationError,
     SpeechExecutionError,
@@ -128,6 +129,10 @@ async def test_speech_is_returned_as_an_artifact_for_the_run(tmp_path: Path) -> 
     assert result["artifacts"] == [_ARTIFACT_PAYLOAD]
     # The model-facing copy carries the absolute file path for out-of-chat delivery.
     assert result["data"] == {"artifact": {**_ARTIFACT_PAYLOAD, "path": model_path(audio_path)}}
+    remote = await _speak(
+        tmp_path, {"text": "hello"}, service, ssh_directory=SshDirectory("host", "/work")
+    )
+    assert remote["data"] == {"artifact": _ARTIFACT_PAYLOAD}
     assert len(events) == 1
     assert events[0][0] == "speech_playback"
     assert events[0][1]["tool_call_id"] == "tool-call"

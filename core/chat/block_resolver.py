@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from copy import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -26,24 +27,19 @@ _IMAGE_WORKERS = BoundedWorkerPool(name="chat-images", max_workers=1)
 # Attachment metadata, blob reads, and text renders for request building.
 _ATTACHMENT_WORKERS = BoundedWorkerPool(name="chat-attachments", max_workers=2)
 
-# Reasons appended to a path note when an attachment cannot be delivered as
-# native content. The run degrades to the file path instead of aborting, so the
-# agent can still route the file (e.g. hand the path to a capable sub-agent).
 _VISION_UNAVAILABLE_REASON = (
-    "this model has no vision capability, so the image itself cannot be shown; "
-    "only the stored file path is provided"
+    "this model has no vision capability, so the image itself cannot be shown"
 )
-_AUDIO_NO_STT_REASON = (
-    "this model cannot accept audio and no speech-to-text service is available, "
-    "so only the stored file path is provided"
-)
-_AUDIO_STT_FAILED_REASON = (
-    "speech-to-text could not transcribe this audio, so only the stored file path is provided"
-)
-_UNSUPPORTED_MEDIA_REASON = (
-    "this media type cannot be shown to the model directly, "
-    "so only the stored file path is provided"
-)
+_AUDIO_NO_STT_REASON = "this model cannot accept audio and no speech-to-text service is available"
+_AUDIO_STT_FAILED_REASON = "speech-to-text could not transcribe this audio"
+_UNSUPPORTED_MEDIA_REASON = "this media type cannot be shown to the model directly"
+# In a local Run the Agent can still use the stored file when native delivery fails.
+_LOCAL_FALLBACK = {
+    _VISION_UNAVAILABLE_REASON: "; only the stored file path is provided",
+    _AUDIO_NO_STT_REASON: ", so only the stored file path is provided",
+    _AUDIO_STT_FAILED_REASON: ", so only the stored file path is provided",
+    _UNSUPPORTED_MEDIA_REASON: ", so only the stored file path is provided",
+}
 
 
 class SpeechTranscriber(Protocol):
@@ -82,6 +78,7 @@ class ContentBlockResolver:
         self._attachment_store = attachment_store
         self._transcriber = transcriber
         self._image_converter = ImageConverter()
+        self._server_files = True
 
     @property
     def max_image_bytes(self) -> int:
@@ -131,6 +128,7 @@ class ContentBlockResolver:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
+        server_files: bool = True,
     ) -> list[JsonObject]:
         """Return a new message list with user content blocks resolved.
 
@@ -143,6 +141,12 @@ class ContentBlockResolver:
         holds no provider format knowledge - it only intersects the two sets it
         is handed.
         """
+        # The same resolver serves concurrent local and SSH requests. Only its path
+        # presentation is request-local; the store and image converter are shared.
+        renderer = self
+        if not server_files:
+            renderer = copy(self)
+            renderer._server_files = False
         resolved_messages: list[JsonObject] = []
         for message in messages:
             content = message.get("content")
@@ -154,7 +158,7 @@ class ContentBlockResolver:
             resolved_messages.append(
                 {
                     **message,
-                    "content": await self._resolve_content(
+                    "content": await renderer._resolve_content(
                         content,
                         generation_id=generation_id,
                         input_modalities=input_modalities,
@@ -314,6 +318,7 @@ class ContentBlockResolver:
         converter: ImageConverter,
         *,
         max_image_bytes: int | None = None,
+        server_files: bool = True,
     ) -> list[JsonObject]:
         """Render loaded local pixels, converting without attachment or file I/O."""
         media_type = image["media_type"]
@@ -334,7 +339,11 @@ class ContentBlockResolver:
             except ImageConversionError as exc:
                 reason = str(exc)
         note = ContentBlockResolver._file_path_note(
-            "Image", image["filename"], image["media_type"], image["path"], reason=reason
+            "Image",
+            image["filename"],
+            image["media_type"],
+            image["path"] if server_files else None,
+            reason=reason,
         )
         if prepared is None:
             return [note]
@@ -588,9 +597,8 @@ class ContentBlockResolver:
             ),
         }
 
-    @classmethod
     def _record_path_note(
-        cls,
+        self,
         label: str,
         record: AttachmentRecord | None,
         filename: str,
@@ -603,13 +611,22 @@ class ContentBlockResolver:
                 "type": "text",
                 "text": f"[{label}: {filename} ({media_type}) — file no longer available]",
             }
-        return cls._file_path_note(label, filename, media_type, record.file_path, reason=reason)
+        return self._file_path_note(
+            label,
+            filename,
+            media_type,
+            record.file_path if self._server_files else None,
+            reason=reason,
+        )
 
     @staticmethod
     def _file_path_note(
-        label: str, filename: str, media_type: str, path: str, *, reason: str | None = None
+        label: str, filename: str, media_type: str, path: str | None, *, reason: str | None = None
     ) -> JsonObject:
-        reason_prefix = f"{reason} — " if reason else ""
+        if path is None:
+            suffix = f" — {reason}" if reason else ""
+            return {"type": "text", "text": f"[{label}: {filename} ({media_type}){suffix}]"}
+        reason_prefix = f"{reason}{_LOCAL_FALLBACK.get(reason, '')} — " if reason else ""
         note_text = (
             f"[{label}: {filename} ({media_type}) — {reason_prefix}Path: {model_path(path)}]"
         )

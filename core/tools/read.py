@@ -7,7 +7,7 @@ import codecs
 import io
 import os
 import stat
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,11 +45,12 @@ from core.tools._ssh_files import (
     file_access,
 )
 from core.tools._swarm_references import wiki_page_call
+from core.tools._tool_workers import run_tool_worker_guarded
 from core.tools.arguments import optional_int, split_text_lines
 from core.tools.contracts import ToolContractError
 from core.tools.edit import offered_edit_tool
 from core.tools.file_state import FileReadState, os_error_reason
-from core.tools.model_names import BASH_TOOL_NAME, SHELL_MODEL_NAME
+from core.tools.model_names import BASH_TOOL_NAME
 from core.tools.read_extract import (
     ExtractionError,
     ExtractionLimitExceededError,
@@ -78,6 +79,15 @@ from core.utils.paths import display_path
 # heuristic): text — even non-UTF-8 text shown with replacement chars — has none.
 _BINARY_DETECTION_BYTES = 8192
 _FILE_PROBE_BYTES = 64 * 1024
+
+
+@dataclass
+class _RemoteObservation:
+    # Publish remote bytes, worked paths and read authority together after the
+    # post-read permission check. A refused result must not carry image bytes.
+    resolved: SshFile | None = None
+    stamp: bytes | None = None
+    media: list[JsonObject] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -213,12 +223,29 @@ def make_read_handler(
     ):
         raise ValueError("speech_max_size_bytes must be a positive integer")
 
-    def prepare_read(context: ToolContext, arguments: JsonObject) -> JsonObject | _PreparedAudio:
-        with file_access(context) as ssh:
-            return prepare_file(context, arguments, ssh)
+    def prepare_read(
+        context: ToolContext, arguments: JsonObject, observation: _RemoteObservation | None = None
+    ) -> JsonObject | _PreparedAudio:
+        try:
+            with file_access(context) as ssh:
+                return prepare_file(context, arguments, ssh, observation)
+        except OSError as error:
+            if observation is None:
+                raise
+            reason = os_error_reason(error).rstrip(".")
+            if isinstance(error, PermissionError):
+                return tool_failure("permission_denied", reason + ".", retryable=False)
+            return tool_failure(
+                "file_read_error",
+                f"Could not read {arguments['path']} over SSH: {reason}. "
+                "Check the SSH connection before retrying.",
+            )
 
     def prepare_file(
-        context: ToolContext, arguments: JsonObject, ssh: SshFiles | None
+        context: ToolContext,
+        arguments: JsonObject,
+        ssh: SshFiles | None,
+        observation: _RemoteObservation | None,
     ) -> JsonObject | _PreparedAudio:
         encoding = arguments.get("encoding")
         if encoding is not None:
@@ -239,7 +266,8 @@ def make_read_handler(
             try:
                 remote = ssh.resolve(arguments["path"])
                 info = remote.info()
-                context.record_worked_paths(remote)
+                assert observation is not None
+                observation.resolved = remote
                 label = ssh.shown(remote)
                 if stat.S_ISDIR(info.mode):
                     if arguments.get("pattern") is not None:
@@ -251,16 +279,10 @@ def make_read_handler(
                     return tool_failure("not_a_file", f"{label} is neither a file nor a directory.")
                 # Render and stamp the very same bytes. SFTP v3 timestamps have
                 # one-second resolution, insufficient for detecting external edits.
-                remote_stamp = None
                 if info.size <= MAX_EDIT_BYTES:
                     remote.read_snapshot = remote.read_bytes()
-                    remote_stamp = content_stamp(remote.read_snapshot)
-                result = read_resolved(context, arguments, remote, label)
-                if isinstance(result, _PreparedAudio):
-                    return replace(result, stamp=remote_stamp)
-                if result.get("ok") and remote_stamp is not None:
-                    file_state.record_stamp(context.session_generation_id, remote, remote_stamp)
-                return result
+                    observation.stamp = content_stamp(remote.read_snapshot)
+                return read_resolved(context, arguments, remote, label, observation.media)
             except FileNotFoundError:
                 return tool_failure("file_not_found", f"File not found: {arguments['path']}.")
             except ValueError as error:
@@ -300,7 +322,7 @@ def make_read_handler(
         if stat.S_ISDIR(status.st_mode):
             if arguments.get("pattern") is not None:
                 advice = (
-                    f"Search the directory with rg in {SHELL_MODEL_NAME}."
+                    f"Search the directory with rg in {context.model_tool_name(BASH_TOOL_NAME)}."
                     if context.offers(BASH_TOOL_NAME)
                     else "Omit pattern to list the directory, then read a file from the list."
                 )
@@ -314,7 +336,7 @@ def make_read_handler(
         # stamp older than the new content, so the next full-file write errs toward
         # a (harmless) re-read, while a failed read never counts as seen.
         stamp = file_state.stamp(resolved)
-        result = read_resolved(context, arguments, resolved, label)
+        result = read_resolved(context, arguments, resolved, label, context.result_media)
         if isinstance(result, _PreparedAudio):
             return replace(result, stamp=stamp)
         if result.get("ok") is True and stamp is not None:
@@ -322,7 +344,11 @@ def make_read_handler(
         return result
 
     def read_resolved(
-        context: ToolContext, arguments: JsonObject, resolved: FileTarget, label: str
+        context: ToolContext,
+        arguments: JsonObject,
+        resolved: FileTarget,
+        label: str,
+        media: list[JsonObject],
     ) -> JsonObject | _PreparedAudio:
         def read_error(error: OSError) -> JsonObject:
             reason = os_error_reason(
@@ -431,7 +457,7 @@ def make_read_handler(
                 )
             except OSError as error:
                 return read_error(error)
-            return _read_image(context, resolved, raw, media_type)
+            return _read_image(context, resolved, raw, media_type, media)
         if media_type.startswith("audio/"):
             if file_size > speech_max_size_bytes:
                 return tool_failure(
@@ -503,7 +529,19 @@ def make_read_handler(
             return tool_failure(
                 "invalid_arguments", message_id_refusal(arguments["message_id"], context.offers)
             )
-        prepared = await run_tool_worker(prepare_read, context, arguments)
+
+        async def check_ssh_access() -> None:
+            await context.revalidate_permissions(force_refresh=True)
+
+        observation = None
+        if context.ssh_directory is None:
+            prepared = await run_tool_worker(prepare_read, context, arguments)
+        else:
+            observation = _RemoteObservation()
+            prepared = await run_tool_worker_guarded(
+                check_ssh_access, prepare_read, context, arguments, observation
+            )
+            await check_ssh_access()
         if isinstance(prepared, _PreparedAudio):
             result = await _read_audio(
                 speech_service,
@@ -512,12 +550,22 @@ def make_read_handler(
                 prepared.media_type,
                 prepared.label,
             )
+            if observation is not None:
+                await check_ssh_access()
             if result.get("ok") is True and prepared.stamp is not None:
                 file_state.record_stamp(
                     context.session_generation_id, prepared.resolved, prepared.stamp
                 )
-            return result
-        return prepared
+        else:
+            result = prepared
+        if observation is not None and observation.resolved is not None:
+            context.record_worked_paths(observation.resolved)
+            context.result_media.extend(observation.media)
+            if result.get("ok") and observation.stamp is not None:
+                file_state.record_stamp(
+                    context.session_generation_id, observation.resolved, observation.stamp
+                )
+        return result
 
     return read_handler
 
@@ -577,11 +625,12 @@ def _read_image(
     resolved: FileTarget,
     raw: bytes,
     media_type: str,
+    media: list[JsonObject],
 ) -> JsonObject:
     """Pass loaded pixels to Chat without creating a persistent attachment."""
     if isinstance(resolved, Path):
         context.add_display_media(resolved, media_type)
-    context.result_media.append(
+    media.append(
         {
             "path": f"ssh://{resolved.files.directory.host}{resolved}"
             if isinstance(resolved, SshFile)
@@ -652,7 +701,8 @@ def _read_binary_notice(context: ToolContext, label: str) -> JsonObject:
     """
     notice = f"{label} is a binary file, so it is not shown as text."
     if context.offers(BASH_TOOL_NAME):
-        notice += f" A {SHELL_MODEL_NAME} command for this file type can inspect it."
+        shell = context.model_tool_name(BASH_TOOL_NAME)
+        notice += f" A {shell} command for this file type can inspect it."
     return tool_success({"content": f"[{notice}]"})
 
 

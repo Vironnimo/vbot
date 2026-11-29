@@ -155,7 +155,8 @@ _PROJECT_CONFIG_FIELDS = frozenset(
 # Version 2 changed the meaning of the instruction settings and version 3 removed
 # the Project Tool Whitelist; older documents are converted by
 # ``core/projects/conversion.py``, never read.
-PROJECT_FORMAT_VERSION = 3
+PROJECT_FORMAT_VERSION = 4
+_SSH_DIRECTORY_FIELDS = frozenset({"host", "path", "platform", "os_name"})
 
 
 @cache
@@ -174,7 +175,7 @@ def project_shape() -> JsonShape:
             # An override holding only fields this vBot does not model loads as an
             # empty entry and keeps those fields on write; an entry left with no
             # field at all is not written.
-            "ssh_directory": json_object({"host", "path", "platform"}),
+            "ssh_directory": json_object(_SSH_DIRECTORY_FIELDS),
             "sources": json_list(json_object({"id", "enabled", "agent_paths"}), key="id"),
             "overrides": json_map(
                 json_object(
@@ -264,6 +265,13 @@ def validate_project_data(data: Any) -> list[JsonDiagnostic]:
     if "ssh_directory" in data:
         try:
             location = SshDirectory.from_dict(data["ssh_directory"])
+            warn_unknown_keys(
+                diagnostics,
+                "$.ssh_directory",
+                data["ssh_directory"],
+                _SSH_DIRECTORY_FIELDS,
+                "SSH directory field",
+            )
             if location.path != data.get("cwd"):
                 raise ValueError("cwd must match the SSH directory path")
             validate_ssh_project_inputs(data.get("auto_load") or [], data.get("sources") or [])
@@ -478,10 +486,9 @@ class Project:
 
     @property
     def cached_repository_root(self) -> Path | None:
-        if self.ssh_directory is not None:
-            from core.projects._ssh_repository import require_source_access
+        from core.projects._ssh_repository import require_source_access
 
-            require_source_access(self.ssh_directory)
+        require_source_access(self.ssh_directory)
         if self.source_snapshot is not None:
             return self.source_snapshot
         if self.ssh_directory is None:
@@ -492,10 +499,9 @@ class Project:
 
     def repository_root(self, *, refresh: bool = False) -> Path:
         """Server-readable Project configuration; SSH repositories supply a bounded snapshot."""
-        if self.ssh_directory is not None:
-            from core.projects._ssh_repository import require_source_access
+        from core.projects._ssh_repository import require_source_access
 
-            require_source_access(self.ssh_directory)
+        require_source_access(self.ssh_directory)
         if self.source_snapshot is not None and not refresh:
             return self.source_snapshot
         if self.ssh_directory is None:

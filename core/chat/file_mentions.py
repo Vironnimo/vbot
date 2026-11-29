@@ -15,7 +15,9 @@ file changed afterwards.
 
 from __future__ import annotations
 
+import asyncio
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,7 +28,7 @@ from core.attachments import sniff_media_type
 from core.chat._file_picker import list_selected_files, unselected_names
 from core.chat.content_blocks import ContentBlock, FileMentionBlock, TextBlock
 from core.chat.errors import ChatError
-from core.computers.ssh import SshDirectory
+from core.computers.ssh import SshDirectory, SshError
 from core.prompts import INLINE_FILE_MAX_BYTES
 from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress
 from core.sessions.errors import SessionNotFoundError
@@ -64,6 +66,7 @@ MENTION_FILE_LIST_TIMEOUT_SECONDS = 5.0
 
 # Listings read the filesystem and run the search engine, never on the Event Loop.
 _LISTING_WORKERS = BoundedWorkerPool(name="mention-listing", max_workers=2)
+_SSH_LISTING_WORKERS = BoundedWorkerPool(name="ssh-mention-listing", max_workers=2)
 
 
 @dataclass(frozen=True)
@@ -177,6 +180,23 @@ def resolve_mention_root(
     return default_workspace_dir(runtime.storage.data_dir, agent_id)
 
 
+async def _run_ssh_listing[T](listing: Callable[..., T], root: SshDirectory, *args: str) -> T:
+    deadline = time.monotonic() + MENTION_FILE_LIST_TIMEOUT_SECONDS
+    async with asyncio.timeout(MENTION_FILE_LIST_TIMEOUT_SECONDS) as admission:
+
+        async def admitted() -> None:
+            # Once running, the same deadline kills the actual SSH process.
+            # Let the index return the entries it gathered before that point.
+            admission.reschedule(None)
+
+        try:
+            return await _SSH_LISTING_WORKERS.run_guarded(admitted, listing, root, *args, deadline)
+        except SshError as error:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("The SSH directory listing timed out.") from error
+            raise
+
+
 async def list_mention_files(root: Path | SshDirectory) -> MentionIndex:
     """Index the files and directories under ``root`` for the ``@`` picker.
 
@@ -188,7 +208,9 @@ async def list_mention_files(root: Path | SshDirectory) -> MentionIndex:
         from core.chat._ssh_file_picker import list_index
 
         try:
-            return await _LISTING_WORKERS.run(list_index, root)
+            return await _run_ssh_listing(list_index, root)
+        except TimeoutError:
+            return MentionIndex((), (), True)
         except (ValueError, OSError) as error:
             raise ChatError(f"Cannot index the SSH working directory: {error}") from error
     return await _LISTING_WORKERS.run(_index, root)
@@ -209,7 +231,11 @@ async def list_mention_directory(root: Path | SshDirectory, directory: str) -> M
         from core.chat._ssh_file_picker import list_entries
 
         try:
-            return await _LISTING_WORKERS.run(list_entries, root, directory)
+            return await _run_ssh_listing(list_entries, root, directory)
+        except TimeoutError as error:
+            raise DirectoryListingError(
+                "timeout", "The SSH directory listing timed out."
+            ) from error
         except FileNotFoundError as error:
             raise DirectoryListingError(
                 "not_found", "This SSH directory does not exist."
@@ -385,6 +411,8 @@ def file_mention_request_text(block: Mapping[str, Any]) -> str:
         )
     if status == "not_text":
         return f"[File mention: {path} — not a text file; read it with the read tool if needed]"
+    if status == "unreadable":
+        return f"[File mention: {path} — the file could not be read when the message was sent]"
     return f"[File mention: {path} — the file did not exist when the user sent the message]"
 
 

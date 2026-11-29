@@ -204,7 +204,12 @@ class Server(TerminalClient):
             return {
                 "sessions": [
                     {"id": "session-one", "agent_address": "main", "title": "One"},
-                    {"id": "session-two", "agent_address": "main", "title": "Two"},
+                    {
+                        "id": "session-two",
+                        "agent_address": "main",
+                        "title": "Two",
+                        "ssh_directory": {"host": "devbox", "path": "/shop"},
+                    },
                 ]
             }
         if method in {"chat.cancel", "chat.stop_all", "session.mark_read"}:
@@ -296,6 +301,7 @@ async def test_terminal_send_stream_navigation_and_detach() -> None:
         await pilot.press("ctrl+p")
         await pilot.pause()
         assert isinstance(app.screen, Picker)
+        assert "devbox:/shop" in app.screen.choices[1][0]
         await pilot.press("down", "enter")
         await pilot.pause()
         assert app.conversation.session == "session-two"
@@ -684,6 +690,12 @@ async def test_transport_preserves_send_uncertainty_and_local_files(tmp_path: Pa
             await client.rpc("chat.stream", {"content": "once"})
         assert failure.value.state == "unknown"
         assert len(calls) == 1
+        assert calls[0].extensions["timeout"] == {
+            "connect": 10,
+            "read": None,
+            "write": 10,
+            "pool": 10,
+        }
         destination = tmp_path / "download.txt"
         await client.download("/api/files/capability", destination)
         assert destination.read_bytes() == b"file contents"

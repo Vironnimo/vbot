@@ -47,6 +47,8 @@ review 2026-10-13). A request too short to carry its code ends the shell with
 codes can identify a refusal. With a receipt, an unsignalled event proves
 the bootstrap never reached the command, even if PowerShell exited with zero.
 A signalled event makes every code the command's own, including a coincidental match.
+SSH uses a request-specific stdout frame for acceptance or refusal because the
+server and target cannot share a Windows event and POSIX returns only eight exit bits.
 
 Console encodings. Native programs write and read bytes in the console's code
 pages, which default to a legacy OEM page that cannot represent most non-ASCII
@@ -260,6 +262,9 @@ RUNNER_STATEMENTS = r"""& {
         $state.Host.CommandRunspace = $state.Runspace
         $state.Variables = $state.Runspace.SessionStateProxy.PSVariable
         $state.Variables.Set('PROFILE', $state.Profile)
+        if ($__vbotSshFrame -and $PSVersionTable.PSVersion.Major -le 5) {
+            $state.Variables.Set('ProgressPreference', 'SilentlyContinue')
+        }
         $state.Errors = $state.Variables.GetValue('Error')
         $state.Host.Variables = $state.Variables
         $state.Host.Errors = $state.Errors
@@ -377,7 +382,8 @@ RUNNER_STATEMENTS = r"""& {
                 $parent -is [System.Management.Automation.Language.ReturnStatementAst]) {
                 # A returned expression executes unchanged; its native status
                 # survives the return just as its output does.
-            } elseif ($parent -is [System.Management.Automation.Language.PipelineChainAst]) {
+            } elseif ($parent.GetType().FullName -eq
+                'System.Management.Automation.Language.PipelineChainAst') {
                 # A function can succeed after a native failure in its own frame.
                 # Only its own failed pipeline can show that && skipped the right side.
                 if ([object]::ReferenceEquals($node, $parent.LhsPipelineChain) -and
@@ -463,8 +469,8 @@ RUNNER_STATEMENTS = r"""& {
                 -not [object]::ReferenceEquals($lastExit, $record[2]) -and
                 -not ($state.Errors.Count -and
                     -not [object]::ReferenceEquals($state.Errors[0], $record[3]) -and
-                    -not ($state.Errors[0].Exception -is
-                        [System.Management.Automation.NativeCommandExitException] -and
+                    -not ($state.Errors[0].Exception.GetType().FullName -eq
+                        'System.Management.Automation.NativeCommandExitException' -and
                         $state.Errors[0].Exception.ExitCode -eq $state.Host.NativeExit))) {
                 $frames = $record[0]
                 $position = $record[1]
@@ -545,8 +551,10 @@ _NOT_RUN_CODES = 899_999_998
 LANGUAGE_MODE_STATEMENT = r"""if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     $__vbotRequest = @($input)
     if ($__vbotRequest.Count -and $__vbotRequest[0] -match '^[0-9]{9}$') {
+        if ($__vbotSshFrame) { Write-Output ($__vbotSshFrame + '2') }
         exit ([int]$__vbotRequest[0] + 2)
     }
+    if ($__vbotSshFrame) { Write-Output ($__vbotSshFrame + '0') }
     exit {unreadable}
 }
 """
@@ -613,6 +621,7 @@ try {
             $__vbotUtf8.GetString([Convert]::FromBase64String($__vbotPair[0])), $__vbotValue)
     }
 } catch {
+    if ($__vbotSshFrame) { Write-Output ($__vbotSshFrame + '0') }
     exit $__vbotNotRun
 }
 if ($PWD.ProviderPath -ne $__vbotWorkdir) {
@@ -623,6 +632,7 @@ if ($PWD.ProviderPath -ne $__vbotWorkdir) {
         [Environment]::CurrentDirectory = $__vbotWorkdir
         if ($__vbotDrive -and $PWD.Drive -ne $__vbotDrive) { $__vbotDrive.CurrentLocation = '' }
     } catch {
+        if ($__vbotSshFrame) { Write-Output ($__vbotSshFrame + '1') }
         exit ($__vbotNotRun + 1)
     }
 }
@@ -702,21 +712,34 @@ def _remote_bootstrap_line() -> bytes:
         + _powershell_host.in_memory_host_statement()
         + RUNNER_STATEMENTS
         + REQUEST_STATEMENTS.replace("{unreadable}", str(REQUEST_UNREADABLE_EXIT_CODE))
+        + "Write-Output ($__vbotSshFrame + 'R')\n"
         + RUN_STATEMENTS
     )
     return base64.b64encode(bootstrap.encode("utf-8")) + b"\n"
 
 
-def remote_powershell_command(command: str, workdir: str, protected: str) -> tuple[str, bytes]:
+def remote_powershell_command(
+    command: str, workdir: str, protected: str
+) -> tuple[str, PowerShellRequest]:
     """Select installed PowerShell 7 or Windows PowerShell before a single guarded launch.
 
     Only stdin carries the vBot bootstrap, compiled into its PowerShell
     process. The transport has no local Windows event on the execution target.
     EOF ends the request before the command starts, with no replay on disconnect.
     """
+    # The local SSH process can report only eight exit bits on POSIX. The
+    # first frame distinguishes confirmed bootstrap refusals from program exits.
+    prefix = "VBOT-SSH-" + secrets.token_hex(16) + "-"
+    language_check = (
+        "$ProgressPreference = 'SilentlyContinue'; "
+        "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { "
+        f"Write-Output '{prefix}2'; exit 1 }}; "
+    )
     invoke = (
-        "$__vbotLines = @($input); "
-        "if ($__vbotLines.Count -lt 2) { throw 'Incomplete SSH PowerShell request' }; "
+        language_check
+        + f"$__vbotSshFrame = '{prefix}'; "
+        + "$__vbotLines = @($input); "
+        + f"if ($__vbotLines.Count -lt 2) {{ Write-Output '{prefix}0'; exit 1 }}; "
         "$__vbotScript = [Text.Encoding]::UTF8.GetString("
         "[Convert]::FromBase64String($__vbotLines[0])); "
         "$__vbotLines[1..($__vbotLines.Length-1)] | "
@@ -726,7 +749,8 @@ def remote_powershell_command(command: str, workdir: str, protected: str) -> tup
     # Starting the executable directly also keeps stdin and the raw output
     # streams out of Windows PowerShell's native pipeline transcoding.
     select = (
-        "$__vbotPwsh = Get-Command pwsh.exe -CommandType Application -TotalCount 1 "
+        language_check
+        + "$__vbotPwsh = Get-Command pwsh.exe -CommandType Application -TotalCount 1 "
         "-ErrorAction SilentlyContinue\n"
         "$__vbotExe = if ($__vbotPwsh) { $__vbotPwsh.Source } else { "
         "[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName }\n"
@@ -741,7 +765,8 @@ def remote_powershell_command(command: str, workdir: str, protected: str) -> tup
         "finally { $__vbotProcess.Dispose() }"
     )
     request = powershell_request(command, workdir, {}, (protected,))
-    return select, _remote_bootstrap_line() + request.data
+    data = _remote_bootstrap_line() + request.data
+    return select, PowerShellRequest(data, request.not_run_codes, ssh_prefix=prefix.encode("ascii"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -752,6 +777,8 @@ class PowerShellRequest:
     # The exit codes the bootstrap ends with, without output, when it runs nothing
     # of the command, and why (``CommandManager.launch``). Drawn for this request.
     not_run_codes: Mapping[int, NotRunReason]
+    # SSH has no access to the server's kernel receipt event.
+    ssh_prefix: bytes | None = None
 
     def with_receipt(self, name: str) -> bytes:
         """Require the bootstrap to signal *name* before processing the command."""

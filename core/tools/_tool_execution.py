@@ -260,7 +260,9 @@ class ToolExecutor:
         try:
             return await self._registry.dispatch(context, tool_call.arguments, allowed_tools)
         except Exception as error:
-            return tool_failure_for_exception(context.tool_name, error)
+            return tool_failure_for_exception(
+                context.tool_name, error, model_name=context.model_tool_name()
+            )
 
 
 class ToolBatch:

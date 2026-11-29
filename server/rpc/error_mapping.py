@@ -25,6 +25,7 @@ from core.channels import ChannelConfigError, ChannelNotFoundError
 from core.chat import ChatError, ChatSessionError
 from core.chat.errors import QueueItemSteeringError
 from core.computers import ComputerError
+from core.computers.ssh import SshError
 from core.database import DatabaseError, IncidentConflictError
 from core.extensions.extensions import SessionCapabilityExpiredError
 from core.model_tasks import TaskModelError, TaskModelValidationError
@@ -186,7 +187,7 @@ def _map_expected_error(error: Exception) -> RpcError:
     # address reports the same not-found code as a direct store lookup.
     if isinstance(error, (ProjectNotFoundError, ResolutionProjectNotFoundError)):
         return RpcError(RPC_ERROR_PROJECT_NOT_FOUND, str(error))
-    if isinstance(error, SshProjectAccessError):
+    if isinstance(error, (SshProjectAccessError, PermissionError)):
         return RpcError("access_denied", str(error))
     if isinstance(error, ProjectAlreadyExistsError):
         return RpcError(RPC_ERROR_PROJECT_ALREADY_EXISTS, str(error))
@@ -245,7 +246,7 @@ def _map_expected_error(error: Exception) -> RpcError:
         return RpcError(RPC_ERROR_DOMAIN, str(error), data={"reason": error.reason}, routine=True)
     if isinstance(error, ListingPathError):
         return RpcError(RPC_ERROR_INVALID_REQUEST, str(error), routine=True)
-    if isinstance(error, ProjectError):
+    if isinstance(error, (ProjectError, SshError)):
         return RpcError(RPC_ERROR_DOMAIN, str(error))
     if isinstance(
         error,

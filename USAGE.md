@@ -713,7 +713,7 @@ Agent create/update also expose delegation policy through `--subagent-allow <age
 
 ### SSH working directories
 
-Choose **Use SSH** when starting a Session or setting up a Project. Enter the SSH host name or alias known to the vBot server and the absolute directory on that host. The server account needs an OpenSSH client, a trusted host key, and a login that works without an interactive prompt. The remote account needs SFTP and shell access to the directory. vBot checks both during setup.
+For a new Identity Agent Session, open the Project picker and select **Choose SSH directory…**. When adding or re-pointing a Project, select **Use SSH**. Enter the SSH host name or alias known to the vBot server and the absolute directory on that host. The server account needs an OpenSSH client, a trusted host key, and a login that works without an interactive prompt. The remote account needs SFTP and shell access to the directory. vBot checks both during setup.
 
 Before starting a Run there, explicitly select **Full Access** for the Agent or Session. A restrictive permission ceiling inherited from a parent Session or automation still blocks the Run. Files, commands and the Terminal use the remote host with the SSH account's operating-system permissions.
 
@@ -723,6 +723,8 @@ vbot project add --ssh devbox /srv/shop --name Shop
 ```
 
 Set the SSH-backed Project as an Agent's default Project to use that repository for its new Sessions.
+
+After updating from a version that did not record SSH approvals, save each existing SSH Task input again and give its new secret to the caller. Update or enable each existing SSH Bootstrap job to approve its destination. Restore older SSH Project archives with the current vBot version so it can convert the saved directory.
 
 ### Projects and Project Agents
 

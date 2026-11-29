@@ -308,6 +308,33 @@ describe('Skills manager', () => {
       );
     },
   );
+  it('shows a cached SSH Project Skill until opening it verifies the selected package', async () => {
+    const remote = entry('remote', 'audit', {
+      project_id: 'repo',
+      owner_id: null,
+      source_kind: 'project',
+      editable_scope: null,
+      origin: 'project:Repo',
+      status: 'last_scanned',
+    });
+    inventory = [remote];
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'skill.inspect')
+        inventory = [{ ...remote, status: 'available' }];
+      return defaultRpc(method, params);
+    });
+    await render();
+    const row = rows()[0];
+    expect(row.textContent).toContain(t('skills.status.lastScanned'));
+    expect(row.textContent).toContain(t('skills.summary.lastScanned'));
+    expect(calls('skill.inspect')).toEqual([]);
+    choose('remote');
+    await settle();
+    expect(calls('skill.inspect')).toEqual([{ id: 'remote' }]);
+    expect(document.querySelector('.skills-page-meta').textContent).toContain(
+      t('skills.status.available'),
+    );
+  });
   it('opens a package page in place of its collection and returns to the collection as it was left', async () => {
     const styles = document.createElement('style');
     styles.textContent = ['../skills.css', '../../../styles/app.css']

@@ -22,6 +22,7 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v43: Extensions can declare Tools that require a local working directory (`extensions/capabilities.md`).
 - v42: the Tool access and Skills Agents inherit from the shared defaults in the host catalog (`extensions/host.md`).
 - v41: owner-bound protected Extension data (see `extensions/databases.md`), registration-checked Computer routing (see `extensions/host.md`), and `write_profile_assignment` for Extension-owned Permission Profile assignments.
 - v40: named participant and group Permission Profiles, opt-in Agent defaults and profile names in the host catalog (`agent/temporary-agents.md`).

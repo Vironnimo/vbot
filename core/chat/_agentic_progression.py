@@ -90,7 +90,7 @@ from core.sessions import (
 )
 from core.tools import model_tool_name
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import restrict_ssh_work
+from core.utils.ssh_authority import matches_working_directory, restrict_ssh_work
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
@@ -199,6 +199,20 @@ class AgenticProgression:
                 executor = item.executor
                 if not isinstance(executor, QueuedChatInput) or executor.request.content is None:
                     raise ChatError("steering requires queued Chat input")
+                authority = executor.request.ssh_authority
+                if not matches_working_directory(authority, context.ssh_directory):
+                    # The Project may have been repointed since this item was selected.
+                    # It can still start its own Run under its original admission.
+                    async with self._dependencies.run_manager.queued_input_mutation():
+                        if not (item.withdrawn or item.abandoned):
+                            if item.admission.accessor_input_id is not None:
+                                await self._dependencies.sessions.update_accessor_input_async(
+                                    session_address,
+                                    item.admission.accessor_input_id,
+                                    payload_patch={"steering": False},
+                                )
+                            item.steering = False
+                    return False
                 # Keep speech-to-text cancellable and outside the Session lock.
                 # Pass its result directly: failed attempts have no cached text
                 # and must not retry inside the protected persistence boundary.
@@ -226,8 +240,7 @@ class AgenticProgression:
             awaiting_steering = False
             rebuilt = delivered
             if delivered:
-                if not context.request.allow_ssh:
-                    restrict_ssh_work()
+                restrict_ssh_work(context.request.ssh_authority)
                 context.tool_progress.repeated_calls.reset()
                 await rebuild_after_steering(context, target, self._requests)
             else:
@@ -238,6 +251,7 @@ class AgenticProgression:
                     messages,
                     replay_policy=target.replay_policy,
                     agent_model=target.model_reference,
+                    server_files=context.ssh_directory is None,
                 )
                 if rebuilt:
                     context.request_state = await self._requests.rebuild_live_request_state(
@@ -399,6 +413,7 @@ class AgenticProgression:
                 replay_policy=target.replay_policy,
                 agent_model=target.model_reference,
                 delivering=boundary_notes,
+                server_files=context.ssh_directory is None,
             )
             context.session_snapshot.forget_arrived_notes()
             # Rendered as the next request replays them, grouped with the notes
@@ -409,6 +424,7 @@ class AgenticProgression:
                 context.session_snapshot.active_messages,
                 replay_policy=target.replay_policy,
                 agent_model=target.model_reference,
+                server_files=context.ssh_directory is None,
             )
             if context.owner_binding is not None and context.request.temporary_binding is None:
                 # Descendants have no private input-delivery boundary. Admit their
@@ -989,8 +1005,14 @@ class AgenticProgression:
                         tool_dispatch_context.registry,
                     )
                     if repeated_failed_tool is not None and finalization_request_reason is None:
+                        display_name = model_tool_name(
+                            repeated_failed_tool,
+                            shell_name=context.ssh_directory.shell_name
+                            if context.ssh_directory
+                            else None,
+                        )
                         finalization_request_reason = (
-                            f"you called {model_tool_name(repeated_failed_tool)} with the same "
+                            f"you called {display_name} with the same "
                             f"arguments {MAX_IDENTICAL_FAILED_TOOL_CALLS} times and it failed "
                             "each time"
                         )
@@ -1032,6 +1054,7 @@ class AgenticProgression:
                         target.wire_media_types,
                         generation_id=session.generation_id,
                         max_image_bytes=target.max_image_bytes,
+                        server_files=context.ssh_directory is None,
                     )
                     if binding is not None:
                         if extension_registry is None:

@@ -28,7 +28,7 @@ from core.sessions._archive_types import (
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from core.sessions._types import SessionAddress
+    from core.sessions._types import SessionAddress, SessionWorkingProject
     from core.sessions.store import SessionStore
 
 _LOGGER = get_logger("sessions")
@@ -274,6 +274,12 @@ class SessionArchiveLedger:
         """The entry's member Sessions in archive order: the first ``limit``, all for ``None``."""
         return self._store._read(
             lambda connection: _store_archive.members(connection, entry_key, limit)
+        )
+
+    def member_working_locations(self, entry_key: int) -> tuple[SessionWorkingProject, ...]:
+        """Locations the archived members would regain when restored."""
+        return self._store._read(
+            lambda connection: _store_archive.member_working_locations(connection, entry_key)
         )
 
     def member_agent_overrides(self, entry_key: int) -> tuple[dict[str, Any], ...]:

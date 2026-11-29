@@ -130,11 +130,18 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
         _recording_handler(dispatched),
         open_input_schema=True,
     )
+    tools.register(
+        "execute_code",
+        "Execute Python on the server.",
+        {"type": "object"},
+        _recording_handler(dispatched),
+        constraints=("local_working_directory",),
+    )
     runtime = tool_runtime(
         tmp_path,
         tools,
         [tool_turn(("one", shell_name, {"command": "echo ready"})), final("done")],
-        allowed_tools=["bash", "background_tasks"],
+        allowed_tools=["bash", "background_tasks", "execute_code"],
     )
     target = SshDirectory("test-host", "/srv/repo" if platform == "linux" else "/C:/repo", platform)
     runtime.chat_sessions.create(
@@ -148,7 +155,8 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
     definitions = {definition["name"]: definition for definition in wire["kwargs"]["tools"]}
     paging = definitions["background_tasks"]["parameters"]["properties"]
     assert {"offset", "limit"} <= paging.keys()
-    assert "stop closes the SSH connection" in paging["action"]["description"]
+    assert "Remote processes can keep running" in paging["action"]["description"]
+    assert "execute_code" not in definitions
     definition = definitions[shell_name]
     assert "SSH" in definition["description"]
     assert "env_keys" not in definition["parameters"]["properties"]

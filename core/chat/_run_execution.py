@@ -30,7 +30,9 @@ from core.chat._run_state import (
     RequestBuildInputs,
     _SessionSnapshot,
     create_run_execution_context,
+    joined_input_authority,
     report_subagent_user_input,
+    require_session_working_directory,
     subagent_input_reply_target,
     switches_subagent_reply_to_user,
 )
@@ -74,6 +76,7 @@ from core.chat.wire_shaping import _strip_assistant_reasoning_fields, extend_req
 from core.computers.policy import delegated_ssh_authority
 from core.extensions import HookContext, SessionRequestContext
 from core.performance import measure, session_track
+from core.projects import ProjectError
 from core.providers.errors import ProviderUsageLimitError
 from core.runs import (
     COMPACTION_ABORTED_EVENT,
@@ -93,7 +96,7 @@ from core.tools.scratch_areas import ScratchUnavailableError
 from core.utils.errors import ConfigError, ProviderError, VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import admitted_ssh_scope
+from core.utils.ssh_authority import admitted_ssh_scope, captured_ssh_target
 from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
@@ -142,7 +145,7 @@ class RunExecution:
     ) -> ChatMessage:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         metadata = await self._dependencies.sessions.get_metadata_async(address)
-        authority = delegated_ssh_authority(metadata) if request.allow_ssh else False
+        authority = joined_input_authority(request.ssh_authority, delegated_ssh_authority(metadata))
         with (
             measure(
                 "chat.run",
@@ -189,11 +192,16 @@ class RunExecution:
             project_id=project_id, agent_id=run.agent_id, session_id=run.session_id
         )
         session = (await self._dependencies.sessions.get_async(session_address)).for_run(run.id)
-        async with self._dependencies.sessions.write_lock(session_address):
-            session_snapshot = await _SessionSnapshot.load(session)
-            if request.edit_message_id is not None:
-                session_snapshot.begin_edit(request.edit_message_id)
         try:
+            if captured_ssh_target() is not None:
+                try:
+                    await require_session_working_directory(self._dependencies, session_address)
+                except (ProjectError, PermissionError) as error:
+                    raise ChatError(str(error)) from error
+            async with self._dependencies.sessions.write_lock(session_address):
+                session_snapshot = await _SessionSnapshot.load(session)
+                if request.edit_message_id is not None:
+                    session_snapshot.begin_edit(request.edit_message_id)
             context = await create_run_execution_context(
                 self._dependencies,
                 self._requests,
@@ -743,7 +751,12 @@ class RunExecution:
         """Tell a file-capable Run about its folder before its first Model request."""
         scratch = self._dependencies.scratch_areas
         state = context.request_state
-        if scratch is None or state is None or context.run.run_kind not in SCRATCH_RUN_KINDS:
+        if (
+            context.ssh_directory is not None
+            or scratch is None
+            or state is None
+            or context.run.run_kind not in SCRATCH_RUN_KINDS
+        ):
             return False
         catalog = await self._requests.tool_catalog.live_tool_catalog(
             context,
@@ -812,6 +825,7 @@ class RunExecution:
                 effective,
                 replay_policy=context.primary_target.replay_policy,
                 agent_model=context.primary_target.model_reference,
+                server_files=context.ssh_directory is None,
             )
             return True
         context.request_state = await self._requests.rebuild_live_request_state(

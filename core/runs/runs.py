@@ -859,7 +859,7 @@ class ChatRunManager:
     async def deliver_steering(
         self, run: Run, persist: Callable[[QueuedRunItem], Awaitable[bool | None]]
     ) -> bool:
-        """Deliver selected items. The persistence callback returns False for a withdrawn input."""
+        """Deliver selected items. Persistence returns False for withdrawn or deferred input."""
         delivered = False
         address = _session_address(run.project_id, run.agent_id, run.session_id)
         for item in self.pending_steering(run):
@@ -874,6 +874,8 @@ class ChatRunManager:
                 item.steering_in_flight = True
             try:
                 if await persist(item) is False:
+                    if not item.steering and item in self._queues.get(address, ()):
+                        self._notify_queue_changed(address)
                     continue
                 # A new Parent input replaces its predecessor's continuation
                 # source only once Chat has durably accepted the steering.

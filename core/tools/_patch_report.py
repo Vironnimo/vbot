@@ -670,6 +670,28 @@ def _record_notices(
         context.add_display_notice("error", str(entry["error"]["message"]))
 
 
+def interrupted_result(
+    context: ToolContext, files: list[_FileReport], paths: list[str], prior: list[JsonObject]
+) -> JsonObject:
+    """Report confirmed effects before a lost mutation reply and stop the batch."""
+    targets = ", ".join(paths)
+    message = (
+        f"The SSH connection was interrupted while changing {targets}. "
+        "vBot could not confirm whether the host applied this change. "
+        "Check the affected files before repeating it. "
+        "No later changes were attempted."
+    )
+    failed = [entry for entry in prior if entry["status"] in _FAILED]
+    _record_notices(context, files, [], failed)
+    context.add_display_notice("error", message)
+    sections = [message]
+    if files:
+        sections.append("Changes confirmed before the interruption:")
+        sections.extend(_file_text(report, partial=True) for report in files)
+    sections.extend(_entry_text(entry) for entry in failed)
+    return tool_failure("tool_execution_error", "\n".join(sections))
+
+
 def patch_result(
     context: ToolContext,
     files: list[_FileReport],

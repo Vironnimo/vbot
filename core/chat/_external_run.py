@@ -58,7 +58,7 @@ from core.sessions import AGENT_DEFAULT_PROJECT, ChatSession, SessionAddress
 from core.tools import called_tool_name, tool_failure
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import ssh_work_authority
+from core.utils.ssh_authority import require_ssh_work, ssh_work_authority, ssh_work_scope
 from core.utils.surrogates import replace_lone_surrogates
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
@@ -472,7 +472,8 @@ class ExternalRun:
         dependencies = self._dependencies
 
         async def refresh_approval(force: bool):
-            boundary = await self._current_permissions(run, force=force)
+            with ssh_work_scope(self._ssh_directory or False):
+                boundary = await self._current_permissions(run, force=force)
             execution = await self._current_execution()
             return boundary, execution
 
@@ -532,6 +533,7 @@ async def start_external_run(
             if working_project_id is not None
             else (None, None)
         )
+        require_ssh_work(prompt_project.ssh_directory if prompt_project else None)
         skill_project_id, identity_agent_id = resolve_skill_scope(None, prompt_project, agent)
         skill_registry = await _CHAT_TRANSFORM_WORKERS.run(
             dependencies.resolve_skills, skill_project_id, identity_agent_id
@@ -551,6 +553,11 @@ async def start_external_run(
                     definition
                     for definition in dependencies.tools.provider_definitions(extra)
                     if definition.get("name") in extra
+                    and (
+                        not prompt_project
+                        or not prompt_project.ssh_directory
+                        or requests.tool_catalog.supports_ssh(str(definition["name"]))
+                    )
                 ),
             ]
         allowed = [str(definition.get("name")) for definition in definitions]

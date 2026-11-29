@@ -54,6 +54,7 @@ The vision exception is a persisted Agent preference, independent of message con
 | `State what to inspect, extract, or compare, the relevant context, and the detail and output format you need.` | F3: an OCR request, layout inspection and comparison need different outputs; name the caller's choices. |
 | `The analysis receives no conversation history.` | F3: the actual isolated request contains no prior discussion, so "check our changes" without their context cannot work (source review, 2026-10-14). |
 | `Refer to multiple images as image 1, image 2, and so on, in images order.` | F3: native blocks preserve order but carry no filename labels; comparisons need unambiguous roles. |
+| `Images in analysis order: direct public http(s) image URLs or data: URLs.` | SSH working directories can send remote image addresses and embedded image data to the analysis Model. |
 | `Images in analysis order: local paths ... direct public http(s) image URLs, or data: URLs.` | F2/F3: gives source forms, path base and the distinction between an image and a page displaying it. |
 | `The image-understanding model returned no analysis. Repeat the call once; if it returns no analysis again, tell the user.` | F5: an empty answer was incorrectly called a rejected request; a single retry is bounded (dispatch probe, 2026-10-14). |
 | `The analysis reached ... output limit before returning any text. Ask about fewer details or fewer images.` | F5: the known output limit calls for a smaller request, not an unchanged retry. |

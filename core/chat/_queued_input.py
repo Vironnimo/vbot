@@ -14,7 +14,9 @@ from core.chat._request_history import _assign_session_image_references
 from core.chat._run_state import (
     RequestBuildInputs,
     _RunRequest,
+    joined_input_authority,
     report_subagent_user_input,
+    ssh_scope_fields,
     subagent_input_reply_target,
     switches_subagent_reply_to_user,
 )
@@ -30,14 +32,16 @@ from core.chat.messages import (
     InputOrigin,
     ReplySurface,
 )
+from core.projects.projects import SshProjectAccessError
 from core.runs import USER_MESSAGE_EVENT, QueuedRunItem, Run, RunKind
 from core.sessions import SessionAddress
-from core.utils.ssh_authority import ssh_work_allowed
+from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
     from core.chat._run_state import ChatLoopDependencies, _ModelTarget, _RunExecutionContext
     from core.chat.chat import ChatLoop
+    from core.computers.ssh import SshDirectory
     from core.sessions import TemporarySessionBinding
 
 
@@ -76,6 +80,24 @@ class QueuedChatInput:
             raise ChatError("This Extension chat was replaced. Open it again in its page.")
         return binding
 
+    async def check_target(self, address: SessionAddress, action: str) -> bool | SshDirectory:
+        original, caller = self.request.ssh_authority, ssh_work_authority()
+        if original is not True or caller is not True:
+            deps = self.loop._dependencies
+            try:
+                directory = await deps.sessions.run_async(
+                    deps.agent_resolver.session_ssh_directory, address
+                )
+            except SshProjectAccessError as error:
+                raise ChatError(
+                    f"This input cannot {action} a Run in a different working directory."
+                ) from error
+            if not all(matches_working_directory(scope, directory) for scope in (original, caller)):
+                raise ChatError(
+                    f"This input cannot {action} a Run in a different working directory."
+                )
+        return joined_input_authority(original, caller)
+
     def with_edited_content(
         self,
         content: str | list[ContentBlock],
@@ -86,7 +108,9 @@ class QueuedChatInput:
             self,
             request=replace(
                 self.request,
-                allow_ssh=self.request.allow_ssh and ssh_work_allowed(),
+                **ssh_scope_fields(
+                    joined_input_authority(self.request.ssh_authority, ssh_work_authority())
+                ),
                 content=content,
                 cron_approval_scope=None,
                 input_origin=input_origin,
@@ -108,8 +132,6 @@ async def persist_steering_input(
     request = executor.request
     if request.content is None:
         raise ChatError("steering requires user content")
-    if not request.allow_ssh and context.ssh_directory is not None:
-        raise ChatError("This input cannot steer a Run in an SSH working directory.")
     session = context.session
     await context.session_snapshot.refresh(session)
     reply_target = subagent_input_reply_target(context, request)
@@ -155,7 +177,9 @@ async def persist_steering_input(
     context.request = replace(
         context.request,
         reply_surface=request.reply_surface or context.request.reply_surface,
-        allow_ssh=context.request.allow_ssh and request.allow_ssh,
+        **ssh_scope_fields(
+            joined_input_authority(context.request.ssh_authority, request.ssh_authority)
+        ),
     )
     if (
         not request.internal

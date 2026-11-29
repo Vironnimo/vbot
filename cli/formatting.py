@@ -39,6 +39,13 @@ def record_fields(fields: Sequence[str], *, separator: str = " ") -> str:
     return "\n  ".join(readable)
 
 
+def ssh_location(directory: object) -> str:
+    """Host-qualified working directory in an operator-facing location label."""
+    if isinstance(directory, dict) and directory.get("host") and directory.get("path"):
+        return f"{directory['host']}:{directory['path']}"
+    return ""
+
+
 def bool_text(value: object) -> str:
     """Render a tri-state boolean as ``yes`` / ``no`` / ``unknown``."""
     if value is True:

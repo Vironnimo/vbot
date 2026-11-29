@@ -534,6 +534,8 @@ class SubAgentCoordinator:
         if description is None:
             return tool_failure("invalid_arguments", SUBAGENT_MISSING_DESCRIPTION_MESSAGE)
 
+        if context.ssh_directory is not None:
+            context.permissions.require_ssh_access()
         passed = _passed_secret_names(arguments.get("secrets"))
         if isinstance(passed, dict):
             return passed
@@ -590,8 +592,6 @@ class SubAgentCoordinator:
                     )
                 if project.ssh_directory != context.ssh_directory:
                     return _working_directory_refusal()
-                if project.ssh_directory is not None:
-                    context.permissions.require_ssh_access()
             temporary_parent = await self._temporary_parent(
                 context, target_agent_id, target_project_id
             )

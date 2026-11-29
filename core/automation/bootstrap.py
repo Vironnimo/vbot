@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from core.computers.ssh import SshDirectory
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -35,6 +36,7 @@ from core.json_documents import (
     validate_unique_ids,
     write_json_document,
 )
+from core.projects._ssh_repository import require_source_access
 from core.runs import RunKind, RunStatus
 from core.sessions import BOOTSTRAP_WORK_ID_PREFIX, BootstrapRunReceipt, SessionAddress
 from core.sessions.errors import SessionNotFoundError
@@ -42,6 +44,7 @@ from core.settings import is_valid_agent_id, is_valid_project_id
 from core.utils.errors import VBotError
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_scope
 
 if TYPE_CHECKING:
     from core.automation.automation import TriggerService
@@ -62,6 +65,7 @@ MAX_CONCURRENT_BOOTSTRAP_RUNS = 4
 _LAST_ERROR_MAX_CHARS = 500
 _MUTABLE_FIELDS = frozenset(("agent_id", "project_id", "name", "prompt", "mode", "session_id"))
 _JOB_FIELDS = _MUTABLE_FIELDS | {
+    "ssh_target",
     "id",
     "status",
     "created_at",
@@ -77,7 +81,9 @@ _JOB_FIELDS = _MUTABLE_FIELDS | {
 }
 
 BOOTSTRAP_JOBS_FORMAT_VERSION = 1
-BOOTSTRAP_JOB_SHAPE = json_object(_JOB_FIELDS)
+BOOTSTRAP_JOB_SHAPE = json_object(
+    _JOB_FIELDS, {"ssh_target": json_object({"host", "path", "platform"})}
+)
 BOOTSTRAP_JOBS_SHAPE = json_document(
     {"jobs"}, {"jobs": json_list(BOOTSTRAP_JOB_SHAPE, key="id", retains_rejected=True)}
 )
@@ -125,6 +131,7 @@ class BootstrapJob:
     last_session_id: str | None = None
     last_outcome: BootstrapOutcome | None = None
     last_error: str | None = None
+    ssh_target: SshDirectory | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -168,6 +175,9 @@ class BootstrapJob:
             last_session_id=payload.get("last_session_id"),
             last_outcome=payload.get("last_outcome"),
             last_error=payload.get("last_error"),
+            ssh_target=SshDirectory.from_dict(payload["ssh_target"])
+            if payload.get("ssh_target") is not None
+            else None,
         )
 
 
@@ -219,6 +229,11 @@ def _validate_job_data(diagnostics: list[JsonDiagnostic], path: str, item: Any) 
         add_error(diagnostics, path, "Expected a JSON object")
         return
     warn_unknown_keys(diagnostics, path, item, BOOTSTRAP_JOB_SHAPE.fields, "Bootstrap job field")
+    if item.get("ssh_target") is not None:
+        try:
+            SshDirectory.from_dict(item["ssh_target"])
+        except ValueError as error:
+            add_error(diagnostics, f"{path}.ssh_target", str(error))
     for field in ("id", "agent_id", "name", "prompt", "created_at", "armed_after_startup_id"):
         validate_non_empty_string(diagnostics, f"{path}.{field}", item.get(field), required=True)
     agent_id = item.get("agent_id")
@@ -336,6 +351,7 @@ class BootstrapService:
             created_at=_utc_now_iso(),
             armed_after_startup_id=self._startup_id,
         )
+        job.ssh_target = self._ssh_target(job)
         self._validate_job(job)
         self._validate_capacity(job)
         self._jobs[job.id] = job
@@ -382,10 +398,13 @@ class BootstrapService:
         candidate = replace(current)
         for field, value in fields.items():
             setattr(candidate, field, value)
+        if current.ssh_target is not None:
+            require_source_access(current.ssh_target)
+        candidate.ssh_target = self._ssh_target(candidate)
         changed = sorted(
             field for field in fields if getattr(current, field) != getattr(candidate, field)
         )
-        if not changed:
+        if not changed and candidate.ssh_target == current.ssh_target:
             return replace(current)
         candidate.status = "active"
         candidate.armed_after_startup_id = self._startup_id
@@ -504,6 +523,7 @@ class BootstrapService:
         candidate = replace(
             current,
             status="active",
+            ssh_target=self._ssh_target(current),
             armed_after_startup_id=self._startup_id,
             last_started_startup_id=None,
             last_run_id=None,
@@ -511,6 +531,8 @@ class BootstrapService:
             last_session_id=None,
             last_error=None,
         )
+        if current.ssh_target is not None:
+            require_source_access(current.ssh_target)
         if candidate == current:
             return replace(current)
         self._validate_capacity(candidate, replacing_id=job_id)
@@ -633,17 +655,22 @@ class BootstrapService:
                     job.last_run_id = None
                     job.last_session_id = None
                 self._save()
-                self._validate_references(job)
-                run = await self._trigger_service.trigger_run(
-                    job.agent_id,
-                    job.prompt,
-                    session_id=job.session_id,
-                    internal=True,
-                    project_id=job.project_id,
-                    run_kind=RunKind.SYSTEM,
-                    work_id=job.last_work_id,
-                    contributes_to_agent_activity=False,
-                )
+                with ssh_work_scope(job.ssh_target or False):
+                    if self._ssh_target(job) != job.ssh_target:
+                        raise BootstrapJobValidationError(
+                            "The working directory changed. Update or enable this Bootstrap job."
+                        )
+                    self._validate_references(job)
+                    run = await self._trigger_service.trigger_run(
+                        job.agent_id,
+                        job.prompt,
+                        session_id=job.session_id,
+                        internal=True,
+                        project_id=job.project_id,
+                        run_kind=RunKind.SYSTEM,
+                        work_id=job.last_work_id,
+                        contributes_to_agent_activity=False,
+                    )
             except Exception as error:
                 self._record_terminal(job_id, "failed", error)
                 return
@@ -853,7 +880,11 @@ class BootstrapService:
         A file that no longer loads is never overwritten.
         """
         jobs = [
-            dict(job.to_dict(), last_work_id=job.last_work_id)
+            dict(
+                job.to_dict(),
+                last_work_id=job.last_work_id,
+                ssh_target=job.ssh_target.identity_dict() if job.ssh_target else None,
+            )
             for job in sorted(self._jobs.values(), key=lambda item: item.created_at)
         ] + list(self._invalid_entries)
         try:
@@ -885,6 +916,13 @@ class BootstrapService:
             raise BootstrapJobValidationError("session_id must be non-empty")
         if validate_references:
             self._validate_references(job)
+
+    def _ssh_target(self, job: BootstrapJob) -> SshDirectory | None:
+        if self._agent_resolver is None:
+            return None
+        return self._agent_resolver.run_target_ssh_directory(
+            job.project_id, job.agent_id, session_id=job.session_id
+        )
 
     def _validate_references(self, job: BootstrapJob) -> None:
         if self._agent_resolver is not None:

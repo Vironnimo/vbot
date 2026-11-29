@@ -62,6 +62,7 @@ class RequestMedia:
                 input_modalities=input_modalities,
                 wire_media_types=inputs.wire_media_types,
                 max_image_bytes=inputs.max_image_bytes,
+                server_files=inputs.ssh_directory is None,
             )
 
         for position, media in read_media_outputs.items():
@@ -72,6 +73,7 @@ class RequestMedia:
                 inputs.wire_media_types,
                 generation_id=session.generation_id,
                 max_image_bytes=inputs.max_image_bytes,
+                server_files=inputs.ssh_directory is None,
             )
         image_budget = inputs.image_budget or RequestImageBudget()
         if not image_budget.restored:
@@ -156,6 +158,7 @@ class RequestMedia:
         *,
         generation_id: str | None,
         max_image_bytes: int | None = None,
+        server_files: bool = True,
     ) -> None:
         """Attach resolved media blocks to their correlated Tool Results.
 
@@ -193,6 +196,7 @@ class RequestMedia:
                     wire_media_types,
                     self._tool_image_converter,
                     max_image_bytes=max_image_bytes,
+                    server_files=server_files,
                 )
             ]
             if local_content:
@@ -224,6 +228,7 @@ class RequestMedia:
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,
+                server_files=server_files,
             )
             resolved_content = resolved[0].get("content")
             if isinstance(resolved_content, list):

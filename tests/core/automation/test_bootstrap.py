@@ -6,7 +6,8 @@ import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from types import SimpleNamespace
+from typing import Any, cast, override
 
 import pytest
 
@@ -18,10 +19,14 @@ from core.automation.bootstrap import (
     validate_bootstrap_jobs_data,
 )
 from core.chat import ChatMessage
+from core.computers.ssh import SshDirectory
 from core.database import DatabaseUnavailableError
+from core.projects import AgentResolver
+from core.projects.projects import SshProjectAccessError
 from core.runs import Run, RunKind, RunStatus
 from core.sessions import ChatSession, ChatSessionManager
 from core.utils.ids import new_id
+from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 from tests.core.sessions.history_fixtures import complete_run
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -70,6 +75,77 @@ class StubTriggerService:
 
 def make_service(trigger: StubTriggerService, data_root: Path, startup_id: str) -> BootstrapService:
     return BootstrapService(cast(Any, trigger), data_root, startup_id=startup_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent-default", "project", "existing-session"])
+async def test_bootstrap_starts_only_on_its_authorized_directory(tmp_path, kind, monkeypatch):
+    remote = SshDirectory("builder", "/project")
+    binding = SimpleNamespace(ssh_directory=remote, project_id=None)
+    agents = SimpleNamespace(get_raw=lambda _id: SimpleNamespace(root_project_id="repo"))
+    projects = SimpleNamespace(get=lambda _id: binding)
+    sessions = SimpleNamespace(working_project=lambda _address: binding)
+    resolver = AgentResolver(
+        cast(Any, agents), cast(Any, projects), cast(Any, None), dict, sessions=cast(Any, sessions)
+    )
+    monkeypatch.setattr(resolver, "resolve_agent", lambda *_args: object())
+    scopes = []
+
+    class Trigger(StubTriggerService):
+        @override
+        async def trigger_run(self, agent_id, prompt, **kwargs):
+            scopes.append(ssh_work_authority())
+            return await super().trigger_run(agent_id, prompt, **kwargs)
+
+    def service(startup):
+        return BootstrapService(
+            cast(Any, Trigger()), tmp_path, startup_id=startup, agent_resolver=resolver
+        )
+
+    creator = service("setup")
+    fields = {
+        "agent_id": "dev",
+        "prompt": "Review",
+        "mode": "always",
+        "project_id": "repo" if kind == "project" else None,
+        "session_id": "pinned" if kind == "existing-session" else None,
+    }
+    with ssh_work_scope(False), pytest.raises(SshProjectAccessError):
+        creator.create_job(**fields)
+    accepted = creator.create_job(**fields)
+    creator.disable_job(accepted.id)
+    with ssh_work_scope(False):
+        for mutate in (
+            lambda: creator.update_job(accepted.id, prompt="Changed"),
+            lambda: creator.enable_job(accepted.id),
+        ):
+            with pytest.raises(SshProjectAccessError):
+                mutate()
+    creator.enable_job(accepted.id)
+    first = service("first")
+    first.activate()
+    await first.wait_until_idle()
+    assert scopes == [remote]
+    binding.ssh_directory = SshDirectory("builder", "/different")
+    second = service("second")
+    second.activate()
+    await second.wait_until_idle()
+    assert scopes == [remote]
+    assert second.get_job(accepted.id).last_outcome == "failed"
+    # Pre-upgrade remote jobs have no authorization until an operator re-arms them.
+    path = tmp_path / "bootstrap" / "jobs.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["jobs"][0].pop("ssh_target")
+    path.write_text(json.dumps(document), encoding="utf-8")
+    third = service("third")
+    third.activate()
+    await third.wait_until_idle()
+    assert scopes == [remote]
+    third.enable_job(accepted.id)
+    fourth = service("fourth")
+    fourth.activate()
+    await fourth.wait_until_idle()
+    assert scopes == [remote, binding.ssh_directory]
 
 
 def test_change_subscriptions_observe_only_committed_mutations(

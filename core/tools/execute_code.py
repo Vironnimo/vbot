@@ -22,7 +22,6 @@ from core.tools.arguments import required_string
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import JsonObject, ToolContract, ToolContractError, compile_tool_contract
-from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.scratch_areas import ScratchAreas, ScratchFolder, ScratchUnavailableError
 from core.tools.shell_environment import RunIdentity, command_environment
 from core.tools.tools import (
@@ -132,7 +131,7 @@ class _ExecuteCode:
             return tool_failure(
                 "tool_not_allowed",
                 "Nothing was run: Python execution needs the same access as "
-                f"{SHELL_MODEL_NAME}, which this Run does not allow.",
+                f"{context.model_tool_name('bash')}, which this Run does not allow.",
             )
         if not context.tool_calls_available:
             return tool_failure(
@@ -205,7 +204,8 @@ class _ExecuteCode:
             if result.status != "stopped":
                 notes.append(
                     "Repeating this call will not fix the startup failure. "
-                    f"Use {SHELL_MODEL_NAME} for Python-only work, or call the Tools directly."
+                    f"Use {context.model_tool_name('bash')} for Python-only work, "
+                    "or call the Tools directly."
                 )
         elif not result.ran:
             notes.append(
@@ -336,6 +336,7 @@ def register_execute_code_tool(
             command_checker, credential_names=credential_names, scratch_areas=scratch_areas
         ),
         summary="Combine Tool calls with Python.",
+        constraints=("local_working_directory",),
         family="execution",
         activation=TOOL_ACTIVATION_FOLLOWS,
         activation_source="bash",

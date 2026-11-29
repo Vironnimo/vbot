@@ -42,12 +42,18 @@ def _history_tokens(
     estimate: RequestTokenEstimator,
     *,
     canonical_history: Sequence[ChatMessage] | None = None,
+    server_files: bool = True,
 ) -> int:
     """Count *history* as the live request sends it (``history_request_messages``)."""
     if not history:
         return 0
     return estimate(
-        history_request_messages(history, request_messages, canonical_history=canonical_history)
+        history_request_messages(
+            history,
+            request_messages,
+            canonical_history=canonical_history,
+            server_files=server_files,
+        )
     )
 
 

@@ -1,4 +1,6 @@
 export default {
+  'computers.missingSshLocation':
+    'Enter the SSH host and its working directory.',
   'computers.useSsh': 'Use SSH',
   'computers.sshHost': 'SSH host',
   'computers.sshHostHelp':

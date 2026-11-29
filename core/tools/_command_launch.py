@@ -3,8 +3,9 @@
 A command never gets input and never has a terminal: stdout and stderr share one
 pipe (their order is kept), no PTY is attached, and stdin is empty by the time
 the command runs: a program that asks for input reads EOF at once, and
-``isatty()`` is false for all three. POSIX gives it the null device, and its new
-session has no controlling terminal. Windows gives it a pipe: the null device is
+``isatty()`` is false for all three. POSIX gives it the null device unless the
+shell takes a request over stdin. Its new session has no controlling terminal.
+Windows gives it a pipe: the null device is
 a character device there, which programs take for a console. A launch with a
 request writes the request into that pipe and closes it; the shell reads the
 request up to the end of its input before it runs the command (``_powershell``).
@@ -104,6 +105,9 @@ class PipeCommandProcess:
         self._writer = writer
         self._child_exit = child_exit
         self._receipt: int | None = None
+        self._ssh_header: asyncio.Task[bytes] | None = None
+        self._header_returned = False
+        self._remote_refusal: int | None = None
 
     @property
     def pid(self) -> int:
@@ -117,17 +121,56 @@ class PipeCommandProcess:
         stdout = self._process.stdout
         if stdout is None:
             return b""
+        if self._ssh_header is not None and not self._header_returned:
+            initial = await asyncio.shield(self._ssh_header)
+            self._header_returned = True
+            if initial:
+                return initial
         return await stdout.read(_READ_BYTES)
 
     async def wait(self) -> int:
         if self._child_exit is not None:
             code = await self._child_exit.wait()
             if code is not None:
-                return code
-        return await wait_for_exit(self._process)
+                return await self._wire_exit(code)
+        code = await wait_for_exit(self._process)
+        return await self._wire_exit(code)
+
+    async def _wire_exit(self, code: int) -> int:
+        if self._ssh_header is not None:
+            await asyncio.shield(self._ssh_header)
+            if self._remote_refusal is not None:
+                return self._remote_refusal
+        return code
+
+    async def _read_ssh_header(self, request: PowerShellRequest) -> bytes:
+        """Consume just the launcher's status frame, preserving unframed SSH diagnostics."""
+        reader = self._process.stdout
+        assert reader is not None and request.ssh_prefix is not None
+        try:
+            initial = await reader.readuntil(request.ssh_prefix)
+        except asyncio.IncompleteReadError as error:
+            return error.partial
+        except asyncio.LimitOverrunError:
+            # A peer emitted more than a stream buffer without the launcher.
+            # Preserve its diagnostic bytes and report its actual transport exit.
+            return await reader.read(_READ_BYTES)
+        try:
+            suffix = await reader.readexactly(3)
+        except asyncio.IncompleteReadError as error:
+            return initial + error.partial
+        if suffix != b"R\r\n":
+            if suffix not in (b"0\r\n", b"1\r\n", b"2\r\n"):
+                return initial + suffix
+            self._remote_refusal = min(request.not_run_codes) + int(suffix[:1])
+        # Any SSH banner before the frame remains in the original output stream.
+        return initial[: -len(request.ssh_prefix)]
 
     @property
     def request_received(self) -> bool | None:
+        if self._ssh_header is not None:
+            # A missing frame, such as a dropped connection, cannot prove the command did not run.
+            return self._remote_refusal is None
         if sys.platform == "win32" and self._receipt is not None:
             import _winapi
 
@@ -187,7 +230,10 @@ class PipeCommandProcess:
         if writer is None:
             raise RuntimeError("This process takes no request")
         try:
-            if isinstance(request, PowerShellRequest):
+            if isinstance(request, PowerShellRequest) and request.ssh_prefix is not None:
+                self._ssh_header = asyncio.create_task(self._read_ssh_header(request))
+                data = request.data
+            elif isinstance(request, PowerShellRequest):
                 if sys.platform != "win32":
                     raise ValueError("PowerShell requests require Windows")
                 import _winapi
@@ -254,13 +300,11 @@ async def launch_pipe_process(
 ) -> PipeCommandProcess:
     """Start *argv* in *cwd* with exactly *env*, on pipes, tracked by *tracker* from creation.
 
-    With *request_pipe* (Windows only), stdin is a pipe whose writing end the
+    With *request_pipe*, stdin is a pipe whose writing end the
     process keeps for ``send``; otherwise stdin is empty. Raises OSError (or the
     tracker's error) when the process cannot be started or tracked; nothing then
     keeps running.
     """
-    if request_pipe and sys.platform != "win32":
-        raise ValueError("A request pipe exists only on Windows")
     trees: list[ProcessTree] = []
 
     def created(pid: int) -> None:
@@ -278,12 +322,14 @@ async def launch_pipe_process(
     writer: int | None = None
     child_exit: GuardedChildExit | None = None
     try:
-        if sys.platform == "win32":
+        stdin = subprocess.DEVNULL
+        if sys.platform == "win32" or request_pipe:
             stdin, writer = os.pipe()
             if not request_pipe:
                 os.close(writer)
                 writer = None
-            try:
+        try:
+            if sys.platform == "win32":
                 process = await create_subprocess_exec(
                     *argv,
                     stdin=stdin,
@@ -295,16 +341,12 @@ async def launch_pipe_process(
                     | _CREATE_SUSPENDED,
                     on_created=created,
                 )
-            finally:
-                # The process holds its own copy of the reading end.
-                os.close(stdin)
-        else:
-            launch = guarded_process_launch(argv, env=env, report_exit=True)
-            child_exit = launch.child_exit
-            try:
+            else:
+                launch = guarded_process_launch(argv, env=env, report_exit=True)
+                child_exit = launch.child_exit
                 process = await create_subprocess_exec(
                     *launch.argv,
-                    stdin=subprocess.DEVNULL,
+                    stdin=stdin,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     cwd=cwd,
@@ -313,9 +355,11 @@ async def launch_pipe_process(
                     pass_fds=launch.pass_fds,
                     on_created=created,
                 )
-            finally:
-                if child_exit is not None:
-                    child_exit.spawned()
+        finally:
+            if stdin != subprocess.DEVNULL:
+                os.close(stdin)
+            if child_exit is not None:
+                child_exit.spawned()
     except BaseException:
         if child_exit is not None:
             child_exit.close()

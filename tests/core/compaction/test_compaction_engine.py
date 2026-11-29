@@ -10,7 +10,7 @@ from typing import Any, override
 
 import pytest
 
-from core.chat import ChatMessage
+from core.chat import ChatMessage, ReplySurface
 from core.chat._message_history import effective_compaction_messages
 from core.chat._tool_epoch import ToolChange
 from core.chat.messages import COMPACTION_SKILL_NOTE_PREFIX
@@ -475,22 +475,28 @@ async def test_checkpoint_carries_only_plain_notes_appended_after_its_snapshot(
         ("continuation", ["n-late"]),
     ],
 )
-@pytest.mark.parametrize("reused_id", [False, True], ids=["unique-ids", "reused-id"])
+@pytest.mark.parametrize(
+    ("reused_id", "server_files"),
+    [(False, True), (True, True), (False, False)],
+    ids=["unique-ids", "reused-id", "ssh-reply-surface"],
+)
 async def test_checkpoint_keeps_notes_its_summarized_request_never_showed(
-    strategy: str, kept_ids: list[str], reused_id: bool
+    strategy: str, kept_ids: list[str], reused_id: bool, server_files: bool
 ) -> None:
     # Another writer appended n-late after the live request was built: the
     # summary cannot cover it, so only the rendered note leaves active Context.
     head = [
         user("u1", "old request " * 100),
-        _plain_note("n-shown"),
+        message("n-shown", "note", ReplySurface.webui().to_note_content())
+        if not server_files
+        else _plain_note("n-shown"),
         assistant("a2" if reused_id else "a1", "old"),
     ]
     late = _plain_note("n-late")
     tail = [user("u2", "recent request"), assistant("a2", "recent response")]
     request = [
         {"id": "system-1", "role": "system", "content": "system"},
-        *_embed_notes_into_request([*head, *tail]),
+        *_embed_notes_into_request([*head, *tail], server_files=server_files),
     ]
     model = StubAdapter("SUMMARY")
     history = [*head, late, *tail]
@@ -500,6 +506,7 @@ async def test_checkpoint_keeps_notes_its_summarized_request_never_showed(
         summary_adapter=model,
         settings=CompactionSettings(strategy=strategy, tail_tokens=_tail_token_span(tail)),
         request_messages=request,
+        server_files=server_files,
         active_adapter=model,
         active_model_id="openai/summary",
     )

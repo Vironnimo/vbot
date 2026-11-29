@@ -660,11 +660,13 @@ def _embed_notes_into_request(
     *,
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
     agent_model: str | None = None,
+    server_files: bool = True,
 ) -> list[JsonObject]:
     request_messages = _assemble_request_history(
         messages,
         replay_policy=replay_policy,
         agent_model=agent_model,
+        server_files=server_files,
     )
     return _repair_dangling_tool_calls(request_messages)
 
@@ -674,13 +676,14 @@ def _assemble_request_history(
     *,
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
     agent_model: str | None = None,
+    server_files: bool = True,
 ) -> list[JsonObject]:
     request_messages: list[JsonObject] = []
     for part in _history_request_parts(
         messages, replay_policy=replay_policy, agent_model=agent_model
     ):
         if isinstance(part, tuple):
-            request_messages.extend(note_request_messages(list(part)))
+            request_messages.extend(note_request_messages(list(part), server_files=server_files))
         elif part.role == "tool":
             request_messages.append(_message_to_request_dict(part))
         else:
@@ -826,6 +829,7 @@ def extend_request_with_notes(
     *,
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
     agent_model: str | None = None,
+    server_files: bool = True,
 ) -> None:
     """Add *notes* to a live request the way a later request replays them.
 
@@ -855,17 +859,23 @@ def extend_request_with_notes(
     trailing_ids = {note.id for group in groups for note in group}
     rendered: list[JsonObject] = []
     for group in groups:
-        rendered.extend(note_request_messages([note for note in group if note.id not in new_ids]))
+        rendered.extend(
+            note_request_messages(
+                [note for note in group if note.id not in new_ids], server_files=server_files
+            )
+        )
     if rendered and request_messages[-len(rendered) :] != rendered:
-        request_messages.extend(note_request_messages(list(notes)))
+        request_messages.extend(note_request_messages(list(notes), server_files=server_files))
         return
     if rendered:
         del request_messages[-len(rendered) :]
     request_messages.extend(
-        note_request_messages([note for note in notes if note.id not in trailing_ids])
+        note_request_messages(
+            [note for note in notes if note.id not in trailing_ids], server_files=server_files
+        )
     )
     for group in groups:
-        request_messages.extend(note_request_messages(list(group)))
+        request_messages.extend(note_request_messages(list(group), server_files=server_files))
 
 
 def _request_tail_start(
@@ -939,6 +949,7 @@ def notes_missing_from_request(
     *,
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
     agent_model: str | None = None,
+    server_files: bool = True,
 ) -> list[ChatMessage]:
     """Return the notes of *history* that *request_messages* does not render.
 
@@ -972,7 +983,7 @@ def notes_missing_from_request(
     ):
         if isinstance(part, tuple):
             group.extend(part)
-            rendered.extend(note_request_messages(list(part)))
+            rendered.extend(note_request_messages(list(part), server_files=server_files))
             continue
         request_index = request_indices.get(id(part))
         if request_index is not None:
@@ -986,6 +997,7 @@ def history_request_messages(
     request_messages: Sequence[JsonObject] = (),
     *,
     canonical_history: Sequence[ChatMessage] | None = None,
+    server_files: bool = True,
 ) -> list[JsonObject]:
     """Return the request messages that send *history*, to count its share of a request.
 
@@ -1006,7 +1018,7 @@ def history_request_messages(
         history, replay_policy=DEFAULT_REASONING_REPLAY_POLICY, agent_model=None
     ):
         if isinstance(part, tuple):
-            rendered.extend(note_request_messages(list(part)))
+            rendered.extend(note_request_messages(list(part), server_files=server_files))
             continue
         sent.add(id(part))
         rendered.append(live.get(id(part)) or _message_to_request_dict(part))
@@ -1089,7 +1101,9 @@ def _synthesize_interrupted_tool_result(tool_call: JsonObject) -> JsonObject:
     }
 
 
-def note_request_messages(notes: list[ChatMessage]) -> list[JsonObject]:
+def note_request_messages(
+    notes: list[ChatMessage], *, server_files: bool = True
+) -> list[JsonObject]:
     """Render a run of drained notes as request messages, in note order.
 
     Ordinary notes fold into synthetic ``<system-reminder>`` user messages as
@@ -1115,11 +1129,20 @@ def note_request_messages(notes: list[ChatMessage]) -> list[JsonObject]:
         if note_run_kind == "channel":
             request_messages.append(_untrusted_channel_messages_request(note_run))
         else:
-            request_messages.append(_notes_to_synthetic_user_message(note_run))
+            request_messages.append(
+                _notes_to_synthetic_user_message(note_run, server_files=server_files)
+            )
         note_run = []
         note_run_kind = None
 
     for note in notes:
+        if (
+            not server_files
+            and note.role == "note"
+            and isinstance(note.content, str)
+            and note.content.startswith("Your Scratch folder is ")
+        ):
+            continue
         if not note.content and note.role != "run_summary":
             continue
         if is_tool_change_note(note) and (
@@ -1154,8 +1177,10 @@ def note_request_messages(notes: list[ChatMessage]) -> list[JsonObject]:
     return request_messages
 
 
-def _notes_to_synthetic_user_message(notes: list[ChatMessage]) -> JsonObject:
-    return system_reminder_request_message(*(_system_reminder_body(note) for note in notes))
+def _notes_to_synthetic_user_message(notes: list[ChatMessage], *, server_files: bool) -> JsonObject:
+    return system_reminder_request_message(
+        *(_system_reminder_body(note, server_files=server_files) for note in notes)
+    )
 
 
 def _untrusted_channel_messages_request(notes: list[ChatMessage]) -> JsonObject:
@@ -1195,7 +1220,7 @@ def quote_external_value(value: object) -> str:
     return serialized.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def _system_reminder_body(message: ChatMessage) -> str:
+def _system_reminder_body(message: ChatMessage, *, server_files: bool = True) -> str:
     """Return the Model-facing text of one note, Model-visible Run error or stopped Run."""
     message.validate()
     if message.role == "run_summary":
@@ -1214,7 +1239,7 @@ def _system_reminder_body(message: ChatMessage) -> str:
         return folder_instructions.reminder_text()
     reply_surface = reply_surface_from_note(message)
     if reply_surface is not None:
-        content = reply_surface.reminder_text()
+        content = reply_surface.reminder_text(server_files=server_files)
     if message.role == "error":
         # Model-visible error text can carry raw Provider payloads.
         content = _quote_external_json({"run_error": content})

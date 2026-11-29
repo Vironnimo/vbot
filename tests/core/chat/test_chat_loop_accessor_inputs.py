@@ -287,28 +287,61 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_restored_input_refuses_project_repointed_to_ssh(tmp_path):
+@pytest.mark.parametrize(
+    ("allowed", "restore_local"),
+    [
+        (False, False),
+        (SshDirectory("host", "/original"), False),
+        (True, False),
+        (SshDirectory("host", "/original"), True),
+    ],
+    ids=["local-only", "exact-directory", "legacy-task-input", "ssh-to-server"],
+)
+async def test_restored_input_refuses_repointed_project(
+    tmp_path, allowed, restore_local, monkeypatch
+):
     adapter = HeldFirstAdapter()
     async with _harness(tmp_path, adapter) as (runtime, loop):
-        session = runtime.chat_sessions.create("coder", working_project_id="shared")
+        session = runtime.chat_sessions.create(
+            "coder", working_project_id="shared", metadata={"input_source_id": "tasks"}
+        )
         await _submit(loop, "active", "first", session_id=session.id)
         await asyncio.wait_for(adapter.entered.wait(), 3)
-        with ssh_work_scope(False):
-            queued = await _submit(loop, "queued", "next", session_id=session.id)
+        if restore_local:
+            original = ProjectStore(tmp_path, sessions=runtime.chat_sessions).create(
+                "shared", "Shared", tmp_path
+            )
+            runtime.projects._projects["shared"] = replace(original, ssh_directory=allowed)
+        with ssh_work_scope(allowed):
+            queued = await _submit(loop, "tasks:queued", "next", session_id=session.id)
         assert queued.queued_item is not None
+        target = None if isinstance(allowed, bool) else allowed.to_dict()
+        assert queued.record.payload["ssh_target"] == target
 
     resumed = StubAdapter([])
     async with _harness(tmp_path, resumed) as (runtime, loop):
-        projects = ProjectStore(tmp_path, sessions=runtime.chat_sessions)
-        project = projects.create("shared", "Shared", tmp_path)
-        runtime.projects._projects["shared"] = replace(
-            project, ssh_directory=SshDirectory("host", "/repo")
-        )
+        if restore_local:
+            # Execution must stop before resolving Agent configuration or opening its Project.
+            from core.chat._run_state import _SessionSnapshot
+
+            def unexpected_read(*args, **kwargs):
+                pytest.fail("A queued SSH task read local configuration after the Project moved")
+
+            monkeypatch.setattr(_SessionSnapshot, "load", unexpected_read)
+            monkeypatch.setattr(runtime.agent_resolver, "resolve_agent_async", unexpected_read)
+        else:
+            projects = ProjectStore(tmp_path, sessions=runtime.chat_sessions)
+            project = projects.create("shared", "Shared", tmp_path)
+            runtime.projects._projects["shared"] = replace(
+                project, ssh_directory=SshDirectory("host", "/repo")
+            )
         started = asyncio.Queue()
         runtime.chat_runs.add_run_started_callback(started.put_nowait)
         await loop.restore_accessor_inputs()
         run = await asyncio.wait_for(started.get(), 3)
-        with pytest.raises(ChatError, match="cannot use an SSH Project"):
+        with pytest.raises(
+            ChatError, match="cannot run locally" if restore_local else "cannot use an SSH"
+        ):
             await run.wait()
         assert not resumed.requests
 
@@ -390,6 +423,58 @@ async def test_cancelled_submission_keeps_committed_queue_work_and_retry_identit
             "original",
             "kept",
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("remote", "authority"),
+    [
+        (SshDirectory("host", "/repo"), False),
+        (SshDirectory("host", "/repo"), SshDirectory("other", "/repo")),
+        (None, SshDirectory("host", "/repo")),
+    ],
+    ids=["local-input-ssh-run", "other-ssh-directory", "ssh-input-local-run"],
+)
+async def test_incompatible_steering_leaves_the_active_run_and_its_queue_intact(
+    tmp_path, remote, authority
+):
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        session = runtime.chat_sessions.create("coder", ssh_directory=remote)
+        active = await _submit(loop, "active", "original", session_id=session.id)
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        queued = await _submit(loop, "queued", "queued", session_id=session.id)
+        with ssh_work_scope(authority), pytest.raises(ChatError, match="cannot steer"):
+            await loop.steer_accessor_queued(session.address, queued.record.queue_id)
+        saved = await runtime.chat_sessions.lookup_accessor_input_async("queued")
+        assert saved.payload["steering"] is False and saved.payload["allow_ssh"] is True
+        assert not queued.queued_item.steering
+        assert await loop.remove_accessor_queued(session.address, queued.record.queue_id)
+
+        # An already-selected receipt may have been accepted while the Project was local.
+        with ssh_work_scope(authority):
+            stale = await _submit(loop, "stale", "older selection", session_id=session.id)
+        if remote is None:
+            with ssh_work_scope(False), pytest.raises(ChatError, match="cannot edit"):
+                await loop.update_accessor_queued(session.address, stale.record.queue_id, "edited")
+            with pytest.raises(ChatError, match="cannot steer"):
+                await loop.steer_accessor_queued(session.address, stale.record.queue_id)
+        runtime.chat_runs.steer_queued("coder", session.id, stale.record.queue_id, project_id=None)
+        await runtime.chat_sessions.update_accessor_input_async(
+            session.address, "stale", payload_patch={"steering": True}
+        )
+        adapter.release.set()
+        assert (await active.run.wait()).content == "first answer"
+        separate = await stale.queued_item.future
+        assert separate.id != active.run.id
+        with pytest.raises(
+            (PermissionError, ChatError), match="cannot use an SSH|cannot run locally"
+        ):
+            await separate.wait()
+        saved = await runtime.chat_sessions.lookup_accessor_input_async("stale")
+        assert saved.run_id == separate.id and saved.run_status == "failed"
+        assert not runtime.chat_runs.all_queued()
+        assert len(adapter.requests) == 1
 
 
 @pytest.mark.asyncio

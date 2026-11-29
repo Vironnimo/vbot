@@ -25,6 +25,19 @@ def ssh_work_allowed() -> bool:
     return _ssh_allowed.get() is not False
 
 
+def captured_ssh_target() -> SshDirectory | None:
+    current = ssh_work_authority()
+    return None if isinstance(current, bool) else current
+
+
+def intersect_ssh_authority(
+    left: bool | SshDirectory, right: bool | SshDirectory
+) -> bool | SshDirectory:
+    if left is True:
+        return right
+    return left if right is True or left == right else False
+
+
 @contextmanager
 def admitted_ssh_scope(allowed: bool | SshDirectory) -> Iterator[None]:
     """Install the admitted Run's captured authority independently of its scheduler."""
@@ -38,23 +51,25 @@ def admitted_ssh_scope(allowed: bool | SshDirectory) -> Iterator[None]:
 @contextmanager
 def ssh_work_scope(allowed: bool | SshDirectory) -> Iterator[None]:
     """Intersect nested operations with the current input or delegated directory."""
-    current = _ssh_allowed.get()
-    if allowed is True:
-        allowed = current
-    elif current is not True and current != allowed:
-        allowed = False
-    with admitted_ssh_scope(allowed):
+    with admitted_ssh_scope(intersect_ssh_authority(_ssh_allowed.get(), allowed)):
         yield
 
 
-def restrict_ssh_work() -> None:
+def restrict_ssh_work(allowed: bool | SshDirectory = False) -> None:
     """Narrow a running task after it accepts a less privileged steering input."""
-    _ssh_allowed.set(False)
+    _ssh_allowed.set(intersect_ssh_authority(_ssh_allowed.get(), allowed))
 
 
-def require_ssh_work(directory: SshDirectory) -> None:
-    allowed = _ssh_allowed.get()
-    if allowed is not True and allowed != directory:
+def matches_working_directory(allowed: bool | SshDirectory, directory: SshDirectory | None) -> bool:
+    if isinstance(allowed, bool):
+        return allowed or directory is None
+    return allowed == directory
+
+
+def require_ssh_work(directory: SshDirectory | None) -> None:
+    if not matches_working_directory(_ssh_allowed.get(), directory):
+        if directory is None:
+            raise PermissionError("This input is bound to an SSH directory and cannot run locally.")
         raise PermissionError("This input cannot use an SSH working directory.")
 
 

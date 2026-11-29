@@ -241,6 +241,7 @@ def _checked_arguments(
     reason than a ``ValueError`` is a defect and is logged.
     """
     received = arguments
+    display_name = context.model_tool_name(tool.name) if context else model_tool_name(tool.name)
     ignored: tuple[str, ...] = ()
     try:
         if tool.coerce_arguments:
@@ -272,22 +273,28 @@ def _checked_arguments(
                 normalized, unadvertised=unadvertised, withheld=withheld
             )
             try:
-                contract.validate_arguments(kept, unadvertised=unadvertised)
+                contract.validate_arguments(
+                    kept, unadvertised=unadvertised, display_name=display_name
+                )
             except ToolContractError:
                 if ignored:
-                    contract.validate_arguments(normalized, unadvertised=unadvertised)
+                    contract.validate_arguments(
+                        normalized, unadvertised=unadvertised, display_name=display_name
+                    )
                 raise
             normalized = kept
     except ValueError as error:  # ToolContractError included
         if isinstance(received, dict) and not received:
-            raise ToolContractError(contract.no_arguments_message()) from error
+            raise ToolContractError(
+                contract.no_arguments_message(display_name=display_name)
+            ) from error
         if isinstance(error, ToolContractError):
             raise
         raise ToolContractError(str(error)) from error
     except Exception as error:
         _LOGGER.error("Tool %s argument repair crashed unexpectedly", tool.name, exc_info=error)
         cause = str(error).strip() or type(error).__name__
-        raise ToolContractError(f"{model_tool_name(tool.name)} was not run: {cause}") from error
+        raise ToolContractError(f"{display_name} was not run: {cause}") from error
     return normalized, ignored
 
 
@@ -829,6 +836,10 @@ class ToolRegistry:
             raise ToolNotFoundError(
                 self._unknown_tool_message(context, allowed_tools, arguments)
             ) from None
+        if context.ssh_directory is not None and not tool.supports_ssh_working_directory:
+            raise ToolNotAllowedError(
+                f"{context.model_tool_name()} is unavailable in an SSH working directory."
+            )
         context._retain_result_contract(tool.contract)
         context._retain_dispatch_allowlist(allowed_tools)
         if tool.session_scoped and context.tool_name not in context.session_tool_grants:
@@ -836,7 +847,7 @@ class ToolRegistry:
         if (
             tool.requires_opt_in and context.tool_name not in (allowed_tools or ())
         ) or not self._is_allowed(context.tool_name, allowed_tools, internal=tool.internal):
-            raise ToolNotAllowedError(f"Tool not allowed: {model_tool_name(context.tool_name)}.")
+            raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
         denial = context.tool_denial(context.tool_name)
         if denial is not None:
             raise ToolNotAllowedError(denial)
@@ -855,13 +866,13 @@ class ToolRegistry:
         # not-ready tool. Re-evaluate live and return a clean failure envelope
         # instead of running the handler (no exception, so the model just gets a
         # normal failed result naming the cause).
-        if unavailable := self._readiness_failure(tool):
+        if unavailable := self._readiness_failure(tool, context):
             return unavailable
         normalized_arguments, ignored = _checked_arguments(
             tool, context.input_contract or tool.contract, arguments, context
         )
         object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
-        note = ignored_fields_note(context.tool_name, ignored) if ignored else None
+        note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
 
         def recheck_authority() -> None:
             unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
@@ -881,7 +892,8 @@ class ToolRegistry:
                 )
             except SecretUseError as error:
                 return tool_failure(
-                    "secret_unavailable", f"{model_tool_name(tool.name)} was not run: {error}"
+                    "secret_unavailable",
+                    f"{context.model_tool_name(tool.name)} was not run: {error}",
                 )
             # A Secret Source can wait for a password manager while live Run
             # authority or the registered Tool changes. Prepared values belong
@@ -938,17 +950,17 @@ class ToolRegistry:
         allowed_tools: Sequence[str] | None,
     ) -> JsonObject | None:
         if self.authorize(context, arguments, allowed_tools) is not tool:
-            raise ToolNotAllowedError(f"Tool not allowed: {model_tool_name(context.tool_name)}.")
-        return self._readiness_failure(tool)
+            raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
+        return self._readiness_failure(tool, context)
 
     @staticmethod
-    def _readiness_failure(tool: Tool) -> JsonObject | None:
+    def _readiness_failure(tool: Tool, context: ToolContext) -> JsonObject | None:
         if tool_is_ready(tool):
             return None
         return tool_failure(
             "tool_not_ready",
             tool.readiness_hint
-            or f"tool '{model_tool_name(tool.name)}' is not available: "
+            or f"tool '{context.model_tool_name(tool.name)}' is not available: "
             "its extension is not configured",
             retryable=tool.readiness_retryable,
         )
@@ -1065,6 +1077,7 @@ class ToolRegistry:
             tool
             for tool in self.list_tools(allowed_tools, include_internal=True, ready_only=True)
             if not tool.deferred
+            and (context.ssh_directory is None or tool.supports_ssh_working_directory)
             and (not tool.session_scoped or tool.name in context.session_tool_grants)
             and (not tool.requires_opt_in or tool.name in (allowed_tools or ()))
             and (
@@ -1077,12 +1090,12 @@ class ToolRegistry:
             return f"Unknown Tool: {context.tool_name}. No Tools are available in this Run."
         fitting = [tool for tool in available if _arguments_fit(tool.contract, arguments)]
         if len(fitting) == 1:
-            name = model_tool_name(fitting[0].name)
+            name = context.model_tool_name(fitting[0].name)
             return (
                 f"Unknown Tool: {context.tool_name}. These arguments fit {name}; "
                 f"call {name} with them."
             )
-        names = [model_tool_name(tool.name) for tool in available]
+        names = [context.model_tool_name(tool.name) for tool in available]
         damage = _call_damage(context.tool_name, arguments)
         if damage:
             closest = _closest_tool_name(context.tool_name, names)

@@ -11,6 +11,7 @@ from typing import Any, override
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets, SourceBinding
 from core.tools import (
@@ -460,6 +461,23 @@ def test_dispatch_of_not_ready_tool_returns_envelope_without_running_handler(
 
 
 # --- Dispatch -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ssh_dispatch_refuses_local_tool_even_with_an_explicit_grant() -> None:
+    registry = ToolRegistry()
+    registry.register(
+        "local_reader",
+        "Read a server file.",
+        READ_FILE_SCHEMA,
+        read_file_handler,
+        constraints=("local_working_directory",),
+    )
+    context = make_context("local_reader", ssh_directory=SshDirectory("target", "/repo"))
+    with pytest.raises(
+        ToolNotAllowedError, match="local_reader is unavailable in an SSH working directory"
+    ):
+        await registry.dispatch(context, {"path": "anything"}, ["local_reader"])
 
 
 @pytest.mark.asyncio

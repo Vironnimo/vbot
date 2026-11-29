@@ -214,6 +214,7 @@ class CompactionContext:
     # Context accounting, so every count here is in the Session's Context unit.
     estimate_request_tokens: RequestTokenEstimator
     trigger: str = COMPACTION_TRIGGER_AUTO
+    server_files: bool = True
 
     def history_tokens(self, messages: Sequence[ChatMessage]) -> int:
         """Count *messages* as the active request sends them, in the Context unit.
@@ -226,6 +227,7 @@ class CompactionContext:
             self.request_messages,
             self.estimate_request_tokens,
             canonical_history=self.messages,
+            server_files=self.server_files,
         )
 
 
@@ -273,13 +275,14 @@ class SummarizationStrategy:
             settings.tail_tokens,
             request_messages=context.request_messages,
             estimate_tail_tokens=context.estimate_request_tokens,
+            server_files=context.server_files,
         )
         head = messages[: tail_plan.boundary_index]
         request_prefix = _request_prefix_before_tail(
             context.request_messages,
             tail_plan.request_start,
         )
-        uncovered = _notes_outside_request(head, request_prefix)
+        uncovered = _notes_outside_request(head, request_prefix, server_files=context.server_files)
         prompt = _build_compaction_instruction(
             context.storage.read_prompt_fragment(_fragment_name_for_trigger(context.trigger)),
             context.instruction,
@@ -321,7 +324,9 @@ class ContinuationStrategy:
             system_reminder_request_message(reminder),
         )
         messages = list(context.messages)
-        uncovered = _notes_outside_request(messages, context.request_messages)
+        uncovered = _notes_outside_request(
+            messages, context.request_messages, server_files=context.server_files
+        )
         return CompactionPlan(
             model_messages=tuple(model_messages),
             model_target="active",
@@ -394,6 +399,7 @@ class CompactionService:
         active_model_id: str | None = None,
         minimum_reclaim_tokens: int = 0,
         estimate_factor: float = 1.0,
+        server_files: bool = True,
     ) -> bool:
         """Return whether automatic Compaction has new Context worth a Model call.
 
@@ -422,10 +428,18 @@ class CompactionService:
                 return False
             retained = project_compaction_messages(effective, [])
             reclaimable = _history_tokens(
-                new_context, request or (), estimate, canonical_history=effective
+                new_context,
+                request or (),
+                estimate,
+                canonical_history=effective,
+                server_files=server_files,
             )
             reclaimable -= _history_tokens(
-                retained, request or (), estimate, canonical_history=effective
+                retained,
+                request or (),
+                estimate,
+                canonical_history=effective,
+                server_files=server_files,
             )
             return reclaimable >= max(minimum_reclaim_tokens, 1)
         try:
@@ -434,6 +448,7 @@ class CompactionService:
                 settings.tail_tokens,
                 request_messages=request,
                 estimate_tail_tokens=estimate,
+                server_files=server_files,
             )
         except CompactionError:
             return False
@@ -460,6 +475,7 @@ class CompactionService:
         active_thinking_effort: str | None = None,
         active_effort: EffortState | None = None,
         model_shell_name: str | None = None,
+        server_files: bool = True,
         minimum_reclaim_tokens: int = 0,
         estimate_factor: float = 1.0,
         active_context: RequestInput | None = None,
@@ -490,6 +506,7 @@ class CompactionService:
                 settings=settings,
                 instruction=instruction,
                 trigger=trigger,
+                server_files=server_files,
                 request_messages=request_messages,
                 estimate_request_tokens=_request_estimator(
                     active_adapter, active_model_id, estimate_factor
@@ -644,6 +661,7 @@ class CompactionService:
         request_messages: list[JsonObject] | None,
         estimate_request_tokens: RequestTokenEstimator,
         trigger: str = COMPACTION_TRIGGER_AUTO,
+        server_files: bool = True,
     ) -> _PreparedCompaction:
         """Build and validate the sync Strategy plan inside the Compaction pool."""
         strategy = self._strategies.get(settings.strategy)
@@ -659,6 +677,7 @@ class CompactionService:
             storage=storage,
             estimate_request_tokens=estimate_request_tokens,
             trigger=trigger,
+            server_files=server_files,
         )
         plan = strategy.plan(context, settings)
         _validate_plan(plan)
@@ -829,7 +848,7 @@ def _summary_user_quote(
 
 
 def _notes_outside_request(
-    messages: list[ChatMessage], request_messages: Sequence[JsonObject]
+    messages: list[ChatMessage], request_messages: Sequence[JsonObject], *, server_files: bool
 ) -> tuple[ChatMessage, ...]:
     """Return the notes of *messages* that the summarized request never showed the Model.
 
@@ -839,7 +858,9 @@ def _notes_outside_request(
     """
     return tuple(
         note
-        for note in notes_missing_from_request(messages, request_messages)
+        for note in notes_missing_from_request(
+            messages, request_messages, server_files=server_files
+        )
         if not _is_compaction_checkpoint_note(note)
     )
 

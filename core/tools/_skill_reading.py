@@ -209,6 +209,7 @@ def load_skill_file(
     at *position* (default: the first line), ended by the ``skill`` call that
     continues it.
     """
+    file_path = file_path.replace("\\", "/")
     if resource_directory and file_path.startswith(resource_directory + "/"):
         file_path = file_path[len(resource_directory) + 1 :]
     file_path = _package_relative_path(file_path, skill_name, skill_file.parent)

@@ -871,6 +871,16 @@ def test_load_skill_content_resolves_base_dir_and_lists_package_files(
         "assets/template.html",
         "notes/guide.md",
     ]
+    if resource_directory:
+        from core.tools._skill_reading import load_skill_file
+
+        windows_path = (resource_directory + "/references/guide.md").replace("/", "\\")
+        assert (
+            load_skill_file(
+                "deploy", skill_file, windows_path, resource_directory=resource_directory
+            )["file_path"]
+            == "references/guide.md"
+        )
 
 
 def test_load_skill_content_keeps_the_wrapper_out_of_the_content(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 Working files always stay on the SSH host. Source and Skill readers need real
 paths that outlive the scan (selected Profiles and Skill registries keep them),
-so a Store owns immutable, content-addressed snapshots for its lifetime.
+so immutable, content-addressed snapshots are leased by their readers.
 """
 
 from __future__ import annotations
@@ -12,12 +12,15 @@ import os
 import posixpath
 import stat
 import tomllib
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
 
+from core.projects._source_cache import Snapshot, SnapshotPath, SnapshotWorkspace
 from core.projects.instructions import MAIN_INSTRUCTION_FILES
 from core.projects.sources.catalog import SOURCE_DEFINITIONS, folder_source_path
 from core.utils.ids import is_reserved_name
@@ -28,6 +31,7 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.projects.sources.profile import SourceSelection
 
+_MAX_CACHED = 16
 _MAX_ENTRIES = 4096
 _MAX_FILE = 4 * 1024 * 1024
 _MAX_BYTES = 32 * 1024 * 1024
@@ -41,12 +45,16 @@ def with_source_access[R, **P](
         return function(*args, **kwargs)
 
 
-def require_source_access(directory: SshDirectory) -> None:
+def require_source_access(directory: SshDirectory | None) -> None:
     try:
         require_ssh_work(directory)
     except PermissionError as error:
         from core.projects.projects import SshProjectAccessError
 
+        if directory is None:
+            raise SshProjectAccessError(
+                "This input is bound to an SSH directory and cannot use a local Project."
+            ) from error
         raise SshProjectAccessError("This request cannot use an SSH Project.") from error
 
 
@@ -68,28 +76,41 @@ class SshProjectSources:
     """Caches the current read-only repository inputs separately from Project identity."""
 
     def __init__(self, parent: Path) -> None:
-        self._parent = parent
-        self._temp: TemporaryDirectory[str] | None = None
-        self._latest: dict[tuple[SshDirectory, tuple[str, ...], tuple[str, ...]], Path] = {}
+        self._parent = parent.resolve()
+        self._workspace: SnapshotWorkspace | None = None
+        self._latest: OrderedDict[
+            tuple[SshDirectory, tuple[str, ...], tuple[str, ...]], Snapshot
+        ] = OrderedDict()
+        self._versions: WeakValueDictionary[str, Snapshot] = WeakValueDictionary()
+        self._writers: WeakValueDictionary[
+            tuple[SshDirectory, tuple[str, ...], tuple[str, ...]], Lock
+        ] = WeakValueDictionary()
         self._lock = Lock()
-        self._download_lock = Lock()
+        self._closed = False
 
     def close(self) -> None:
-        with self._download_lock, self._lock:
-            if self._temp is not None:
-                self._temp.cleanup()
-                self._temp = None
-            self._latest.clear()
+        with self._lock:
+            self._closed = True
+            previous, self._latest = self._latest, OrderedDict()
+            workspace, self._workspace = self._workspace, None
+        # Dropping the final lease may unlink many files.
+        previous.clear()
+        del workspace
 
     def source_path(self, directory: SshDirectory, file: Path) -> str:
-        """Map recorded parser paths (also from an older scan) back to this host."""
-        with self._lock:
-            if self._temp is None:
-                raise ValueError("The SSH Project source snapshot is unavailable.")
-            version, *parts = file.relative_to(self._temp.name).parts
-        if len(version) != 64 or not parts:
-            raise ValueError("Invalid SSH Project source path.")
-        return directory.resolve("/".join(parts))
+        """Map parser paths from the current or a still leased previous snapshot."""
+        if isinstance(file, SnapshotPath) and file.snapshot is not None:
+            root = Path(file.snapshot.temporary.name) / "repository"
+        else:
+            with self._lock:
+                if self._workspace is None:
+                    raise ValueError("The SSH Project source snapshot is unavailable.")
+                workspace = self._workspace.root
+            version, subdir, *_ = file.resolve().relative_to(workspace).parts
+            if subdir != "repository":
+                raise ValueError("Invalid SSH Project source path.")
+            root = workspace / version / subdir
+        return directory.resolve(file.resolve().relative_to(root).as_posix())
 
     def cached(
         self,
@@ -100,7 +121,10 @@ class SshProjectSources:
         require_source_access(directory)
         key = self._key(directory, additional, selections)
         with self._lock:
-            return self._latest.get(key)
+            if snapshot := self._latest.get(key):
+                self._latest.move_to_end(key)
+                return snapshot.path()
+            return None
 
     @staticmethod
     def _key(
@@ -128,35 +152,50 @@ class SshProjectSources:
         if not refresh and (current := self.cached(directory, additional, selections)) is not None:
             return current
         key = self._key(directory, additional, selections)
-        with self._download_lock:
+        with self._lock:
+            if self._closed:
+                raise OSError("The SSH Project store has closed.")
+            if self._workspace is None:
+                self._workspace = SnapshotWorkspace(self._parent)
+            workspace = self._workspace
+            writer = self._writers.setdefault(key, Lock())
+        with writer:
+            with self._lock:
+                if self._closed:
+                    raise OSError("The SSH Project store has closed.")
             if (
                 not refresh
                 and (current := self.cached(directory, additional, selections)) is not None
             ):
                 return current
-            if self._temp is None:
-                self._parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                self._temp = TemporaryDirectory(prefix="ssh-project-", dir=self._parent)
-            home = Path(self._temp.name)
-            # A concurrent picker can still read the last complete catalog. A
-            # failed refresh never leaves a half-written directory or reports
-            # that this copy is the current Project configuration.
+            # Downloads of different Projects do not block each other or close().
+            temporary = TemporaryDirectory(dir=workspace.root)
+            stage = Path(temporary.name) / "repository"
             try:
-                with TemporaryDirectory(dir=home) as scratch:
-                    stage = Path(scratch) / "repository"
-                    stage.mkdir()
-                    with directory.sftp() as files:
-                        reader = _RepositoryReader(files, directory, stage)
-                        reader.copy_inputs(key[1], key[2])
-                    result = home / reader.digest.hexdigest()
-                    if not result.exists():
-                        stage.rename(result)
-            except OSError, ValueError:
+                stage.mkdir()
+                with directory.sftp() as files:
+                    reader = _RepositoryReader(files, directory, stage)
+                    reader.copy_inputs(key[1], key[2])
+                version = reader.digest.hexdigest()
+                with self._lock:
+                    if self._closed:
+                        raise OSError("The SSH Project store has closed.")
+                    snapshot = self._versions.get(version)
+                    if snapshot is None:
+                        snapshot = Snapshot(workspace, temporary)
+                        self._versions[version] = snapshot
+                    self._latest[key] = snapshot
+                    self._latest.move_to_end(key)
+                    if len(self._latest) > _MAX_CACHED:
+                        self._latest.popitem(last=False)
+                    result = snapshot.path()
+            except BaseException:
+                temporary.cleanup()
                 with self._lock:
                     self._latest.pop(key, None)
                 raise
-            with self._lock:
-                self._latest[key] = result
+            if snapshot.temporary is not temporary:
+                temporary.cleanup()
             return result
 
 
@@ -169,6 +208,7 @@ class _RepositoryReader:
         self.entries: dict[str, str] = {}
         self.missing: set[str] = set()
         self.size = 0
+        self.canonical_root = self.files.realpath(directory.path).rstrip("/") or "/"
 
     def copy_inputs(self, names: Sequence[str], folders: Sequence[str]) -> None:
         from core.projects.sources.markdown import CLAUDE_SETTINGS_FILES
@@ -187,13 +227,13 @@ class _RepositoryReader:
         for name in _referenced_files(self.stage):
             self._copy(name, tree=False)
 
-    def _copy(self, name: str, *, tree: bool) -> None:
+    def _copy(self, name: str, *, tree: bool, ancestors: tuple[str, ...] = ()) -> None:
         name = relative_input(name)
         if name in self.missing:
             return
         key = os.path.normcase(name)
         if previous := self.entries.get(key):
-            if previous != name:
+            if previous != name and self.directory.platform != "windows":
                 raise OSError(f"SSH Project names collide on the vBot server: {previous}, {name}")
             return
         if (
@@ -207,10 +247,27 @@ class _RepositoryReader:
         except FileNotFoundError, NotADirectoryError:
             self.missing.add(name)
             return
-        # SFTP lstat checks the final component only. Refuse linked parents
-        # too, including an instruction Source redirected outside the checkout.
-        if self.files.realpath(remote) != remote or stat.S_ISLNK(attributes.mode):
-            raise OSError(f"SSH Project configuration uses a linked path: {name}")
+        # Materialize only targets inside this repository; never reproduce a link
+        # in the server snapshot. The canonical path also detects directory loops.
+        try:
+            canonical = self.files.realpath(remote)
+            normalized = posixpath.normpath(canonical)
+            root = self.canonical_root
+            if self.directory.platform == "windows":
+                normalized, root = normalized.casefold(), root.casefold()
+            if normalized != root and not normalized.startswith(root.rstrip("/") + "/"):
+                return
+            if normalized in ancestors or normalized == root:
+                return
+            if stat.S_ISLNK(attributes.mode):
+                requested = posixpath.normpath(remote)
+                if normalized == (
+                    requested.casefold() if self.directory.platform == "windows" else requested
+                ):
+                    return
+                attributes = self.files.stat(canonical)
+        except FileNotFoundError, NotADirectoryError:
+            return
         self.entries[key] = name
         local = self.stage / name
         self.digest.update(name.encode() + b"\0")
@@ -219,18 +276,18 @@ class _RepositoryReader:
             if tree:
                 local.mkdir(parents=True, exist_ok=True)
                 entries, truncated = self.files.scandir(
-                    remote, limit=_MAX_ENTRIES - len(self.entries) - len(self.missing)
+                    canonical, limit=_MAX_ENTRIES - len(self.entries) - len(self.missing)
                 )
                 if truncated:
                     raise OSError("SSH Project configuration exceeds its file count limit.")
                 for child, _ in sorted(entries, key=lambda item: item[0]):
                     if "/" in child or relative_input(child) != child:
                         raise OSError("The SSH host returned an invalid directory entry.")
-                    self._copy(f"{name}/{child}", tree=True)
+                    self._copy(f"{name}/{child}", tree=True, ancestors=(*ancestors, normalized))
         elif stat.S_ISREG(attributes.mode):
             if attributes.size > min(_MAX_FILE, _MAX_BYTES - self.size):
                 raise OSError(f"SSH Project configuration exceeds the size limit at {name}.")
-            data = self.files.read_bytes(remote, limit=min(_MAX_FILE, _MAX_BYTES - self.size))
+            data = self.files.read_bytes(canonical, limit=min(_MAX_FILE, _MAX_BYTES - self.size))
             self.size += len(data)
             local.parent.mkdir(parents=True, exist_ok=True)
             local.write_bytes(data)
@@ -273,4 +330,11 @@ def _referenced_files(stage: Path) -> Iterator[str]:
         for reference in references:
             if isinstance(reference, str) and reference:
                 relative = posixpath.normpath(posixpath.join(posixpath.dirname(name), reference))
-                yield relative_input(relative)
+                try:
+                    # References have their own adapters and findings. A malformed
+                    # optional definition cannot veto the rest of the Project.
+                    if reference.startswith("~"):
+                        continue
+                    yield relative_input(relative)
+                except ValueError:
+                    continue

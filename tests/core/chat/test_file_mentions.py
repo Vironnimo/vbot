@@ -97,38 +97,83 @@ async def test_index_lists_hidden_files_and_respects_ignore_rules(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_remote_mentions_browse_and_snapshot_the_operator_selected_tree(monkeypatch) -> None:
-    directory = SshDirectory("lab", "/repo")
+    directory = SshDirectory("lab", "/Repo", "windows")
     regular = SftpStat(3, stat.S_IFREG | 0o644, 100)
     link = SftpStat(0, stat.S_IFLNK | 0o777, 100)
+    folder = SftpStat(0, stat.S_IFDIR, 100)
     client = Mock(spec=SftpClient)
-    client.realpath.side_effect = lambda path: "/elsewhere" if path == "/repo/link" else path
-    client.stat.side_effect = lambda path: (
-        SftpStat(0, stat.S_IFDIR, 100) if path == "/repo" else regular
-    )
-    client.scandir.return_value = (
-        [(".gitignore", regular), ("ignored", regular), ("note", regular), ("link", link)],
-        False,
-    )
-    client.read_bytes.side_effect = lambda path, *, limit: {
-        "/repo/.gitignore": b"ignored",
-        "/repo/note": b"ssh",
-    }[path]
-    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(client))
 
-    assert (await list_mention_files(directory)).files == (".gitignore", "note")
+    def canonical(path):
+        if path.endswith("/link"):
+            return "/elsewhere"
+        if path.endswith("/loop"):
+            raise OSError("symbolic link loop")
+        return "/Repo" if path == directory.path else path.lower()
+
+    def info(path, *, follow_symlinks=True):
+        if path.endswith("/.ignore") or path.endswith("/.rgignore"):
+            raise FileNotFoundError(path)
+        return folder if path == directory.path else regular
+
+    def read(path, *, limit):
+        if path.endswith("/.rgignore"):
+            raise ValueError("ignore file is too large")
+        if path.endswith("/unreadable"):
+            raise PermissionError("file access denied")
+        if path.endswith("/growing"):
+            raise ValueError("file grew past read limit")
+        return b"ignored" if path.endswith("/.gitignore") else b"ssh"
+
+    def children(path, *, limit):
+        if path.endswith("/protected"):
+            raise PermissionError("directory access denied")
+        if path.endswith("/src"):
+            return [("ignored", regular), ("main", regular)], False
+        return [
+            (".gitignore", regular),
+            (".rgignore", regular),
+            ("ignored", regular),
+            ("note", regular),
+            ("link", link),
+            ("loop", link),
+            ("protected", folder),
+            ("src", folder),
+        ], False
+
+    client.realpath.side_effect = canonical
+    client.stat.side_effect = info
+    client.scandir.side_effect = children
+    client.read_bytes.side_effect = read
+    open_sftp = Mock(return_value=nullcontext(client))
+    monkeypatch.setattr(SshDirectory, "sftp", open_sftp)
+    assert (await list_mention_files(directory)).files == (
+        ".gitignore",
+        ".rgignore",
+        "note",
+        "src/main",
+    )
+    timeout = open_sftp.call_args.kwargs["timeout"]
+    assert 0 < timeout <= 5
     listing = await list_mention_directory(directory, "")
     assert {item.name: item.ignored for item in listing.entries} == {
         ".gitignore": False,
+        ".rgignore": False,
         "note": False,
         "ignored": True,
+        "protected": False,
+        "src": False,
     }
+    client.scandir.reset_mock()
+    listing = await list_mention_directory(directory, "src")
+    assert {item.name: item.ignored for item in listing.entries} == {"main": False, "ignored": True}
+    assert [call.args[0] for call in client.scandir.call_args_list] == ["/repo/src"]
     with pytest.raises(ListingPathError):
         await list_mention_directory(directory, "link")
     state = Mock(spec=FileReadState)
     captured: list[MentionRead] = []
     blocks = expand_file_mentions(
         "see @note",
-        ["note"],
+        ["note", "unreadable", "loop", "growing"],
         root=directory,
         generation_id=None,
         file_state=state,
@@ -136,12 +181,26 @@ async def test_remote_mentions_browse_and_snapshot_the_operator_selected_tree(mo
     )
     assert isinstance(blocks, list) and isinstance(blocks[1], FileMentionBlock)
     assert blocks[1].text == "ssh"
+    assert [b.status for b in blocks[2:] if isinstance(b, FileMentionBlock)] == [
+        "unreadable",
+        "unreadable",
+        "too_large",
+    ]
     record_mention_reads(state, "accepted-generation", captured)
     state.record_ssh_read.assert_called_with("accepted-generation", directory, "/repo/note", b"ssh")
     with pytest.raises(ListingPathError):
         expand_file_mentions(
             "see @link", ["link"], root=directory, generation_id=None, file_state=state
         )
+    with monkeypatch.context() as small_index:
+        from core.chat import _ssh_file_picker
+
+        small_index.setattr(_ssh_file_picker, "MENTION_FILE_LIST_LIMIT", 2)
+        client.scandir.side_effect = None
+        client.scandir.return_value = ([("one", regular), ("two", regular)], False)
+        assert await list_mention_files(directory) == MentionIndex(("one", "two"), (), False)
+        client.scandir.return_value = ([("one", regular), ("two", regular)], True)
+        assert (await list_mention_files(directory)).truncated
     client.scandir.side_effect = OSError("SSH disconnected")
     with pytest.raises(ChatError):
         await list_mention_files(directory)
@@ -427,8 +486,12 @@ def test_inlined_request_text_carries_origin_framing_and_content(tmp_path: Path)
             {"type": "file_mention", "path": "gone.txt", "status": "missing"},
             ("gone.txt", "did not exist"),
         ),
+        (
+            {"type": "file_mention", "path": "closed", "status": "unreadable"},
+            ("closed", "could not be read"),
+        ),
     ],
-    ids=["too-large", "not-text", "missing"],
+    ids=["too-large", "not-text", "missing", "unreadable"],
 )
 def test_degraded_request_text_names_the_file_and_the_next_step(
     block: dict[str, Any], expected_parts: tuple[str, ...]

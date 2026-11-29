@@ -108,6 +108,15 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     context = replace(shell.context(), ssh_directory=target)
     monkeypatch.setattr(shell, "context", lambda: context)
     monkeypatch.setenv("SERVER_ONLY", "do-not-export")
+    for ssh in (target, SshDirectory("devbox", "C:/remote", "windows")):
+        invalid = await dispatch_as_executor(
+            shell.registry,
+            dataclasses.replace(context, ssh_directory=ssh),
+            {"command": "build", "workdir": "project:local"},
+            [SHELL_TOOL_NAME],
+        )
+        assert invalid["error"]["message"].startswith(f"{ssh.shell_name} was not run:")
+
     command = ["printf", "%s", "remote result!"]
     result = await shell.call({"command": command, "workdir": "subdir", "run_in_background": True})
     assert result["ok"], result
@@ -123,6 +132,7 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     await shell.manager.wait(result["data"]["command_id"], seconds=None)
     report = shell.manager.report(result["data"]["command_id"])
     assert report.ssh_host == "devbox"
+    assert report.log_path and model_path(report.log_path) not in str(result)
     register_background_tasks_tool(shell.registry, shell.manager)
     args = {"action": "status", "id": report.command_id, "offset": 1, "limit": 1}
     background = dataclasses.replace(context, tool_name=BACKGROUND_TASKS_TOOL_NAME)
@@ -132,18 +142,62 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     args["offset"] = first["next_offset"]
     second = data(await dispatch_as_executor(shell.registry, background, args, allowed))
     assert "2| second line" in second["content"]
+    listing = data(
+        await dispatch_as_executor(shell.registry, background, {"action": "list"}, allowed)
+    )
+    assert "background_tasks" in listing["tasks"][0]["log"]
+    assert model_path(report.log_path) not in str(listing)
     for other in (
         dataclasses.replace(background, ssh_directory=SshDirectory("other", "/srv/remote")),
         dataclasses.replace(background, session_id="unrelated"),
         dataclasses.replace(background, permissions=restricted(shell.commands.cwd)),
     ):
         denied = await dispatch_as_executor(shell.registry, other, args, allowed)
-        assert denied["error"]["code"] == "task_not_found"
+        assert denied["error"]["code"] == (
+            "permission_denied" if other.permissions.restricted else "task_not_found"
+        )
         assert "second line" not in str(denied)
+    from core.utils.ssh_authority import ssh_work_scope
+
+    with ssh_work_scope(False):
+        blocked = await shell.call({"command": "must not start"})
+    assert blocked["error"]["code"] == "command_not_started"
     assert report.exit_code == 255
     assert len(shell.launcher.processes) == 1
     refused = await shell.call({"command": "ignored", "env_keys": ["API_TOKEN"]})
     assert not refused["ok"]
+    assert len(shell.launcher.processes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change_target", [True, False], ids=["target-changed", "access-revoked"])
+async def test_ssh_command_submitted_before_access_changed_withholds_output(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch, change_target: bool
+) -> None:
+    target = SshDirectory("devbox", "/srv/remote")
+    execution = {"computer_id": target.computer_id, "allowed_computer_ids": [target.computer_id]}
+    changed = False
+
+    async def refresh(_force: bool) -> tuple[PermissionBoundary, JsonObject]:
+        if changed and change_target:
+            return PermissionBoundary.UNRESTRICTED, {**execution, "computer_id": "another"}
+        return (
+            restricted(shell.commands.cwd) if changed else PermissionBoundary.UNRESTRICTED
+        ), execution
+
+    context = dataclasses.replace(
+        shell.context(), ssh_directory=target, execution=execution, approval_refresh_hook=refresh
+    )
+    monkeypatch.setattr(shell, "context", lambda: context)
+    call = shell.call({"command": "build"})
+    process = await shell.started()
+    changed = True
+    process.write("private result\n")
+    process.exit(0)
+    result = await shell.returned(call)
+    assert result["error"]["code"] == "command_output_withheld"
+    assert result["error"]["retryable"] is False
+    assert "private result" not in str(result) and "private result" not in str(shell.live_output)
     assert len(shell.launcher.processes) == 1
 
 
@@ -1187,12 +1241,19 @@ def test_unknown_exit_code_warns_without_an_empty_hint() -> None:
     ]
 
 
-@pytest.mark.parametrize("request_kind", ["stop", "background", "turn-cancelled"])
+@pytest.mark.parametrize("request_kind", ["stop", "ssh-stop", "background", "turn-cancelled"])
 @pytest.mark.asyncio
 async def test_the_user_stops_the_command_or_moves_it_to_the_background(
     shell: Shell, request_kind: str
 ) -> None:
     context = shell.context()
+    user_stopped = False
+    if request_kind == "ssh-stop":
+        context = dataclasses.replace(
+            context,
+            ssh_directory=SshDirectory("devbox", "/src"),
+            cancel_check_hook=lambda: user_stopped,
+        )
     arguments = {"command": "build"}
     call = asyncio.create_task(
         dispatch_as_executor(shell.registry, context, arguments, [SHELL_TOOL_NAME, *COMPANIONS])
@@ -1203,14 +1264,20 @@ async def test_the_user_stops_the_command_or_moves_it_to_the_background(
     await shell.commands.advance(12)
     command_id = shell.live_output[0]["command_id"]
 
-    if request_kind == "stop":
+    if request_kind in {"stop", "ssh-stop"}:
+        user_stopped = True
         stopping = shell.cancel_callbacks[0]()
         result = data(await shell.returned(call, step=0.25))
         await stopping
         # The exit code of the kill is vBot's, not the command's: neither shows it.
         assert result == {
             "status": "stopped",
-            "stopped_because": "the user stopped it after 12 seconds.",
+            "stopped_because": (
+                "the user stopped the SSH connection. Remote processes can keep running. "
+                "Check their state before retrying."
+                if request_kind == "ssh-stop"
+                else "the user stopped it after 12 seconds."
+            ),
             "output": "compiling",
         }
         notices = [
@@ -1220,7 +1287,11 @@ async def test_the_user_stops_the_command_or_moves_it_to_the_background(
             )["details"]
             if block["type"] == "notice"
         ]
-        assert notices == ["You stopped the command after 12 seconds."]
+        assert notices == [
+            "You stopped the SSH connection after 12 seconds. Remote processes can keep running."
+            if request_kind == "ssh-stop"
+            else "You stopped the command after 12 seconds."
+        ]
     elif request_kind == "background":
         assert shell.background_callbacks[0]() is True
         result = data(await shell.returned(call))
@@ -1242,7 +1313,8 @@ async def test_the_user_stops_the_command_or_moves_it_to_the_background(
         assert report.stop_reason is None
         assert len(shell.sink.submissions) == 1
     else:
-        assert report.stop_reason == ("user" if request_kind == "stop" else "run_cancelled")
+        expected = "run_cancelled" if request_kind == "turn-cancelled" else "user"
+        assert report.stop_reason == expected
         # The call's result shows the stop, or no turn waits for it: nothing is delivered.
         assert shell.sink.submissions == []
 

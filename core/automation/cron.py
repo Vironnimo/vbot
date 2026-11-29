@@ -923,6 +923,29 @@ class CronService:
             )
         return updated
 
+    async def rename_prompt_skill(
+        self, job_id: str, agent_id: str, name: str, new_name: str
+    ) -> None:
+        """Follow a Skill merge on the job's existing Identity Agent."""
+        from core.skills import rename_skill_triggers
+        from core.skills.skill_validator import SKILL_NAME_TRIGGER_PATTERN
+
+        if not SKILL_NAME_TRIGGER_PATTERN.fullmatch(new_name):
+            raise CronJobValidationError("Invalid replacement Skill name.")
+        async with self._edits:
+            job = self.get_job(job_id)
+            if job.agent_id != agent_id or job.project_id is not None:
+                raise CronJobValidationError("The Cron job belongs to a different Agent.")
+            prompt = rename_skill_triggers(job.prompt, name, new_name)
+            fields = {"prompt": prompt}
+            before, candidate, changed, restart = self._stage_update(
+                job_id, fields, validate_references=False, actor="tool"
+            )
+            if changed:
+                await self._apply_edit(
+                    job_id, before, candidate, fields, changed, restart, actor="tool"
+                )
+
     def retarget_agent(self, job_id: str, agent_id: str) -> CronJob:
         """Point a job at another Agent id as one step of an Identity Agent rename.
 
@@ -1737,17 +1760,19 @@ class CronService:
     async def _check_ssh_target(
         self, job: CronJob, allowed: SshDirectory | Literal["operator"] | None
     ) -> None:
-        if allowed == "operator" or self._ssh_target is None or job.owner is not None:
+        if allowed == "operator" or job.owner is not None:
             return
+        target = None
         try:
-            target = (
-                await self._sessions.run_async(self._ssh_target, job)
-                if self._sessions is not None
-                else self._ssh_target(job)
-            )
+            if self._ssh_target is not None:
+                target = (
+                    await self._sessions.run_async(self._ssh_target, job)
+                    if self._sessions is not None
+                    else self._ssh_target(job)
+                )
         except Exception as error:
             raise _target_validation_error(job, error) from error
-        if target is not None and target != allowed:
+        if target != allowed:
             raise CronJobValidationError(
                 "This job targets a different SSH working directory. Ask the user to schedule it."
             )

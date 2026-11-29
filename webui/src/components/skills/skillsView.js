@@ -221,7 +221,12 @@ export function filterSkills(
           !['unavailable', 'invalid'].includes(entry.status)
         )
           return false;
-      } else if (status !== 'all' && entry.status !== status) return false;
+      } else if (
+        status === 'disabled'
+          ? !entry.disabled
+          : status !== 'all' && entry.status !== status
+      )
+        return false;
       const text = [
         entry.name,
         entry.description,
@@ -256,6 +261,7 @@ export function skillStatusVariant(entry) {
     case 'unavailable':
       return 'warn';
     case 'disabled':
+    case 'last_scanned':
       return 'neutral';
     default:
       return 'error';
@@ -270,6 +276,8 @@ export function skillStatusLabel(entry) {
       return t('skills.status.unavailable');
     case 'disabled':
       return t('skills.status.disabled');
+    case 'last_scanned':
+      return t('skills.status.lastScanned');
     default:
       return t('skills.status.invalid');
   }

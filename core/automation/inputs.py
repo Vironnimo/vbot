@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from core.computers.ssh import SshDirectory
 from core.config_validation import (
     JsonDiagnostic,
     JsonValidationReport,
@@ -32,12 +33,15 @@ from core.json_documents import (
     write_json_document,
 )
 from core.projects import AgentOverrides
+from core.projects._ssh_repository import require_source_access
+from core.projects.projects import SshProjectAccessError
 from core.runs import SILENT_ANSWER
 from core.secrets import WEBHOOK_SECRETS, SecretStoreError
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.utils.errors import VBotError
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -54,8 +58,9 @@ _SHAPE = json_document(
     {
         "inputs": json_list(
             json_object(
-                _FIELDS,
+                _FIELDS | {"ssh_target"},
                 {
+                    "ssh_target": json_object({"host", "path", "platform"}),
                     "run_overrides": json_object(_OVERRIDES),
                 },
             ),
@@ -121,6 +126,10 @@ def validate_inputs_data(data: Any) -> list[JsonDiagnostic]:
         if not isinstance(row.get("enabled", True), bool):
             add_error(diagnostics, f"{path}.enabled", "must be a boolean")
         try:
+            _stored_target(row)
+        except ValueError as error:
+            add_error(diagnostics, f"{path}.ssh_target", str(error))
+        try:
             input_overrides(
                 {
                     key: value
@@ -142,6 +151,21 @@ def validate_inputs_file(path: Path) -> JsonValidationReport:
 
 
 _FORMAT = JsonDocumentFormat("direct inputs", 1, _SHAPE, validate_inputs_data)
+
+
+def _stored_target(row: dict[str, Any]) -> SshDirectory | None:
+    value = row.get("ssh_target")
+    return None if value is None else SshDirectory.from_dict(value)
+
+
+def _credential_key(row: dict[str, Any]) -> str:
+    """Secrets, request history and Sessions belong to this input at this SSH target."""
+    identity = str(row["id"])
+    directory = _stored_target(row)
+    if directory is None:
+        return identity
+    binding = json.dumps(directory.identity_dict(), sort_keys=True).encode()
+    return f"{identity}_{hashlib.sha256(binding).hexdigest()}"
 
 
 class DirectInputService:
@@ -191,7 +215,7 @@ class DirectInputService:
     def payload(self, row: dict[str, Any]) -> dict[str, Any]:
         path = INPUT_PATH + row["id"]
         return {
-            **row,
+            **{key: value for key, value in row.items() if key != "ssh_target"},
             "path": path,
             "url": self._base_url + path if self._base_url else None,
             "reach": self._reach,
@@ -217,6 +241,8 @@ class DirectInputService:
             raise DirectInputError("Unsupported task input setting")
         if "run_overrides" in changes:
             input_overrides(changes["run_overrides"])
+        if previous is not None:
+            await self._check_target(previous)
         row.update(changes)
         diagnostics = validate_inputs_data({"format_version": 1, "inputs": [row]})
         if any(item.severity == "error" for item in diagnostics):
@@ -228,20 +254,35 @@ class DirectInputService:
             row.get("project_id"), row["agent_id"], run_overrides=overrides, require_model=False
         )
         working = await self._resolver.resolve_working_project_async(
-            row.get("project_id"), agent, requested=row.get("working_project_id")
+            row.get("project_id"),
+            agent,
+            requested=row.get("working_project_id"),
         )
         row["working_project_id"] = working
+        target = await self._live_target(row)
+        row["ssh_target"] = target.identity_dict() if target else None
         if row == previous:
             return self.payload(row)
         rows = [entry for entry in rows if entry["id"] != row["id"]] + [row]
-        if identity is None:
-            await self.rotate_secret(row["id"], creating=True)
+        previous_key = _credential_key(previous) if previous else None
+        key = _credential_key(row)
+        if previous_key != key:
+            await self._issue_secret(key)
         try:
             await _WORKERS.run(self._save, rows)
         except BaseException:
-            if identity is None:
-                await _WORKERS.run(self._secrets.remove_entry, WEBHOOK_SECRETS, row["id"])
+            if previous_key != key:
+                await _WORKERS.run(self._secrets.remove_entry, WEBHOOK_SECRETS, key)
             raise
+        if previous_key is not None and previous_key != key:
+            try:
+                await _WORKERS.run(self._secrets.remove_entry, WEBHOOK_SECRETS, previous_key)
+            except SecretStoreError:
+                # Only the newly published key can authenticate. Returning to a
+                # previous target also replaces its secret before publishing.
+                _LOGGER.warning(
+                    "Could not remove inactive Task input credential (input=%s)", identity
+                )
         _LOGGER.info(
             "Task input %s (input=%s actor=rpc)", "updated" if identity else "created", row["id"]
         )
@@ -256,11 +297,13 @@ class DirectInputService:
         async with self._lock:
 
             async def remove() -> None:
-                self.get(identity)
+                row = self.get(identity)
                 await _WORKERS.run(
                     self._save, [row for row in self.list_inputs() if row["id"] != identity]
                 )
-                await _WORKERS.run(self._secrets.remove_entry, WEBHOOK_SECRETS, identity)
+                await _WORKERS.run(
+                    self._secrets.remove_entry, WEBHOOK_SECRETS, _credential_key(row)
+                )
                 _LOGGER.info("Task input deleted (input=%s actor=rpc)", identity)
 
             await settle_before_cancelling(remove())
@@ -276,36 +319,76 @@ class DirectInputService:
             self._save(rows)
         return tuple(changed)
 
+    async def _live_target(
+        self, row: dict[str, Any], session_id: str | None = None
+    ) -> SshDirectory | None:
+        return await _WORKERS.run(
+            self._resolver.run_target_ssh_directory,
+            row.get("project_id"),
+            row["agent_id"],
+            working_project_id=row.get("working_project_id"),
+            session_id=session_id,
+        )
+
+    async def _check_target(self, row: dict[str, Any], *, require_binding: bool = False) -> None:
+        target = _stored_target(row)
+        if target is not None:
+            require_source_access(target)
+        live = await self._live_target(row)
+        if require_binding and live != target:
+            raise DirectInputError("Update the Task input to authorize its current directory.")
+
     async def secret(self, identity: str) -> str:
-        self.get(identity)
-        value = await _WORKERS.run(self._secrets.entry, WEBHOOK_SECRETS, identity)
+        async with self._lock:
+            row = self.get(identity)
+            await self._check_target(row, require_binding=True)
+            return await self._read_secret(_credential_key(row))
+
+    async def _read_secret(self, key: str) -> str:
+        value = await _WORKERS.run(self._secrets.entry, WEBHOOK_SECRETS, key)
         if not value:
             raise DirectInputError("Task input has no secret; replace it to create one")
         return value
 
-    async def rotate_secret(self, identity: str, *, creating: bool = False) -> str:
-        if not creating:
-            self.get(identity)
+    async def _issue_secret(self, key: str) -> str:
         value = "vbi_" + secrets.token_urlsafe(32)
-        await _WORKERS.run(self._secrets.set_entry, WEBHOOK_SECRETS, identity, value)
-        if not creating:
-            _LOGGER.info("Task input secret rotated (input=%s actor=rpc)", identity)
+        await _WORKERS.run(self._secrets.set_entry, WEBHOOK_SECRETS, key, value)
         return value
 
-    async def authenticate(self, identity: str, authorization: str, *, submitting: bool) -> bool:
+    async def rotate_secret(self, identity: str) -> str:
+        async with self._lock:
+            row = self.get(identity)
+            await self._check_target(row, require_binding=True)
+            value = await self._issue_secret(_credential_key(row))
+            _LOGGER.info("Task input secret rotated (input=%s actor=rpc)", identity)
+            return value
+
+    async def authenticate(
+        self, identity: str, authorization: str, *, submitting: bool
+    ) -> str | None:
         try:
             row = self.get(identity)
-            expected = await self.secret(identity)
+            key = _credential_key(row)
+            expected = await self._read_secret(key)
         except DirectInputError, SecretStoreError:
-            row, expected = {}, self._decoy
+            row, expected, key = {}, self._decoy, ""
         scheme, _, token = authorization.partition(" ")
         valid = hmac.compare_digest(expected.encode(), token.encode())
-        return (
-            bool(row)
+        if (
+            row
             and (not submitting or row.get("enabled", True))
             and scheme.lower() == "bearer"
             and valid
-        )
+        ):
+            if "ssh_target" not in row:
+                # Legacy credentials may have been issued before target authorization.
+                try:
+                    with ssh_work_scope(False):
+                        await self._live_target(row)
+                except SshProjectAccessError:
+                    return None
+            return key
+        return None
 
     async def submit(
         self, identity: str, body: dict[str, Any], *, request_id: str
@@ -335,10 +418,11 @@ class DirectInputService:
                 ensure_ascii=True,
             ).encode()
         ).hexdigest()
-        input_id = f"{identity}:{request_id}"
+        row = self.get(identity)
+        key = _credential_key(row)
+        input_id = f"{key}:{request_id}"
         prior = await self._chat.lookup_accessor_input(input_id, request_hash=digest)
         if prior is None:
-            row = self.get(identity)
             values = {
                 key: value
                 for key, value in row.get("run_overrides", {}).items()
@@ -361,28 +445,37 @@ class DirectInputService:
                 )
                 if (
                     await self._sessions.metadata_value_async(session.address, "input_source_id")
-                    != identity
+                    != key
                 ):
                     raise DirectInputNotFoundError("Session does not belong to this task input")
                 generation = session.generation_id
-            await self._chat.submit_accessor_input(
-                row["agent_id"],
-                prompt,
-                input_id=input_id,
-                request_hash=digest,
-                project_id=row.get("project_id"),
-                session_id=session_id,
-                new_session=session_id is None,
-                working_project_id=row.get("working_project_id"),
-                run_overrides=overrides,
-                input_source_id=identity,
-                expected_generation_id=generation,
-                context_note=_task_input_note(row["name"]),
-            )
-        return await self.result(identity, request_id)
+            target = _stored_target(row)
+            with ssh_work_scope(target or False):
+                if await self._live_target(row, session_id) != target:
+                    raise DirectInputError(
+                        "The working directory changed. Update this Task input before submitting."
+                    )
+                await self._chat.submit_accessor_input(
+                    row["agent_id"],
+                    prompt,
+                    input_id=input_id,
+                    request_hash=digest,
+                    project_id=row.get("project_id"),
+                    session_id=session_id,
+                    new_session=session_id is None,
+                    working_project_id=row.get("working_project_id"),
+                    run_overrides=overrides,
+                    input_source_id=key,
+                    expected_generation_id=generation,
+                    context_note=_task_input_note(row["name"]),
+                )
+        return await self.result(identity, request_id, credential_key=key)
 
-    async def wait(self, identity: str, request_id: str, timeout: float) -> dict[str, Any]:
-        record = await self._sessions.lookup_accessor_input_async(f"{identity}:{request_id}")
+    async def wait(
+        self, identity: str, request_id: str, timeout: float, *, credential_key: str | None = None
+    ) -> dict[str, Any]:
+        key = credential_key or _credential_key(self.get(identity))
+        record = await self._sessions.lookup_accessor_input_async(f"{key}:{request_id}")
         if record is None:
             raise DirectInputNotFoundError("Request not found")
         submission = await self._chat.lookup_accessor_input(
@@ -396,14 +489,14 @@ class DirectInputService:
                         queued = submission.queued_item.future
                         await asyncio.wait((queued,))
                         if queued.cancelled():
-                            return await self.result(identity, request_id)
+                            return await self.result(identity, request_id, credential_key=key)
                         run = queued.result()
                     if run is not None:
                         await run.wait()
             except Exception as error:
                 # Terminal failures are returned as durable status. A deadline
                 # ends only the HTTP wait, never the accepted work.
-                settled = await self.result(identity, request_id)
+                settled = await self.result(identity, request_id, credential_key=key)
                 if settled["status"] not in {
                     "completed",
                     "failed",
@@ -413,11 +506,13 @@ class DirectInputService:
                     "unavailable",
                 } and not isinstance(error, TimeoutError):
                     raise
-        return await self.result(identity, request_id)
+        return await self.result(identity, request_id, credential_key=key)
 
-    async def result(self, identity: str, request_id: str) -> dict[str, Any]:
-        self.get(identity)
-        record = await self._sessions.lookup_accessor_input_async(f"{identity}:{request_id}")
+    async def result(
+        self, identity: str, request_id: str, *, credential_key: str | None = None
+    ) -> dict[str, Any]:
+        key = credential_key or _credential_key(self.get(identity))
+        record = await self._sessions.lookup_accessor_input_async(f"{key}:{request_id}")
         if record is None:
             raise DirectInputNotFoundError("Request not found")
         status = record.run_status or record.state

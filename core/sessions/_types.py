@@ -287,6 +287,7 @@ class AccessorInputRecord:
     run_status: str | None = None
     attachment_ids: tuple[str, ...] = ()
     fallback_notes: tuple[ChatMessage, ...] = ()
+    task_input: bool = False
 
 
 @dataclass(frozen=True)

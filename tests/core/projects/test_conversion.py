@@ -1,4 +1,4 @@
-"""The conversion of ``project.json`` format versions 1 and 2 to the current version."""
+"""The conversion of ``project.json`` format versions 1 through 3 to the current version."""
 
 from __future__ import annotations
 
@@ -241,3 +241,31 @@ def test_conversion_writes_the_tool_whitelist_into_tool_overrides(
     assert ProjectStore(data_dir).get("repo").overrides["reviewer"]["tool_access"]["allowed"] == [
         "read"
     ]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_version_three_project_keeps_its_location_and_refuses_legacy_readers(
+    data_dir: Path, remote: bool
+) -> None:
+    from core.json_documents import validate_format_version
+    from core.projects import ProjectError
+
+    cwd = "/srv/repo" if remote else str(data_dir)
+    source = _write_v1(data_dir, Path(cwd), version=3, cwd=cwd, sources=[], future={"value": 1})
+    previous = json.loads(source.read_text("utf-8"))
+    if remote:
+        previous["ssh_directory"] = {"host": "build", "path": cwd, "future": 2}
+        source.write_text(json.dumps(previous), "utf-8")
+    with pytest.raises(ProjectError):
+        ProjectStore(data_dir).get("repo")
+    from core.storage.layout import DataDirectoryLayout
+
+    legacy = DataDirectoryLayout(data_dir).temporary / "ssh-project-0ab12cd3"
+    (legacy / ("a" * 64)).mkdir(parents=True)
+    assert convert_project_documents(data_dir).converted
+    assert not legacy.exists()
+    restored = json.loads(source.read_text("utf-8"))
+    assert restored == {**previous, "format_version": PROJECT_FORMAT_VERSION}
+    assert not validate_format_version([], restored, 3)
+    project = ProjectStore(data_dir).get("repo")
+    assert (project.ssh_directory is not None) == remote

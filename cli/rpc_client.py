@@ -43,6 +43,22 @@ _LONG_RUNNING_METHODS: frozenset[str] = frozenset(
         "permissions.review_cli",
         "project.rm",
         "session.delete",
+        # These resolve a repository from an existing Project, Session or Agent
+        # default. The client does not know whether the server will use SFTP.
+        "skill.inspect",
+        "skill.set_disabled",
+        "project.show",
+        "project.set",
+        "project.set_override",
+        "project.clear_override",
+        "session.create",
+        "session.fork",
+        "session.create_side_chat",
+        "chat.stream",
+        "chat.edit",
+        "chat.commands",
+        "files.list",
+        "prompt.preview",
         "archive.restore",
         "archive.purge",
         "external.list",
@@ -96,6 +112,20 @@ class RpcPayload:
         )
 
 
+def rpc_timeout(
+    method: str, params: Mapping[str, Any], *, read_seconds: float = RPC_TIMEOUT_SECONDS
+) -> httpx.Timeout | float:
+    """Share long RPC reads across CLI and TUI while retaining bounded connection setup."""
+    import httpx
+
+    verify_search = method == "data_store.status" and params.get("verify_search") is True
+    if method in _LONG_RUNNING_METHODS or verify_search or "ssh_directory" in params:
+        return httpx.Timeout(RPC_TIMEOUT_SECONDS, read=None)
+    if read_seconds != RPC_TIMEOUT_SECONDS:
+        return httpx.Timeout(RPC_TIMEOUT_SECONDS, read=read_seconds)
+    return RPC_TIMEOUT_SECONDS
+
+
 def rpc_call(instance: ServerInstance, method: str, params: dict[str, Any]) -> RpcPayload:
     """Call one server RPC method and return normalized success/error payload."""
 
@@ -104,22 +134,11 @@ def rpc_call(instance: ServerInstance, method: str, params: dict[str, Any]) -> R
     from cli.server_client import http_options
 
     request_body = {"method": method, "params": params}
-    verify_search = method == "data_store.status" and params.get("verify_search") is True
-    # SSH setup checks the remote directory over both SFTP and a shell before
-    # accepting the mutation. The server bounds its own connection attempts.
-    new_session = params.get("new_session")
-    checking_ssh = "ssh_directory" in params or (
-        isinstance(new_session, dict) and "ssh_directory" in new_session
-    )
     if method in _PROGRESS_PHASES:
         operation_progress(_PROGRESS_PHASES[method])
-    elif verify_search:
+    elif method == "data_store.status" and params.get("verify_search") is True:
         operation_progress("Verifying Session search index coverage")
-    timeout: httpx.Timeout | float = (
-        httpx.Timeout(RPC_TIMEOUT_SECONDS, read=None)
-        if method in _LONG_RUNNING_METHODS or verify_search or checking_ssh
-        else RPC_TIMEOUT_SECONDS
-    )
+    timeout = rpc_timeout(method, params)
     url = f"{instance.url}{RPC_PATH}"
     try:
         response = httpx.post(

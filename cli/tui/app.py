@@ -19,6 +19,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Markdown, Static, TextArea
 from textual.worker import Worker
 
+from cli.formatting import ssh_location
 from cli.tui import agent_secrets, composer
 from cli.tui.commands import ConversationCommands
 from cli.tui.completion import (
@@ -364,7 +365,7 @@ class ConversationApp(App[int]):
                 "Local uploads: " + ", ".join(item["filename"] for item in view.attachments)
             )
         if view.mentions:
-            draft.append("Server files: " + ", ".join(view.mentions))
+            draft.append("Mentioned files: " + ", ".join(view.mentions))
         info = self._show("#draft-info", " · ".join(draft))
         info.set_class(not draft, "empty")
 
@@ -385,10 +386,10 @@ class ConversationApp(App[int]):
         where the Agent's default Project does; an Agent without one works in its
         Workspace.
         """
-        if ssh := view.facts.get("ssh_directory") or view.ssh_directory:
-            return f"SSH · {ssh['host']}:{ssh['path']}"
+        if ssh := ssh_location(view.facts.get("ssh_directory") or view.ssh_directory):
+            return f"SSH · {ssh}"
         project_id = view.project if (view.session or view.project_selected) else None
-        if project_id is None and view.session is None:
+        if project_id is None and view.session is None and not view.project_selected:
             address_project = view.agent.partition("@")[2] if "@" in view.agent else ""
             project_id = address_project or self._agent_default_project(view.agent)
         if project_id:
@@ -397,8 +398,8 @@ class ConversationApp(App[int]):
                 None,
             )
             name = str((project or {}).get("display_name") or project_id)
-            if ssh := (project or {}).get("ssh_directory"):
-                return f"{name} · {ssh['host']}:{ssh['path']}"
+            if ssh := ssh_location((project or {}).get("ssh_directory")):
+                return f"{name} · {ssh}"
             cwd = (project or {}).get("cwd")
             return f"{name} · {display_path(str(cwd))}" if cwd else name
         workspace = self._agent_workspace(view.agent)

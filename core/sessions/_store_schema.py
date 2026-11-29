@@ -124,6 +124,8 @@ def session_database_spec(
             Migration("sessions.0018_session_secret_generations", breaks_older=True),
             # An older Run would execute an SSH Session in the local Workspace.
             Migration("sessions.0019_ssh_working_directory", breaks_older=True),
+            # Older takeover workers retry every optional task with unrestricted SSH.
+            Migration("sessions.0020_takeover_ssh_authority", breaks_older=True),
         ),
         after_open=_store_fts._ensure_fts_schema,
         snapshot_facts=_SNAPSHOT_FACTS,

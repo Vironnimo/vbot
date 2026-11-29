@@ -338,7 +338,9 @@ def _execute_edit(
     already = {"already_applied": f"{{where}} already reads as {result}."}
     batch = change_batch(context, {**_EDIT_TEMPLATES, **already}, ssh=ssh)
     operations = _edit_operations(context, arguments["path"], edits, ssh=ssh)
-    run_operations(context, state, batch, operations, one_write=True)
+    interrupted = run_operations(context, state, batch, operations, one_write=True)
+    if interrupted is not None:
+        return interrupted
     [outcome] = batch.results
     refused: list[JsonObject] = [
         {"code": "invalid_arguments", "message": edit[_REFUSED], "label": f"edit {n} of {total}"}
@@ -420,7 +422,9 @@ def _execute_multi_edit(
         ssh=ssh,
     )
     operations = _edit_operations(context, arguments["path"], edits, ssh=ssh, combine=False)
-    run_operations(context, state, batch, operations)
+    interrupted = run_operations(context, state, batch, operations)
+    if interrupted is not None:
+        return interrupted
     outcomes = iter(zip(batch.results, operations, strict=True))
     entries: list[JsonObject] = []
     statuses: list[str] = []
@@ -499,7 +503,9 @@ def _execute_write(
 ) -> JsonObject:
     batch = change_batch(context, _WRITE_TEMPLATES, ssh=ssh)
     operation = content_operation(arguments["path"], arguments["content"])
-    run_operations(context, state, batch, [operation])
+    interrupted = run_operations(context, state, batch, [operation])
+    if interrupted is not None:
+        return interrupted
     return patch_result(
         context, file_reports(context, batch), batch.results, cancelled_paths(batch)
     )

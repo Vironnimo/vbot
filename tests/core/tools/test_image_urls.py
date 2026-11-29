@@ -20,6 +20,7 @@ from curl_cffi.requests.exceptions import CertificateVerifyError, DNSError, Read
 import core.tools._public_http as public_http
 from core.attachments import AttachmentStore
 from core.attachments import attachments as attachment_module
+from core.computers.ssh import SshDirectory
 from core.model_tasks import ImageReadError
 from core.tools._public_http import PublicResponse
 from core.tools.image import ANALYZE_IMAGE_TOOL_NAME
@@ -254,6 +255,7 @@ async def test_download_storage_failures_never_start_analysis(workspace, web, mo
 async def test_data_urls_are_decoded(workspace: Path, web: _Web, address: str) -> None:
     call = _Call(workspace)
 
+    call.context = replace(call.context, ssh_directory=SshDirectory("host", "/work"))
     result = await call([address])
 
     assert result["ok"] is True

@@ -1209,6 +1209,8 @@ export default Object.freeze({
   'skills.status.available': 'Available',
   'skills.status.unavailable': 'Unavailable',
   'skills.status.disabled': 'Disabled',
+  'skills.status.lastScanned': 'Last scan',
+  'skills.summary.lastScanned': 'Open to check the current SSH Project.',
   'skills.status.invalid': 'Invalid',
   'skills.enabledToast': 'Skill “{name}” turned on.',
   'skills.disabledToast': 'Skill “{name}” turned off.',

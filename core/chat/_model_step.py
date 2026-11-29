@@ -159,6 +159,7 @@ class ModelStepBoundary:
                     context.session_snapshot.active_messages,
                     replay_policy=target.replay_policy,
                     agent_model=target.model_reference,
+                    server_files=context.ssh_directory is None,
                 )
 
         if isinstance(target.adapter, ProviderAdapter):
@@ -355,7 +356,10 @@ class ModelStepBoundary:
             owner_tool_guard=guard_tool if context.owner_binding is not None else None,
             activity_writer=partial(self._persist_programmatic_activity, context),
             current_skill_context=lambda: (context.skill_project_id, context.skill_registry),
-            tool_repetition_observer=context.tool_progress.repeated_calls.observe,
+            tool_repetition_observer=partial(
+                context.tool_progress.repeated_calls.observe,
+                shell_name=context.ssh_directory.shell_name if context.ssh_directory else None,
+            ),
         )
 
     async def _persist_programmatic_activity(

@@ -178,10 +178,7 @@ def running_output_note(report: CommandReport) -> str:
             "interrupting it and repeating its effects are safe."
         )
     elif report.log_path is not None and report.ssh_host:
-        note = (
-            f" Its raw output is on the vBot server at {model_path(report.log_path)}. "
-            f"Read its output with {_ssh_page_call(report)}."
-        )
+        note = f" Read the received output with {_ssh_page_call(report)}."
     elif report.log_path is not None:
         # A running result shows only the newest output; Agents did not know what a
         # bare log_file field held. A stage's output reaches the file only at its end.
@@ -210,7 +207,7 @@ def output_location(report: CommandReport, output: str) -> str | None:
 
 
 def _ssh_page_call(report: CommandReport) -> str:
-    arguments = {"action": "status", "id": report.command_id, "offset": 1}
+    arguments = {"action": "status", "id": report.command_id, "offset": "1"}
     return f"{BACKGROUND_TASKS_TOOL_NAME} {json.dumps(arguments)}"
 
 
@@ -269,12 +266,16 @@ def stopped_because(
     *subagent* is the Sub-Agent whose Session ran the command when an Agent above
     it reads the text; without it, the text speaks to the Session that ran it.
     """
-    if report.ssh_host:
-        return (
-            f"the SSH connection to {report.ssh_host} closed. "
-            "Check the remote process before retrying."
-        )
     reason = report.stop_reason or "agent"
+    if report.ssh_host:
+        if reason in {"agent", "parent", "user"}:
+            who = {"user": "the user", "agent": "you", "parent": "an ancestor Agent"}[reason]
+            if reason == "agent" and subagent:
+                who = f"Sub-Agent {subagent}"
+            detail = f"{who} stopped the SSH connection."
+        else:
+            detail = _STOP_TEXTS[reason]
+        return f"{detail} Remote processes can keep running. Check their state before retrying."
     if reason == "user" and not delivery:
         return f"the user stopped it after {duration(report.elapsed_seconds)}."
     if reason == "server_restart" and not delivery:
@@ -334,6 +335,11 @@ def _not_run_problem(report: CommandReport) -> tuple[str, bool] | None:
     if report.not_run != "workdir_unavailable":
         return None
     path = model_path(report.workdir)
+    if report.ssh_host:
+        return (
+            f"PowerShell could not enter {path} on {report.ssh_host}. Check the SSH workdir.",
+            False,
+        )
     try:
         directory = is_dir_strict(report.workdir)
     except OSError:
@@ -673,10 +679,7 @@ def _kept_output(report: CommandReport) -> str | None:
     if path is None or report.not_run is not None:
         return None
     if report.ssh_host:
-        return (
-            f"vBot kept the received output on the vBot server at {model_path(path)}. "
-            f"Read its output with {_ssh_page_call(report)}"
-        )
+        return f"read the received output with {_ssh_page_call(report)}"
     if report.stop_reason == "server_restart" or (
         report.stop_reason is not None and holding_stage(report.command) is not None
     ):
@@ -696,6 +699,11 @@ def lost_output(report: CommandReport, *, name_file: bool = True) -> str | None:
     A file that writing stopped short of holds only the bytes written before
     the failure. Its end is not the command's, and the command's effects remain.
     """
+    if report.ssh_host and name_file:
+        lost = lost_output(report, name_file=False)
+        if lost and report.log_path is not None:
+            return f"{lost}. Read the captured output with {_ssh_page_call(report)}"
+        return lost
     loss = report.log_loss
     if report.not_run is not None:
         return None
@@ -988,12 +996,10 @@ class _NotStartedError(Exception):
         self.result = result
 
 
-def _cannot_start(problem: str) -> _NotStartedError:
+def _cannot_start(problem: str, *, tool_name: str = SHELL_MODEL_NAME) -> _NotStartedError:
     """The shell cannot be started on this host for this command; a retry fails the same way."""
     return _NotStartedError(
-        tool_failure(
-            "command_not_started", f"{SHELL_MODEL_NAME} was not run: {problem}", retryable=False
-        )
+        tool_failure("command_not_started", f"{tool_name} was not run: {problem}", retryable=False)
     )
 
 
@@ -1001,9 +1007,10 @@ def _start_failure(
     error: Exception, call: _ShellCall, context: ToolContext, names: ToolNames
 ) -> JsonObject:
     """The failure for a command the manager did not start."""
+    shell_name = context.model_tool_name(SHELL_TOOL_NAME)
     if isinstance(error, CommandCapacityError):
         message = (
-            f"{SHELL_MODEL_NAME} was not run: vBot already runs {error.limit} commands, the "
+            f"{shell_name} was not run: vBot already runs {error.limit} commands, the "
             "most it runs at once."
         )
         if names(BACKGROUND_TASKS_TOOL_NAME):
@@ -1018,7 +1025,7 @@ def _start_failure(
     if isinstance(error, CommandNotStartedError):
         return tool_failure(
             "command_not_started",
-            f"{SHELL_MODEL_NAME} was not run: this turn was cancelled, or vBot is shutting down.",
+            f"{shell_name} was not run: this turn was cancelled, or vBot is shutting down.",
             retryable=False,
         )
     try:
@@ -1030,7 +1037,7 @@ def _start_failure(
         given = call.workdir != context.effective_cwd
         return tool_failure(
             "command_not_started",
-            f"{SHELL_MODEL_NAME} was not run: "
+            f"{shell_name} was not run: "
             + _missing_workdir(
                 call.workdir,
                 given=given,
@@ -1042,7 +1049,9 @@ def _start_failure(
     _LOGGER.warning("Starting a shell command failed", exc_info=error)
     problem, retryable = _launch_problem(error, call, names)
     return tool_failure(
-        "command_not_started", f"{SHELL_MODEL_NAME} was not run: {problem}", retryable=retryable
+        "command_not_started",
+        f"{shell_name} was not run: {problem}",
+        retryable=retryable,
     )
 
 

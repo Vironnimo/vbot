@@ -324,7 +324,9 @@ class ToolEpochPin:
     on_demand: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def start(cls, catalog: LiveToolCatalog, *, keep: Collection[str] = ()) -> ToolEpochPin:
+    def start(
+        cls, catalog: LiveToolCatalog, *, keep: Collection[str] = (), shell_name: str | None = None
+    ) -> ToolEpochPin:
         """Start a new epoch that lists the Tools *catalog* offers now.
 
         The On-demand Tools stay out of the Tool list, except those in *keep*
@@ -352,7 +354,7 @@ class ToolEpochPin:
             on_demand=tuple(
                 sorted(
                     ((name, catalog.on_demand[name]) for name in left_out),
-                    key=lambda entry: (model_tool_name(entry[0]), entry[0]),
+                    key=lambda entry: (model_tool_name(entry[0], shell_name=shell_name), entry[0]),
                 )
             ),
         )

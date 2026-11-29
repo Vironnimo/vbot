@@ -102,7 +102,7 @@ class PromptRenderInputs:
         ssh_location = ""
         workspace_role = " (your working directory unless a Working Project is set)"
         if ssh_directory is not None:
-            os_name = "Windows" if ssh_directory.platform == "windows" else "Linux"
+            os_name = ssh_directory.os_name
             ssh_location = (
                 f"\n- SSH host: `{ssh_directory.host}`"
                 f"\n- Working directory: `{ssh_directory.display_path}`"

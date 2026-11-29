@@ -1,8 +1,13 @@
 """Working-directory identity, server-side OpenSSH invocation, and SFTP bounds."""
 
 import base64
+import errno
+import io
+import os
 import shlex
 import stat
+from contextlib import nullcontext
+from subprocess import Popen
 from unittest.mock import MagicMock
 
 import paramiko
@@ -10,8 +15,9 @@ import pytest
 from paramiko import sftp
 from paramiko.message import Message
 
-from core.computers import ssh
-from core.computers._sftp import SftpClient
+from core.computers import _ssh_process, ssh
+from core.computers._sftp import SftpClient, open_sftp
+from core.computers.policy import working_directory_execution
 from core.computers.ssh import SshDirectory, SshError, SshOutcomeUnknown
 
 
@@ -20,12 +26,29 @@ def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
     other = SshDirectory(root.host, "/other")
     assert SshDirectory.from_dict(root.to_dict()) == root
     assert root.computer_id == other.computer_id != SshDirectory("bob@dev", other.path).computer_id
+    observed = SshDirectory(root.host, root.path, os_name="macOS")
+    grant = {"computer_id": root.computer_id, "ssh_directory": root.to_dict()}
+    assert working_directory_execution(grant, observed)["computer_id"] == root.computer_id
     assert root.resolve("link/../name") == "/srv/repo/link/../name"
     assert root.resolve(r"path\name") == r"/srv/repo/path\name"
     assert root.resolve("D:/notes") == "/srv/repo/D:/notes"
     windows = SshDirectory("dev", r"C:\code\project", "windows")
     assert windows.path == "/C:/code/project"
     assert windows.resolve(r"D:\data\file") == "/D:/data/file"
+    assert windows.resolve("/D:") == windows.resolve("D:/") == "/D:/"
+    assert windows.resolve("/D:/file") == "/D:/file"
+    assert windows.resolve(r"~\file") == "~/file"
+    assert windows.resolve(r"~\file", home="/C:/Users/dev") == "/C:/Users/dev/file"
+    assert root.resolve("./~/file") == "/srv/repo/~/file"
+    with pytest.MonkeyPatch.context() as patch:
+        files = MagicMock(spec=SftpClient)
+        files.realpath.return_value = "/home/dev"
+        patch.setattr(SshDirectory, "sftp", lambda self: nullcontext(files))
+        assert root.resolve_workdir("~/projects") == "/home/dev/projects"
+        files.realpath.assert_called_once_with(".")
+    for ambiguous in ["/Windows/System32", r"\Windows", "/D:relative", "D:relative", "D:"]:
+        with pytest.raises(ValueError):
+            windows.resolve(ambiguous)
     assert SshDirectory("win", "C:/", "windows").path == "/C:/"
     for host in ["-F", "dev host", "dev;bad", "user:password@dev", "dev\nname"]:
         with pytest.raises(ValueError):
@@ -67,6 +90,13 @@ def test_shell_and_pty_use_a_verified_target_and_no_local_project_environment(
     ]
     assert "VBOT_TEST_CREDENTIAL" not in ssh.ssh_client_env()
     assert "SSH_ASKPASS" not in ssh.ssh_client_env()
+    argument = r"O'Reilly\\folder"
+    login_command = root.program_argv("printf", ["%s", argument])[-1]
+    # A fish login shell reduces consecutive backslashes inside a single
+    # quoted word. Separate them from its data while preserving the Bash argv.
+    assert "Reilly\\\\folder" not in login_command
+    launch = shlex.split(shlex.split(login_command)[2])[-1]
+    assert shlex.split(launch) == ["exec", "printf", "%s", argument]
     windows = SshDirectory("win", "C:/O\u2019Neill", "windows")
     args = windows.program_argv("program.exe", ["", 'one"quote', "two three"])
     source = base64.b64decode(args[-1].split()[-1]).decode("utf-16le")
@@ -76,6 +106,151 @@ def test_shell_and_pty_use_a_verified_target_and_no_local_project_environment(
     interactive = windows.shell_argv(None, pty=True)[-1]
     setup = base64.b64decode(interactive.split()[-1]).decode("utf-16le")
     assert "-NoExit" in interactive and "catch" in setup and "exit 1" in setup
+
+
+@pytest.mark.parametrize(
+    ("canonical", "posix_reply", "shell_checks", "expected", "os_name"),
+    [
+        ("/real/work", b"vbot-ssh-shell\nLinux", [True], "linux", "Linux"),
+        ("/real/work", b"vbot-ssh-shell\nDarwin", [True], "linux", "macOS"),
+        ("/real/work", b"vbot-ssh-shell\nother", [True], "linux", "POSIX"),
+        ("/D:/real/work", None, [True, True], "windows", "Windows"),
+        ("/work", None, [False], None, None),
+        ("/work", b"vbot-ssh-shell", [False], None, None),
+    ],
+)
+def test_checked_requires_sftp_and_shell_to_reach_the_observed_directory(
+    monkeypatch, canonical, posix_reply, shell_checks, expected, os_name
+) -> None:
+    candidate = SshDirectory("test-host", "/requested")
+    files = MagicMock(spec=SftpClient)
+    files.realpath.return_value = canonical
+    files.stat.return_value.mode = stat.S_IFDIR
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(files))
+    monkeypatch.setattr(ssh, "_ssh_executable", lambda: "/system/ssh")
+    probe = MagicMock(side_effect=shell_checks)
+    posix = MagicMock(return_value=posix_reply)
+    monkeypatch.setattr(_ssh_process, "probe_output", posix)
+    monkeypatch.setattr(_ssh_process, "probe_command", probe)
+    if expected is None:
+        with pytest.raises(SshError):
+            candidate.checked()
+    else:
+        checked = candidate.checked()
+        assert (checked.host, checked.path, checked.platform) == (
+            candidate.host,
+            canonical,
+            expected,
+        )
+        assert checked.os_name == SshDirectory.from_dict(checked.to_dict()).os_name == os_name
+        older = SshDirectory.from_dict(checked.identity_dict())
+        assert checked == older and hash(checked) == hash(older)
+        argv = probe.call_args.args[0]
+        if expected == "windows":
+            script = base64.b64decode(argv[-1].split()[-1]).decode("utf-16le")
+            assert checked.display_path in script
+        else:
+            assert checked.path in argv[-1]
+    files.realpath.assert_called_once_with(candidate.path)
+    files.stat.assert_called_once_with(canonical)
+    assert probe.call_count == len(shell_checks)
+
+    files.stat.return_value.mode = stat.S_IFREG
+    probe.reset_mock()
+    with pytest.raises(NotADirectoryError):
+        candidate.probe()
+    probe.assert_not_called()
+
+
+def _ssh_process_double(monkeypatch, stdout=b"", stderr=b"", code=0):
+    process = MagicMock(spec=Popen)
+    process.stdin = MagicMock()
+    process.stdin.write.side_effect = len
+    process.stdout = io.BytesIO(stdout)
+    rfd, wfd = os.pipe()
+    process.stderr = os.fdopen(rfd, "rb")
+    with os.fdopen(wfd, "wb") as diagnostic:
+        diagnostic.write(stderr)
+    process.wait.return_value = code
+    monkeypatch.setattr(_ssh_process.subprocess, "Popen", lambda *args, **kwargs: process)
+    return process
+
+
+def test_probe_checks_status_marker_and_output_bound(monkeypatch) -> None:
+    for output, code, ok in [
+        (b"test\n", 0, True),
+        (b"test", 2, False),
+        (b"test" + b" " * 4093, 0, False),
+    ]:
+        process = _ssh_process_double(monkeypatch, output, code=code)
+        assert _ssh_process.probe_command(["ssh"], b"test", request=b"setup") is ok
+        process.stdin.write.assert_called_once_with(b"setup")
+        assert process.stdout.closed and process.stderr.closed
+
+
+def test_pipe_failure_keeps_classified_diagnostics_and_releases_pipes(monkeypatch) -> None:
+    process = _ssh_process_double(
+        monkeypatch, stderr=b"Host key verification failed: private data\n"
+    )
+    process.stdin.write.side_effect = OSError(errno.EINVAL, "closed Windows CRT pipe")
+    process.stdin.close.side_effect = OSError(errno.EINVAL, "closed Windows CRT pipe")
+    with _ssh_process.open_ssh(["ssh"], timeout=10) as channel:
+        with pytest.raises(SshError) as failure:
+            channel.send(b"request")
+        assert "known_hosts" in str(failure.value) and "private data" not in str(failure.value)
+        with pytest.raises(SshError):
+            channel.recv(1)
+        channel._expire()
+        with pytest.raises(SshError) as timed_out:
+            channel.recv(1)
+        assert str(timed_out.value) != str(failure.value)
+    assert process.stdout.closed and process.stderr.closed
+    process.stdin.close.assert_called()
+
+    # A local helper still holding the writing end cannot strand teardown.
+    process = _ssh_process_double(monkeypatch)
+    process.stderr.close()
+    reader, writer = os.pipe()
+    process.stderr = os.fdopen(reader, "rb")
+    with os.fdopen(writer, "wb"):
+        with _ssh_process.open_ssh(["ssh"], timeout=10):
+            pass
+        assert process.stderr.closed
+
+
+def _packet(kind: int, body: Message) -> bytes:
+    packet = bytes([kind]) + bytes(body)
+    return len(packet).to_bytes(4) + packet
+
+
+@pytest.mark.parametrize("failure", ["pipe", sftp.SFTP_CONNECTION_LOST, sftp.SFTP_NO_CONNECTION])
+def test_interrupted_wire_write_preserves_uncertain_outcome_without_cleanup(
+    monkeypatch, failure
+) -> None:
+    version = _packet(sftp.CMD_VERSION, Message().add_int(3))
+    opened = _packet(sftp.CMD_HANDLE, Message().add_int(1).add_string("opened"))
+    status = (
+        b""
+        if failure == "pipe"
+        else _packet(
+            sftp.CMD_STATUS,
+            Message().add_int(2).add_int(failure).add_string("remote detail").add_string(""),
+        )
+    )
+    process = _ssh_process_double(monkeypatch, version + opened + status)
+    sent = []
+
+    def write(packet):
+        sent.append(packet[4])
+        if failure == "pipe" and packet[4] == sftp.CMD_WRITE:
+            raise OSError(errno.EINVAL, "closed Windows CRT pipe")
+        return len(packet)
+
+    process.stdin.write.side_effect = write
+    process.stdin.close.side_effect = OSError(errno.EINVAL, "closed Windows CRT pipe")
+    with open_sftp(["ssh"]) as files, pytest.raises(SshOutcomeUnknown):
+        files.write_bytes("/temporary", b"data", exclusive=True)
+    assert sent == [sftp.CMD_INIT, sftp.CMD_OPEN, sftp.CMD_WRITE]
 
 
 def _reply(*values: str) -> Message:

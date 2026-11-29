@@ -20,6 +20,7 @@ from core.projects import (
     ProjectNotFoundError,
     ProjectStore,
 )
+from core.projects.projects import SshProjectAccessError
 from core.settings import PROJECT_ID_PATTERN
 from core.tools._permission_preflight import authorize_paths
 from core.tools.arguments import required_string
@@ -105,6 +106,15 @@ ProjectContextRendererResolver = Callable[[], ProjectContextRenderer]
 ProjectSkillsResolver = Callable[[str], list[Any]]
 
 
+def _work_location_mismatch() -> JsonObject:
+    return tool_failure(
+        "project_work_location_mismatch",
+        f"{_NO_LOAD} This Project uses a different working location. "
+        "Ask the user to start a Session in that Project.",
+        retryable=False,
+    )
+
+
 def make_project_handler(
     projects: ProjectStore,
     get_renderer: ProjectContextRendererResolver,
@@ -121,12 +131,7 @@ def make_project_handler(
             project.ssh_directory.display_path if project.ssh_directory else model_path(project.cwd)
         )
         if project.ssh_directory != context.ssh_directory:
-            return tool_failure(
-                "project_work_location_mismatch",
-                f"{_NO_LOAD} This Project uses a different working location. "
-                "Ask the user to start a Session in that Project.",
-                retryable=False,
-            )
+            return _work_location_mismatch()
         if project.ssh_directory:
             context.permissions.require_ssh_access()
         else:
@@ -260,6 +265,8 @@ def make_project_handler(
         except PermissionDenied:
             # Tool execution reports the refusal as permission_denied.
             raise
+        except SshProjectAccessError:
+            return _work_location_mismatch()
         except InvalidProjectIdError, ProjectNotFoundError:
             return tool_failure(
                 "project_not_found",

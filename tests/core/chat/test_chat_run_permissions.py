@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -22,7 +23,7 @@ from core.permissions import (
     PermissionRules,
     normalize_permission_rules,
 )
-from core.projects import AgentOverrides
+from core.projects import AgentOverrides, Project, ProjectStore
 from core.prompts import BlockDefinition
 from core.sessions import SUBAGENT_PARENT_META_KEY, SessionAddress, is_prompt_block_change_note
 from core.skills.policy import SkillPackageRef
@@ -684,6 +685,46 @@ async def test_permission_change_during_resolution_applies_before_the_tool_runs(
     first, second = seen
     assert first.permissions.restricted == (change == "transient_grant")
     assert second.permissions.check_path(outside, "write") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["same_host_new_path", "revoke_full_access"])
+async def test_ssh_tool_checks_the_project_and_permissions_after_the_model_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    runtime, seen = _runtime(tmp_path, None)
+    store = ProjectStore(tmp_path / "projects", sessions=runtime.chat_sessions)
+    target = SshDirectory("devbox", "/work")
+    project = replace(
+        store.create("remote", "Remote", tmp_path), cwd=target.path, ssh_directory=target
+    )
+    runtime.projects._projects["remote"] = project
+    monkeypatch.setattr(Project, "repository_root", lambda self, **kwargs: tmp_path)
+    session = runtime.chat_sessions.create("coder", working_project_id="remote")
+    send = runtime.adapter.send
+
+    async def change_during_request(*args: Any, **kwargs: Any) -> Any:
+        response = await send(*args, **kwargs)
+        if change == "same_host_new_path":
+            runtime.projects._projects["remote"] = replace(
+                project, cwd="/other", ssh_directory=replace(target, path="/other")
+            )
+        else:
+            runtime.agents._agent = replace(
+                runtime.agents._agent,
+                permission_rules=normalize_permission_rules({"write": "scratch"}),
+            )
+            with document_change(tmp_path / "data" / "settings.json"):
+                pass
+        return response
+
+    monkeypatch.setattr(runtime.adapter, "send", change_during_request)
+    with pytest.raises(ChatError, match="working directory changed|requires Full access"):
+        await build_chat_loop(runtime).send("coder", "Run the probe", session_id=session.id)
+    assert seen == []
+    [refusal] = [m for m in history(runtime, session.id) if m.role == "tool"]
+    assert json.loads(cast(str, refusal.content))["error"]["code"] == "tool_not_allowed"
+    assert len(runtime.adapter.requests) == 1
 
 
 @pytest.mark.asyncio

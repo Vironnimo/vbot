@@ -272,6 +272,9 @@ export const fileMentionStatusLabel = (block) => {
   if (block?.status === 'not_text') {
     return t('chat.fileMention.notText');
   }
+  if (block?.status === 'unreadable') {
+    return t('chat.fileMention.unreadable');
+  }
   if (block?.status === 'missing') {
     return t('chat.fileMention.missing');
   }

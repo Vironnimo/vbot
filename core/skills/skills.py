@@ -793,6 +793,11 @@ class _ParsedSkillFiles:
     def read(
         self, skill_file: Path, resolved: Path
     ) -> tuple[SkillMetadata | None, ValidationResult]:
+        from core.projects._source_cache import SnapshotPath
+
+        # Process-wide memoization must not pin retired repository snapshots.
+        if isinstance(resolved, SnapshotPath):
+            return _read_skill_metadata(skill_file)
         try:
             status = os.stat(resolved)
         except OSError:

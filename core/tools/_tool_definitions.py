@@ -211,6 +211,11 @@ class Tool:
     # strings) with values on the handler's copy only (``core.secrets``).
     secret_sinks: Mapping[str, str] = field(default_factory=dict, compare=False)
 
+    @property
+    def supports_ssh_working_directory(self) -> bool:
+        """Whether the Tool can serve any call with an SSH working directory."""
+        return "local_working_directory" not in self.constraints
+
     def __post_init__(self) -> None:
         if self.summary is not None:
             if not isinstance(self.summary, str) or not self.summary.strip():

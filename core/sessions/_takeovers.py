@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from core.computers.ssh import SshDirectory
 from core.sessions import _store_attachments, _store_values
 from core.sessions._types import SessionAddress
 from core.utils.surrogates import replace_lone_surrogates
@@ -29,6 +31,7 @@ class SessionTakeover:
     target_selection: CurrentSelection | None
     task: str | None = field(repr=False)
     reply_surface: str
+    ssh_authority: bool | SshDirectory = False
 
 
 @dataclass(frozen=True)
@@ -64,7 +67,8 @@ def record(
         "INSERT INTO session_takeovers (operation_id, session_key, source_project_id, "
         "source_agent_id, source_session_id, target_project_id, target_agent_id, target_session_id,"
         " source_incarnation, target_created_at, target_updated_at, target_current_session_id, "
-        "sealed_task, reply_surface) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "sealed_task, reply_surface, ssh_authority_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             takeover.operation_id,
             session_key,
@@ -74,6 +78,11 @@ def record(
             *target_selection,
             sealed_task,
             takeover.reply_surface,
+            json.dumps(
+                takeover.ssh_authority.to_dict()
+                if isinstance(takeover.ssh_authority, SshDirectory)
+                else takeover.ssh_authority
+            ),
         ),
     )
     if takeover.task is not None:
@@ -89,8 +98,8 @@ def pending(connection: sqlite3.Connection) -> tuple[PendingSessionTakeover, ...
         "SELECT t.operation_id, t.source_project_id, t.source_agent_id, t.source_session_id, "
         "t.source_incarnation, t.target_project_id, t.target_agent_id, t.target_session_id, "
         "t.target_created_at, t.target_updated_at, t.target_current_session_id, "
-        "t.sealed_task, t.reply_surface, s.generation_id, s.state, s.project_id, s.agent_id, "
-        "s.session_id "
+        "t.sealed_task, t.reply_surface, t.ssh_authority_json, s.generation_id, s.state, "
+        "s.project_id, s.agent_id, s.session_id "
         "FROM session_takeovers AS t JOIN sessions AS s USING (session_key) "
         "ORDER BY t.session_key"
     ):
@@ -105,6 +114,12 @@ def pending(connection: sqlite3.Connection) -> tuple[PendingSessionTakeover, ...
             if row["target_current_session_id"] is not None
             else None
         )
+        raw_authority = json.loads(row["ssh_authority_json"] or "false")
+        authority = (
+            SshDirectory.from_dict(raw_authority)
+            if isinstance(raw_authority, dict)
+            else raw_authority is True
+        )
         result.append(
             PendingSessionTakeover(
                 SessionTakeover(
@@ -115,6 +130,7 @@ def pending(connection: sqlite3.Connection) -> tuple[PendingSessionTakeover, ...
                     selection,
                     None,
                     row["reply_surface"],
+                    authority,
                 ),
                 row["generation_id"],
                 row["state"] == "live" and _store_values._address(row) == target,

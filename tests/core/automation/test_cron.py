@@ -65,15 +65,25 @@ async def test_jobs_can_target_only_an_authorized_ssh_directory(tmp_path: Path) 
     for denied in (None, other):
         with pytest.raises(CronJobValidationError, match="SSH working directory"):
             await service.create_job(**fields, allowed_ssh_directory=denied)
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.create_job(**{**fields, "project_id": None}, allowed_ssh_directory=remote)
     assert service.list_jobs() == []
     job = await service.create_job(**fields, allowed_ssh_directory="operator")
     with pytest.raises(CronJobValidationError, match="SSH working directory"):
         await service.update_job(job.id, prompt="another task", allowed_ssh_directory=other)
     with pytest.raises(CronJobValidationError, match="SSH working directory"):
         await service.enable_job(job.id)
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.update_job(job.id, project_id=None, allowed_ssh_directory=remote)
     assert service.get_job(job.id) == job
     enabled = await service.enable_job(job.id, allowed_ssh_directory=remote)
     assert enabled.status == "active"
+    local = await service.create_job(
+        **{**fields, "project_id": None}, allowed_ssh_directory="operator"
+    )
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.enable_job(local.id, allowed_ssh_directory=remote)
+    assert (await service.enable_job(local.id, allowed_ssh_directory="operator")).status == "active"
 
 
 @pytest.mark.asyncio
@@ -105,6 +115,19 @@ async def test_cron_rechecks_the_default_project_captured_during_resolution(tmp_
     assert service.get_job(pinned.id) == pinned
     moved = await service.update_job(pinned.id, session_id=None, allowed_ssh_directory="operator")
     assert moved.working_project_id == "remote"
+    before = await service.update_job(
+        moved.id, prompt="Use $review", allowed_ssh_directory="operator"
+    )
+    with pytest.raises(CronJobValidationError, match="different Agent"):
+        await service.rename_prompt_skill(moved.id, "another", "review", "check")
+    await service.rename_prompt_skill(moved.id, "dev", "review", "check")
+    after = service.get_job(moved.id)
+    assert after.prompt == "Use $check"
+    assert (after.working_project_id, after.agent_id, after.status) == (
+        before.working_project_id,
+        before.agent_id,
+        before.status,
+    )
 
 
 @pytest.mark.asyncio

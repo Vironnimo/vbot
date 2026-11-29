@@ -390,11 +390,14 @@ describe('ProjectsView list and selection', () => {
 
   it('keeps the chosen SSH target when re-point validation fails and retries with its corrected path', async () => {
     const remote = { host: 'devbox', path: '/srv/shop' };
-    serveProject({ ssh_directory: remote, cwd: remote.path });
+    serveProject({ ssh_directory: remote, cwd: remote.path, cwd_exists: null });
     view.mount();
     await selectDemo();
     expect(document.querySelector('.detail-sub').textContent).toBe(
       'devbox:/srv/shop',
+    );
+    expect(buttonByTestId('project-toggle-demo').textContent).not.toContain(
+      t('projects.rePoint.title'),
     );
     expect(
       inputById('project-edit-auto-load').closest('.path-field'),
@@ -408,10 +411,22 @@ describe('ProjectsView list and selection', () => {
     await waitForCondition(() =>
       document.querySelector('[role="dialog"] form'),
     );
-    const [host, path] = document.querySelectorAll('[role="dialog"] input');
+    let [host, path] = document.querySelectorAll('[role="dialog"] input');
     expect(host.value).toBe(remote.host);
     expect(path.value).toBe(remote.path);
+    setInputValue(path.id, '   ');
+    expect(
+      document.querySelector('[role="dialog"] button[type="submit"]').disabled,
+    ).toBe(true);
     setInputValue(path.id, '/srv/new');
+    const toggle = document.querySelector('[role="dialog"] [role="checkbox"]');
+    toggle.click();
+    flushSync();
+    toggle.click();
+    flushSync();
+    [host, path] = document.querySelectorAll('[role="dialog"] input');
+    expect(host.value).toBe(remote.host);
+    expect(path.value).toBe('/srv/new');
     submitButtonInDialog('Re-point').click();
     await waitForCondition(() =>
       document

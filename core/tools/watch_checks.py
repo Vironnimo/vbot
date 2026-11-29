@@ -251,12 +251,12 @@ class WatchCheckRunner:
                     _shell_start, command, workdir, withheld, self._protected_folders
                 )
                 client_cwd = workdir
-        except HostShellMissingError as error:
-            raise WatchCheckError(f"The {noun} did not run: {error}") from error
         except UnicodeEncodeError:
             raise WatchCheckError(
                 f"The {noun} did not run: the shell request contains an unpaired Unicode surrogate."
             ) from None
+        except (HostShellMissingError, OSError, ValueError) as error:
+            raise WatchCheckError(f"The {noun} did not run: {error}") from error
         try:
             process = await self._launcher.launch(
                 start.argv,
@@ -289,7 +289,11 @@ class WatchCheckRunner:
                 f"The SSH connection to {workdir.host} ended; the command outcome is unknown",
                 transient=False,
             )
-        if (problem := _not_run_problem(code, start, client_cwd, noun)) is not None:
+        displayed_cwd = workdir.display_path if isinstance(workdir, SshDirectory) else str(workdir)
+        if (
+            process.request_received is not True
+            and (problem := _not_run_problem(code, start, displayed_cwd, noun)) is not None
+        ):
             raise WatchCheckError(problem)
         return code, output.text()
 
@@ -517,7 +521,7 @@ def _release(process: ShellProcess) -> None:
         process.close()
 
 
-def _not_run_problem(code: int, start: HostShellStart, workdir: Path, noun: str) -> str | None:
+def _not_run_problem(code: int, start: HostShellStart, workdir: str, noun: str) -> str | None:
     """Why PowerShell did not run the command behind exit ``code``, or ``None``."""
     reason = (
         start.request.not_run_codes.get(code)

@@ -49,11 +49,11 @@ Under Permission Rules a Run learns nothing about a path its rules refuse to rea
 
 ## SSH file operations
 
-For a Session with an SSH working directory, `_ssh_files.py` binds `read`, `apply_patch`, `edit` and `write` to one SFTP channel per call (transport in `computers.md`). Relative and absolute file arguments resolve on that host. Remote file entries cannot be passed to a local filesystem operation. Permission preflight and the handler both require SSH access before connecting.
+For a Session with an SSH working directory, `_ssh_files.py` binds `read`, `apply_patch`, `edit` and `write` to one SFTP channel per call (transport in `computers.md`). Relative and absolute file arguments resolve on that host. Parent traversal follows existing links and canonicalizes missing components before using a path as a lock or stamp key. Remote file entries cannot be passed to a local filesystem operation. The handler checks live SSH access after worker admission. Remote reads recheck it before publishing bytes, media, worked paths or read authority.
 
 The ordinary change planner, file reports and read-before-replace guard operate on remote snapshots. Locks and stamps include the SSH host and canonical remote path. A remote read stamps the actual content digest, since SFTP v3 reports modification times in whole seconds. An inlined SSH `@`-mention calls `record_ssh_read` with the bytes it showed. The edit snapshot ceiling is 16 MiB per file. Larger text reads stream from SFTP. Local path suggestions and local media URLs do not inspect a remote namesake.
 
-A change uploads an exclusive temporary file in the target directory, reapplies its permission bits when replacing, and rechecks source content before installing it. Creation uses a no-clobber rename. Replacement requires the server's atomic rename extension. A connection failure with uncertain effects ends the call without retry. Remote Run change statistics qualify filenames with the host. The public Tool dispatch contract is covered by `tests/core/tools/test_ssh_file_tools.py`.
+A change uploads an exclusive temporary file in the target directory, reapplies its POSIX permission bits on Unix or respects the read-only attribute on Windows, and rechecks source content before installing it. Creation uses a no-clobber rename. Replacement requires the server's atomic rename extension. A lost mutation reply ends the call without retry. Its result identifies the unconfirmed change and retains confirmed earlier changes and their diffs. Remote Run change statistics qualify filenames with the host. The public Tool dispatch contract is covered by `tests/core/tools/test_ssh_file_tools.py`.
 
 ## Agent-facing text
 
@@ -61,6 +61,7 @@ The refusals of `resolve_path` (`core/tools/_tool_context.py`), shown by every T
 
 | Text | Reason |
 |---|---|
+| `vBot could not confirm whether the host applied this change. Check the affected files before repeating it.` | A lost SFTP reply leaves one change uncertain. The result identifies that change and shows confirmed earlier writes. |
 | `SFTP edits support files up to ... MiB` | Names the bounded snapshot size so an Agent can use the remote shell for larger files (F5). |
 | `<tool> was not run: cannot use path "<path>": ` | Says nothing ran and quotes the path as sent, so a trailing space or a URL stays visible (F4). |
 | `Windows file and folder names cannot contain ":". Use another character, such as "-"` | A time stamp such as `meeting 10:30.md` failed as `invalid argument` after creating its folder, and a `:` in a folder name reached a file below the server's working directory (review 2026-10-22). Names the forbidden character and a replacement, so the Agent renames instead of resending (F5). |

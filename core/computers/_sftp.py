@@ -18,6 +18,18 @@ from .ssh import SshError, SshOutcomeUnknown
 
 _MAX_LIST_ENTRIES = 100_000
 _CHUNK = 32 * 1024
+_LINK_FAILURES = (SshError, paramiko.SSHException, EOFError, ConnectionError, paramiko.SFTPError)
+
+
+class _WireClient(paramiko.SFTPClient):
+    def _convert_status(self, msg: Message) -> None:
+        # Paramiko maps both wire-level connection failures to unclassified
+        # OSError(text), the same exception as a remote file-operation refusal.
+        # Peek at the numeric status before that distinction is lost.
+        status = int.from_bytes(msg.get_remainder()[:4])
+        if status in {sftp.SFTP_NO_CONNECTION, sftp.SFTP_CONNECTION_LOST}:
+            raise SshError("The SFTP connection did not complete the operation.")
+        super()._convert_status(msg)  # type: ignore[misc]
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +49,7 @@ class SftpStat:
 def _operation(*, mutation: bool = False) -> Iterator[None]:
     try:
         yield
-    except (SshError, paramiko.SSHException, EOFError, ConnectionError, paramiko.SFTPError) as exc:
+    except _LINK_FAILURES as exc:
         if mutation:
             raise SshOutcomeUnknown(
                 "The SFTP operation was interrupted. Inspect the remote file before repeating it."
@@ -189,6 +201,7 @@ class SftpClient:
             if kind != sftp.CMD_HANDLE:
                 raise SshError("The SFTP server did not open the file.")
             handle = reply.get_string()
+            refused_write: OSError | None = None
             try:
                 try:
                     for offset in range(0, len(data), _CHUNK):
@@ -198,9 +211,14 @@ class SftpClient:
                             sftp.int64(offset),
                             data[offset : offset + _CHUNK],
                         )
-                finally:
-                    self._request(sftp.CMD_CLOSE, handle)
-            except SshError, ConnectionError:
+                except _LINK_FAILURES:
+                    raise
+                except OSError as exc:
+                    refused_write = exc
+                self._request(sftp.CMD_CLOSE, handle)
+                if refused_write is not None:
+                    raise refused_write
+            except _LINK_FAILURES:
                 raise
             except OSError:
                 if exclusive:
@@ -229,11 +247,11 @@ class SftpClient:
 
 
 @contextmanager
-def open_sftp(argv: list[str]) -> Iterator[SftpClient]:
-    with open_ssh(argv, timeout=120) as channel:
+def open_sftp(argv: list[str], *, timeout: float = 120) -> Iterator[SftpClient]:
+    with open_ssh(argv, timeout=timeout) as channel:
         with _operation():
             # Paramiko accepts a socket-like channel that already speaks SFTP.
-            client = paramiko.SFTPClient(cast(paramiko.Channel, channel))
+            client = _WireClient(cast(paramiko.Channel, channel))
         client.logger = logging.Logger("ssh.sftp", level=logging.CRITICAL + 1)
         try:
             yield SftpClient(client)

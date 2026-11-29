@@ -30,20 +30,23 @@ def record_command_stop(
     reason = report.stop_reason
     if reason is None or report.not_run is not None:
         return
+    subject = "the SSH connection" if report.ssh_host else "the command"
     if reason == "user":
-        message = f"You stopped the command after {duration(report.elapsed_seconds)}."
+        message = f"You stopped {subject} after {duration(report.elapsed_seconds)}."
     elif stopped_here or reason == "agent":
         actor = (
             f"Sub-Agent {subagent}"
             if subagent and not stopped_here
             else "The Agent in this Session"
         )
-        message = f"{actor} stopped the command."
+        message = f"{actor} stopped {subject}."
     elif reason == "parent":
         owner = f"Sub-Agent {subagent}" if subagent else "the Agent in this Session"
-        message = f"An Agent above {owner} stopped the command."
+        message = f"An Agent above {owner} stopped {subject}."
     else:
         message = f"Stopped: {stopped_because(report)}"
+    if report.ssh_host and reason in {"user", "agent", "parent"}:
+        message += " Remote processes can keep running."
     context.add_display_notice("warning", message)
 
 

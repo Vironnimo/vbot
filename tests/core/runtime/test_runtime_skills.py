@@ -720,3 +720,77 @@ def test_extension_documentation_keeps_bundled_identity_policy_and_scoped_access
         )
     finally:
         runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_ssh_project_inventory_survives_restart_without_dialling_or_exposing_skill_bodies(
+    config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    from core.computers.ssh import SshDirectory
+    from core.utils.ssh_authority import ssh_work_scope
+    from tests.core.projects.ssh_repository_support import Files
+
+    directory = SshDirectory("work", "/repo")
+    files = Files()
+    files.files[".agents/skills/ship/SKILL.md"] = (
+        b"---\nname: ship\ndescription: Deploy a build.\n---\nPrivate body marker."
+    )
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+    first = Runtime(config, safe_startup_mode="test")
+    first.start()
+    try:
+        registered = first.projects.create("p", "Build", "/repo", ssh_directory=directory)
+        first.refresh_project_skills(registered)
+        live = next(row for row in first.skill_inventory()["skills"] if row["project_id"] == "p")
+    finally:
+        await first.aclose()
+    second = Runtime(config, safe_startup_mode="test")
+    second.start()
+    try:
+        with monkeypatch.context() as offline:
+            offline.setattr(
+                SshDirectory, "sftp", lambda *_: pytest.fail("unexpected SSH connection")
+            )
+            cold = next(
+                row for row in second.skill_inventory()["skills"] if row["project_id"] == "p"
+            )
+            assert (cold["id"], cold["name"], cold["description"], cold["status"]) == (
+                live["id"],
+                "ship",
+                "Deploy a build.",
+                "last_scanned",
+            )
+            assert (
+                b"Private body marker"
+                not in (
+                    DataDirectoryLayout(second.projects.data_dir).artifacts
+                    / "ssh-skill-catalogs/p.json"
+                ).read_bytes()
+            )
+            with ssh_work_scope(False):
+                assert all(row["project_id"] != "p" for row in second.skill_inventory()["skills"])
+        # A shared replacement genuinely depends on the Project layer, which
+        # may shadow a receiver's shared successor. It must verify that layer
+        # live even though only a last-seen manager catalog survived restart.
+        second.agents.create("receiver")
+        write_agent_skill(second.projects.data_dir, "main", "draft", "Draft.")
+        write_agent_skill(second.projects.data_dir, "main", "final", "Successor.")
+        second.skill_policy.set_shared("main", "draft", shared=True, receivers=["receiver"])
+        assert "Private body marker" in second.inspect_skill(cold["id"])["content"]
+        files.reads.clear()
+        deleted = False
+
+        def delete(_refs: object) -> bool:
+            nonlocal deleted
+            deleted = True
+            return True
+
+        with ssh_work_scope(directory):
+            await second.follow_skill_merge("main", "draft", "final", delete)
+        assert deleted
+        assert "/repo/.agents/skills/ship/SKILL.md" in files.reads
+    finally:
+        await second.aclose()

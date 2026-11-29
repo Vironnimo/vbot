@@ -47,6 +47,7 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
     "changes",
     [
         pytest.param({}, id="full"),
+        pytest.param({"ssh_directory": {"host": "build", "path": "/srv/repos/vbot"}}, id="ssh"),
         pytest.param(
             {
                 "display_name": None,
@@ -106,6 +107,16 @@ def test_validate_project_data_accepts_only_identity_and_cwd() -> None:
 @pytest.mark.parametrize(
     ("changes", "diagnostics"),
     [
+        pytest.param(
+            {"ssh_directory": {"host": "build", "path": "/srv/repos/vbot", "future": 1}},
+            [("warning", "$.ssh_directory.future", "unknown SSH directory field: future")],
+            id="unknown-ssh-field",
+        ),
+        pytest.param(
+            {"ssh_directory": {"host": "build", "path": "/other"}},
+            [("error", "$.ssh_directory", "cwd must match the SSH directory path")],
+            id="mismatched-ssh-directory",
+        ),
         pytest.param(
             {"project_id": "bad/slug"},
             [

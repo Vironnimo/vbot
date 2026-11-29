@@ -1,6 +1,7 @@
 <script>
   import Modal from '../ui/Modal.svelte';
   import { t } from '$lib/i18n.js';
+  import { hasProjectLocation } from '$lib/projectsView.js';
   import FormField from '../ui/FormField.svelte';
   import TextField from '../ui/TextField.svelte';
   import PathField from '../ui/PathField.svelte';
@@ -12,10 +13,10 @@
   let { projectsState = $bindable(), projectsController } = $props();
 
   let canSubmitAdd = $derived(
-    (projectsState.addForm.ssh_directory
-      ? projectsState.addForm.ssh_directory.host.trim() &&
-        projectsState.addForm.ssh_directory.path.trim()
-      : projectsState.addForm.cwd.trim()) && !projectsState.addingProject,
+    hasProjectLocation(
+      projectsState.addForm.cwd,
+      projectsState.addForm.ssh_directory,
+    ) && !projectsState.addingProject,
   );
   let removeName = $derived(
     projectsState.removeConfirmProject?.display_name ||
@@ -74,11 +75,8 @@
           <Checkbox
             checked={Boolean(projectsState.addForm.ssh_directory)}
             disabled={projectsState.addingProject}
-            onChange={(next) =>
-              updateAddField(
-                'ssh_directory',
-                next ? { host: '', path: '' } : null,
-              )}>{t('computers.useSsh')}</Checkbox
+            onChange={projectsController.toggleAddSsh}
+            >{t('computers.useSsh')}</Checkbox
           >
           {#if projectsState.addForm.ssh_directory}
             <SshDirectoryFields
@@ -168,12 +166,8 @@
           <Checkbox
             checked={Boolean(projectsState.rePointSshDirectory)}
             disabled={projectsState.rePointing}
-            onChange={(next) => {
-              projectsState.rePointSshDirectory = next
-                ? { host: '', path: '' }
-                : null;
-              projectsState.rePointError = '';
-            }}>{t('computers.useSsh')}</Checkbox
+            onChange={projectsController.toggleRePointSsh}
+            >{t('computers.useSsh')}</Checkbox
           >
           {#if projectsState.rePointSshDirectory}
             <SshDirectoryFields
@@ -225,7 +219,11 @@
           <Button
             variant="primary"
             type="submit"
-            disabled={projectsState.rePointing}
+            disabled={projectsState.rePointing ||
+              !hasProjectLocation(
+                projectsState.rePointCwd,
+                projectsState.rePointSshDirectory,
+              )}
           >
             {projectsState.rePointing
               ? t('projects.rePoint.submitting')

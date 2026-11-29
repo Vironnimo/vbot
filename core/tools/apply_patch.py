@@ -148,7 +148,9 @@ def _execute(
     except _PatchError as error:
         return _request_failure(context, batch, error)
     _label_hunks(operations)
-    run_operations(context, state, batch, operations)
+    interrupted = run_operations(context, state, batch, operations)
+    if interrupted is not None:
+        return interrupted
     # Each hunk, Add, Delete and Move that took effect is one edit.
     edits = sum(outcome["status"] == "applied" for outcome in batch.results)
     return patch_result(

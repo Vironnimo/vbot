@@ -141,6 +141,7 @@ def register(api: ExtensionAPI) -> None:
     api.register_tool_family(TOOL_FAMILY, "Computer Use")
     shared: dict[str, Any] = {
         "requires_opt_in": True,
+        "constraints": ("local_working_directory",),
         "parallel_safe": False,
         "open_input_schema": True,
         "ready": service.ready,

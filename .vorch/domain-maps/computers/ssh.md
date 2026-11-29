@@ -1,7 +1,7 @@
 # SSH working directories
 
 An SSH target is an OpenSSH host or alias (optionally user@host), an absolute
-directory and its verified shell platform. The operator can bind it directly to
+directory and its verified shell family. The operator can bind it directly to
 a Session or configure it on a Project. Directory equality alone never identifies
 a Computer. The Computer id hashes the exact SSH target spelling, including login.
 A server-account SSH configuration change to an alias changes where it connects.
@@ -17,8 +17,13 @@ on the SSH host. vBot installs nothing there.
   and its attributes, identifies the SSH account's actual shell family, and checks
   that its shell can enter the returned path. On Windows, setup also runs the guarded
   PowerShell launcher, which must load its command checks successfully.
-  A Windows SFTP drive path uses the form `/C:/repo`. Agent-supplied relative paths
-  retain symlink-sensitive `..` components until the remote filesystem traverses them.
+  For a Bash target the same check reads `uname -s`. The optional OS name is
+  display metadata. Older Bash bindings report POSIX. Adding an observed OS
+  never changes a Session grant, an input credential, or a Project's identity.
+  A Windows SFTP drive path uses `/C:/repo`; both `/C:` and `C:/` identify
+  the drive root. Root-relative and drive-relative Windows arguments are ambiguous.
+  Agent-supplied relative paths retain symlink-sensitive `..` components until
+  remote traversal. A home-relative file or workdir uses SFTP's canonical home.
 - All SSH launches use the server account's system client, home and a minimal
   environment. They verify known host keys, disable prompts, interactive SSH escape
   commands, proxies, multiplexing and forwarding, and send only the requested remote
@@ -27,15 +32,18 @@ on the SSH host. vBot installs nothing there.
 - A file operation uses one call-scoped SFTP subsystem connection. Paramiko supplies
   the binary SFTP protocol over system SSH stdin/stdout, including seekable read
   handles, bounded listings with metadata, exclusive creates and OpenSSH POSIX rename
-  for overwrite. Each write and its handle close require a success reply. A dropped
+  for overwrite. Windows CRT pipe errors and SFTP connection-loss statuses are
+  transport failures. Each write and its handle close require a success reply. A dropped
   mutation raises `SshOutcomeUnknown`; reconnecting never replays it. No operation
   falls back to a server-side path or process. Setup and SFTP each have bounded waits.
+  SSH stderr is drained independently, retains at most 4 KiB for classification,
+  and can be released without waiting for EOF from a local SSH helper.
 - File Tools and the Project source reader own their path scopes, read limits,
   mutation conflict checks and read-only repository projections. Shell and Terminal
   own command policy, process lifetime, events and output.
 
 - A Run binds file and process Tools to the operator's SSH directory from its Working Project or directly from its Session. Chat passes this through normal and programmatic Tool dispatch and rechecks the binding before remote work. A changed target interrupts the Run. Server-only path consumers refuse remote paths; Assistant file markers in SSH Sessions never resolve against the server.
-- The Extension temporary-execution catalog offers Projects with a server working directory. Its execution API accepts a server path, and refuses a Project on SSH during preparation. Recovered Tool receipts use the Session's current SSH selection and permissions.
+- The Extension temporary-execution catalog offers Projects with a server working directory. Its execution API accepts a server path and refuses a Project on SSH during preparation. Recovered Tool receipts use the Session's current SSH selection and permissions.
 
 An SSH working directory requires Full Access with no restricted inherited ceiling. File and process Tools check `PermissionBoundary.require_ssh_access()` before connecting. The server's path, protected-folder and command checks cannot enforce rules against the remote filesystem. An OpenSSH alias also hides the resolved account and may point back to this server.
 

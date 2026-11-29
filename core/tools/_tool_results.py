@@ -103,7 +103,9 @@ def with_call_note(result: JsonObject, note: str) -> JsonObject:
     return result
 
 
-def tool_failure_for_exception(tool_name: str, error: Exception) -> JsonObject:
+def tool_failure_for_exception(
+    tool_name: str, error: Exception, *, model_name: str | None = None
+) -> JsonObject:
     """Return the failure envelope for an exception that ended one Tool call.
 
     The error code follows what the exception says about the call's state:
@@ -117,7 +119,7 @@ def tool_failure_for_exception(tool_name: str, error: Exception) -> JsonObject:
     it is logged with its traceback.
     Building the envelope never raises, even for an exception without a message.
     """
-    name = model_tool_name(tool_name)
+    name = model_name or model_tool_name(tool_name)
     if isinstance(error, ToolSecretCommitError):
         return tool_failure("secret_unavailable", f"{name} was not run: {error}")
     if isinstance(error, ToolAuthorityUnavailableError):

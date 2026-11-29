@@ -37,19 +37,23 @@ class _Automations:
         self.cron = SimpleNamespace(
             list_jobs=lambda: list(self.cron_jobs),
             get_job=lambda job_id: _find(self.cron_jobs, job_id),
-            update_job=self._edit("cron"),
+            rename_prompt_skill=self._rename_cron_skill,
             can_fire=lambda job: job.fires,
             references_project=lambda job, project_id: (
                 job.project_id == project_id or job.working_project_id == project_id
             ),
         )
 
-    def _edit(self, owner: str) -> Callable[..., Any]:
-        async def edit(item_id: str, *, actor: str, **fields: Any) -> None:
-            assert actor == "tool"
-            self.edits.append((owner, item_id, fields))
+    async def _rename_cron_skill(
+        self, item_id: str, agent_id: str, name: str, new_name: str
+    ) -> None:
+        from core.skills import rename_skill_triggers
 
-        return edit
+        job = _find(self.cron_jobs, item_id)
+        assert job.agent_id == agent_id
+        self.edits.append(
+            ("cron", item_id, {"prompt": rename_skill_triggers(job.prompt, name, new_name)})
+        )
 
     def references(self) -> AutomationReferences:
         return AutomationReferences(bootstrap=cast(Any, self.bootstrap), cron=cast(Any, self.cron))

@@ -33,6 +33,7 @@ from core.chat._tool_result_projection import (
     _read_media_outputs,
     _tool_display_payload,
 )
+from core.chat.errors import ChatError
 from core.chat.events import _emit_tool_context_event, _timing_payload
 from core.chat.messages import ChatMessage, JsonObject, ToolCall, ToolCallRejection
 from core.permissions import (
@@ -51,6 +52,7 @@ from core.tools import (
     ToolContext,
     ToolExecutionConfig,
     ToolExecutor,
+    ToolNotAllowedError,
     tool_failure,
 )
 from core.tools.availability import (
@@ -123,6 +125,14 @@ class ToolRound:
             tool_repetition_observer=context.tool_repetition_observer,
         )
         workspace = _agent_workspace(agent, context.data_root)
+
+        async def refresh_ssh_authority(force: bool) -> tuple[PermissionBoundary, JsonObject]:
+            assert context.approval_refresh_hook is not None
+            try:
+                return await context.approval_refresh_hook(force)
+            except (ChatError, PermissionError, ValueError) as error:
+                # A revoked grant or a changed Project refuses the pending call.
+                raise ToolNotAllowedError(str(error)) from error
 
         async def request_approval(tool_context, reason, requirements, arguments, cwd):
             checked_computer = tool_context.permission_access.computer_id
@@ -230,7 +240,11 @@ class ToolRound:
             subagent_session=context.subagent_session,
             permissions=context.permissions,
             approval_hook=request_approval if context.approval_manager is not None else None,
-            approval_refresh_hook=context.approval_refresh_hook,
+            approval_refresh_hook=(
+                refresh_ssh_authority
+                if context.ssh_directory is not None and context.approval_refresh_hook is not None
+                else context.approval_refresh_hook
+            ),
             execution=context.execution,
             reply_surface=context.reply_surface,
             allowed_tools=_dispatch_allowed_tools(

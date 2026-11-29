@@ -123,6 +123,53 @@ async def test_shell_exit_and_detached_descendant_lifetime_are_independent(
         os.close(write_fd)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "output", "reason"),
+    [
+        (b"R\r\nuser bytes", b"user bytes", None),
+        (b"1\r\n", b"", "workdir_unavailable"),
+        (b"disconnected", b"disconnected", None),
+    ],
+)
+async def test_an_ssh_request_uses_closed_stdin_and_keeps_program_exit_and_output(
+    tmp_path: Path, reply: bytes, output: bytes, reason: str | None
+) -> None:
+    # A real process checks larger-than-pipe input and EOF on the server OS.
+    # Use identical client exit codes for a refusal, a disconnect, and a program exit.
+    base = powershell_request("x", "C:/repo", {})
+    prefix = b"VBOT-SSH-token-"
+    request = PowerShellRequest(b"x" * 100_000, base.not_run_codes, ssh_prefix=prefix)
+    banner = b"SSH banner\n"
+    response = banner + (reply if reply == b"disconnected" else prefix + reply)
+    program = (
+        "import sys; assert len(sys.stdin.buffer.read()) == 100000; "
+        f"sys.stdout.buffer.write({response!r}); sys.exit(7)"
+    )
+    launcher = PipeLauncher(warm=False)
+    process = await launcher.launch(
+        [sys.executable, "-c", program],
+        tmp_path,
+        os.environ,
+        track_process_tree,
+        request,
+        warm=False,
+    )
+    try:
+        received = bytearray()
+        while chunk := await process.read():
+            received.extend(chunk)
+        code = await process.wait()
+        assert bytes(received) == banner + output
+        assert base.not_run_codes.get(code) == reason
+        assert code == 7 or reason is not None
+        assert process.request_received is (reason is None)
+    finally:
+        process.tree.close()
+        process.close()
+        await launcher.aclose()
+
+
 def _tracker(pid: int) -> ProcessTree:
     raise AssertionError("the fake start tracks nothing")
 

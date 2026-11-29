@@ -14,7 +14,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -41,6 +41,16 @@ _HOST = re.compile(
     r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\[?[0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?\]?)\Z"
 )
 _DRIVE = re.compile(r"^/?[A-Za-z]:[/\\]")
+_UNIX_NAMES = {
+    b"Linux": "Linux",
+    b"Darwin": "macOS",
+    b"FreeBSD": "FreeBSD",
+    b"OpenBSD": "OpenBSD",
+    b"NetBSD": "NetBSD",
+    b"SunOS": "Solaris",
+    b"AIX": "AIX",
+    b"DragonFly": "DragonFly BSD",
+}
 _OPTIONS = (
     "BatchMode=yes",
     "ConnectionAttempts=1",
@@ -150,6 +160,12 @@ def _ps_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _login_shell_word(value: str) -> str:
+    # Fish interprets backslash-backslash inside single quotes. Emit quotes and
+    # backslashes outside the quoted runs, where POSIX shells and fish agree.
+    return "'" + re.sub(r"['\\]", lambda m: "'\"'\"'" if m[0] == "'" else "'\\\\'", value) + "'"
+
+
 def _powershell(script: str, *, interactive: bool = False) -> str:
     # The remote account may launch exec requests with cmd.exe or PowerShell.
     # An encoded script crosses either command-line parser as a single argument.
@@ -163,12 +179,17 @@ class SshDirectory:
     host: str
     path: str
     platform: SshPlatform = "linux"
+    os_name: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.host, str) or len(self.host) > 255 or not _HOST.fullmatch(self.host):
             raise ValueError("Enter an SSH host or user@host. Configure its port in SSH config.")
         if self.platform not in ("linux", "windows"):
             raise ValueError("Unknown SSH host platform.")
+        if self.platform == "windows":
+            object.__setattr__(self, "os_name", "Windows")
+        elif self.os_name not in _UNIX_NAMES.values() and self.os_name != "Windows":
+            object.__setattr__(self, "os_name", "POSIX")
         if not isinstance(self.path, str) or any(ord(c) < 32 or ord(c) == 127 for c in self.path):
             raise ValueError("Enter a remote directory without control characters.")
         object.__setattr__(self, "path", _absolute(self.path))
@@ -180,10 +201,16 @@ class SshDirectory:
         host, path = value.get("host"), value.get("path")
         if not isinstance(host, str) or not isinstance(path, str):
             raise ValueError("An SSH working directory requires a host and an absolute path.")
-        return cls(host, path, value.get("platform", "linux"))
+        return cls(host, path, value.get("platform", "linux"), value.get("os_name", ""))
+
+    def identity_dict(self) -> dict[str, str]:
+        return {"host": self.host, "path": self.path, "platform": self.platform}
 
     def to_dict(self) -> dict[str, str]:
-        return {"host": self.host, "path": self.path, "platform": self.platform}
+        value = self.identity_dict()
+        if self.platform != "windows" and self.os_name != "POSIX":
+            value["os_name"] = self.os_name
+        return value
 
     @property
     def computer_id(self) -> str:
@@ -205,21 +232,33 @@ class SshDirectory:
     def display_path(self) -> str:
         return self.native_path(self.path)
 
-    def resolve(self, path: str) -> str:
+    def resolve(self, path: str, *, home: str | None = None) -> str:
         _validate_path(path)
         if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", path):
             raise ValueError("Use a path on the selected SSH host.")
         if self.platform == "windows":
             path = path.replace("\\", "/")
-            if path.startswith("//") or (ntpath.splitdrive(path)[0] and not _DRIVE.match(path)):
+            if _DRIVE.match(path) or re.fullmatch(r"/[A-Za-z]:", path):
+                return _absolute(path)
+            if path.startswith("/") or ntpath.splitdrive(path)[0]:
                 raise ValueError(
                     "Use an absolute remote drive path or a path in the SSH directory."
                 )
-            if _DRIVE.match(path):
-                return _absolute(path)
         if path.startswith("//"):
             raise ValueError("Use a path on the selected SSH host.")
+        if path == "~" or path.startswith("~/"):
+            if home is None:
+                return str(PurePosixPath(path))
+            return str(PurePosixPath(_absolute(home)) / path[1:].lstrip("/"))
         return str(PurePosixPath(posixpath.join(self.path, path)))
+
+    def resolve_workdir(self, path: str) -> str:
+        """Resolve a shell/Terminal cwd on a worker. Only a home argument needs SFTP."""
+        resolved = self.resolve(path)
+        if resolved == "~" or resolved.startswith("~/"):
+            with self.sftp() as files:
+                return self.resolve(resolved, home=files.realpath("."))
+        return resolved
 
     def _argv(self, *, pty: bool = False, subsystem: bool = False) -> list[str]:
         from core.utils.ssh_authority import require_ssh_work
@@ -231,6 +270,12 @@ class SshDirectory:
             argv.append("-s")
         return [*argv, "--", self.host]
 
+    def powershell_bootstrap_argv(self, script: str) -> list[str]:
+        """Launch the guarded Windows command runner. Its stdin request owns cwd and status."""
+        if self.platform != "windows":
+            raise ValueError("The guarded PowerShell launcher requires a Windows SSH host.")
+        return [*self._argv(), _powershell(script)]
+
     def shell_argv(
         self,
         command: str | None,
@@ -239,7 +284,7 @@ class SshDirectory:
         shell: str | None = None,
         pty: bool = False,
     ) -> list[str]:
-        directory = self.path if cwd is None else self.resolve(cwd)
+        directory = self.path if cwd is None else self.resolve_workdir(cwd)
         shell = shell or self.shell_name
         if shell != self.shell_name:
             raise ValueError(f"The SSH host uses {self.shell_name}.")
@@ -267,7 +312,9 @@ class SshDirectory:
                 if command is None
                 else ("exec bash -c " + shlex.quote(command))
             )
-            remote = "bash -c " + shlex.quote(f"cd -P -- {shlex.quote(directory)} && {launch}")
+            remote = "bash -c " + _login_shell_word(
+                f"cd -P -- {shlex.quote(directory)} && {launch}"
+            )
         return [*self._argv(pty=pty), remote]
 
     def program_argv(
@@ -300,15 +347,15 @@ class SshDirectory:
         return self.shell_argv(source, cwd=cwd, shell=shell, pty=pty)
 
     @contextmanager
-    def sftp(self) -> Iterator[SftpClient]:
+    def sftp(self, *, timeout: float = 120) -> Iterator[SftpClient]:
         from ._sftp import open_sftp
 
-        with open_sftp([*self._argv(subsystem=True), "sftp"]) as client:
+        with open_sftp([*self._argv(subsystem=True), "sftp"], timeout=timeout) as client:
             yield client
 
     def checked(self) -> SshDirectory:
         """Read-only setup check. Return the SFTP canonical path and observed shell family."""
-        from ._ssh_process import probe_command
+        from ._ssh_process import probe_command, probe_output
 
         with self.sftp() as files:
             canonical = files.realpath(self.path)
@@ -317,20 +364,28 @@ class SshDirectory:
         # The server's OS and the SSH account's actual command interpreter can
         # differ (e.g. an MSYS SSH server). Probe with fixed, data-free commands.
         marker = b"vbot-ssh-shell"
-        posix_probe = """VBOT_SSH_CHECK=vbot-ssh-shell bash -c 'printf %s "$VBOT_SSH_CHECK"'"""
-        if probe_command([*self._argv(), posix_probe], marker):
+        posix_probe = "VBOT_SSH_CHECK=vbot-ssh-shell bash -c " + _login_shell_word(
+            r'printf "%s\n" "$VBOT_SSH_CHECK"; uname -s 2>/dev/null || :'
+        )
+        reply = (probe_output([*self._argv(), posix_probe]) or b"").splitlines()
+        if reply and reply[0] == marker:
             platform: SshPlatform = "linux"
+            kernel = reply[1] if len(reply) == 2 else b""
+            os_name = _UNIX_NAMES.get(kernel, "POSIX")
+            if kernel.startswith((b"CYGWIN_NT-", b"MSYS_NT-", b"MINGW64_NT-", b"MINGW32_NT-")):
+                os_name = "Windows"
             confirm = "printf %s vbot-ssh-cwd"
         elif probe_command(
             [*self._argv(), _powershell("[Console]::Write('vbot-ssh-shell')")], marker
         ):
             platform = "windows"
+            os_name = "Windows"
             confirm = "[Console]::Write('vbot-ssh-cwd')"
         else:
             raise SshError(
                 "SFTP works, but the SSH account cannot start Bash or Windows PowerShell."
             )
-        target = replace(self, path=canonical, platform=platform)
+        target = replace(self, path=canonical, platform=platform, os_name=os_name)
         if not probe_command(target.shell_argv(confirm), b"vbot-ssh-cwd"):
             raise SshError("The SSH shell could not enter the directory returned by SFTP.")
         return target

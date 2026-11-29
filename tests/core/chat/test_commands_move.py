@@ -28,6 +28,7 @@ from core.projects import AgentResolutionError, format_agent_address
 from core.runs import ChatRunManager, RunAdmissionBlockedError
 from core.sessions import PendingSessionTakeover, SessionAddress, SessionTakeover
 from core.tools.terminal_manager import TerminalOwner
+from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 from tests.core.chat.commands_test_support import _execute
 
 pytestmark = pytest.mark.asyncio
@@ -260,7 +261,14 @@ class _MoveHarness:
             return self.accepted_tasks[input_id]
         if self.fail_task_admission:
             raise OSError("cannot admit task yet")
-        self.trigger_calls.append({"agent_id": agent_id, "message": message, **kwargs})
+        self.trigger_calls.append(
+            {
+                "agent_id": agent_id,
+                "message": message,
+                "ssh_authority": ssh_work_authority(),
+                **kwargs,
+            }
+        )
         submission = SimpleNamespace(run=SimpleNamespace(id="task-run"))
         self.accepted_tasks[input_id] = submission
         return submission
@@ -627,7 +635,8 @@ async def test_a_moved_session_retries_task_admission_at_the_same_generation() -
     harness = _MoveHarness()
     harness.fail_task_admission = True
 
-    outcome = await harness.move("/agent planner finish the work")
+    with ssh_work_scope(False):
+        outcome = await harness.move("/agent planner finish the work")
 
     assert outcome.navigation is not None and outcome.navigation.agent_id == "planner"
     assert outcome.runs == ()
@@ -639,6 +648,7 @@ async def test_a_moved_session_retries_task_admission_at_the_same_generation() -
     assert not await harness.dispatcher.recover_takeovers()
     [submission] = harness.trigger_calls
     assert submission["expected_generation_id"] == harness.sessions.destination.generation_id
+    assert submission["ssh_authority"] is False
     assert submission["message"] == "finish the work"
 
 

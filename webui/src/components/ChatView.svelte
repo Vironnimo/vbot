@@ -1327,6 +1327,7 @@
                   {#snippet footer(contributions)}
                     {#if !boundSession && sessionSettings.view}
                       <ComposerSessionSettings
+                        {active}
                         uiContext={contributions.context}
                         commands={contributions.commands}
                         view={sessionSettings.view}

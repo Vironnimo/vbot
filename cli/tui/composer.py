@@ -65,13 +65,13 @@ async def files(app: ConversationApp) -> None:
         return
     choices = [
         ("Attach a file from this terminal's computer", "upload"),
-        ("Mention a file on the server", "mention"),
+        ("Mention a file in the working directory", "mention"),
         ("Download a conversation file to this computer", "download"),
     ]
     if view.attachments:
         choices.append(("Remove a local attachment from the draft", "remove"))
     action = await app.push_screen_wait(
-        Picker("Files · local uploads and server files are separate", choices)
+        Picker("Files · attachments and working directory", choices)
     )
     if app.conversation is not view:
         return
@@ -134,7 +134,7 @@ async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | N
     choices: list[tuple[str, Any]] = [(name, name) for name in response.get("files", [])]
     choices.append(("Browse directories (including ignored files)…", ("browse", "")))
     choice = await app.push_screen_wait(
-        Picker(f"Server files · {response.get('root', '')}", choices, query=query)
+        Picker(f"Working directory · {response.get('root', '')}", choices, query=query)
     )
     while isinstance(choice, tuple):
         directory = choice[1]
@@ -158,7 +158,7 @@ async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | N
                 )
             )
         choice = await app.push_screen_wait(
-            Picker(f"Server · {listing.get('root', '')}/{directory}", choices)
+            Picker(f"Working directory · {listing.get('root', '')}/{directory}", choices)
         )
     if (
         isinstance(choice, str)

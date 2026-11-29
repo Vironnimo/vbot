@@ -591,6 +591,7 @@ export function skillAccessView(
 /** One quiet line saying who gets a Skill package, for the library list. */
 export function skillAccessSummary(entry, agents = [], projects = []) {
   if (entry.disabled) return t('skills.summary.off');
+  if (entry.status === 'last_scanned') return t('skills.summary.lastScanned');
   if (entry.status === 'invalid') return t('skills.summary.invalid');
   if (entry.owner_id) {
     const owner = agentDisplayName(entry.owner_id, agents);

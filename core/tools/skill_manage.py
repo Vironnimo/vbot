@@ -54,6 +54,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_scope
 from core.utils.timestamps import parse_timestamp
 
 SKILL_MANAGE_TOOL_DESCRIPTION = (
@@ -694,7 +695,10 @@ def register_skill_manage_tool(
             return result.get("ok") is True
 
         try:
-            failed = await follow_merge(context.skill_subject_id, name, target, delete)
+            if context.ssh_directory is not None:
+                context.permissions.require_ssh_access()
+            with ssh_work_scope(context.ssh_directory or False):
+                failed = await follow_merge(context.skill_subject_id, name, target, delete)
         except SkillMergeAccessError as error:
             blocked = "; ".join(
                 f"Agent '{agent}'"

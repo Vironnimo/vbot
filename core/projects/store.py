@@ -57,7 +57,7 @@ from core.projects._order import (
 )
 from core.projects._ssh_repository import SshProjectSources, require_source_access
 from core.projects.conversion import converted_project_document, is_convertible_project_version
-from core.projects.paths import cwd_identity_key
+from core.projects.paths import cwd_identity_key, normalize_cwd
 from core.projects.projects import (
     PROJECT_FORMAT_VERSION,
     InvalidProjectIdError,
@@ -228,33 +228,32 @@ class ProjectStore:
         have to exist yet — a bare/missing repo is detected at open time, not
         here — but it is normalized (symlinks, ``.``/``..``) before storage.
         """
-        if ssh_directory is not None and sources is None:
-            self.ssh_sources.root(ssh_directory, auto_load or [], [])
+        if ssh_directory is not None:
+            require_source_access(ssh_directory)
+        project = build_project(
+            project_id,
+            display_name,
+            cwd,
+            ssh_directory=ssh_directory,
+            source_cache=self.ssh_sources,
+            default_agent=default_agent,
+            default_model=default_model,
+            default_temperature=default_temperature,
+            default_thinking_effort=default_thinking_effort,
+            default_top_p=default_top_p,
+            sources=sources,
+            model_mappings=model_mappings,
+            auto_load=auto_load,
+            auto_instructions=auto_instructions,
+            folder_instructions=folder_instructions,
+            memory_enabled=memory_enabled,
+            context_commands=context_commands,
+            skills_bundled_enabled=skills_bundled_enabled,
+            skills_global_enabled=skills_global_enabled,
+            skills_project_disabled=skills_project_disabled,
+        )
+        _reject_reserved_project_id(project.project_id)
         with self._change():
-            project = build_project(
-                project_id,
-                display_name,
-                cwd,
-                ssh_directory=ssh_directory,
-                source_cache=self.ssh_sources,
-                default_agent=default_agent,
-                default_model=default_model,
-                default_temperature=default_temperature,
-                default_thinking_effort=default_thinking_effort,
-                default_top_p=default_top_p,
-                sources=sources,
-                model_mappings=model_mappings,
-                auto_load=auto_load,
-                auto_instructions=auto_instructions,
-                folder_instructions=folder_instructions,
-                memory_enabled=memory_enabled,
-                context_commands=context_commands,
-                skills_bundled_enabled=skills_bundled_enabled,
-                skills_global_enabled=skills_global_enabled,
-                skills_project_disabled=skills_project_disabled,
-            )
-            _reject_reserved_project_id(project.project_id)
-
             project_dir = self._project_dir(project.project_id)
             if project_dir.exists():
                 raise ProjectAlreadyExistsError(f"Project already exists: {project.project_id}")
@@ -470,6 +469,35 @@ class ProjectStore:
         an updatable field, so passing it (the anchor directory name) is rejected
         as an unknown field rather than silently moving the anchor.
         """
+        new_directory = changes.get("ssh_directory")
+        if new_directory is not None:
+            require_source_access(new_directory)
+        # An explicit null Source list requests discovery. Hold no document
+        # lock during SFTP, then verify the inputs against the stored binding.
+        if "sources" in changes and changes["sources"] is None:
+            while True:
+                before = self.get(project_id)
+                target = changes.get(
+                    "ssh_directory", None if "cwd" in changes else before.ssh_directory
+                )
+                from core.projects.sources.catalog import detect_sources, initial_sources
+
+                names = changes.get("auto_load", before.auto_load) or []
+                root = (
+                    self.ssh_sources.root(target, names, [])
+                    if target is not None
+                    else normalize_cwd(changes.get("cwd", before.cwd))
+                )
+                selections = [item.to_dict() for item in initial_sources(detect_sources(root))]
+                with self._change():
+                    current = self.get(project_id)
+                    if (current.cwd, current.ssh_directory, current.auto_load) != (
+                        before.cwd,
+                        before.ssh_directory,
+                        before.auto_load,
+                    ):
+                        continue
+                    return self.update(project_id, **{**changes, "sources": selections})
         with self._change():
             project = self.get(project_id)
             if not changes:
@@ -540,7 +568,13 @@ class ProjectStore:
                 updated_at=project.updated_at,
             )
 
-            if rebuilt == project:
+            if rebuilt == project and (
+                new_directory is None
+                or (
+                    project.ssh_directory is not None
+                    and new_directory.to_dict() == project.ssh_directory.to_dict()
+                )
+            ):
                 return project
             if rebuilt.cwd != project.cwd or rebuilt.ssh_directory != project.ssh_directory:
                 self._reject_duplicate_cwd(rebuilt, exclude_project_id=project_id)

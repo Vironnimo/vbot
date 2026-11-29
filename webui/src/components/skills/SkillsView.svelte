@@ -375,6 +375,9 @@
       if (!disposed && version === inspectVersion) {
         inspected = result;
         inspectError = '';
+        if (!quiet && entry.status === 'last_scanned') {
+          await loadInventory(entry.id);
+        }
       }
     } catch (error) {
       if (!disposed && version === inspectVersion && !quiet)
@@ -419,7 +422,7 @@
     navigation.navigate([ARCHIVED_COLLECTION]);
   }
 
-  async function loadInventory() {
+  async function loadInventory(alreadyInspectedId = null) {
     const version = ++inventoryVersion;
     loading = true;
     loadError = '';
@@ -456,7 +459,8 @@
       } else if (selectedId) {
         const entry = inventory.find((item) => item.id === selectedId);
         if (!entry) navigation.replace([scope]);
-        else if (!actions.editing) void openSkill(entry, false);
+        else if (!actions.editing && entry.id !== alreadyInspectedId)
+          void openSkill(entry, false);
       }
     } catch (error) {
       if (!disposed && version === inventoryVersion)
