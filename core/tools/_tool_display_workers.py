@@ -20,20 +20,29 @@ _pending: dict[_Owner, tuple[Future[_Payload], float]] = {}
 
 
 async def observe_display(
-    owner: _Owner, extension: str | None, build: Callable[[], _Payload]
+    owner: _Owner,
+    extension: str | None,
+    current: Callable[[], bool],
+    build: Callable[[Callable[[], None]], _Payload],
 ) -> _Payload | None:
     """Allow one physical display per owner, leaving its other workers free for handlers."""
     from core.extensions._callbacks import submit_extension_observation
+
+    deadline = monotonic() + _DISPLAY_SECONDS
+
+    def require_current() -> None:
+        if monotonic() >= deadline or not current():
+            raise RuntimeError("Tool display observation expired")
 
     def render() -> _Payload:
         # Extension exceptions never become exceptions in asyncio Futures (in
         # particular StopIteration, CancelledError or sys.exit from a builder).
         try:
-            return build()
+            require_current()
+            return build(require_current)
         except BaseException:
             return None
 
-    deadline = monotonic() + _DISPLAY_SECONDS
     while monotonic() < deadline:
         with _lock:
             previous = _pending.get(owner)
@@ -70,7 +79,7 @@ async def observe_display(
             if not done:
                 return None
             if previous is None:
-                return waiting.result()
+                return waiting.result() if monotonic() < deadline and current() else None
         except asyncio.CancelledError:
             caller = asyncio.current_task()
             if caller is not None and caller.cancelling():

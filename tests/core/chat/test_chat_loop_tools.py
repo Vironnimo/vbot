@@ -132,8 +132,12 @@ _WEATHER_TURN = tool_turn(
 @pytest.mark.asyncio
 async def test_stalled_extension_display_allows_own_tool_and_an_independent_chat(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from core.extensions._callbacks import on_extension_worker
+    from collections.abc import Callable
+    from concurrent.futures import Future
+
+    from core.extensions import _callbacks
     from tests.core.chat.chat_loop_adapter_support import StubAdapter
 
     entered = asyncio.Event()
@@ -141,10 +145,21 @@ async def test_stalled_extension_display_allows_own_tool_and_an_independent_chat
     finished = asyncio.Event()
     loop = asyncio.get_running_loop()
     builds = []
+    late_fact_calls = []
     handled = []
+    observed: list[Future[Any]] = []
+    submit = _callbacks.submit_extension_observation
+
+    def observe[T](owner: str, callback: Callable[[], T]) -> Future[T]:
+        future = submit(owner, callback)
+        if owner == "display_fixture":
+            observed.append(future)
+        return future
+
+    monkeypatch.setattr(_callbacks, "submit_extension_observation", observe)
 
     def summary(arguments: JsonObject) -> str:
-        builds.append(on_extension_worker("display_fixture"))
+        builds.append(_callbacks.on_extension_worker("display_fixture"))
         arguments["city"] = "changed by display"
         loop.call_soon_threadsafe(entered.set)
         try:
@@ -157,6 +172,10 @@ async def test_stalled_extension_display_allows_own_tool_and_an_independent_chat
         handled.append(arguments["city"])
         context.add_display_count(1, "results")
         return tool_success({"city": arguments["city"]})
+
+    def facts(_arguments: JsonObject, _result: JsonObject | None) -> list[JsonObject]:
+        late_fact_calls.append(True)
+        return []
 
     class Replies(StubAdapter):
         @override
@@ -178,7 +197,12 @@ async def test_stalled_extension_display_allows_own_tool_and_an_independent_chat
         {"type": "object"},
         weather,
         extension="display_fixture",
-        display=ToolDisplay(summary_builder=summary, hidden_argument_keys=("city",), details=True),
+        display=ToolDisplay(
+            summary_builder=summary,
+            fact_builder=facts,
+            hidden_argument_keys=("city",),
+            details=True,
+        ),
     )
     runtime = tool_runtime(tmp_path, tools, [], adapter=Replies([]))
     chat = build_chat_loop(runtime)
@@ -204,6 +228,9 @@ async def test_stalled_extension_display_allows_own_tool_and_an_independent_chat
         release.set()
         await asyncio.gather(first, return_exceptions=True)
         await asyncio.wait_for(finished.wait(), WAIT_SECONDS)
+    # The suspended summary may physically return, but no later builder may start.
+    await asyncio.gather(*(asyncio.wrap_future(future) for future in observed))
+    assert not late_fact_calls
 
 
 @pytest.mark.asyncio

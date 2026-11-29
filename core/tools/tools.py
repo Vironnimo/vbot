@@ -603,13 +603,33 @@ class ToolRegistry:
             else ("builtin", tool.name)
         )
 
-        def build() -> JsonObject:
+        def current() -> bool:
+            published = self._tools.get(name)
+            return (
+                published is not None
+                and published._dispatch_identity is tool._dispatch_identity
+                and published.display is display
+            )
+
+        def build(check: Callable[[], None]) -> JsonObject:
             # Only an admitted builder needs copies. It may outlive the call and
             # must never modify handler arguments or the result entering history.
             detached_arguments, detached_result = copy.deepcopy((arguments, result))
-            return self._display_payload(display, detached_arguments, context, detached_result)
+            profile = display.guarded(check) if dynamic else display
+            return self._display_payload(profile, detached_arguments, context, detached_result)
 
-        payload = await observe_display(owner, tool.extension, build)
+        payload = await observe_display(owner, tool.extension, current, build)
+        if not current():
+            # This call has no current display declaration. Keep host-recorded
+            # details without exposing raw arguments or consulting its successor.
+            keys = (
+                tuple(k for k in arguments if isinstance(k, str) and k)
+                if isinstance(arguments, dict)
+                else ()
+            )
+            return self._display_payload(
+                ToolDisplay(hidden_argument_keys=keys, details=True), {}, context, result
+            )
         if payload is not None:
             return payload
         fallback = ToolDisplay(

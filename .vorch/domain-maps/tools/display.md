@@ -4,7 +4,7 @@ What a Tool records for the user's view of a call (`ToolDisplay`, `core/tools/_t
 
 ## Display metadata
 
-Chat projects computed summaries, parts, facts, detail blocks and filesystem path displays off the Event Loop. An Extension display shares the owner's four physical callback workers, with one optional display at a time. If a builder raises or misses its 250 ms budget, Chat uses the declarative visibility rules and execution-recorded details without calling it again while it is still running. Builders receive detached arguments and results. A late display never replaces the events or history already delivered. Pure declarative displays without path inspection need no worker.
+Chat projects computed summaries, parts, facts, detail blocks and filesystem path displays off the Event Loop. An Extension display shares the owner's four physical callback workers, with one optional display at a time. If a builder raises or misses its 250 ms budget, Chat uses the declarative visibility rules and execution-recorded details without calling it again while it is still running. Each builder starts and its output is accepted only while the same Tool publication and display are current and within the observation deadline. Rewording can keep both identities. Withdrawal or replacement leaves only host-recorded details and hides the call's arguments. Builders receive detached arguments and results. A late display never replaces the events or history already delivered. Pure declarative displays without path inspection need no worker.
 
 A call that shows an Agent widget records `widget_reference` `{id, title}` via `ToolContext.show_display_widget()`; projection turns it into `widget: {id, title, url}` (`tools/show_widget.md`).
 
