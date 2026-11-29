@@ -309,7 +309,9 @@ async def test_task_model_patch_options_returns_complete_saved_binding() -> None
     }
     # Live consumers, such as a local speech model preload, see the saved change.
     state.runtime.apply_settings_change.assert_awaited_once_with(
-        previous, {"model_tasks": result["result"]["model_tasks"]}, refresh_sections=()
+        previous,
+        {"model_tasks": result["result"]["model_tasks"]},
+        refresh_sections={f"model_tasks.{TASK_TEXT_TO_SPEECH}"},
     )
 
 

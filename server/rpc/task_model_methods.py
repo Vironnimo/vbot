@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from functools import partial
 from typing import Any
@@ -35,7 +35,7 @@ _LOGGER = get_logger("server.rpc.settings")
 
 
 async def _change_bindings(
-    state: Any, change: Callable[[], JsonObject]
+    state: Any, change: Callable[[], JsonObject], requested: Collection[str]
 ) -> tuple[JsonObject, JsonObject]:
     def persist() -> tuple[JsonObject, JsonObject, JsonObject, JsonObject]:
         before = state.runtime.storage.load_settings()
@@ -44,7 +44,13 @@ async def _change_bindings(
         return before, previous, updated, state.runtime.storage.load_settings()
 
     before, previous, updated, after = await SETTINGS_RPC_WORKERS.run(persist)
-    await apply_saved_settings(state, before, after, publish_settings=False)
+    await apply_saved_settings(
+        state,
+        before,
+        after,
+        refresh_sections={f"model_tasks.{task}" for task in requested} or {"model_tasks"},
+        publish_settings=False,
+    )
     return previous, updated
 
 
@@ -75,6 +81,7 @@ async def _task_model_update(state: Any, params: JsonObject) -> JsonObject:
         previous, model_tasks = await _change_bindings(
             state,
             partial(state.runtime.model_tasks.update, settings_update["model_tasks"], base=base),
+            settings_update["model_tasks"],
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -198,6 +205,7 @@ async def _task_model_patch_options(state: Any, params: JsonObject) -> JsonObjec
                 set_values=set_values,
                 unset_names=normalized_unsets,
             ),
+            (task_type,),
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc

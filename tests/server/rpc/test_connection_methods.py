@@ -26,6 +26,7 @@ from core.providers.providers import (
 from core.providers.reasoning import REASONING_INTENT_ON, ReasoningIntent
 from core.runtime.runtime import Runtime
 from core.secrets import CREDENTIAL_NAMES_IGNORE_CASE, CREDENTIALS
+from core.storage import StorageError
 from core.storage.storage import StorageManager
 from core.utils.config import Config
 from server.events import ServerEventBus
@@ -865,12 +866,25 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
         secrets.path.write_text(json.dumps(document), encoding="utf-8")
         assert secrets.reload().damaged == ("credentials/VBOT_CUSTOM_LOCAL_AI_API_KEY__WORK",)
 
+        async def unavailable() -> None:
+            raise StorageError("Provider catalog unavailable")
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(runtime, "reload_custom_providers_async", unavailable)
+            assert (await rpc_error(state, "provider.custom_delete", provider_id="local-ai"))[
+                "code"
+            ] == "domain_error"
+        assert runtime.storage.load_custom_providers_settings() == {}
+        assert providers.get("local-ai").custom
+        assert secrets.entry_names(CREDENTIALS) == ()
+        # Publication may resume after another credential write.
+        secrets.set_entry(CREDENTIALS, "VBOT_CUSTOM_LOCAL_AI_API_KEY__NEXT", "new-secret")
         deleted = await rpc_result(state, "provider.custom_delete", provider_id="local-ai")
 
         assert deleted == {"provider_id": "local-ai", "deleted": True, "credentials_removed": 2}
         assert resource_changes(state)[-1] == {"kind": "data_store"}
         assert runtime.storage.load_custom_providers_settings() == {}
-        assert secrets.entry_names(CREDENTIALS) == ()
+        assert secrets.entry_names(CREDENTIALS) == ("VBOT_CUSTOM_LOCAL_AI_API_KEY__NEXT",)
         with pytest.raises(KeyError):
             providers.get("local-ai")
     finally:

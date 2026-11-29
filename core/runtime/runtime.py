@@ -825,7 +825,9 @@ class Runtime(RuntimeServiceGraph):
         Settings snapshots. Keep the mutation serialized through this await.
         Explicit section saves may request a Skills/Recall refresh even when
         their values are unchanged. Return catalog invalidations and the first
-        live failure, if any. A later save retries failed effects from disk.
+        live failure, if any. For a scoped save, pass its public sections or
+        fields so only their failed effects retry. Unscoped reconciliation
+        retries all pending effects against the current settings.
         """
         self._ensure_started()
         return await apply_settings_change(

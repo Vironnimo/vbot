@@ -19,7 +19,12 @@ from core.providers.accounts import (
 from core.providers.key_check import check_api_key
 from core.providers.providers import custom_provider_credential_key
 from core.providers.wire_profiles import custom_provider_wire_file
-from core.secrets import CREDENTIALS, SecretStoreUnavailableError, credential_name_key
+from core.secrets import (
+    CREDENTIALS,
+    SecretStoreUnavailableError,
+    SecretTransaction,
+    credential_name_key,
+)
 from core.settings.normalizers import (
     custom_provider_revision,
     normalize_custom_provider_id,
@@ -234,7 +239,7 @@ async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
             existing_provider = runtime.providers.get(provider_id)
         except KeyError:
             existing_provider = None
-        if existing_provider is not None:
+        if existing_provider is not None and not existing_provider.custom:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
                 f"Custom Provider id '{provider_id}' conflicts with a bundled Provider",
@@ -255,6 +260,9 @@ async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
             provider,
             expected_revision=expected_revision,
         )
+        pending = getattr(state, "_pending_custom_provider_deletes", None)
+        if pending is not None:
+            pending.pop(provider_id, None)
         await runtime.reload_custom_providers_async()
         if api_key is not None:
             await _CONNECTION_WORKERS.run(
@@ -320,18 +328,29 @@ async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
 
     runtime = state.runtime
+    # Only a delete that actually removed the persisted definition may resume
+    # its cleanup. Record a completed credential change before live publication:
+    # a retry must not delete a credential written after the first removal.
+    pending: dict[str, int | None] | None = getattr(state, "_pending_custom_provider_deletes", None)
+    if pending is None:
+        pending = state._pending_custom_provider_deletes = {}
     try:
         removed = await _CONNECTION_WORKERS.run(
             runtime.storage.delete_custom_provider_settings, provider_id
         )
-        if removed is None:
+        if removed is not None:
+            pending[provider_id] = None
+        elif provider_id not in pending:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
                 f"Custom Provider '{provider_id}' does not exist",
             )
-        credentials_removed = await _CONNECTION_WORKERS.run(
-            _remove_custom_provider_credentials, runtime, provider_id
-        )
+        credentials_removed = pending[provider_id]
+        if credentials_removed is None:
+            credentials_removed = await _CONNECTION_WORKERS.run(
+                _remove_custom_provider_credentials, runtime, provider_id
+            )
+            pending[provider_id] = credentials_removed
         await runtime.reload_custom_providers_async()
         await runtime.reload_environment_credentials_async()
     except RpcError:
@@ -343,6 +362,7 @@ async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
     publish_resource_changed(state, RESOURCE_KIND_MODELS)
     if credentials_removed:
         publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
+    del pending[provider_id]
     _LOGGER.info("Custom Provider deleted (provider=%s)", provider_id)
     return {
         "provider_id": provider_id,
@@ -360,14 +380,17 @@ def _remove_custom_provider_credentials(runtime: Any, provider_id: str) -> int:
     """
     base_key = credential_name_key(custom_provider_credential_key(provider_id))
     account_prefix = f"{base_key}{CREDENTIAL_KEY_ACCOUNT_SEPARATOR}"
-    try:
-        names = [
-            name
-            for name in runtime.storage.secrets.entry_names(CREDENTIALS)
+
+    def remove(transaction: SecretTransaction) -> int:
+        return sum(
+            transaction.remove(CREDENTIALS, name)
+            for name in transaction.names(CREDENTIALS)
             if credential_name_key(name) == base_key
             or credential_name_key(name).startswith(account_prefix)
-        ]
-        return sum(bool(runtime.storage.remove_data_dir_credential(name)) for name in names)
+        )
+
+    try:
+        return int(runtime.storage.secrets.update(remove))
     except SecretStoreUnavailableError:
         _LOGGER.warning(
             "Custom Provider credentials stay in the unavailable Secret Store (provider=%s)",

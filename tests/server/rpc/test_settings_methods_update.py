@@ -1053,13 +1053,20 @@ async def test_saved_settings_retry_a_failed_effect_with_the_latest_values(
     assert timezones == ["Asia/Tokyo"]
     assert resource_changes(state) == [{"kind": "settings"}]
 
+    await rpc_result(state, "settings.update", server={"timezone": "Europe/Berlin"})
+    await rpc_result(state, "settings.patch", **_patch(_set("server.timezone", "Europe/Berlin")))
+    assert reloads == [[initial]]
+    assert timezones == ["Asia/Tokyo", "Europe/Berlin"]
+
     result = await rpc_result(
         state, "settings.patch", **_patch(_set("skills.directories", [latest]))
     )
     assert result["changed"] == (["skills.directories"] if replace_directories else [])
     assert reloads == [[initial], [latest]]
-    assert timezones == ["Asia/Tokyo"]
+    assert timezones == ["Asia/Tokyo", "Europe/Berlin"]
     assert resource_changes(state) == [
+        {"kind": "settings"},
+        {"kind": "settings"},
         {"kind": "settings"},
         {"kind": "settings"},
         {"kind": "skills"},
