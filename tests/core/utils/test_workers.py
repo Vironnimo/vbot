@@ -134,6 +134,29 @@ def performance(tmp_path: Path) -> Iterator[PerformanceService]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ordered", [False, True], ids=["bounded", "ordered"])
+async def test_rejected_worker_submission_has_no_effect_after_retry(
+    monkeypatch: pytest.MonkeyPatch, ordered: bool
+) -> None:
+    bounded = BoundedWorkerPool(name="submission", max_workers=1)
+    submit = OrderedWorker(name="submission").call_async if ordered else bounded.run
+    applied: list[str] = []
+
+    def unavailable(_thread: threading.Thread) -> None:
+        raise RuntimeError("no thread available")
+
+    try:
+        with monkeypatch.context() as transient:
+            transient.setattr(threading.Thread, "start", unavailable)
+            with pytest.raises(RuntimeError, match="no thread available"):
+                await submit(lambda: applied.append("rejected"))
+        await submit(lambda: applied.append("accepted"))
+        assert applied == ["accepted"]
+    finally:
+        bounded.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_owned_worker_pool_shutdown_rejects_new_work() -> None:
     pool = BoundedWorkerPool(name="test-shutdown", max_workers=1)
     assert await pool.run(lambda: 7) == 7
