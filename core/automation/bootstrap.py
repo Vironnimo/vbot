@@ -846,7 +846,12 @@ class BootstrapService:
             raise self._storage_load_error
 
     def _load(self) -> dict[str, BootstrapJob]:
-        self._jobs_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._jobs_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise BootstrapStorageError(
+                f"Cannot access {self._jobs_path.parent}: {error}"
+            ) from error
         raw = _load_payload(self._jobs_path)
         jobs: dict[str, BootstrapJob] = {}
         self._invalid_entries = []

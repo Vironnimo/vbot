@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from datetime import tzinfo
 from functools import partial
 from typing import TYPE_CHECKING, Any, override
-from zoneinfo import ZoneInfo
 
 from core.automation._cron_delivery import _local
 from core.automation._cron_inbox import CronInbox, InboxBatch, InboxKind
@@ -262,7 +262,7 @@ class CronEmails(CronInbox[WaitingMail]):
             _LOGGER.debug("Cron mail taken by no email job (channel=%s)", mail.channel_id)
 
 
-def email_note(batch: EmailBatch, channel_id: str, timezone: ZoneInfo) -> str:
+def email_note(batch: EmailBatch, channel_id: str, timezone: tzinfo) -> str:
     """The part of a Run's context note that says which mails started it, with the data."""
     count = len(batch.items)
     if count == 1:

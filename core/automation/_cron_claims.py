@@ -54,7 +54,7 @@ def read(directory: Path, job_id: str, *, run_at: str) -> str | None:
         raise CronStorageError(f"Invalid UTF-8 in once fire claim {claim_path}: {error}") from error
     except OSError as error:
         raise CronStorageError(f"Cannot read {claim_path}: {error}") from error
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise CronStorageError(f"Invalid once fire claim {claim_path}: {error}") from error
 
     if not isinstance(payload, dict) or payload.get("job_id") != job_id:

@@ -1,8 +1,7 @@
 """Detached, read-only Cron projection for calendar windows."""
 
 from dataclasses import dataclass
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, tzinfo
 
 from core.automation import _cron_events as events
 from core.automation import _cron_schedule as schedule
@@ -49,7 +48,7 @@ class CronProjection:
     """Copied jobs, events, clock and timezone captured in one loop turn."""
 
     jobs: tuple[CronJob, ...]
-    timezone: ZoneInfo
+    timezone: tzinfo
     now: datetime
     calendar: CalendarProjection
     incomplete: bool = False

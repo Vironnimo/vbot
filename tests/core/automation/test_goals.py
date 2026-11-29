@@ -19,6 +19,7 @@ from core.automation.goals import (
 from core.chat import ChatSessionManager, ReplySurface
 from core.chat.commands import CommandExecutionContext
 from core.chat.messages import ChatMessage
+from core.database import DatabaseUnavailableError
 from core.projects import AgentResolutionError
 from core.runs import ChatRunManager, Run, RunAdmission, RunKind
 from core.sessions import SESSION_GOAL_META_KEY, SessionAddress
@@ -537,8 +538,12 @@ async def test_a_goal_is_not_set_while_a_run_is_active(harness: _Harness) -> Non
     await harness.settle()
 
 
-@pytest.mark.parametrize("pause", ["stop", "takeover", "restart"])
-async def test_stop_takeover_and_restart_pause_an_open_goal(harness: _Harness, pause: str) -> None:
+@pytest.mark.parametrize(
+    "pause", ["stop", "takeover", "restart", "restart-scan-busy", "restart-pause-busy"]
+)
+async def test_stop_takeover_and_restart_pause_an_open_goal(
+    harness: _Harness, pause: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     harness.loop.turns = [_marks(harness.goals, "blocked")]
     await harness.command("Translate the docs")
     await harness.settle()
@@ -550,6 +555,22 @@ async def test_stop_takeover_and_restart_pause_an_open_goal(harness: _Harness, p
         assert await harness.goals.pause_for_stop(_ADDRESS)
     elif pause == "takeover":
         assert await harness.goals.pause_for_takeover(_ADDRESS)
+    elif pause.startswith("restart-"):
+
+        def unavailable(*_args: Any) -> Any:
+            raise DatabaseUnavailableError("Session database busy")
+
+        with monkeypatch.context() as outage:
+            method = (
+                "live_addresses_with_metadata_field"
+                if pause == "restart-scan-busy"
+                else "mutate_metadata"
+            )
+            outage.setattr(harness.sessions, method, unavailable)
+            assert harness.goals.pause_after_restart() == 0
+        await harness.user_run()
+        await harness.settle()
+        pause = "restart"
     else:
         assert harness.goals.pause_after_restart() == 1
 

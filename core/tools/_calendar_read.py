@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from heapq import merge
 from itertools import islice, takewhile
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from core.calendar import (
     CalendarEvent,
@@ -30,6 +29,7 @@ from core.tools._calendar_arguments import (
 )
 from core.tools._calendar_pages import CalendarPage, Position, Record, catalog_identity
 from core.tools.tools import JsonObject, tool_success
+from core.utils.timestamps import named_timezone
 
 
 class _CalendarRead:
@@ -247,7 +247,7 @@ class _CalendarRead:
         if event.all_day:
             first, last = event.start, _end_text(event.end, all_day=True)
         else:
-            zone = ZoneInfo(event.tz_name or self._calendar.system_timezone_name())
+            zone = named_timezone(event.tz_name or self._calendar.system_timezone_name())
             start = datetime.fromisoformat(event.start)
             length = datetime.fromisoformat(event.end) - start
             initial, final = resolve_local_span(start, zone, length)
@@ -276,7 +276,8 @@ class _CalendarRead:
                 _end_text(item.end, all_day=True)
                 if item.all_day
                 else _local(
-                    item.end_utc, ZoneInfo(event.tz_name or self._calendar.system_timezone_name())
+                    item.end_utc,
+                    named_timezone(event.tz_name or self._calendar.system_timezone_name()),
                 )
             ),
         )
@@ -289,8 +290,8 @@ class _CalendarRead:
             data["cron_jobs"] = jobs
         return data
 
-    def _zone(self) -> ZoneInfo:
-        return ZoneInfo(self._calendar.system_timezone_name())
+    def _zone(self) -> tzinfo:
+        return named_timezone(self._calendar.system_timezone_name())
 
 
 def _matches(value: Any, query: str) -> bool:
@@ -312,10 +313,14 @@ def _visible_length(data: JsonObject) -> int:
 
 
 def _occurrence_start(item: EventOccurrence, event: CalendarEvent) -> str:
-    return item.start if item.all_day else _local(item.start_utc, ZoneInfo(event.tz_name or "UTC"))
+    return (
+        item.start
+        if item.all_day
+        else _local(item.start_utc, named_timezone(event.tz_name or "UTC"))
+    )
 
 
-def _bound(arguments: JsonObject, name: str, zone: ZoneInfo) -> datetime | None:
+def _bound(arguments: JsonObject, name: str, zone: tzinfo) -> datetime | None:
     value = arguments.get(name)
     if not isinstance(value, str):
         return None
@@ -336,7 +341,7 @@ def _not_a_time(arguments: JsonObject, name: str) -> CalendarCallRefusedError:
     )
 
 
-def _window_text(start: datetime, end: datetime, zone: ZoneInfo) -> str:
+def _window_text(start: datetime, end: datetime, zone: tzinfo) -> str:
     first, last = start.astimezone(zone), end.astimezone(zone)
     if first.time() == time.min and last.time() == time.min:
         final = (last - timedelta(days=1)).date()
@@ -348,7 +353,7 @@ def _window_text(start: datetime, end: datetime, zone: ZoneInfo) -> str:
     return f"{_local(start, zone)} to {_local(end, zone)}"
 
 
-def _local(value: datetime, zone: ZoneInfo) -> str:
+def _local(value: datetime, zone: tzinfo) -> str:
     local = value.astimezone(zone)
     return local.isoformat(timespec="seconds" if local.second else "minutes")
 

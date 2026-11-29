@@ -15,7 +15,6 @@ from __future__ import annotations
 import re
 from datetime import datetime, time, timedelta, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from core.tools._cron_arguments import (
     CLOCK_SCHEDULE,
@@ -42,7 +41,7 @@ _WEEKDAY_NAMES = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "s
 
 
 def zoned_schedule(
-    arguments: dict[str, Any], server: ZoneInfo, now: datetime
+    arguments: dict[str, Any], server: tzinfo, now: datetime
 ) -> tuple[dict[str, Any], str | None]:
     """Return the arguments without ``timezone``, with the schedule in server time, and a note."""
     result = dict(arguments)
@@ -82,7 +81,7 @@ def zoned_schedule(
     return _moment_in_zone(result, schedule, name, zone, server)
 
 
-def _unknown_zone(name: str, server: ZoneInfo, arguments: dict[str, Any]) -> str:
+def _unknown_zone(name: str, server: tzinfo, arguments: dict[str, Any]) -> str:
     return refusal(
         f'"timezone" "{name}" is not a known time zone. Use an IANA name such as '
         f'"Europe/Berlin", or omit it for the server time zone {server}.',
@@ -94,7 +93,7 @@ def _next_clock_time(
     arguments: dict[str, Any],
     clock: re.Match[str],
     name: Any,
-    server: ZoneInfo,
+    server: tzinfo,
     now: datetime,
 ) -> tuple[dict[str, Any], str | None]:
     """Read a clock time without a date as its next occurrence in the named or server zone."""
@@ -135,7 +134,7 @@ def _next_clock_time(
 
 
 def _moment_in_zone(
-    arguments: dict[str, Any], schedule: str, name: str, zone: tzinfo, server: ZoneInfo
+    arguments: dict[str, Any], schedule: str, name: str, zone: tzinfo, server: tzinfo
 ) -> tuple[dict[str, Any], str | None]:
     text = schedule.strip()
     try:
@@ -178,7 +177,7 @@ def _cron_in_zone(
     schedule: str,
     name: str,
     zone: tzinfo,
-    server: ZoneInfo,
+    server: tzinfo,
     now: datetime,
 ) -> tuple[dict[str, Any], str | None]:
     shifts = server_shifts(zone, server, now)

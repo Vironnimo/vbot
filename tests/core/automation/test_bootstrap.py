@@ -669,15 +669,22 @@ def test_save_keeps_invalid_entries_and_unknown_fields(tmp_path: Path) -> None:
     assert rewritten["jobs"][2] == duplicate
 
 
-def test_jobs_written_by_a_newer_vbot_are_never_overwritten(tmp_path: Path) -> None:
-    jobs_path = tmp_path / "bootstrap" / "jobs.json"
-    jobs_path.parent.mkdir(parents=True)
-    original = json.dumps({"format_version": 2, "jobs": []})
-    jobs_path.write_text(original, encoding="utf-8")
+@pytest.mark.parametrize(
+    "blocked_directory", [False, True], ids=["newer-format", "blocked-directory"]
+)
+def test_unavailable_storage_disables_activation_and_protects_jobs(
+    tmp_path: Path, blocked_directory: bool
+) -> None:
+    directory = tmp_path / "bootstrap"
+    path = directory if blocked_directory else directory / "jobs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = "preserved" if blocked_directory else json.dumps({"format_version": 2, "jobs": []})
+    path.write_text(original, encoding="utf-8")
     service = make_service(StubTriggerService(), tmp_path, "startup")
 
+    service.activate()
     assert service.list_jobs() == []
-    with pytest.raises(BootstrapStorageError, match="written by a newer vBot"):
+    with pytest.raises(BootstrapStorageError):
         service.create_job(agent_id="main", prompt="Must not overwrite", mode="once")
 
-    assert jobs_path.read_text(encoding="utf-8") == original
+    assert path.read_text(encoding="utf-8") == original

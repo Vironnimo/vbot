@@ -12,9 +12,15 @@ which accepts the canonical form only: anything else there is bad data.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
+from zoneinfo import ZoneInfo
 
 _CANONICAL_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def named_timezone(name: str) -> tzinfo:
+    """Resolve an application timezone, including UTC on hosts without IANA data."""
+    return UTC if name == "UTC" else ZoneInfo(name)
 
 
 def format_canonical_timestamp(value: datetime) -> str:

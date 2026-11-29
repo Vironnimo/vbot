@@ -9,8 +9,7 @@ to the whole local day.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from core.calendar.errors import CalendarValidationError
 
@@ -23,7 +22,7 @@ _MONTH_LENGTH = 7
 _RANGE_SEPARATOR = ".."
 
 
-def parse_when(value: str, *, now_utc: datetime, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def parse_when(value: str, *, now_utc: datetime, tz: tzinfo) -> tuple[datetime, datetime]:
     """Resolve one ``when`` expression to a half-open [start, end) UTC window."""
     text = value.strip() if isinstance(value, str) else ""
     if not text:
@@ -41,7 +40,7 @@ def parse_when(value: str, *, now_utc: datetime, tz: ZoneInfo) -> tuple[datetime
     return start, end
 
 
-def _resolve_when(value: str, *, now_utc: datetime, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def _resolve_when(value: str, *, now_utc: datetime, tz: tzinfo) -> tuple[datetime, datetime]:
     if _RANGE_SEPARATOR in value:
         return _parse_range(value, tz=tz)
     text = value.lower()
@@ -70,7 +69,7 @@ def looks_like_date(text: str) -> bool:
     return len(text) == _DATE_LENGTH and text[4] == "-" and text[7] == "-"
 
 
-def _parse_range(text: str, *, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def _parse_range(text: str, *, tz: tzinfo) -> tuple[datetime, datetime]:
     """Resolve ``start..end`` where each side is a date or an ISO datetime."""
     start_text, end_text = (part.strip() for part in text.split(_RANGE_SEPARATOR, 1))
     return (
@@ -79,7 +78,7 @@ def _parse_range(text: str, *, tz: ZoneInfo) -> tuple[datetime, datetime]:
     )
 
 
-def _parse_range_bound(text: str, *, tz: ZoneInfo, is_end: bool) -> datetime:
+def _parse_range_bound(text: str, *, tz: tzinfo, is_end: bool) -> datetime:
     if looks_like_date(text):
         local_midnight = datetime.combine(_parse_date(text), time.min).replace(tzinfo=tz)
         return local_midnight + timedelta(days=1) if is_end else local_midnight
@@ -94,17 +93,17 @@ def _parse_range_bound(text: str, *, tz: ZoneInfo, is_end: bool) -> datetime:
     return parsed
 
 
-def _day_window(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def _day_window(day: date, tz: tzinfo) -> tuple[datetime, datetime]:
     start = datetime.combine(day, time.min).replace(tzinfo=tz)
     return start.astimezone(UTC), (start + timedelta(days=1)).astimezone(UTC)
 
 
-def _week_window(monday: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def _week_window(monday: date, tz: tzinfo) -> tuple[datetime, datetime]:
     start = datetime.combine(monday, time.min).replace(tzinfo=tz)
     return start.astimezone(UTC), (start + timedelta(days=7)).astimezone(UTC)
 
 
-def _month_window(year: int, month: int, *, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def _month_window(year: int, month: int, *, tz: tzinfo) -> tuple[datetime, datetime]:
     start = datetime.combine(date(year, month, 1), time.min).replace(tzinfo=tz)
     next_year, next_month = _next_month(year, month)
     end = datetime.combine(date(next_year, next_month, 1), time.min).replace(tzinfo=tz)

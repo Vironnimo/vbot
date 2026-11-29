@@ -16,14 +16,13 @@ from __future__ import annotations
 import math
 import re
 from calendar import monthrange
-from collections.abc import Iterator
-from datetime import UTC, date, datetime, time, timedelta
-from typing import cast, override
-from zoneinfo import ZoneInfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from typing import TYPE_CHECKING, cast
 
-from dateutil.rrule import rrule, rrulebase, rrulestr
+from core.calendar.errors import CalendarStorageError, CalendarValidationError
 
-from core.calendar.errors import CalendarValidationError
+if TYPE_CHECKING:
+    from dateutil.rrule import rrulebase
 
 RRULE_FREQUENCIES = ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 MAX_RRULE_INTERVAL = 1000
@@ -83,7 +82,7 @@ def normalize_rrule(
     value: object,
     *,
     start: datetime,
-    zone: ZoneInfo | None,
+    zone: tzinfo | None,
     anchor_utc: str | None = None,
     new_rule: bool = False,
 ) -> str | None:
@@ -130,7 +129,7 @@ def normalize_rrule(
 
 
 def build_rule(
-    rule_text: str, start: datetime, zone: ZoneInfo | None, anchor_utc: str | None = None
+    rule_text: str, start: datetime, zone: tzinfo | None, anchor_utc: str | None = None
 ) -> rrulebase:
     """The dateutil rule of a stored RRULE for an event starting at ``start``.
 
@@ -140,7 +139,7 @@ def build_rule(
 
 
 def resolve_local_span(
-    naive_start: datetime, tz: ZoneInfo, duration: timedelta
+    naive_start: datetime, tz: tzinfo, duration: timedelta
 ) -> tuple[datetime, datetime]:
     """Return one wall-clock occurrence's UTC (start, end).
 
@@ -219,8 +218,13 @@ def _weekday_ordinal(day: str) -> int | None:
 
 
 def _build(
-    parts: dict[str, str], start: datetime, zone: ZoneInfo | None, anchor_utc: str | None = None
+    parts: dict[str, str], start: datetime, zone: tzinfo | None, anchor_utc: str | None = None
 ) -> rrulebase:
+    try:
+        from dateutil.rrule import rrule, rrulestr
+    except ImportError as error:
+        raise CalendarStorageError("Repeating calendar events require python-dateutil") from error
+
     if "BYDAY" in parts and parts["FREQ"] in {"MONTHLY", "YEARLY"}:
         # dateutil can index beyond the year for a weekday ordinal larger
         # than its containing month or year.
@@ -258,64 +262,13 @@ def _build(
     if limit is not None or bound_start:
         assert zone is not None
         count = int(parts["COUNT"]) if bound_start and "COUNT" in parts else None
-        return _InstantRule(rule, start, anchor, limit, zone, count)
+        from core.calendar._instant_rule import InstantRule
+
+        return InstantRule(rule, start, anchor, limit, zone, count)
     return rule
 
 
-class _InstantRule(rrulebase):
-    """Keep local rule keys, but bound resolved starts by exact DTSTART and UNTIL.
-
-    Local order is not UTC order inside a forward gap: an excluded shifted
-    start may precede another valid start. Stop only beyond the largest legal
-    UTC offset, and filter rather than stopping at the first excluded start.
-    """
-
-    def __init__(
-        self,
-        rule: rrule,
-        start: datetime,
-        anchor: datetime | None,
-        until: datetime | None,
-        zone: ZoneInfo,
-        count: int | None,
-    ) -> None:
-        super().__init__()
-        if until is not None:
-            local_limit = until.replace(tzinfo=None)
-            margin = min(timedelta(days=1), datetime.max - local_limit)
-            rule = rule.replace(until=local_limit + margin)
-        self._rule = rule
-        self._start = start
-        self._anchor = anchor
-        self._until = until
-        self._zone = zone
-        self._count = count
-
-    @override
-    def __iter__(self) -> Iterator[datetime]:
-        count = 0
-        for moment in self._rule:
-            try:
-                instant = (
-                    self._anchor
-                    if moment == self._start and self._anchor is not None
-                    else moment.replace(tzinfo=self._zone, fold=0).astimezone(UTC)
-                )
-            except OverflowError:
-                # This local start falls outside the representable UTC range.
-                continue
-            if self._anchor is not None and instant < self._anchor:
-                continue
-            if self._until is not None and instant > self._until:
-                continue
-            count += 1
-            yield moment
-            if self._count is not None and count >= self._count:
-                break
-        self._len = count
-
-
-def _until(text: str, zone: ZoneInfo | None) -> datetime:
+def _until(text: str, zone: tzinfo | None) -> datetime:
     """An inclusive local boundary, or an aware UTC instant for a timed UTC UNTIL."""
     match = _UNTIL.fullmatch(text)
     assert match is not None

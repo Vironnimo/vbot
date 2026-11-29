@@ -4,7 +4,7 @@ Task-gated detail for `archive.md` -> Recovery: what `recover()` finds and does 
 
 ## Order and failure handling
 
-When `recover()` runs and its idempotent retry rule: `archive.md` -> Recovery. A folder under `archive/` that cannot be read is skipped with a WARNING. A payload, source or folder that cannot be checked counts as such a failure, never as missing, so recovery neither moves nor removes anything on that answer. Order: archived Sessions without membership, then the unsettled entries, then payloads without a row (after settling, because an undone archive may leave one). Recovery never moves files that are live again back into a payload: they may hold new data. It logs WARNING or INFO per settled entry.
+When `recover()` runs and its idempotent retry rule: `archive.md` -> Recovery. A folder under `archive/` that cannot be read is skipped with a WARNING. A payload, source or folder that cannot be checked counts as such a failure, never as missing, so recovery neither moves nor removes anything on that answer. Order: archived Sessions without membership, then the unsettled entries, then payloads without a row (after settling, because an undone archive may leave one). If the ledger is temporarily unavailable when listing unsettled entries, recovery defers settlement and orphan adoption until the next start. Recovery never moves files that are live again back into a payload: they may hold new data. It logs WARNING or INFO per settled entry.
 
 Orphan payload classification never follows a symbolic link or Windows junction at `agent/` or `project/`: a container holding only such links becomes a non-restorable `files` entry, without reading their targets.
 

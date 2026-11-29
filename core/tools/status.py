@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfoNotFoundError
 
 from core.chat.errors import ChatSessionError
 from core.chat.status_report import (
@@ -66,6 +66,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 
 _LOGGER = get_logger("tools.status")
 
@@ -237,7 +238,7 @@ def _configured_zone(timezone_name_loader: Callable[[], str] | None) -> tzinfo |
     if timezone_name_loader is None:
         return None
     try:
-        return ZoneInfo(timezone_name_loader())
+        return named_timezone(timezone_name_loader())
     except ZoneInfoNotFoundError, ValueError, OSError:
         _LOGGER.warning("status could not load the configured timezone; using UTC", exc_info=True)
         return UTC

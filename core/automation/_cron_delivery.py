@@ -11,9 +11,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
-from zoneinfo import ZoneInfo
 
 from core.automation._cron_jobs import (
     LAST_RESULT_MAX_CHARS,
@@ -229,7 +228,7 @@ def delivery_note(delivery: CronDelivery | None) -> str:
     )
 
 
-def previous_result_note(result: CronResult, timezone: ZoneInfo) -> str:
+def previous_result_note(result: CronResult, timezone: tzinfo) -> str:
     """The part of a Run's context note that carries the job's previous answer as data."""
     at = _parse_utc_timestamp(result.at, field_name="last_result.at")
     when = _local(at, timezone)
@@ -330,5 +329,5 @@ def _record(data: dict[str, str]) -> str:
     return content.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def _local(instant: datetime, timezone: ZoneInfo) -> str:
+def _local(instant: datetime, timezone: tzinfo) -> str:
     return instant.astimezone(timezone).replace(microsecond=0).isoformat()

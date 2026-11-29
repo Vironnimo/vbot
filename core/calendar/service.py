@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, override
-from zoneinfo import ZoneInfo
 
 from core.calendar._events import (
     CALENDAR_EVENTS_FORMAT,
@@ -124,7 +123,7 @@ class CalendarService(CalendarProjection):
     event's jobs with the event. Changes and deletions run one at a time.
     """
 
-    def __init__(self, data_root: str | Path, *, tz: str | ZoneInfo | None = None) -> None:
+    def __init__(self, data_root: str | Path, *, tz: str | tzinfo | None = None) -> None:
         self._data_root = Path(data_root).expanduser()
         self._calendar_dir = self._data_root / "calendar"
         self._events_path = self._calendar_dir / "events.json"
@@ -615,7 +614,7 @@ class CalendarService(CalendarProjection):
         )
 
     def _span_instants(
-        self, start: datetime, end: datetime, zone: ZoneInfo | None, fields: dict[str, Any]
+        self, start: datetime, end: datetime, zone: tzinfo | None, fields: dict[str, Any]
     ) -> tuple[str | None, str | None]:
         if zone is None:
             return None, None
@@ -629,11 +628,11 @@ class CalendarService(CalendarProjection):
     def _input_time(
         value: object,
         field_name: str,
-        event_zone: ZoneInfo,
-        input_zone: ZoneInfo,
+        event_zone: tzinfo,
+        input_zone: tzinfo,
         *,
         kind_of: CalendarEvent | None = None,
-    ) -> tuple[datetime, ZoneInfo | None]:
+    ) -> tuple[datetime, tzinfo | None]:
         """Read local clock values in the event's zone; an offset names an exact instant."""
         if not isinstance(value, str) or not value.strip():
             raise CalendarValidationError(

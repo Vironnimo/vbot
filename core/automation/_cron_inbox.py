@@ -30,7 +30,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from core.automation._cron_jobs import CronStorageError, _parse_utc_timestamp
+from core.automation._cron_jobs import (
+    CronJobValidationError,
+    CronStorageError,
+    _parse_utc_timestamp,
+)
 from core.utils.atomic import atomic_write_text
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -498,7 +502,7 @@ def read_state[Item: InboxItem](
         return _parse_state(kind, payload, job_id)
     except FileNotFoundError:
         return InboxState(job_id)
-    except (OSError, UnicodeError, ValueError, TypeError) as error:
+    except (OSError, ValueError, TypeError, RecursionError, CronJobValidationError) as error:
         raise CronStorageError(
             f"Waiting {kind.label} could not be read; retrying without replacing them."
         ) from error

@@ -2,34 +2,45 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tzlocal import get_localzone
-
-from core.calendar.errors import (
-    CalendarValidationError,
-)
+from core.calendar.errors import CalendarStorageError, CalendarValidationError
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 
 _LOGGER = get_logger("calendar.service")
 _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _UTC_MAX = datetime.max.replace(tzinfo=UTC)
 
 
-def _default_timezone() -> ZoneInfo:
+def _default_timezone() -> tzinfo:
     """Resolve the server's local zone, falling back to UTC when undetectable."""
     try:
+        from tzlocal import get_localzone
+
         return get_localzone()
     except Exception as error:
         _LOGGER.warning("Could not resolve system timezone: %s", error)
-        return ZoneInfo("UTC")
+        return UTC
 
 
-def _resolve_zone(tz_name: str) -> ZoneInfo:
+def _resolve_zone(tz_name: str) -> tzinfo:
     try:
-        return ZoneInfo(tz_name)
-    except (ZoneInfoNotFoundError, ValueError, TypeError) as error:
+        return named_timezone(tz_name)
+    except ZoneInfoNotFoundError as error:
+        # An incomplete calendar must never report an occupied time as free.
+        # UTC in the database distinguishes a bad event zone from missing zone data.
+        try:
+            ZoneInfo("UTC")
+        except (ZoneInfoNotFoundError, OSError) as unavailable:
+            raise CalendarStorageError("Calendar timezone data is unavailable") from unavailable
+        raise CalendarValidationError(
+            f"timezone is not a known IANA timezone: {tz_name}"
+        ) from error
+    except OSError as error:
+        raise CalendarStorageError(f"Calendar timezone cannot be read: {tz_name}") from error
+    except (ValueError, TypeError) as error:
         raise CalendarValidationError(
             f"timezone is not a known IANA timezone: {tz_name}"
         ) from error
@@ -46,7 +57,7 @@ def span_length(
 
 
 def input_span(
-    start: datetime, end: datetime, zone: ZoneInfo, *, explicit_end: bool = False
+    start: datetime, end: datetime, zone: tzinfo, *, explicit_end: bool = False
 ) -> tuple[str, str]:
     """Resolve both endpoints, retaining explicit overlap instants and gap wall-clock lengths."""
     first = start.replace(tzinfo=zone).astimezone(UTC)

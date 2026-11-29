@@ -44,7 +44,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
-from zoneinfo import ZoneInfo
 
 from core.agents import LIVE_BACKEND_AGENT_ID, LIVE_VOICE_AGENT_ID
 from core.model_tasks._live_backend import LiveBackend
@@ -99,6 +98,7 @@ from core.usage import UsageRecorder
 from core.utils.errors import ConfigError, TaskError, VBotError
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 from core.utils.workers import settle_before_cancelling
 
 JsonObject = dict[str, Any]
@@ -480,7 +480,7 @@ class LiveVoiceService:
                 target_ref.provider_id, target_ref.model_id, target_ref.local_connection_id
             )
             chat = self._runtime.chat_loop
-            started_at = self._clock().astimezone(ZoneInfo(self._runtime.timezone_name()))
+            started_at = self._clock().astimezone(named_timezone(self._runtime.timezone_name()))
             title = f"Live call · {started_at:%Y-%m-%d %H:%M}"
             call: LiveCallSession | None = None
             starting_task = asyncio.current_task()

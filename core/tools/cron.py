@@ -6,10 +6,9 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from functools import cache
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
 
 from core.automation.cron import (
     MAX_CONSECUTIVE_CRON_FAILURES,
@@ -71,6 +70,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 
 if TYPE_CHECKING:
     import asyncio
@@ -561,7 +561,7 @@ def _handle_list(cron_service: CronService, arguments: JsonObject) -> JsonObject
         if "id" in arguments
         else cron_service.list_jobs(event_id=arguments.get("event_id"))
     )
-    zone = ZoneInfo(cron_service.system_timezone_name())
+    zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
     if jobs:
         data["content"] = "\n\n".join(
@@ -1009,7 +1009,7 @@ async def _handle_delete(cron_service: CronService, arguments: JsonObject) -> Js
 
 
 def _server_time(cron_service: CronService, arguments: JsonObject) -> tuple[JsonObject, str | None]:
-    server = ZoneInfo(cron_service.system_timezone_name())
+    server = named_timezone(cron_service.system_timezone_name())
     return zoned_schedule(dict(arguments), server, datetime.now(UTC))
 
 
@@ -1198,7 +1198,7 @@ def _job_success(
     *,
     secret: str | None = None,
 ) -> JsonObject:
-    data = _job_fields(cron_service, job, ZoneInfo(cron_service.system_timezone_name()))
+    data = _job_fields(cron_service, job, named_timezone(cron_service.system_timezone_name()))
     if secret is not None:
         data["secret"] = secret
         data["authenticate"] = (
@@ -1210,7 +1210,7 @@ def _job_success(
     return tool_success(data)
 
 
-def _job_fields(cron_service: CronService, job: CronJob, zone: ZoneInfo) -> JsonObject:
+def _job_fields(cron_service: CronService, job: CronJob, zone: tzinfo) -> JsonObject:
     data: JsonObject = {
         "id": job.id,
         "name": job.name,
@@ -1285,9 +1285,7 @@ def _delivery_text(delivery: CronDelivery | None) -> str:
     return f"chat {delivery.platform_target}{thread} of Channel {delivery.channel_id}"
 
 
-def _job_block(
-    cron_service: CronService, job: CronJob, zone: ZoneInfo, *, full_prompt: bool
-) -> str:
+def _job_block(cron_service: CronService, job: CronJob, zone: tzinfo, *, full_prompt: bool) -> str:
     fields = {key: value for key, value in _job_fields(cron_service, job, zone).items() if value}
     if fields.get("notification_policy") == "all":
         del fields["notification_policy"]
@@ -1309,13 +1307,13 @@ def _job_block(
     return "\n".join(lines)
 
 
-def _schedule_text(cron_service: CronService, job: CronJob, zone: ZoneInfo) -> str:
+def _schedule_text(cron_service: CronService, job: CronJob, zone: tzinfo) -> str:
     if job.schedule_type == "once":
         return _local_time(job.run_at, zone) or ""
     return cron_service.format_schedule(job)
 
 
-def _local_time(value: str | None, zone: ZoneInfo) -> str | None:
+def _local_time(value: str | None, zone: tzinfo) -> str | None:
     if not value:
         return None
     try:

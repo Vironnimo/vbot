@@ -16,6 +16,7 @@ import pytest
 
 from core.agents import AgentError, AgentPlacement
 from core.archive import ArchiveNotRestorableError, ArchiveService
+from core.database import DatabaseUnavailableError
 from core.secrets._agent_secret_model import agent_address
 from core.secrets.agent_secrets import AgentSecrets, SecretRecordError
 from core.sessions import (
@@ -322,7 +323,9 @@ async def test_an_orphan_group_payload_is_adopted_with_private_members(world: Ar
     assert world.agents.resolved_placement(world.agents.get("worker"))["owner_id"] == "renamed"
 
 
-def test_interrupted_archives_are_rolled_back(world: ArchiveWorld, tmp_path: Path) -> None:
+def test_interrupted_archives_are_rolled_back(
+    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     agents, ledger = world.agents, world.sessions.archive_ledger
     coder = agent_with_session(world, "coder")
     repo = tmp_path / "repo"
@@ -362,6 +365,14 @@ def test_interrupted_archives_are_rolled_back(world: ArchiveWorld, tmp_path: Pat
         world.payload(ref.entry_id, name).parent.mkdir(parents=True)
         os.replace(source, world.payload(ref.entry_id, name))
 
+    def unavailable() -> None:
+        raise DatabaseUnavailableError("ledger busy")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(ledger, "unsettled", unavailable)
+        world.service.recover()
+    assert world.payload(agent_ref.entry_id, "agent").is_dir()
+    assert world.payload(project_ref.entry_id, "project").is_dir()
     world.service.recover()
 
     assert agents.get("coder").current_session_id == coder.current_session_id

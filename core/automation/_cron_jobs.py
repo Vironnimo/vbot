@@ -8,14 +8,11 @@ import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-from croniter import CroniterBadDateError, croniter  # type: ignore[import-untyped]
-from tzlocal import get_localzone
+from zoneinfo import ZoneInfoNotFoundError
 
 from core.automation._cron_notification_model import (
     ALERT_FIELDS,
@@ -55,6 +52,7 @@ from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.settings import is_valid_agent_id, is_valid_project_id
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 
 ScheduleType = Literal["cron", "interval", "once", "event", "webhook", "email"]
 
@@ -222,28 +220,6 @@ CRON_JOB_SHAPE = json_object(
 CRON_JOBS_SHAPE = json_document(
     {"jobs"}, {"jobs": json_list(CRON_JOB_SHAPE, key="id", retains_rejected=True)}
 )
-
-
-def _cron_is_schedulable(expression: str, reference: datetime) -> bool:
-    """Require deterministic valid syntax and a reachable fire within croniter's search horizon.
-
-    croniter's random (``R``) and hashed (``H``) tokens are refused: they pick
-    other times at every parse, so live scheduling, catch-up and projection
-    would disagree. No month or weekday name starts with either letter.
-    """
-    if any(
-        element[:1].upper() in {"H", "R"}
-        for field in expression.split()
-        for element in field.split(",")
-    ):
-        return False
-    if not croniter.is_valid(expression):
-        return False
-    try:
-        croniter(expression, reference).get_next(datetime)
-    except CroniterBadDateError:
-        return False
-    return True
 
 
 class CronServiceError(VBotError):
@@ -1090,7 +1066,7 @@ class CronDelivery:
         if not isinstance(value, dict):
             raise CronJobValidationError("delivery must be an object or null")
         kind = value.get("kind")
-        if kind not in _ALLOWED_DELIVERY_KINDS:
+        if not isinstance(kind, str) or kind not in _ALLOWED_DELIVERY_KINDS:
             raise CronJobValidationError("delivery.kind must be none, chat or app")
         if kind != "chat":
             if any(value.get(name) is not None for name in _DELIVERY_FIELDS - {"kind"}):
@@ -1357,21 +1333,23 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _resolve_timezone(value: str | ZoneInfo | None) -> ZoneInfo:
-    if isinstance(value, ZoneInfo):
+def _resolve_timezone(value: str | tzinfo | None) -> tzinfo:
+    if isinstance(value, tzinfo):
         return value
     if isinstance(value, str):
         try:
-            return ZoneInfo(value)
+            return named_timezone(value)
         except (ZoneInfoNotFoundError, ValueError) as error:
             raise CronJobValidationError(
                 f"timezone is not a known IANA timezone: {value}"
             ) from error
     try:
+        from tzlocal import get_localzone
+
         return get_localzone()
     except Exception as error:
         get_logger("automation.cron").warning("Could not resolve system timezone: %s", error)
-        return ZoneInfo("UTC")
+        return UTC
 
 
 def _parse_iso_datetime(value: str, *, field_name: str, allow_naive: bool) -> datetime:

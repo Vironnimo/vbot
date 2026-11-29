@@ -14,10 +14,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, cast
-from zoneinfo import ZoneInfo
 
 from core.calendar._time import _resolve_zone, _utc_now_iso
 from core.calendar.errors import CalendarStorageError, CalendarValidationError
@@ -293,7 +292,11 @@ def validate_calendar_events_data(data: Any) -> list[JsonDiagnostic]:
     entries = _validate_events_root(diagnostics, data)
     validate_unique_ids(diagnostics, entries or [], "$.events")
     for index, item in enumerate(entries or []):
-        _read_event(diagnostics, f"$.events[{index}]", item)
+        path = f"$.events[{index}]"
+        try:
+            _read_event(diagnostics, path, item)
+        except CalendarStorageError as error:
+            add_error(diagnostics, path, str(error))
     return diagnostics
 
 
@@ -461,9 +464,7 @@ def _check_event(event: CalendarEvent) -> None:
         _check_override(override, all_day=all_day, zone=zone)
 
 
-def _check_override(
-    override: dict[str, Any], *, all_day: bool, zone: ZoneInfo | None = None
-) -> None:
+def _check_override(override: dict[str, Any], *, all_day: bool, zone: tzinfo | None = None) -> None:
     unknown = sorted(set(override) - OVERRIDE_FIELDS)
     if unknown:
         raise CalendarValidationError(f"unknown occurrence fields: {', '.join(unknown)}")
@@ -538,7 +539,7 @@ def _check_stored_span(
     end_utc: str | None,
     *,
     all_day: bool,
-    zone: ZoneInfo | None = None,
+    zone: tzinfo | None = None,
 ) -> None:
     if (start_utc is None) != (end_utc is None):
         raise CalendarValidationError("start_utc and end_utc must be supplied together")

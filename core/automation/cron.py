@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, tzinfo
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
-from zoneinfo import ZoneInfo
 
 from core.automation import _cron_claims as _claims
 from core.automation import _cron_events as _events
@@ -122,7 +121,7 @@ from core.sessions import (
 from core.utils.file_status import exists_strict
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
-from core.utils.timestamps import format_canonical_timestamp
+from core.utils.timestamps import format_canonical_timestamp, named_timezone
 from core.utils.workers import OrderedWorker, settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -248,7 +247,7 @@ class CronService:
         agent_resolver: AgentResolver | None = None,
         ssh_target: Callable[[CronJob], SshDirectory | None] | None = None,
         sessions: ChatSessionManager | None = None,
-        tz: str | ZoneInfo | None = None,
+        tz: str | tzinfo | None = None,
         calendar: EventCalendar | None = None,
         secret_masker: Callable[[], SecretMasker] = lambda: EMPTY_MASKER,
     ) -> None:
@@ -868,7 +867,7 @@ class CronService:
             jobs,
             self._timezone,
             _timing._utc_now(),
-            CalendarProjection(events, ZoneInfo(calendar_zone)),
+            CalendarProjection(events, named_timezone(calendar_zone)),
             incomplete=incomplete,
         )
 
