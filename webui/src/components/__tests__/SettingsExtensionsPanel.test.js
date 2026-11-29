@@ -136,10 +136,21 @@ describe('SettingsExtensionsPanel', () => {
   }
 
   it('renders extension rows with attention-only status, details, and failure detail', async () => {
-    serveExtensions([guardBash(), brokenExtension()]);
+    const entry = '/data/extensions/guard_bash/extension.json';
+    serveExtensions([
+      guardBash({ entry }),
+      brokenExtension(),
+      guardBash({
+        entry: '/install/extensions/guard_bash/extension.json',
+        status: 'overridden',
+        overridden_by: entry,
+        capabilities: {},
+      }),
+    ]);
     await mountPanel();
 
-    const [card, brokenCard] = document.querySelectorAll('.s-ext-card');
+    const [card, brokenCard, overridden] =
+      document.querySelectorAll('.s-ext-card');
     expect(card.textContent).toContain('guard_bash');
     // A healthy Extension needs no chip; a failed one does.
     expect(card.querySelector('.chip')).toBeNull();
@@ -156,6 +167,10 @@ describe('SettingsExtensionsPanel', () => {
     flushSync();
     expect(disclosure.getAttribute('aria-expanded')).toBe('true');
     expect(details.hidden).toBe(false);
+    const shadowedDetails = overridden.querySelector('.s-disclosure-sub');
+    expect(shadowedDetails.hidden).toBe(true);
+    expect(shadowedDetails.textContent).toContain(entry);
+    expect(overridden.querySelector('[role="switch"]')).toBeNull();
     expect(details.textContent).toContain('v1.2.0');
     expect(
       Array.from(

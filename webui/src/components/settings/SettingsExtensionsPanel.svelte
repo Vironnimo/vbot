@@ -71,13 +71,13 @@
   // Disclosure state: each Extension is one collapsed row; its version,
   // capabilities, override path and configuration form live in its details.
   // The details stay in the DOM so settings search still matches them.
-  const expandedNames = new SvelteSet();
+  const expandedRows = new SvelteSet();
 
   function toggleDetails(extension) {
-    if (expandedNames.has(extension.name)) {
-      expandedNames.delete(extension.name);
+    if (expandedRows.has(extension.rowKey)) {
+      expandedRows.delete(extension.rowKey);
     } else {
-      expandedNames.add(extension.name);
+      expandedRows.add(extension.rowKey);
     }
   }
 
@@ -548,7 +548,7 @@
        disclosure. Failures, missing setup and capability warnings stay
        visible; version, capabilities and configuration live in the details. -->
   <div class="s-group s-ext-list">
-    {#each extensions as extension, index (extension.name)}
+    {#each extensions as extension, index (extension.rowKey)}
       {@const rowBusy =
         loading ||
         reloading ||
@@ -561,7 +561,7 @@
       {@const waiting = describeExtensionWaiting(extension)}
       {@const chip = extensionStatusChip(extension)}
       {@const withDetails = hasDetails(extension)}
-      {@const expanded = withDetails && expandedNames.has(extension.name)}
+      {@const expanded = withDetails && expandedRows.has(extension.rowKey)}
       <div class="s-ext-card s-entity">
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
         <div
