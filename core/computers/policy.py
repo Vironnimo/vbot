@@ -53,12 +53,11 @@ def working_directory_execution(
 ) -> dict[str, Any]:
     """Select only the operator-bound SSH Computer while working in its directory."""
     policy = normalize_execution(execution)
-    if (
-        isinstance(execution, Mapping)
-        and "ssh_directory" in execution
-        and (directory is None or execution["ssh_directory"] != directory.to_dict())
-    ):
-        raise ValueError("The Sub-Agent's SSH working directory has changed.")
+    if isinstance(execution, Mapping) and "ssh_directory" in execution:
+        from core.computers.ssh import SshDirectory
+
+        if directory is None or SshDirectory.from_dict(execution["ssh_directory"]) != directory:
+            raise ValueError("The Sub-Agent's SSH working directory has changed.")
     if directory is None:
         return policy
     if execution is not None and directory.computer_id not in policy["allowed_computer_ids"]:
