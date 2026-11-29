@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.tools.availability import ToolAccess, resolve_tool_access
-from core.tools.tools import ToolNotAllowedError
+from core.tools.tools import ToolNotAllowedError, ToolNotFoundError
 from resources.extensions.mcp import client as mcp_client
 from resources.extensions.mcp.client import InvocationNotSentError
 from resources.extensions.mcp.extension import remote_tool_name
@@ -96,6 +96,65 @@ async def test_direct_remote_dispatch_rechecks_revoked_parent(context_service, h
     )
     assert result["error"]["code"] == "mcp_access_denied"
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "change"),
+    [
+        ("connection", "catalog"),
+        ("remote", "catalog"),
+        ("remote", "schema"),
+        ("connection", "endpoint"),
+        ("remote", "disable"),
+        ("connection", "remove"),
+    ],
+)
+async def test_prepared_call_keeps_its_connection_and_tool_contract(
+    context_service, host, monkeypatch, entry, change
+):
+    service, registry, runner, calls = context_service
+    monkeypatch.setattr(mcp_client.ConnectionRunner, "start", lambda self: None)
+    allowed = allowed_tools(registry, host)
+    ctx = context(host)
+    arguments = {"value": "sentinel"}
+    if entry == "connection":
+        arguments = {"action": "call", "target": "tool:inspect", "arguments": arguments}
+    else:
+        ctx = replace(ctx, tool_name=remote_tool_name("example", "inspect"))
+    prepared = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_for_change():
+        prepared.set()
+        await release.wait()
+
+    ctx.add_permission_recheck(wait_for_change)
+    pending = asyncio.create_task(registry.dispatch(ctx, arguments, allowed))
+    try:
+        await asyncio.wait_for(prepared.wait(), 2)
+        if change == "catalog":
+            runner.catalog["tools"].append({"name": "new", "inputSchema": {"type": "object"}})
+            service._publish(runner, runner.catalog)
+        elif change == "schema":
+            runner.catalog["tools"][0]["outputSchema"] = {"type": "object"}
+            service._publish(runner, runner.catalog)
+        elif change == "endpoint":
+            await service.management.manage(
+                "save",
+                {"connection": {"id": "example", "transport": "stdio", "command": "new-command"}},
+            )
+        else:
+            await service.management.manage(change, {"id": "example"})
+    finally:
+        release.set()
+    if change == "catalog":
+        assert (await pending)["ok"]
+        assert calls == [("tools/call", {"name": "inspect", "arguments": {"value": "sentinel"}})]
+    else:
+        with pytest.raises(ToolNotFoundError if change == "remove" else ToolNotAllowedError):
+            await pending
+        assert calls == []
 
 
 def _disable(service):

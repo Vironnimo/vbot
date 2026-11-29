@@ -611,11 +611,12 @@ class ToolRegistry:
             ) or reserved_model_name(tool.name):
                 # A reserved name is how the Model already sees another Tool.
                 raise DuplicateToolError(f"Tool already registered: {tool.name}")
+            if existing is not None:
+                tool._continue_publication(existing)
         tools = dict(self._tools)
         for name, tool in owned.items():
             if tools.get(name) is tool:
                 del tools[name]
-                self._definition_profiles.pop(name, None)
         tools.update({tool.name: tool for tool in candidates})
         self._tools = tools
         self.revision += 1
@@ -986,7 +987,8 @@ class ToolRegistry:
         arguments: JsonObject,
         allowed_tools: Sequence[str] | None,
     ) -> None:
-        if self.authorize(context, arguments, allowed_tools) is not tool:
+        current = self.authorize(context, arguments, allowed_tools)
+        if current._dispatch_identity is not tool._dispatch_identity:
             raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
 
     async def _authorize_prepared(

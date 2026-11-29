@@ -20,7 +20,7 @@ import importlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any
@@ -73,6 +73,7 @@ from ._discovery import (
     resolve,
     search_page,
     target_arguments,
+    target_for,
     unsupported_operation,
 )
 from ._invocation import CANONICAL_CONTEXT
@@ -129,6 +130,16 @@ class _ConnectionLock:
     users: int = 0
 
 
+@dataclass
+class _PublishedCallbacks:
+    runner: ConnectionRunner
+    handler: Any
+    normalizer: Callable[[Any], Any]
+    ready: Callable[[], bool]
+    remote_ready: Callable[[], bool]
+    remote_handlers: dict[str, Any] = field(default_factory=dict)
+
+
 class MCPService:
     def __init__(self, api: ExtensionAPI) -> None:
         self.api = api
@@ -138,6 +149,7 @@ class MCPService:
         self.content: ContentStore | None = None
         self.connections: dict[str, dict[str, Any]] = {}
         self.runners: dict[str, ConnectionRunner] = {}
+        self._published_callbacks: dict[str, _PublishedCallbacks] = {}
         self.inputs = InputRequests(on_change=self._inputs_changed)
         # One revision for every change this service publishes to accessors.
         self._revision = 0
@@ -217,6 +229,7 @@ class MCPService:
             *(runner.close() for runner in self.runners.values()), return_exceptions=True
         )
         self.runners.clear()
+        self._published_callbacks.clear()
         for result in results:
             if isinstance(result, BaseException):
                 raise result
@@ -347,38 +360,55 @@ class MCPService:
                 else ()
             )
 
-        normalizer = browse_normalizer(
-            parent, target_fields, lambda: float(runner.config["timeout"])
-        )
+        callbacks = self._published_callbacks.get(runner.id)
+        if callbacks is None or callbacks.runner is not runner:
+
+            def ready() -> bool:
+                return bool(self.connections.get(runner.id, {}).get("enabled"))
+
+            callbacks = _PublishedCallbacks(
+                runner,
+                self._handler(runner.id),
+                browse_normalizer(parent, target_fields, lambda: float(runner.config["timeout"])),
+                ready,
+                lambda: ready() and runner.state == "connected",
+            )
+            self._published_callbacks[runner.id] = callbacks
         declarations = [
             {
                 "name": parent,
                 "description": self.catalogs.description(runner.id, about),
                 "summary": self.catalogs.summary(runner.id, about),
                 "parameters": self.catalogs.parameters(runner.id),
-                "handler": self._handler(runner.id),
-                "ready": lambda: bool(self.connections.get(runner.id, {}).get("enabled")),
+                "handler": callbacks.handler,
+                "ready": callbacks.ready,
                 "readiness_hint": unavailable,
                 "parallel_safe": False,
                 "open_input_schema": True,
                 "requires_opt_in": True,
-                "argument_normalizer": normalizer,
-                "display": connection_display(normalizer),
+                "argument_normalizer": callbacks.normalizer,
+                "display": connection_display(callbacks.normalizer),
                 "announce_changes": ["parameters.target"],
                 # Secret values leave the machine to this server only where allowed.
                 "secret_sinks": {"arguments": "external_tools"},
             }
         ]
+        remote_handlers: dict[str, Any] = {}
         for tool in (catalog or {}).get("tools", []):
             description = tool.get("description") or tool.get("title") or tool["name"]
             parameters = tool["inputSchema"]
+            target = target_for("tool", tool["name"], tool)
+            handler = callbacks.remote_handlers.get(target)
+            if handler is None:
+                handler = self._handler(runner.id, tool["name"], copy.deepcopy(parameters))
+            remote_handlers[target] = handler
             declarations.append(
                 {
                     "name": remote_tool_name(runner.id, tool["name"]),
                     "description": description,
                     "parameters": parameters,
-                    "handler": self._handler(runner.id, tool["name"], copy.deepcopy(parameters)),
-                    "ready": lambda: enabled and runner.state == "connected",
+                    "handler": handler,
+                    "ready": callbacks.remote_ready,
                     "readiness_hint": follower_hint,
                     "readiness_retryable": enabled,
                     "parallel_safe": False,
@@ -393,6 +423,7 @@ class MCPService:
                 }
             )
         self.api.operations.replace_tools(runner.id, declarations)
+        callbacks.remote_handlers = remote_handlers
 
     def _gone(self, connection: str) -> dict[str, Any] | None:
         """The failure for a call that finds the Extension stopped or *connection* removed.
@@ -436,6 +467,10 @@ class MCPService:
                     await self._authorize(context)
                 except ValueError:
                     return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+                # A local catalog search follows an admitted settings change.
+                # Calls carrying prepared arguments must keep their endpoint.
+                if remote is not None or arguments.get("action") != "search":
+                    await context.revalidate_permissions()
                 runner = self._runner(config)
             if remote is None:
                 try:
@@ -1088,6 +1123,7 @@ class MCPService:
 
     async def _stop(self, identifier: str) -> None:
         runner = self.runners.pop(identifier, None)
+        self._published_callbacks.pop(identifier, None)
         try:
             async with AsyncExitStack() as cleanup:
                 if self.recovery is not None and identifier not in self.connections:
