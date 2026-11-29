@@ -13,6 +13,7 @@ import pytest
 
 from core.chat.messages import ChatMessage
 from core.database import (
+    DatabaseError,
     DatabaseUnavailableError,
     create_data_snapshot,
     restore_data_snapshot,
@@ -37,6 +38,58 @@ def recorder(tmp_path: Path):
     )
     yield owner
     owner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", ["history", "ledger"])
+async def test_unreadable_historical_usage_keeps_evidence_and_admits_other_calls(recorder, damaged):
+    sessions = ChatSessionManager(recorder.database.path.parent)
+    try:
+        session = sessions.create("agent")
+        original = await recorder.start(model="p/m", kind="chat")
+        await recorder.finish(original, {"input_tokens": 3})
+        seed_history(
+            session,
+            [
+                ChatMessage.assistant(
+                    model="p/m", content="answer", usage={"usage_call_id": original}
+                )
+            ],
+        )
+        if damaged == "history":
+            # A retained JSON number can be valid for SQLite yet exceed Python's digit limit.
+            table, field = "assistant_entries", "usage_extra_json"
+            database = sessions.database
+            unreadable = '{"extra":' + "1" * 5000 + "}"
+        else:
+            table, field = "usage_calls", "usage_json"
+            database = recorder.database
+            unreadable = "[]"
+        with database.read() as connection:
+            intact = connection.execute(f"SELECT {field} FROM {table}").fetchone()[0]
+        database.write(
+            lambda connection: connection.execute(f"UPDATE {table} SET {field}=?", (unreadable,))
+        )
+        with pytest.raises(DatabaseError):
+            recorder.prepare_session_history(sessions, strict=True)
+        recorder.prepare_session_history(sessions, strict=False)
+        with pytest.raises(DatabaseUnavailableError):
+            sessions.delete(session.address)
+        independent = await recorder.start(model="p/other", kind="chat")
+        await recorder.finish(independent, {"input_tokens": 7})
+        database.write(
+            lambda connection: connection.execute(
+                f"UPDATE {table} SET {field}=? WHERE {field}=?", (intact, unreadable)
+            )
+        )
+        recorder.import_session_history(sessions)
+        sessions.delete(session.address)
+        assert {record.id: record.usage["input_tokens"] for record in read_ledger(recorder)[1]} == {
+            original: 3,
+            independent: 7,
+        }
+    finally:
+        sessions.close()
 
 
 @pytest.mark.asyncio
@@ -1039,7 +1092,10 @@ async def test_a_known_session_generation_is_recorded_without_a_session_read(tmp
 
 
 @pytest.mark.asyncio
-async def test_input_estimate_calibration_of_another_estimator_version_starts_afresh(recorder):
+@pytest.mark.parametrize(
+    "stored", ["estimator_version=NULL", "estimated_tokens=-20000", "samples=9223372036854775807"]
+)
+async def test_unusable_input_estimate_calibration_starts_afresh(recorder, stored):
     model = "openai/gpt::openai:subscription"
     for _ in range(40):
         recorder.record_input_estimate(model, measured=50_000, estimated=100_000)
@@ -1047,12 +1103,14 @@ async def test_input_estimate_calibration_of_another_estimator_version_starts_af
     path = recorder.database.path
     recorder.close()
     with sqlite3.connect(path) as connection:
-        connection.execute("UPDATE input_estimate_calibration SET estimator_version=NULL")
+        connection.execute(f"UPDATE input_estimate_calibration SET {stored}")
     reopened = UsageRecorder(path)
     try:
         assert reopened.input_estimate_factor(model) == 1.0
-        reopened.record_input_estimate(model, measured=100_000, estimated=100_000)
-        assert reopened.input_estimate_factor(model) == 1.0
+        call = await reopened.start(model=model, kind="chat")
+        await reopened.finish(call, {"input_tokens": 120_000}, input_estimate=(model, 100_000))
+        assert 1.0 < reopened.input_estimate_factor(model) < 1.2
+        assert read_ledger(reopened)[1][0].status == "completed"
     finally:
         reopened.close()
 

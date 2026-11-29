@@ -218,9 +218,12 @@ def price_usage(usage: Mapping[str, Any] | None, pricing: TokenPricing | None) -
         ),
         Decimal(0),
     )
+    amount_usd = float(amount)
+    if not math.isfinite(amount_usd):
+        return {**unknown, "reason": "missing_price"}
     estimated = usage.get("estimated") is True
     return {
-        "amount_usd": float(amount),
+        "amount_usd": amount_usd,
         "source": "catalog",
         "pricing": pricing.to_dict(),
         "estimated_tokens": estimated,

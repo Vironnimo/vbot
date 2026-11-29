@@ -14,6 +14,7 @@ estimate, so they are ignored and the next sample starts the Model afresh.
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import threading
 from typing import NamedTuple
@@ -32,6 +33,7 @@ _MAX_FACTOR = 2.0
 # Tiny requests are dominated by framing; implausible ratios are reporting defects.
 _MIN_SAMPLE_ESTIMATE = 1_000
 _MAX_SAMPLE_RATIO = 4.0
+_MAX_SAMPLES = 2**63 - 1
 
 
 class _Sums(NamedTuple):
@@ -45,6 +47,18 @@ class LearnedSample(NamedTuple):
 
     model: str
     sums: _Sums
+
+
+def _stored_sums(row: sqlite3.Row) -> _Sums | None:
+    measured, estimated = row["measured_tokens"], row["estimated_tokens"]
+    samples = row["samples"]
+    if (
+        not 0 < measured < math.inf
+        or not 0 < estimated < math.inf
+        or not 0 < samples < _MAX_SAMPLES
+    ):
+        return None
+    return _Sums(measured, estimated, samples)
 
 
 def model_key(model: str) -> str:
@@ -78,10 +92,7 @@ class InputEstimateCalibration:
                 "FROM input_estimate_calibration WHERE estimator_version=?",
                 (ESTIMATOR_VERSION,),
             ).fetchall()
-        self._sums = {
-            row["model"]: _Sums(row["measured_tokens"], row["estimated_tokens"], row["samples"])
-            for row in rows
-        }
+        self._sums = {row["model"]: sums for row in rows if (sums := _stored_sums(row)) is not None}
 
     def factor(self, model: str) -> float:
         sums = self._sums.get(model_key(model))
@@ -112,11 +123,8 @@ class InputEstimateCalibration:
             "FROM input_estimate_calibration WHERE model=? AND estimator_version=?",
             (key, ESTIMATOR_VERSION),
         ).fetchone()
-        previous = (
-            _Sums(0.0, 0.0, 0)
-            if row is None
-            else _Sums(row["measured_tokens"], row["estimated_tokens"], row["samples"])
-        )
+        stored = _stored_sums(row) if row is not None else None
+        previous = stored or _Sums(0.0, 0.0, 0)
         sums = _Sums(
             previous.measured * _DECAY + measured,
             previous.estimated * _DECAY + estimated,
@@ -148,5 +156,9 @@ class InputEstimateCalibration:
         with self._lock:
             # Concurrent Runs may finish their writes out of order.
             current = self._sums.get(learned.model)
-            if current is None or learned.sums.samples > current.samples:
+            if (
+                current is None
+                or current.samples == _MAX_SAMPLES
+                or learned.sums.samples > current.samples
+            ):
                 self._sums[learned.model] = learned.sums

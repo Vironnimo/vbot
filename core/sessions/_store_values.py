@@ -651,7 +651,7 @@ def _canonical_json_payload(payload: str) -> str:
 def _json_from_payload(value: str, name: str) -> JsonObject:
     try:
         decoded = json.loads(value)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SessionStoreCorruptError(f"invalid {name}") from exc
     if not isinstance(decoded, dict):
         raise SessionStoreCorruptError(f"invalid {name}")

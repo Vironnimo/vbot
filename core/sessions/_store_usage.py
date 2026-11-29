@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from core.sessions._store_values import _json_from_payload
 from core.usage import normalize_request_usage
 
 HISTORY_DELETE_BLOCKED = "Session deletion is paused until Model Usage can import its history"
@@ -95,14 +96,14 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
     result = []
     for row in rows:
         if row["role"] == "assistant":
-            usage = json.loads(row["assistant_usage"] or "{}")
+            usage = _json_from_payload(row["assistant_usage"] or "{}", "Assistant Usage")
             usage.update({key: row[key] for key in _COUNTERS if row[key] is not None})
             usage.update({key: bool(row[key]) for key in _FLAGS if row[key] is not None})
             if any(usage.get(key) is True for key in _FLAGS):
                 usage["estimated"] = True
             model, kind = row["model"], "chat"
         else:
-            call = json.loads(row["checkpoint_usage"])["model_call"]
+            call = _json_from_payload(row["checkpoint_usage"], "checkpoint Usage")["model_call"]
             usage, model, kind = call["usage"], call.get("model"), "compaction"
         result.append(
             {

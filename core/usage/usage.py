@@ -134,6 +134,17 @@ class UsagePage(NamedTuple):
     records: tuple[UsageRecord, ...]
 
 
+def _stored_usage(raw: str) -> dict[str, Any]:
+    """Read one call without treating unrecognized accounting evidence as an empty report."""
+    try:
+        usage = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise DatabaseError("Stored Model Usage cannot be decoded") from error
+    if not isinstance(usage, dict):
+        raise DatabaseError("Stored Model Usage must be an object")
+    return usage
+
+
 def _import_cursor(
     connection: sqlite3.Connection,
     source_id: str,
@@ -608,7 +619,7 @@ class UsageRecorder:
             ).fetchone()
             if row is None:
                 raise ValueError(f"Unknown Usage call: {call_id}")
-            merged: dict[str, Any] = json.loads(row["usage_json"])
+            merged = _stored_usage(row["usage_json"])
             previous_cost = _cost_snapshot(merged.get("cost"))
             observed = incoming
             if _has_provider_charge(merged, previous_cost) and not _has_provider_charge(
@@ -843,7 +854,7 @@ class UsageRecorder:
             records = []
             for row in rows:
                 fields = dict(row)
-                fields["usage"] = json.loads(fields.pop("usage_json"))
+                fields["usage"] = _stored_usage(fields.pop("usage_json"))
                 records.append(UsageRecord(**fields))
             yield UsagePage(int(high), tuple(records))
             if len(records) < page_size:
@@ -938,7 +949,7 @@ class UsageRecorder:
                         else None
                     )
                     status = "interrupted" if record.get("interrupted") else "completed"
-                    previous = json.loads(existing["usage_json"]) if existing else {}
+                    previous = _stored_usage(existing["usage_json"]) if existing else {}
                     usage = _import_usage(previous, usage)
                     usage["usage_call_id"] = identifier
                     encoded = json.dumps(usage, ensure_ascii=False, allow_nan=False)
