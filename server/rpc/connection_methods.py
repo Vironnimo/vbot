@@ -38,7 +38,14 @@ from server.events import (
     RESOURCE_KIND_MODELS,
     RESOURCE_KIND_PROVIDERS,
 )
-from server.rpc._mutations import serialized_mutation, serialized_read
+from server.rpc._mutations import (
+    MutationHandler,
+    require_mutation_available,
+    serialized_mutation,
+    serialized_read,
+    state_lock,
+    state_read_lock,
+)
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -83,6 +90,7 @@ async def _set_connection_enabled(state: Any, params: JsonObject) -> JsonObject:
     if not isinstance(enabled, bool):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.enabled must be a boolean")
 
+    enrollment_saved = False
     try:
         runtime = state.runtime
         local_connection_id, account_id = split_connection_id(provider_id, connection_id)
@@ -91,14 +99,20 @@ async def _set_connection_enabled(state: Any, params: JsonObject) -> JsonObject:
                 RPC_ERROR_INVALID_REQUEST,
                 "connection set-enabled targets a connection, not an account",
             )
-        connection = _provider_connection(runtime, provider_id, connection_id)
-        public_connection_id = compose_connection_id(provider_id, connection.id)
-        was_enabled = await _CONNECTION_WORKERS.run(
-            runtime.provider_credentials.is_connection_enabled, provider_id, public_connection_id
-        )
-        await _CONNECTION_WORKERS.run(
-            runtime.storage.set_provider_connection_enabled, public_connection_id, enabled
-        )
+        # The enclosing Connection mutation settles cancellation. Hold Settings
+        # publication only while installing the new enrollment.
+        async with state_lock(state, "_settings_mutation_lock"):
+            connection = _provider_connection(runtime, provider_id, connection_id)
+            public_connection_id = compose_connection_id(provider_id, connection.id)
+            was_enabled = await _CONNECTION_WORKERS.run(
+                runtime.provider_credentials.is_connection_enabled,
+                provider_id,
+                public_connection_id,
+            )
+            await _CONNECTION_WORKERS.run(
+                runtime.storage.set_provider_connection_enabled, public_connection_id, enabled
+            )
+            enrollment_saved = True
 
         reachable: bool | None = None
         external_auth: JsonObject | None = None
@@ -123,9 +137,11 @@ async def _set_connection_enabled(state: Any, params: JsonObject) -> JsonObject:
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+    finally:
+        if enrollment_saved:
+            # Subscribers see the probe outcome, including when it failed after the write.
+            publish_resource_changed(state, RESOURCE_KIND_PROVIDERS)
 
-    # An enable/disable immediately alters which models are selectable.
-    publish_resource_changed(state, RESOURCE_KIND_PROVIDERS)
     response: JsonObject = {
         "provider_id": provider_id,
         "connection_id": public_connection_id,
@@ -714,9 +730,10 @@ async def _disconnect_provider(state: Any, params: JsonObject) -> JsonObject:
         flow_active = _device_flow_active(engine, Account(provider_id, connection.id, account_id))
         if engine is not None:
             await engine.cancel_flow_and_wait(Account(provider_id, connection.id, account_id))
-        await _CONNECTION_WORKERS.run(
-            token_store.delete, Account(provider_id, connection.id, account_id)
-        )
+        async with state_lock(state, "_settings_mutation_lock"):
+            await _CONNECTION_WORKERS.run(
+                token_store.delete, Account(provider_id, connection.id, account_id)
+            )
         await state.runtime.close_connection_transports(provider_id, connection.id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -746,17 +763,34 @@ async def _provider_connection_status(state: Any, params: JsonObject) -> JsonObj
     connection_id = _required_string(params, "connection_id")
     account = _account_param(params)
 
-    connection = _login_connection(state.runtime, provider_id, connection_id)
-    if connection.type == "external":
+    async with state_read_lock(state, "_settings_mutation_lock"):
+        connection = _login_connection(state.runtime, provider_id, connection_id)
+        if connection.type != "external":
+            return await _oauth_status(state, provider_id, connection_id, account)
         _require_external_default_account(provider_id, connection_id, account)
-        enabled = state.runtime.provider_credentials.is_connection_enabled(
-            provider_id, connection_id
+        enabled = await _CONNECTION_WORKERS.run(
+            state.runtime.provider_credentials.is_connection_enabled, provider_id, connection_id
         )
-        status = (
-            await state.runtime.refresh_external_connection(provider_id, connection.id)
-            if enabled
-            else {"connected": False, "status": "disabled"}
-        )
+
+    status = {"connected": False, "status": "disabled"}
+    probe_error = None
+    if enabled:
+        try:
+            status = await state.runtime.refresh_external_connection(provider_id, connection.id)
+        except ConfigError as error:
+            # Disabling enrollment retires an in-flight native probe.
+            probe_error = error
+    async with state_read_lock(state, "_settings_mutation_lock"):
+        if _login_connection(state.runtime, provider_id, connection_id) is not connection:
+            raise _map_expected_error(
+                ConfigError("Connection changed during login check; retry the check")
+            )
+        if enabled and not await _CONNECTION_WORKERS.run(
+            state.runtime.provider_credentials.is_connection_enabled, provider_id, connection_id
+        ):
+            status = {"connected": False, "status": "disabled"}
+        elif probe_error is not None:
+            raise _map_expected_error(probe_error) from probe_error
         return {
             "provider_id": provider_id,
             "connection_id": compose_connection_id(provider_id, connection.id),
@@ -768,6 +802,10 @@ async def _provider_connection_status(state: Any, params: JsonObject) -> JsonObj
             **status,
         }
 
+
+async def _oauth_status(
+    state: Any, provider_id: str, connection_id: str, account: str | None
+) -> JsonObject:
     try:
         connection = _oauth_connection(state.runtime, provider_id, connection_id)
         account_id = _effective_account_id(provider_id, connection_id, account)
@@ -806,15 +844,30 @@ def _login_connection(runtime: Any, provider_id: str, connection_id: str) -> Any
         raise _map_expected_error(exc) from exc
 
 
+def _connection_mutation(handler: MutationHandler) -> MutationHandler:
+    """Settle a Connection's enrollment and auth operations together across network waits."""
+
+    async def run(state: Any, params: JsonObject) -> JsonObject:
+        require_mutation_available(state, "_settings_mutation_lock")
+        provider_id = _required_string(params, "provider_id")
+        connection_id = _required_string(params, "connection_id")
+        async with state_read_lock(state, "_settings_mutation_lock"):
+            connection = _login_connection(state.runtime, provider_id, connection_id)
+        # Only registered Connections name an admission lock. An Account suffix
+        # addresses the same Connection, whose transports and enrollment are shared.
+        lock_attribute = f"_connection_mutation:{provider_id}:{connection.id}"
+        return await serialized_mutation(handler, lock_attribute=lock_attribute)(state, params)
+
+    return run
+
+
 def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return the registered connection RPC handlers."""
     return {
         "connection.list": serialized_read(
             _list_connections, lock_attribute="_settings_mutation_lock"
         ),
-        "connection.set_enabled": serialized_mutation(
-            _set_connection_enabled, lock_attribute="_settings_mutation_lock"
-        ),
+        "connection.set_enabled": _connection_mutation(_set_connection_enabled),
         "provider.custom_list": serialized_read(
             _list_custom_providers, lock_attribute="_settings_mutation_lock"
         ),
@@ -828,13 +881,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "provider.unset_key": serialized_mutation(
             _unset_provider_key, lock_attribute="_settings_mutation_lock"
         ),
-        "provider.connect": serialized_mutation(
-            _connect_provider, lock_attribute="_settings_mutation_lock"
-        ),
-        "provider.disconnect": serialized_mutation(
-            _disconnect_provider, lock_attribute="_settings_mutation_lock"
-        ),
-        "provider.connection_status": serialized_read(
-            _provider_connection_status, lock_attribute="_settings_mutation_lock"
-        ),
+        "provider.connect": _connection_mutation(_connect_provider),
+        "provider.disconnect": _connection_mutation(_disconnect_provider),
+        "provider.connection_status": _provider_connection_status,
     }

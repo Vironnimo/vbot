@@ -5,6 +5,7 @@ OAuth Device Flow RPCs live in ``test_connection_methods_oauth.py``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -242,8 +243,13 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
     probes: list[tuple[str, str]] = []
     closed: list[tuple[str, str]] = []
 
+    probing = asyncio.Event()
+    release_probe = asyncio.Event()
+
     async def refresh(provider_id: str, local_id: str) -> dict[str, Any]:
         probes.append((provider_id, local_id))
+        probing.set()
+        await release_probe.wait()
         return dict(auth)
 
     async def close(provider_id: str, local_id: str) -> None:
@@ -277,22 +283,46 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
     rejected = await rpc_error(state, "provider.connect", **target, account="work")
     assert rejected["code"] == "invalid_request"
     assert not overrides and not probes
-    result = await rpc_result(state, "provider.connect", **target)
+
+    async def probe_while_listing(method: str) -> JsonObject:
+        probing.clear()
+        release_probe.clear()
+        request = asyncio.create_task(rpc_result(state, method, **target))
+        try:
+            await asyncio.wait_for(probing.wait(), 2)
+            listed = await asyncio.wait_for(rpc_result(state, "connection.list"), 2)
+            assert listed["connections"][0]["enabled"]
+        finally:
+            release_probe.set()
+            await request
+        return request.result()
+
+    result = await probe_while_listing("provider.connect")
     assert result["enabled"] and not result["connected"]
     assert result["setup_command"] == "claude auth login"
     assert overrides == {"claude-agent:subscription": True}
     auth.update(connected=True, status="connected")
-    status = await rpc_result(state, "provider.connection_status", **target)
+    status = await probe_while_listing("provider.connection_status")
     assert status["connected"] and not status["flow_active"]
     assert len(probes) == 2
-    await rpc_result(state, "provider.disconnect", **target)
+    # A native status check may finish after disconnect. Its old result no longer applies.
+    probing.clear()
+    release_probe.clear()
+    pending = asyncio.create_task(rpc_result(state, "provider.connection_status", **target))
+    try:
+        await asyncio.wait_for(probing.wait(), 2)
+        await asyncio.wait_for(rpc_result(state, "provider.disconnect", **target), 2)
+    finally:
+        release_probe.set()
+        retired = await pending
+    assert retired["status"] == "disabled" and not retired["connected"]
     assert closed == [(provider.id, "subscription")]
     assert auth["connected"]  # Disconnect only disables vBot's enrollment.
     listing = await rpc_result(state, "connection.list")
     assert listing["connections"][0]["added"]
     assert not listing["connections"][0]["usable"]
     await rpc_result(state, "provider.connection_status", **target)
-    assert len(probes) == 2  # Disabled connections do not start native probes.
+    assert len(probes) == 3  # Disabled connections do not start native probes.
 
 
 @pytest.mark.asyncio
