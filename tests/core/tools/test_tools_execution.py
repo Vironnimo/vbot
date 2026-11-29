@@ -568,6 +568,13 @@ def _unknown_state(cause: str) -> str:
             id="handler-exit",
         ),
         pytest.param(
+            "extension-child-task",
+            SystemExit(2),
+            tool_failure("tool_execution_error", _unknown_state("SystemExit.")),
+            True,
+            id="extension-child-exit",
+        ),
+        pytest.param(
             "handler",
             TimeoutError(),
             tool_failure("tool_execution_error", _unknown_state("TimeoutError.")),
@@ -599,9 +606,20 @@ async def test_failure_code_follows_the_phase_that_raised(
         effects.append("sent")
         raise error
 
+    async def child_task(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        async def library() -> JsonObject:
+            return handler(context, arguments)
+
+        return await asyncio.create_task(library())
+
     registry = ToolRegistry()
     registry.register(
-        "probe", "Probe failures.", {"type": "object"}, handler, argument_normalizer=normalizer
+        "probe",
+        "Probe failures.",
+        {"type": "object"},
+        child_task if raised_by == "extension-child-task" else handler,
+        extension="owner" if raised_by == "extension-child-task" else None,
+        argument_normalizer=normalizer,
     )
 
     with caplog.at_level(logging.ERROR, logger="vbot.tools"):

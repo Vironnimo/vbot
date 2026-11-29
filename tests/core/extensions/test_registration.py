@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import subprocess
 import sys
 import threading
 from collections.abc import Iterable, Iterator
@@ -642,6 +643,55 @@ def test_lifecycle_handlers_fire_in_load_order_and_fail_open(
     )
 
 
+def test_blocked_sync_shutdown_callback_allows_normal_process_exit(tmp_path: Path) -> None:
+    write_extension(
+        tmp_path,
+        "blocked",
+        "from threading import Event\n"
+        "def register(api):\n"
+        "    def shutdown():\n"
+        "        api.get_config()['enter']()\n"
+        "        Event().wait()\n"
+        "    api.on_shutdown(shutdown)\n",
+    )
+    # asyncio.Runner drains tasks and Python joins ordinary executor workers.
+    # Only a real child process tests both boundaries with the callback still blocked.
+    script = """
+import asyncio
+import sys
+from contextvars import ContextVar
+from pathlib import Path
+from threading import Event
+from core.extensions import ExtensionRegistry, _callbacks
+
+entered = Event()
+context = ContextVar("shutdown_context")
+context.set("serving")
+
+def enter():
+    assert context.get() == "serving"
+    entered.set()
+
+async def expire_on_entry(tasks, *, timeout):
+    await asyncio.to_thread(entered.wait)
+    return await asyncio.wait(tasks, timeout=0)
+
+_callbacks._wait = expire_on_entry
+registry = ExtensionRegistry.load(Path(sys.argv[1]), config_provider=lambda _: {"enter": enter})
+registry.fire_shutdown_blocking()
+assert entered.is_set()
+print("shutdown returned")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert "shutdown returned" in child.stdout
+
+
 @pytest.mark.asyncio
 async def test_cancelling_lifecycle_caller_cancels_the_active_callback(tmp_path: Path) -> None:
     root = tmp_path / "extensions"
@@ -705,19 +755,21 @@ async def test_timed_out_callback_rejects_owner_until_its_work_settles(
     registry = await ExtensionRegistry.aload(root)
     module = sys.modules["vbot_ext.stuck_owner"]
     module.__dict__["loop"] = asyncio.get_running_loop()
+    expire_startup = True
 
     async def wait_for_callback(
         tasks: Iterable[asyncio.Task[Any]], *, timeout: float | None = None
     ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
-        if timeout is not None:
+        nonlocal expire_startup
+        if expire_startup and timeout is not None:
             # Expire only after the handler entered; thread startup speed does
             # not decide whether this test exercises detachment or admission.
             await module.entered.wait()
             timeout = 0
+            expire_startup = False
         return await asyncio.wait(tasks, timeout=timeout)
 
     monkeypatch.setattr(extension_callbacks, "_wait", wait_for_callback)
-    before = set(extension_callbacks._detached_tasks)
     startup = asyncio.create_task(registry.fire_startup())
     try:
         await module.entered.wait()
@@ -727,7 +779,6 @@ async def test_timed_out_callback_rejects_owner_until_its_work_settles(
     finally:
         module.release.set()
         await startup
-        detached = extension_callbacks._detached_tasks - before
-        await asyncio.gather(*detached, return_exceptions=True)
+        await extension_callbacks.wait_for_extension_callbacks("stuck_owner")
     await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
     assert module.calls == ["hook"]

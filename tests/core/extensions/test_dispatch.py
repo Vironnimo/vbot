@@ -11,11 +11,14 @@ and async callables, raising handlers and load order.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import sys
 import threading
+import time
 from collections.abc import Coroutine
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -70,6 +73,45 @@ async def _cancel_self(*_args: Any, **_payload: Any) -> None:
 
 def _raise_cancelled(*_args: Any, **_payload: Any) -> None:
     raise asyncio.CancelledError
+
+
+def test_callback_task_exit_stays_in_its_owner_after_callback_returns() -> None:
+    async def serve() -> None:
+        loop = asyncio.get_running_loop()
+        submitted = {}
+        release = asyncio.Event()
+
+        def factory(loop, coro, **kwargs):
+            submitted[kwargs.get("name")] = coro
+            return asyncio.Task(coro, loop=loop, **kwargs)
+
+        loop.set_task_factory(factory)
+
+        async def library():
+            await release.wait()
+            raise SystemExit(7)
+
+        async def callback(*, description):
+            assert description == "specific callback argument"
+            unused = asyncio.sleep(0)
+            cancelled = asyncio.create_task(unused, name="cancelled-before-start")
+            cancelled.cancel()
+            await asyncio.gather(cancelled, return_exceptions=True)
+            assert inspect.getcoroutinestate(unused) == inspect.CORO_CLOSED
+            return asyncio.create_task(library(), name="library", eager_start=True)
+
+        child = await extension_callbacks.invoke_extension_handler(
+            callback, extension_name="owner", description="specific callback argument"
+        )
+        release.set()
+        with pytest.raises(RuntimeError, match="owner.*sys.exit"):
+            await child
+        host_work = asyncio.sleep(0)
+        await asyncio.create_task(host_work, name="host")
+        assert submitted["host"] is host_work
+        assert "library" in submitted
+
+    asyncio.run(serve())
 
 
 @pytest.mark.asyncio
@@ -269,6 +311,86 @@ async def test_a_waiting_hook_pipeline_does_not_start_removed_handlers(
 
 
 @pytest.mark.asyncio
+async def test_timed_out_transform_yields_to_other_runs_without_late_edits(monkeypatch):
+    entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+    notes: list[str] = []
+
+    async def slow(ctx, *, messages):
+        calls.append("slow")
+        if release.is_set():
+            return
+        entered.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+            messages[0]["nested"].append("late")
+            ctx.add_note("late")
+
+    async def healthy(ctx, *, messages):
+        calls.append("healthy")
+        messages[0]["nested"].append("good")
+
+    registry = _registry("context", slow, healthy)
+    original = [{"nested": []}]
+    expire = True
+    clock = 0.0
+
+    def policy(*args, **kwargs):
+        return Deny("requires approval")
+
+    registry.install_handler("ext-a", "tool_call", policy)
+
+    async def wait(tasks, *, timeout):
+        nonlocal expire
+        if expire:
+            expire = False
+            await entered.wait()
+            return set(), tasks
+        return await asyncio.wait(tasks, timeout=timeout)
+
+    monkeypatch.setattr(extension_callbacks, "_wait", wait)
+    monkeypatch.setattr(
+        extension_callbacks,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock, perf_counter=time.perf_counter),
+    )
+    ctx = _ctx(add_note=notes.append)
+    try:
+        first = await registry.dispatch_context(ctx, messages=original)
+        await cancelled.wait()
+
+        async def check_policy():
+            return await registry.dispatch_tool_call(
+                ctx,
+                tool_name="change",
+                tool_call_id="one",
+                input={},
+                validator=_make_validator()[0],
+            )
+
+        decision = await asyncio.wait_for(check_policy(), timeout=1)
+        assert decision.deny_extension == "ext-a"
+        assert decision.deny_reason == (
+            "An earlier callback is still running, so this Extension could not check the Tool call."
+        )
+        release.set()
+        await extension_callbacks.wait_for_extension_callbacks("ext-a")
+        assert (await check_policy()).deny_reason == "requires approval"
+        assert await registry.dispatch_context(ctx, messages=original) == first
+        assert calls == ["slow", "healthy", "healthy"]
+        assert first == [{"nested": ["good"]}] and original == [{"nested": []}] and not notes
+        clock += extension_callbacks._HOOK_HANDLER_TIMEOUT_SECONDS
+        assert await registry.dispatch_context(ctx, messages=original) == first
+        assert calls[-2:] == ["slow", "healthy"]
+    finally:
+        release.set()
+        await extension_callbacks.wait_for_extension_callbacks("ext-a")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failing_handler", [_boom, _raise_cancelled, _cancel_self])
 async def test_context_handlers_chain_the_message_list_and_skip_failures(
     failing_handler: Any,
@@ -306,7 +428,7 @@ async def test_context_handlers_chain_the_message_list_and_skip_failures(
 
     original = [{"role": "user"}]
     isolated = _registry("context", mutates, returns_none, returns_dict)
-    # Handlers edit shallow per-message copies: in-place changes stay request-local.
+    # Handlers edit private messages: successful in-place changes stay request-local.
     assert await isolated.dispatch_context(_ctx(), messages=original) == [
         {"role": "assistant"},
         {"role": "user", "content": "added"},
@@ -319,6 +441,7 @@ async def test_context_handlers_chain_the_message_list_and_skip_failures(
 @pytest.mark.asyncio
 async def test_tool_call_modify_rewrites_input_for_later_handlers_and_the_decision() -> None:
     captured: list[tuple[Any, ...]] = []
+    retained_input = []
 
     def rewrite(ctx: HookContext, *, tool_name: str, tool_call_id: str, input: dict) -> Modify:
         captured.append((type(ctx), tool_name, tool_call_id, dict(input)))
@@ -326,6 +449,7 @@ async def test_tool_call_modify_rewrites_input_for_later_handlers_and_the_decisi
 
     def observe(ctx: HookContext, *, tool_name: str, tool_call_id: str, input: dict) -> None:
         captured.append((type(ctx), tool_name, tool_call_id, dict(input)))
+        retained_input.append(input)
         return None
 
     def legacy_dict(ctx: HookContext, **payload: Any) -> dict[str, Any]:
@@ -342,6 +466,7 @@ async def test_tool_call_modify_rewrites_input_for_later_handlers_and_the_decisi
         (HookContext, "bash", "tc-9", {"cmd": "ls"}),
         (HookContext, "bash", "tc-9", {"cmd": "ls -la"}),
     ]
+    retained_input[0]["cmd"] = "late edit"
     assert decision.effective_input == {"cmd": "ls -la"}
     assert decision.deny_reason is None
     # A plain dict is not a short-circuit result: nothing reaches validation.

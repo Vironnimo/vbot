@@ -6,18 +6,22 @@ import asyncio
 import inspect
 import time
 import weakref
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
+from core.extensions._callback_tasks import extension_task_context
+from core.extensions._callback_workers import CallbackExecutor
 from core.extensions._declarations import (
+    Deny,
     ExtensionUnavailableError,
     HookContext,
     HookHandler,
     LifecycleHandler,
 )
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, cancel_and_wait, settle_before_cancelling
 
 _LOGGER = get_logger("extensions")
 _EXTENSION_WORKER_LIMIT = 8
@@ -25,9 +29,12 @@ _OWNER_WORKER_LIMIT = _EXTENSION_WORKER_LIMIT // 2
 _SLOW_EXTENSION_HANDLER_SECONDS = 1.0
 # Startup, shutdown and quiesce each get this long before their caller moves on.
 _LIFECYCLE_HANDLER_TIMEOUT_SECONDS = 30.0
+# Observers and transformations run on the critical path of every participating Run.
+_HOOK_HANDLER_TIMEOUT_SECONDS = 30.0
 _EXTENSION_WORKERS = BoundedWorkerPool(
     name="extension",
     max_workers=_EXTENSION_WORKER_LIMIT,
+    executor=CallbackExecutor(_EXTENSION_WORKER_LIMIT),
 )
 _detached_tasks: set[asyncio.Task[Any]] = set()
 _wait = asyncio.wait
@@ -39,16 +46,16 @@ class _OwnerCallbacks:
         default_factory=lambda: asyncio.Semaphore(_OWNER_WORKER_LIMIT)
     )
     users: int = 0
-    detached: set[asyncio.Task[Any]] = field(default_factory=set)
+    detached: set[asyncio.Future[Any]] = field(default_factory=set)
 
 
 _owner_callbacks: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, dict[str, _OwnerCallbacks]
+    asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, _OwnerCallbacks]
 ] = weakref.WeakKeyDictionary()
 
 
 def _owner_state(extension_name: str) -> _OwnerCallbacks:
-    owners = _owner_callbacks.setdefault(asyncio.get_running_loop(), {})
+    owners = _owner_callbacks.setdefault(asyncio.get_running_loop(), weakref.WeakValueDictionary())
     return owners.setdefault(extension_name, _OwnerCallbacks())
 
 
@@ -57,9 +64,13 @@ def _forget_owner(extension_name: str, state: _OwnerCallbacks) -> None:
         _owner_callbacks[asyncio.get_running_loop()].pop(extension_name, None)
 
 
+class _OwnerCallbackBusyError(ExtensionUnavailableError):
+    """A previous callback has yet to release this owner's admission."""
+
+
 def _check_owner_available(state: _OwnerCallbacks) -> None:
     if any(not task.done() for task in state.detached):
-        raise ExtensionUnavailableError("An earlier Extension callback is still running")
+        raise _OwnerCallbackBusyError("An earlier Extension callback is still running")
 
 
 class ExtensionHandlerTimeoutError(TimeoutError):
@@ -70,9 +81,22 @@ class ExtensionHandlerTimeoutError(TimeoutError):
 
 
 async def invoke_extension_handler(
+    handler: Callable[..., Any], *arguments: Any, extension_name: str, **keyword_arguments: Any
+) -> Any:
+    """Invoke a required callback, keeping real caller cancellation and settlement together."""
+    return await invoke_isolated_handler(
+        partial(handler, *arguments, **keyword_arguments),
+        extension_name=extension_name,
+        description="callback",
+        settle_on_cancel=True,
+    )
+
+
+async def _run_extension_handler(
     handler: Callable[..., Any],
     *arguments: Any,
     extension_name: str,
+    settle_on_cancel: bool,
     **keyword_arguments: Any,
 ) -> Any:
     """Invoke one sync or async Extension callback without loop-blocking sync work."""
@@ -80,26 +104,55 @@ async def invoke_extension_handler(
     state.users += 1
     try:
         _check_owner_available(state)
-        if inspect.iscoroutinefunction(handler):
-            result = handler(*arguments, **keyword_arguments)
-        else:
+        with extension_task_context(extension_name):
+            if inspect.iscoroutinefunction(handler):
+                result = handler(*arguments, **keyword_arguments)
+            else:
 
-            async def require_owner_available() -> None:
-                _check_owner_available(state)
+                async def require_owner_available() -> None:
+                    _check_owner_available(state)
 
-            # One owner cannot occupy the whole shared pool. Keep its permit
-            # until an admitted worker really settles, including cancellation.
-            async with state.workers:
-                _check_owner_available(state)
-                result = await _EXTENSION_WORKERS.run_guarded(
-                    require_owner_available,
-                    handler,
-                    *arguments,
-                    **keyword_arguments,
-                )
-        if inspect.isawaitable(result):
-            return await result
-        return result
+                def invoke_sync() -> Any:
+                    try:
+                        with extension_task_context(extension_name):
+                            return handler(*arguments, **keyword_arguments)
+                    except SystemExit as exc:
+                        raise RuntimeError("Extension callback called sys.exit()") from exc
+
+                # One owner cannot occupy the whole shared pool. Keep its permit
+                # until an admitted worker really settles, including cancellation.
+                await state.workers.acquire()
+                try:
+                    _check_owner_available(state)
+                    worker = await _EXTENSION_WORKERS.submit_guarded(
+                        require_owner_available, invoke_sync
+                    )
+                except BaseException:
+                    state.workers.release()
+                    raise
+                worker.add_done_callback(lambda _: state.workers.release())
+                if settle_on_cancel:
+                    try:
+                        result = await settle_before_cancelling(worker)
+                    except asyncio.CancelledError:
+                        if not worker.cancelled() and worker.exception() is None:
+                            _close_unstarted_result(worker.result())
+                        raise
+                else:
+                    try:
+                        result = await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        # The thread still holds its permits. Track its real
+                        # result without leaving a Task for asyncio.run to drain.
+                        detach_extension_task(
+                            worker,
+                            extension_name=extension_name,
+                            description="worker",
+                        )
+                        raise
+            if inspect.isawaitable(result):
+                return await result
+            return result
     except SystemExit as exc:
         # A library can call sys.exit() on a missing dependency or option.
         # Let the callback owner handle it before it escapes an asyncio Task.
@@ -141,19 +194,66 @@ async def invoke_isolated_handler(
     description: str,
     timeout_seconds: float | None = None,
     cancel_on_timeout: bool = True,
+    settle_on_cancel: bool = False,
     **keyword_arguments: Any,
 ) -> Any:
     """Keep callback self-cancellation separate from cancellation of its caller."""
     task = asyncio.create_task(
-        invoke_extension_handler(
-            handler, *arguments, extension_name=extension_name, **keyword_arguments
+        _run_extension_handler(
+            handler,
+            *arguments,
+            extension_name=extension_name,
+            settle_on_cancel=settle_on_cancel,
+            **keyword_arguments,
         )
     )
+    return await _wait_for_handler(
+        task,
+        extension_name=extension_name,
+        description=description,
+        timeout_seconds=timeout_seconds,
+        cancel_on_timeout=cancel_on_timeout,
+        settle_on_cancel=settle_on_cancel,
+    )
+
+
+async def wait_for_channel_drain(work: Coroutine[Any, Any, None], *, extension_name: str) -> None:
+    # The host must withdraw the old platform even if the Extension's own
+    # callback admission is quarantined. Its admitted stop work may finish later.
+    with extension_task_context(extension_name):
+        task = asyncio.create_task(work)
+    await _wait_for_handler(
+        task,
+        extension_name=extension_name,
+        description="Channel drain",
+        timeout_seconds=_LIFECYCLE_HANDLER_TIMEOUT_SECONDS,
+        cancel_on_timeout=False,
+        settle_on_cancel=False,
+    )
+
+
+async def _wait_for_handler(
+    task: asyncio.Task[Any],
+    *,
+    extension_name: str,
+    description: str,
+    timeout_seconds: float | None,
+    cancel_on_timeout: bool,
+    settle_on_cancel: bool,
+) -> Any:
     try:
         done, _ = await _wait({task}, timeout=timeout_seconds)
     except asyncio.CancelledError:
-        task.cancel()
-        detach_extension_task(task, extension_name=extension_name, description=description)
+        if settle_on_cancel:
+            try:
+                await cancel_and_wait(task)
+            except Exception:
+                _LOGGER.error(
+                    "Extension %r cancelled %s raised", extension_name, description, exc_info=True
+                )
+        else:
+            task.cancel()
+            detach_extension_task(task, extension_name=extension_name, description=description)
         raise
     if not done:
         if cancel_on_timeout:
@@ -168,21 +268,31 @@ async def invoke_isolated_handler(
 
 
 def detach_extension_task(
-    task: asyncio.Task[Any], *, extension_name: str, description: str
+    task: asyncio.Future[Any],
+    *,
+    extension_name: str,
+    description: str,
 ) -> None:
     """Keep abandoned Extension work referenced and log its failure after detachment."""
-    _detached_tasks.add(task)
+    # Tasks need a strong owner. A worker completion is already owned by the
+    # worker thread until it returns, including after its Event Loop closes.
+    if isinstance(task, asyncio.Task):
+        _detached_tasks.add(task)
     state = _owner_state(extension_name)
     state.detached.add(task)
 
-    def finished(completed: asyncio.Task[Any]) -> None:
-        _detached_tasks.discard(completed)
+    def finished(completed: asyncio.Future[Any]) -> None:
+        if isinstance(completed, asyncio.Task):
+            _detached_tasks.discard(completed)
         state.detached.discard(completed)
         _forget_owner(extension_name, state)
         if completed.cancelled():
             return
         try:
-            completed.result()
+            result = completed.result()
+            _close_unstarted_result(result)
+        except asyncio.CancelledError:
+            return
         except Exception as exc:
             _LOGGER.error(
                 "Extension %r detached %s raised: %s",
@@ -195,6 +305,11 @@ def detach_extension_task(
     task.add_done_callback(finished)
 
 
+def _close_unstarted_result(result: Any) -> None:
+    if inspect.iscoroutine(result) and inspect.getcoroutinestate(result) == inspect.CORO_CREATED:
+        result.close()
+
+
 async def wait_for_extension_callbacks(extension_name: str) -> None:
     """Wait for previously detached callbacks without cancelling their admitted work.
 
@@ -203,8 +318,8 @@ async def wait_for_extension_callbacks(extension_name: str) -> None:
     detached callbacks; the caller can still retire its own subscription promptly.
     """
     while True:
-        owners = _owner_callbacks.get(asyncio.get_running_loop(), {})
-        state = owners.get(extension_name)
+        owners = _owner_callbacks.get(asyncio.get_running_loop())
+        state = owners.get(extension_name) if owners is not None else None
         pending = () if state is None else tuple(task for task in state.detached if not task.done())
         if not pending:
             return
@@ -269,18 +384,61 @@ async def invoke_hook_fail_open(
     handler: HookHandler,
     ctx: HookContext,
     payload: dict[str, Any],
+    retry_after: dict[tuple[str, str, int], float],
+    handler_id: int,
 ) -> Any:
     """Call one handler with per-handler exception isolation.
 
-    Awaits async handlers. On failure logs at ``warning`` and returns the
-    ``HANDLER_FAILED`` sentinel so callers can skip the handler without
-    confusing a raised handler with one that returned ``None``.
+    Skip failed observations. If the owner cannot start a policy check, deny
+    this Tool call before execution.
     """
     started_at = time.perf_counter()
+    key = (extension_name, event, handler_id)
+    previous = retry_after.get(key)
+    if previous is not None:
+        now = time.monotonic()
+        if now < previous:
+            return HANDLER_FAILED
+        # Admit one probe after the pause; concurrent Runs still skip this Hook.
+        retry_after[key] = now + _HOOK_HANDLER_TIMEOUT_SECONDS
+    active = True
+
+    def add_note(text: str) -> None:
+        if active:
+            ctx.add_note(text)
+
     try:
-        return await invoke_isolated_handler(
-            handler, ctx, extension_name=extension_name, description=f"{event} handler", **payload
+        result = await invoke_isolated_handler(
+            handler,
+            replace(ctx, add_note=add_note),
+            extension_name=extension_name,
+            description=f"{event} handler",
+            timeout_seconds=None if event == "tool_call" else _HOOK_HANDLER_TIMEOUT_SECONDS,
+            **payload,
         )
+        if previous is not None:
+            retry_after.pop(key, None)
+        return result
+    except _OwnerCallbackBusyError:
+        if event == "tool_call":
+            return Deny(
+                "An earlier callback is still running, so this Extension "
+                "could not check the Tool call."
+            )
+        return HANDLER_FAILED
+    except ExtensionHandlerTimeoutError as exc:
+        if event == "tool_call":
+            # The Tool decision itself has no deadline. A timeout it reports
+            # from an inner operation must never suppress a later decision.
+            _LOGGER.warning(
+                "Extension %r tool_call handler raised: %s", extension_name, exc, exc_info=True
+            )
+            return HANDLER_FAILED
+        retry_after[key] = time.monotonic() + _HOOK_HANDLER_TIMEOUT_SECONDS
+        _LOGGER.warning(
+            "Extension %r %s handler %s; temporarily skipping this Hook", extension_name, event, exc
+        )
+        return HANDLER_FAILED
     except Exception as exc:
         _LOGGER.warning(
             "Extension %r %s handler raised: %s",
@@ -291,6 +449,7 @@ async def invoke_hook_fail_open(
         )
         return HANDLER_FAILED
     finally:
+        active = False
         _log_slow_extension_handler(
             extension_name=extension_name,
             handler_kind=event,

@@ -113,6 +113,7 @@ _LOAD_WORKERS = BoundedWorkerPool(name="extension-load", max_workers=1)
 class ExtensionRegistry:
     def __init__(self) -> None:
         self._handlers: dict[str, list[RegisteredHandler]] = defaultdict(list)
+        self._hook_retry_after: dict[tuple[str, str, int], float] = {}
         self._interaction_handlers: dict[str, RegisteredHandler] = {}
         self._records: list[ExtensionRecord] = []
         # Set by a scan that read every root; only then does a missing name
@@ -283,6 +284,7 @@ class ExtensionRegistry:
         """
         self._registration_retired = True
         self._handlers = defaultdict(list)
+        self._hook_retry_after.clear()
         self._interaction_handlers = {}
         self._owner_hosts.clear()
 
@@ -613,6 +615,20 @@ class ExtensionRegistry:
             and self.session_capability(binding, tool_registry) is not None
         )
 
+    async def _invoke_session_handler(
+        self, capability: SessionCapability, handler: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        return await invoke_isolated_handler(
+            _guard_current_handler(
+                handler, partial(self.is_registration_current, capability.identity)
+            ),
+            *args,
+            extension_name=capability.identity.name,
+            description="Session callback",
+            settle_on_cancel=True,
+            **kwargs,
+        )
+
     async def dispatch_session_before_request(
         self,
         binding: Any,
@@ -625,8 +641,8 @@ class ExtensionRegistry:
             raise SessionCapabilityExpiredError("session capability expired")
         if capability.runtime is None:
             return None
-        result = await invoke_extension_handler(
-            capability.runtime.before_request, context, extension_name=capability.identity.name
+        result = await self._invoke_session_handler(
+            capability, capability.runtime.before_request, context
         )
         if not self._session_capability_current(binding, capability, tool_registry):
             raise SessionCapabilityExpiredError("session capability expired")
@@ -654,8 +670,8 @@ class ExtensionRegistry:
         runtime = capability.runtime
         if runtime is None or runtime.before_model_request is None:
             return
-        result = await invoke_extension_handler(
-            runtime.before_model_request, context, extension_name=capability.identity.name
+        result = await self._invoke_session_handler(
+            capability, runtime.before_model_request, context
         )
         if not self._session_capability_current(binding, capability, tool_registry):
             raise SessionCapabilityExpiredError("session capability expired")
@@ -678,12 +694,12 @@ class ExtensionRegistry:
         runtime = capability.runtime
         if runtime is None or runtime.before_tool_call is None:
             return None
-        result = await invoke_extension_handler(
+        result = await self._invoke_session_handler(
+            capability,
             runtime.before_tool_call,
             context,
             tool_name=tool_name,
             tool_call_id=tool_call_id,
-            extension_name=capability.identity.name,
         )
         if not self._session_capability_current(binding, capability, tool_registry):
             raise SessionCapabilityExpiredError("session capability expired")
@@ -704,11 +720,11 @@ class ExtensionRegistry:
         runtime = capability.runtime
         if runtime is not None and runtime.acknowledge_delivery is not None:
             assert capability is not None
-            await invoke_extension_handler(
+            await self._invoke_session_handler(
+                capability,
                 runtime.acknowledge_delivery,
                 context,
                 delivery,
-                extension_name=capability.identity.name,
             )
             if not self._session_capability_current(binding, capability, tool_registry):
                 raise SessionCapabilityExpiredError("session capability expired")
@@ -729,10 +745,10 @@ class ExtensionRegistry:
         if runtime is None or runtime.reconcile_tool_batch is None:
             return ToolBatchDecision(end=turn_end_requested)
         assert capability is not None
-        result = await invoke_extension_handler(
+        result = await self._invoke_session_handler(
+            capability,
             runtime.reconcile_tool_batch,
             context,
-            extension_name=capability.identity.name,
             receipts=receipts,
             persisted_call_ids=persisted_call_ids,
             turn_end_requested=turn_end_requested,
@@ -755,10 +771,10 @@ class ExtensionRegistry:
             raise SessionCapabilityExpiredError("session capability expired")
         if capability.runtime is None:
             return
-        await invoke_extension_handler(
+        await self._invoke_session_handler(
+            capability,
             capability.runtime.run_finished,
             context,
-            extension_name=capability.identity.name,
             outcome=outcome,
         )
         if not self._session_capability_current(binding, capability, tool_registry):
@@ -864,6 +880,10 @@ class ExtensionRegistry:
                     name,
                     exc,
                 )
+            except Exception:
+                _LOGGER.error(
+                    "Extension %r quiesce failed; proceeding with retirement", name, exc_info=True
+                )
         self._quiesced.add(name)
         return True
 
@@ -933,6 +953,9 @@ class ExtensionRegistry:
 
     def _remove_handlers(self, extension_name: str) -> None:
         """Drop every hook handler registered under *extension_name* from dispatch."""
+        for key in tuple(self._hook_retry_after):
+            if key[0] == extension_name:
+                del self._hook_retry_after[key]
         for event in list(self._handlers):
             self._handlers[event] = [
                 pair for pair in self._handlers[event] if pair[0] != extension_name
@@ -1060,7 +1083,13 @@ class ExtensionRegistry:
             )
 
         return await invoke_hook_fail_open(
-            event, extension_name, _guard_current_handler(handler, current), ctx, payload
+            event,
+            extension_name,
+            _guard_current_handler(handler, current),
+            ctx,
+            payload,
+            self._hook_retry_after,
+            id(handler),
         )
 
     async def dispatch_run_start(self, ctx: HookContext, *, session_id: str, agent_id: str) -> None:
@@ -1089,23 +1118,21 @@ class ExtensionRegistry:
         a list makes it the current list (the next handler sees it); any other
         return leaves the running list unchanged. Returns the final list.
 
-        Handlers get a new list of shallow per-message copies, so replacing or
-        mutating a top-level message dict stays request-local and the caller's
-        messages remain intact; nested objects stay shared. Without a context
-        handler, the caller's list is returned as it is and nothing is copied.
+        Each handler gets a private message list. Only a completed handler's
+        changes reach the next handler or the request. Without a context
+        handler the caller's list is returned as it is and nothing is copied.
         """
         handlers = self._handlers.get("context", [])
         if not handlers:
             return messages
-        current = [dict(message) for message in messages]
+        current = messages
         for extension_name, handler in handlers:
-            payload = {"messages": current}
+            payload = {"messages": copy.deepcopy(current)}
             result = await self._invoke_hook("context", extension_name, handler, ctx, payload)
             if result is _HANDLER_FAILED:
                 continue
-            if isinstance(result, list):
-                current = result
-        return current
+            current = result if isinstance(result, list) else payload["messages"]
+        return copy.deepcopy(current)
 
     async def dispatch_tool_call(
         self,
@@ -1128,17 +1155,21 @@ class ExtensionRegistry:
         """
         current_input = input
         for extension_name, handler in self._handlers.get("tool_call", []):
+            hook_input = copy.deepcopy(current_input)
             payload = {
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
-                "input": current_input,
+                "input": hook_input,
             }
             decision = await self._invoke_hook("tool_call", extension_name, handler, ctx, payload)
-            if decision is _HANDLER_FAILED or decision is None:
+            if decision is _HANDLER_FAILED:
+                continue
+            current_input = copy.deepcopy(hook_input)
+            if decision is None:
                 continue
             if isinstance(decision, Modify):
                 if isinstance(decision.input, dict):
-                    current_input = decision.input
+                    current_input = copy.deepcopy(decision.input)
                 else:
                     _LOGGER.warning(
                         "Extension %r tool_call Modify ignored: input is not a dict",
@@ -1155,7 +1186,9 @@ class ExtensionRegistry:
                 validated = validator(extension_name, decision.result)
                 if validated is None:
                     continue
-                return ToolCallDecision(effective_input=current_input, replacement=validated)
+                return ToolCallDecision(
+                    effective_input=current_input, replacement=copy.deepcopy(validated)
+                )
             _LOGGER.warning(
                 "Extension %r tool_call handler returned an unsupported value (%s); "
                 "ignoring. Return None, Modify, Deny, or Replace.",
@@ -1200,22 +1233,25 @@ class ExtensionRegistry:
         """
         current = result
         for extension_name, handler in self._handlers.get("tool_result", []):
-            payload = {
+            payload: dict[str, Any] = {
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
-                "input": input,
-                "result": current,
+                "input": copy.deepcopy(input),
+                "result": copy.deepcopy(current),
             }
             hook_result = await self._invoke_hook(
                 "tool_result", extension_name, handler, ctx, payload
             )
-            if hook_result is _HANDLER_FAILED or hook_result is None:
+            if hook_result is _HANDLER_FAILED:
+                continue
+            if hook_result is None:
+                current = payload["result"]
                 continue
             if isinstance(hook_result, dict):
                 validated = validator(extension_name, hook_result)
                 if validated is not None:
                     current = validated
-        return current
+        return current if current is result else copy.deepcopy(current)
 
     async def dispatch_channel_interaction(
         self, event: InteractionEvent, responder: InteractionResponder

@@ -254,17 +254,22 @@ async def test_a_creating_command_keeps_its_session_only_when_it_used_it(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize("cancellation", ["none", "callback", "caller"])
 async def test_creating_command_cleanup_keeps_a_replacement_session(
     dispatcher: CommandDispatcher,
     sessions: ChatSessionManager,
     chat_runs: ChatRunManager,
     monkeypatch: pytest.MonkeyPatch,
-    cancelled: bool,
+    cancellation: str,
 ) -> None:
-    def handler(context: ExtensionCommandContext, argument: str | None) -> CommandOutcome:
-        if cancelled:
+    entered = asyncio.Event()
+
+    async def handler(context: ExtensionCommandContext, argument: str | None) -> CommandOutcome:
+        if cancellation == "callback":
             raise asyncio.CancelledError
+        if cancellation == "caller":
+            entered.set()
+            await asyncio.Future()
         return CommandOutcome(command="workflow")
 
     dispatcher.register_extension_command(
@@ -286,15 +291,25 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
             yield
 
     monkeypatch.setattr(chat_runs, "session_admission_guard", replace_before_cleanup)
-    request = dispatcher.execute_for_new_session(
-        _prepared(dispatcher, "/workflow"), replace(_context(), session_id="caller-session")
+    request = asyncio.create_task(
+        dispatcher.execute_for_new_session(
+            _prepared(dispatcher, "/workflow"), replace(_context(), session_id="caller-session")
+        )
     )
-    if cancelled:
+    if cancellation == "caller":
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        request.cancel()
         with pytest.raises(asyncio.CancelledError):
             await request
     else:
         result = await request
         assert result.session_id is None
+        if cancellation == "callback":
+            assert result.outcome.feedback is not None
+            assert (
+                result.outcome.feedback.text
+                == "The /workflow command failed. Check the server logs."
+            )
     assert sessions.get(SessionAddress(None, "coder", "caller-session")).generation_id == (
         replacement_generation
     )

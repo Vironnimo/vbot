@@ -60,6 +60,10 @@ async def test_channel_drain_deadline_does_not_block_registry_retirement(
     channels = cast(Any, SimpleNamespace(release_platforms=drain))
     registry.apply_channels(channels)
     identity = registry.registration_identity("channels")
+    held = asyncio.create_task(finish.wait())
+    extension_callbacks.detach_extension_task(
+        held, extension_name="channels", description="earlier callback"
+    )
     monkeypatch.setattr(extension_callbacks, "_wait", deadline)
     try:
         await registry.release_integrations(None, channels, retire=True)
@@ -67,6 +71,7 @@ async def test_channel_drain_deadline_does_not_block_registry_retirement(
         assert tasks and not any(task.done() for task in tasks)
     finally:
         finish.set()
+        await held
         await asyncio.gather(*tasks)
 
 

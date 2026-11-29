@@ -245,7 +245,10 @@ class ExtensionOperations:
                 raise TypeError("Extension management result must be a JSON object") from exc
 
         result: JsonObject = await invoke_isolated_handler(
-            call, extension_name=self.name, description=f"management operation {name}"
+            call,
+            extension_name=self.name,
+            description=f"management operation {name}",
+            settle_on_cancel=True,
         )
         return result
 

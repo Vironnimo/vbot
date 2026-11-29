@@ -7,7 +7,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
 from typing import TYPE_CHECKING
 
-from core.extensions._callbacks import invoke_lifecycle_handler
+from core.extensions._callbacks import wait_for_channel_drain
 from core.extensions._declarations import ExtensionRegistrationIdentity, _diagnose_capability
 from core.utils.logging import get_logger
 
@@ -82,11 +82,8 @@ async def release_integrations(
     for name, identity in owners.items():
         if channels is not None:
             try:
-                await invoke_lifecycle_handler(
-                    partial(channels.release_platforms, identity),
-                    extension_name=name,
-                    description="Channel drain",
-                    cancel_on_timeout=False,
+                await wait_for_channel_drain(
+                    channels.release_platforms(identity), extension_name=name
                 )
             except Exception:
                 # Admission has already been withdrawn. A slow old Channel
