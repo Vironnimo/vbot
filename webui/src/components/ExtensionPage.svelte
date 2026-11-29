@@ -17,6 +17,7 @@
     openDesktopExternalUrl,
   } from '$lib/desktopBridge.js';
   import Banner from './ui/Banner.svelte';
+  import Button from './ui/Button.svelte';
   import LazyContent from './ui/LazyContent.svelte';
   import { createExtensionSessionEmbeds } from '$lib/extensionSessionEmbeds.svelte.js';
   import {
@@ -133,6 +134,8 @@
   let observedDescriptor = '';
   let observedUiScope = '';
   let pageLayerOpen = $state(false);
+  let offerLayerExit = $state(false);
+  let layerCloseTimer;
   let contentHeight = $state(null);
   let searchEntries = $state([]);
   const runSubscriptions = new SvelteMap();
@@ -329,6 +332,9 @@
   // While the page reports an open dialog or menu, it holds one layer of the
   // App navigation; Back/Forward then ask the page to close its topmost one.
   function showPageLayers(context, open) {
+    clearTimeout(layerCloseTimer);
+    layerCloseTimer = undefined;
+    offerLayerExit = false;
     pageLayerOpen = open;
     if (open === Boolean(context.releaseLayer)) return;
     if (!open) {
@@ -338,14 +344,20 @@
     }
     context.releaseLayer =
       shell?.registerLayer({
-        close: () =>
+        close: () => {
+          // An unresponsive frame can cover the shell with its embedded dialog.
+          // Keep a host-owned way out after Back has asked the page to close.
+          layerCloseTimer ??= setTimeout(() => {
+            offerLayerExit = true;
+          }, 2000);
           post(context, {
             type: 'vbot.extension.layers.close',
             version: BRIDGE_VERSION,
             nonce: context.nonce,
             epoch: context.descriptor.epoch,
             descriptor: context.descriptor,
-          }),
+          });
+        },
       }) ?? (() => {});
   }
 
@@ -1208,6 +1220,13 @@
       src={descriptor.entry_url}
       onload={onFrameLoad}
     ></iframe>
+    {#if offerLayerExit}
+      <div class="extension-layer-exit" class:embedded>
+        <Button onClick={() => showPageLayers(frameContext, false)}
+          >{t('extensions.page.returnToApp')}</Button
+        >
+      </div>
+    {/if}
     {#each embeds.slots as [slot, view] (slot)}
       {#if view.address && view.bounds}
         {@const bounds = view.bounds}
@@ -1268,5 +1287,14 @@
     z-index: 1200;
     width: 100vw;
     height: 100dvh;
+  }
+  .extension-layer-exit {
+    position: absolute;
+    inset-block-start: var(--space-md);
+    inset-inline-end: var(--space-md);
+  }
+  .extension-layer-exit.embedded {
+    position: fixed;
+    z-index: 1201;
   }
 </style>

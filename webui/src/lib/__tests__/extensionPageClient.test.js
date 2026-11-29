@@ -556,7 +556,7 @@ describe('extension page client', () => {
     await expect(raw).resolves.toEqual(call);
   });
 
-  it('reports whether layers are open and closes the topmost one when the host asks', () => {
+  it('reports whether layers are open and closes the topmost one when the host asks', async () => {
     const target = parent();
     client = createExtensionPageClient({ target });
     const states = () =>
@@ -570,18 +570,41 @@ describe('extension page client', () => {
     // A layer opened before the host is known is reported with Ready.
     initialize(target);
     const releaseMenu = client.registerLayer(menu);
-    dispatchFrom(target, {
-      type: 'vbot.extension.layers.close',
-      version: 1,
-      nonce: 'nonce-a',
-      epoch: 'epoch-a',
-      descriptor,
-    });
+    const closeTop = () =>
+      dispatchFrom(target, {
+        type: 'vbot.extension.layers.close',
+        version: 1,
+        nonce: 'nonce-a',
+        epoch: 'epoch-a',
+        descriptor,
+      });
+    closeTop();
     expect(menu.close).toHaveBeenCalledOnce();
     expect(dialog.close).not.toHaveBeenCalled();
     releaseMenu();
     releaseDialog();
     expect(states()).toEqual([true, false]);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const releaseBroken = client.registerLayer({
+        close: () => Promise.reject(new Error('broken dialog')),
+      });
+      client.registerLayer({
+        close: () => {
+          throw new Error('broken menu');
+        },
+      });
+      closeTop();
+      // The first failure leaves the other dialog open and reachable.
+      expect(states().at(-1)).toBe(true);
+      closeTop();
+      await Promise.resolve();
+      expect(states()).toEqual([true, false, true, false]);
+      releaseBroken();
+      expect(warning).toHaveBeenCalledTimes(2);
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it('forwards Back/Forward keys and side buttons to the host only when it asks', () => {
