@@ -18,6 +18,7 @@ import re
 import shlex
 import sys
 from collections.abc import Container, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path, PurePosixPath
@@ -154,7 +155,17 @@ def _repair_contract() -> ToolContract:
     )
 
 
+# Nested dialect and env validators also run directly in tools that use the host shell.
+argument_shell_name = ContextVar("argument_shell_name", default=SHELL_MODEL_NAME)
+
+
 def normalize_shell_arguments(arguments: Any, *, windows: bool | None = None) -> Any:
+    name = SHELL_MODEL_NAME if windows is None else ("powershell" if windows else "bash")
+    with argument_shell_name.set(name):
+        return _normalize_shell_arguments(arguments, windows=windows)
+
+
+def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
     """Map one shell call onto command, workdir, timeout, run_in_background, env_keys, and env.
 
     Fields that cannot have an effect are collected under ``NO_EFFECT_FIELDS``.
@@ -409,7 +420,7 @@ def _number(value: Any) -> float | None:
     return None
 
 
-def no_effect_notes(fields: Mapping[str, str], *, terminal: bool) -> list[str]:
+def no_effect_notes(fields: Mapping[str, str], *, terminal: bool, shell_name: str) -> list[str]:
     """The notes for the fields of a call that cannot have an effect, in call order.
 
     *fields* maps each key as the call sent it to its kind (``NO_EFFECT_FIELDS``);
@@ -422,7 +433,7 @@ def no_effect_notes(fields: Mapping[str, str], *, terminal: bool) -> list[str]:
             if terminal:
                 note += " Run a program that needs a terminal or input with terminal."
         elif kind == "input":
-            example = "'y' | program" if sys.platform == "win32" else "printf 'y\\n' | program"
+            example = "'y' | program" if shell_name == "powershell" else "printf 'y\\n' | program"
             note = (
                 f"{key} has no effect: commands get no input. Pipe the text into the program "
                 f"inside the command instead, such as {example}."
@@ -669,7 +680,7 @@ def shell_display_parts(arguments: JsonObject) -> tuple[ToolDisplayPart, ...]:
 
 
 def _not_run(problem: str) -> str:
-    return f"{SHELL_MODEL_NAME} was not run: {problem}"
+    return f"{argument_shell_name.get()} was not run: {problem}"
 
 
 @dataclass(frozen=True)
@@ -710,7 +721,7 @@ class _ShellCall:
 
 
 def _call_error(problem: str) -> ToolContractError:
-    return ToolContractError(f"{SHELL_MODEL_NAME} was not run: {problem}")
+    return ToolContractError(_not_run(problem))
 
 
 def _check_env_sources(
@@ -760,7 +771,7 @@ def _parse_call(
     """*secret_targets* maps each accepted Agent Secret name to its environment slots;
     *withheld* are the credentials a confined command does not inherit."""
     if without_lone_surrogates(arguments) is not arguments:
-        raise ToolContractError(invalid_unicode_arguments(SHELL_MODEL_NAME))
+        raise ToolContractError(invalid_unicode_arguments(context.model_tool_name(BASH_TOOL_NAME)))
     notes: list[str] = []
     command = arguments.get("command")
     if not isinstance(command, str) or not command.strip():
@@ -775,6 +786,7 @@ def _parse_call(
     timeout, note = resolve_timeout(
         optional_number(arguments.get("timeout"), field_name="timeout"),
         optional_number(arguments.get("timeout_ms"), field_name="timeout_ms"),
+        tool_name=context.model_tool_name(BASH_TOOL_NAME),
         timeout_seconds=optional_number(
             arguments.get("timeout_seconds"), field_name="timeout_seconds"
         ),
@@ -801,7 +813,13 @@ def _parse_call(
             wait_seconds, timeout_given = timeout, True
     no_effect = arguments.get(NO_EFFECT_FIELDS)
     if isinstance(no_effect, dict):
-        notes.extend(no_effect_notes(no_effect, terminal=terminal_available))
+        notes.extend(
+            no_effect_notes(
+                no_effect,
+                terminal=terminal_available,
+                shell_name=context.model_tool_name(BASH_TOOL_NAME),
+            )
+        )
 
     ssh_workdir = None
     if context.ssh_directory is None:
@@ -908,8 +926,9 @@ def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path)
         # missing one, so the manager reports the actual filesystem failure.
         return
     if not directory:
-        raise _call_error(
-            _missing_workdir(
+        raise ToolContractError(
+            f"{context.model_tool_name(BASH_TOOL_NAME)} was not run: "
+            + _missing_workdir(
                 workdir, given=bool(raw), cwd=context.effective_cwd, permissions=context.permissions
             )
         )

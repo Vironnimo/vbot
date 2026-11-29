@@ -25,7 +25,7 @@ _LOGGER = get_logger("extensions")
 
 # Public extension API version. Bumped when the extension contract changes in a
 # way third-party extensions can detect via their manifest ``api_version``.
-API_VERSION = 42
+API_VERSION = 43
 
 HookHandler = Callable[..., Any]
 LifecycleHandler = Callable[[], Any]
@@ -160,6 +160,7 @@ class ToolDeclaration:
     internal: bool = False
     catalog_visible: bool = True
     requires_opt_in: bool = False
+    constraints: tuple[str, ...] = ()
     display: Any = None
     ready: Callable[[], bool] | None = None
     # Optional English hint explaining the tool's readiness precondition, forwarded

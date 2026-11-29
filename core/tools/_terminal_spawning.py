@@ -102,13 +102,8 @@ class TerminalSessionFactory:
         With *integrate_shell*, an interactive shell starts with shell integration.
         """
         _validate_dimensions(columns, rows)
-        if ssh:
-            from core.computers.ssh import ssh_client_cwd
-
-            cwd = ssh_client_cwd()
-        else:
-            cwd = launch.cwd
-        if remote is None and not cwd.is_dir():
+        cwd = launch.cwd
+        if remote is None and not ssh and not cwd.is_dir():
             raise ValueError(f"Terminal workdir is not a directory: {model_path(cwd)}")
         self._validate_pin(group_id)
 
@@ -131,8 +126,11 @@ class TerminalSessionFactory:
                 observer = RemoteTerminalTree(adapter)
                 services = replace(services, program_probe=adapter.program_runs)
             elif ssh:
-                from core.computers.ssh import ssh_client_env
+                from core.computers.ssh import ssh_client_cwd, ssh_client_env
 
+                cwd = ssh_client_cwd()
+                if not cwd.is_dir():
+                    raise OSError("The server cannot open the SSH client's home directory.")
                 # The adapter PID belongs to OpenSSH on the server. The remote
                 # process tree cannot confirm an expected program for guarded input.
                 services = replace(services, program_probe=lambda _pid, _name: False)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 
 from core.computers import ComputerError, ComputerInfo, normalize_execution
+from core.tools._tool_workers import run_tool_worker
 from core.tools._workdir import is_project_workdir
 from core.tools.arguments import optional_string
 from core.tools.contracts import ToolContractError
@@ -86,14 +87,18 @@ async def start_ssh(
     if raw and is_project_workdir(raw):
         raise ToolContractError("Pass a directory on the selected SSH host as workdir.")
     try:
-        workdir = target.resolve(raw or ".")
+        workdir = await run_tool_worker(target.resolve_workdir, raw or ".")
         argv = (
             target.program_argv(command, args, cwd=workdir, pty=True)
             if command
             else target.shell_argv(None, cwd=workdir, pty=True)
         )
     except ValueError as error:
-        raise ToolContractError(str(error)) from error
+        raise ToolContractError(f"No terminal was started: {error}") from error
+    except OSError as error:
+        raise ComputerError(
+            "terminal_launch_failed", f"No SSH terminal was started: {error}"
+        ) from error
     await context.revalidate_permissions(force_refresh=True)
     context.permissions.require_ssh_access()
     context.record_worked_paths(PurePosixPath(workdir))

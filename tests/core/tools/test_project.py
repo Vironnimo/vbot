@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.memory import MemoryService
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.projects import ProjectStore
@@ -27,6 +28,7 @@ from core.tools import (
 from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.project import PROJECT_TOOL_NAME, register_project_tool
 from core.utils.paths import model_path
+from core.utils.ssh_authority import ssh_work_scope
 from tests.core.prompts.prompts_test_support import _manager
 from tests.core.tools.tools_test_support import dispatch_as_executor
 
@@ -392,6 +394,28 @@ def test_project_tool_rejects_unreachable_project_path(tmp_path: Path, is_file: 
     assert result["error"]["code"] == code
     assert model_path(path) in result["error"]["message"]
     assert "No new Project Context" in result["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("target", "current"),
+    [
+        (SshDirectory("builder", "/srv/app"), None),
+        (None, SshDirectory("builder", "/srv/app")),
+        (SshDirectory("builder", "/srv/app"), SshDirectory("builder", "/srv/other")),
+        (SshDirectory("builder", "/srv/app"), SshDirectory("other", "/srv/app")),
+    ],
+)
+def test_project_tool_refuses_a_different_working_location(
+    tmp_path: Path, target: SshDirectory | None, current: SshDirectory | None
+) -> None:
+    projects = ProjectStore(tmp_path / "data")
+    projects.create("atlas", "Atlas", tmp_path / "repo", ssh_directory=target, sources=[])
+    registry = _registry(projects)
+    context = replace(_context(tmp_path), ssh_directory=current)
+    with ssh_work_scope(current or False):
+        result = asyncio.run(dispatch_as_executor(registry, context, {"project_id": "atlas"}))
+    assert result["error"]["code"] == "project_work_location_mismatch"
+    assert result["data"] is None
 
 
 def test_project_tool_refuses_a_project_run(tmp_path: Path) -> None:

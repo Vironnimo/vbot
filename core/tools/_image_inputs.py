@@ -324,6 +324,8 @@ def _check_local(
     single: bool,
 ) -> None:
     """Refuse folders and missing files among the local images of ``items``."""
+    if not local:
+        return
     cwd = context.resolve_path(".", access="display")
     missing: list[tuple[int, str, list[Path]]] = []
     for index, path in local.items():

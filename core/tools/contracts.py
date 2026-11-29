@@ -308,7 +308,11 @@ class ToolContract:
         return kept, inert
 
     def validate_arguments(
-        self, arguments: Any, *, unadvertised: Mapping[str, JsonObject] | None = None
+        self,
+        arguments: Any,
+        *,
+        unadvertised: Mapping[str, JsonObject] | None = None,
+        display_name: str | None = None,
     ) -> None:
         """Raise one readable error naming every argument problem, if any.
 
@@ -320,17 +324,22 @@ class ToolContract:
         )
         if problems:
             raise ToolContractError(
-                _render_argument_problems(self.name, self.input_schema, problems, names_matter)
+                _render_argument_problems(
+                    display_name or model_tool_name(self.name),
+                    self.input_schema,
+                    problems,
+                    names_matter,
+                )
             )
 
-    def no_arguments_message(self) -> str:
+    def no_arguments_message(self, *, display_name: str | None = None) -> str:
         """Return the refusal of a call that arrived with no arguments at all.
 
         Such a call lost its arguments on the way, most often in Tool-call
         markup the Provider could not read, so naming each missing parameter
         would miss the point: the whole call has to be sent again.
         """
-        tool_name = model_tool_name(self.name)
+        tool_name = display_name or model_tool_name(self.name)
         lines = [
             f"{tool_name} was not run: the call arrived with no arguments at all. "
             "Send the complete call again."
@@ -689,7 +698,6 @@ def _argument_problems(
 def _render_argument_problems(
     tool_name: str, schema: JsonObject, problems: list[str], names_matter: bool
 ) -> str:
-    tool_name = model_tool_name(tool_name)
     parameter_line = _parameter_line(tool_name, schema) if names_matter else ""
     if len(problems) == 1 and not parameter_line:
         return f"{tool_name} was not run: {problems[0]}"
@@ -770,10 +778,9 @@ def ignored_fields_note(tool_name: str, names: Collection[str]) -> str:
     """Return the note that unknown fields of a call had no effect."""
     quoted = [json.dumps(name, ensure_ascii=False) for name in names]
     listed = quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
-    tool = model_tool_name(tool_name)
     if len(quoted) == 1:
-        return f"{listed} had no effect: {tool} has no such parameter."
-    return f"{listed} had no effect: {tool} has no such parameters."
+        return f"{listed} had no effect: {tool_name} has no such parameter."
+    return f"{listed} had no effect: {tool_name} has no such parameters."
 
 
 def _describe_problem(root_schema: Any, error: ValidationError) -> list[str]:

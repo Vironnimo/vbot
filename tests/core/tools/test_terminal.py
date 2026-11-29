@@ -58,6 +58,7 @@ SHELL = model_tool_name(BASH_TOOL_NAME)
 async def test_ssh_terminal_retains_its_host_and_never_falls_back_to_server(
     manager: tuple[TerminalManager, AdapterFactory],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     terminals, factory = manager
     target = SshDirectory("devbox", "/srv/remote")
@@ -82,6 +83,15 @@ async def test_ssh_terminal_retains_its_host_and_never_falls_back_to_server(
         terminals, foreign, {"action": "input", "terminal_id": terminal_id, "text": "bad"}
     )
     assert denied["error"]["code"] == "computer_not_allowed"
+    from core.utils.ssh_authority import ssh_work_scope
+
+    with ssh_work_scope(False):
+        denied = await call(terminals, context, arguments)
+    assert denied["error"]["code"] == "terminal_launch_failed"
+    monkeypatch.setattr("core.computers.ssh.ssh_client_cwd", lambda: tmp_path / "absent")
+    unavailable = await call(terminals, context, arguments)
+    assert unavailable["error"]["code"] == "terminal_launch_failed"
+    assert "No terminal was started" in unavailable["error"]["message"]
     assert len(factory.calls) == 1
 
 

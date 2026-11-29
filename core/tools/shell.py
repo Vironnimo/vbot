@@ -34,6 +34,7 @@ from core.tools._shell_arguments import (
     SHELL_UNADVERTISED_PARAMETERS,
     _parse_call,
     _ShellCall,
+    argument_shell_name,
     environment_name,
     normalize_shell_arguments,
     shell_display_parts,
@@ -161,7 +162,7 @@ class HostShellStart:
 
     argv: list[str]
     env: dict[str, str]
-    # What PowerShell reads from stdin before the command runs (Windows only).
+    # PowerShell reads this request on its execution host before running the command.
     request: bytes | PowerShellRequest | None = None
     # Whether a shell started before the call can serve it (``CommandManager.launch``).
     warm: bool = True
@@ -234,20 +235,20 @@ def ssh_shell_start(
     """Prepare one remote command with no server-side variables or working paths."""
     from core.computers.ssh import ssh_client_env
 
+    workdir = directory.resolve_workdir(cwd or ".")
     if directory.platform == "windows":
         from core.tools._powershell import remote_powershell_command
 
-        workdir = directory.resolve(cwd or ".")
         launch, request = remote_powershell_command(
             command, directory.native_path(workdir), directory.display_path
         )
         return HostShellStart(
-            directory.shell_argv(launch, cwd=workdir),
+            directory.powershell_bootstrap_argv(launch),
             ssh_client_env(),
             request,
             warm=False,
         )
-    return HostShellStart(directory.shell_argv(command, cwd=cwd), ssh_client_env(), warm=False)
+    return HostShellStart(directory.shell_argv(command, cwd=workdir), ssh_client_env(), warm=False)
 
 
 def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
@@ -262,8 +263,9 @@ def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
             "if ((Get-Command Remove-Item).ImplementingType.Name -eq 'VBotRemoveItem') { "
             "[Console]::Write('vbot-ssh-guards') }",
         )
-        assert isinstance(start.request, bytes)
-        if not probe_command(start.argv, b"vbot-ssh-guards", request=start.request):
+        assert isinstance(start.request, PowerShellRequest) and start.request.ssh_prefix is not None
+        marker = start.request.ssh_prefix + b"R\r\nvbot-ssh-guards"
+        if not probe_command(start.argv, marker, request=start.request.data):
             raise SshError(
                 "The SSH host opened the directory, but PowerShell could not load vBot's "
                 "command guards. The host must allow a FullLanguage PowerShell process "
@@ -340,6 +342,7 @@ class ShellTool:
         self._tasks: set[asyncio.Task[Any]] = set()
 
     async def __call__(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
+        shell_name = context.model_tool_name(SHELL_TOOL_NAME)
         names = named_tools(context)
         target = context.ssh_directory
         if target is not None:
@@ -361,15 +364,19 @@ class ShellTool:
             if secrets is not None
             else {}
         )
-        call = await run_tool_worker(
-            _parse_call,
-            context,
-            arguments,
-            self._projects,
-            terminal_available=names(TERMINAL_TOOL_NAME),
-            withheld=withheld,
-            secret_targets=secret_targets,
-        )
+
+        def parse() -> _ShellCall:
+            with argument_shell_name.set(shell_name):
+                return _parse_call(
+                    context,
+                    arguments,
+                    self._projects,
+                    terminal_available=names(TERMINAL_TOOL_NAME),
+                    withheld=withheld,
+                    secret_targets=secret_targets,
+                )
+
+        call = await run_tool_worker(parse)
         credential_sources = {name: name for name in call.credential_names}
         for key in call.secret_keys:
             for name, labels in secret_targets[key.upper()].items():
@@ -405,7 +412,7 @@ class ShellTool:
             if not approved:
                 return tool_failure(
                     "command_not_approved",
-                    f"{SHELL_MODEL_NAME} was not run: the command was not approved.",
+                    f"{shell_name} was not run: the command was not approved.",
                 )
             await context.revalidate_permissions()
             if target is None and await run_tool_worker(call.workdir.resolve) != reviewed_cwd:
@@ -422,7 +429,10 @@ class ShellTool:
                 context, call, secret_targets
             )
         except SecretUseError as error:
-            return tool_failure("secret_unavailable", f"{SHELL_MODEL_NAME} was not run: {error}")
+            return tool_failure(
+                "secret_unavailable",
+                f"{shell_name} was not run: {error}",
+            )
         await context.revalidate_permissions()
         if context.permissions.restricted != confined:
             raise ToolContractError(
@@ -464,8 +474,17 @@ class ShellTool:
         else:
             result = await self._wait(context, call, command_id, names, cli_grant)
         if target is not None:
-            await context.revalidate_permissions(force_refresh=True)
-            context.permissions.require_ssh_access()
+            try:
+                await context.revalidate_permissions(enforce_cancel=False, force_refresh=True)
+            except Exception:
+                # Admission succeeded. Losing access now withholds the output
+                # without implying that the original command is safe to repeat.
+                return tool_failure(
+                    "command_output_withheld",
+                    f"SSH command {command_id} was submitted. Its result is hidden because "
+                    "access could not be confirmed. Check its effects before retrying.",
+                    retryable=False,
+                )
         return result
 
     async def _scratch(self, context: ToolContext) -> ScratchFolder | None:
@@ -537,6 +556,7 @@ class ShellTool:
         self, context: ToolContext, call: _ShellCall, targets: SecretEnvironmentTargets
     ) -> tuple[dict[str, str], list[SecretUse]]:
         """Resolve Secret variables without spending them; blocking sources run off-loop."""
+        shell_name = context.model_tool_name(SHELL_TOOL_NAME)
         secrets = self._secrets
         if secrets is None or not (call.secret_keys or call.secret_variables):
             return {}, []
@@ -560,7 +580,7 @@ class ShellTool:
                     or {use.label for use in found[1]} - {labels[0] for labels in expected.values()}
                 ):
                     raise ToolContractError(
-                        f"{SHELL_MODEL_NAME} was not run: the Secret's environment variables "
+                        f"{shell_name} was not run: the Secret's environment variables "
                         "changed while the call was prepared. Call it again."
                     )
                 variables.update(found[0])
@@ -623,11 +643,12 @@ class ShellTool:
         withheld: Container[str],
         cli_grant: ShellCliGrant | None,
     ) -> str:
+        shell_name = context.model_tool_name(SHELL_TOOL_NAME)
         credentials = {name: self._resolve_credential(name) for name in call.credential_names}
         for name, value in (credentials | secret_environment).items():
             if replace_lone_surrogates(value) is not value:
                 raise ToolContractError(
-                    f"{SHELL_MODEL_NAME} was not run: the value supplied for {name} contains "
+                    f"{shell_name} was not run: the value supplied for {name} contains "
                     "an unpaired Unicode surrogate. Ask the user to correct its source."
                 )
         if self._secrets is not None:
@@ -640,7 +661,10 @@ class ShellTool:
 
         def prepare() -> HostShellStart:
             if target is not None:
-                return ssh_shell_start(target, call.command, call.ssh_workdir)
+                try:
+                    return ssh_shell_start(target, call.command, call.ssh_workdir)
+                except (OSError, ValueError) as error:
+                    raise _cannot_start(str(error), tool_name=target.shell_name) from error
             environment = command_environment(
                 RunIdentity(
                     context.agent_id,
@@ -661,7 +685,7 @@ class ShellTool:
                 for key in call.inherited_variables:
                     if environment_name(key) not in available:
                         raise ToolContractError(
-                            f"{SHELL_MODEL_NAME} was not run: env requests the existing value of "
+                            f"{shell_name} was not run: env requests the existing value of "
                             f"{key}, but this command has no such variable. Omit it from env "
                             "or ask the user to make it available."
                         )
@@ -684,15 +708,10 @@ class ShellTool:
 
         async def progress(output: str) -> None:
             command_id = await started
-            if target is not None and context.approval_refresh_hook is not None:
-                boundary, execution = await context.approval_refresh_hook(True)
-                from core.computers import normalize_execution
-
-                if (
-                    boundary.restricted
-                    or target.computer_id
-                    not in normalize_execution(execution)["allowed_computer_ids"]
-                ):
+            if target is not None:
+                try:
+                    await context.revalidate_permissions(enforce_cancel=False, force_refresh=True)
+                except Exception:
                     return
             if self._secrets is not None:
                 output = await run_tool_worker(
@@ -727,7 +746,10 @@ class ShellTool:
             except SecretUseError as error:
                 started.cancel()
                 raise _NotStartedError(
-                    tool_failure("secret_unavailable", f"{SHELL_MODEL_NAME} was not run: {error}")
+                    tool_failure(
+                        "secret_unavailable",
+                        f"{shell_name} was not run: {error}",
+                    )
                 ) from error
             except BaseException:
                 started.cancel()
@@ -736,12 +758,12 @@ class ShellTool:
         else:
             await authorize_launch()
         spent = any(use.secret is not None and use.secret.lifetime == "once" for use in secret_uses)
-        ssh_client_directory = None
-        if target is not None:
-            from core.computers.ssh import ssh_client_cwd
-
-            ssh_client_directory = ssh_client_cwd()
         try:
+            ssh_client_directory = None
+            if target is not None:
+                from core.computers.ssh import ssh_client_cwd
+
+                ssh_client_directory = ssh_client_cwd()
             handle = await self._commands.launch(
                 CommandOwner(context.project_id, context.agent_id, context.session_id),
                 start.argv,
@@ -934,13 +956,14 @@ def _result(
     returned, *idle* that its processes were idle when the wait passed, and
     *waited* is the hint for an ended command that slept while the caller's
     own work runs, shown when no other hint is."""
+    shell_name = context.model_tool_name(SHELL_TOOL_NAME)
     if report.ended:
         not_run = not_run_problem(report)
         if not_run is not None:
             problem, retryable = not_run
             return tool_failure(
                 "command_not_started",
-                f"{SHELL_MODEL_NAME} was not run: {problem}",
+                f"{shell_name} was not run: {problem}",
                 retryable=retryable,
             )
         data = ended_result(report, names, permissions=context.permissions)

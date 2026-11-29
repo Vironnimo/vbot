@@ -272,7 +272,8 @@ def _screen_result(
     """
     log = snapshot.get("log_file")
     log = log if isinstance(log, str) else None
-    ssh = str(snapshot.get("computer_id", "")).startswith("ssh_")
+    if str(snapshot.get("computer_id", "")).startswith("ssh_"):
+        log = None
     log_complete = snapshot.get("log_complete") is not False
     end = snapshot.get("log_end_line")
     log_end = end if isinstance(end, int) and not log_complete else None
@@ -292,10 +293,6 @@ def _screen_result(
         fields.extend(_COMPUTER_FIELDS)
         if log:
             projected["log"] = _log_text(log, complete=log_complete, end_line=log_end)
-            if ssh:
-                projected["log"] += " This file is on the vBot server."
-    if ssh:
-        log = None
     for key in fields:
         value = snapshot.get(key)
         if value is not None and value != "":

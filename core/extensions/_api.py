@@ -206,6 +206,7 @@ class ExtensionAPI:
         internal: bool = False,
         catalog_visible: bool = True,
         requires_opt_in: bool = False,
+        constraints: Sequence[str] = (),
         display: Any = None,
         ready: Callable[[], bool] | None = None,
         readiness_hint: str | None = None,
@@ -226,6 +227,8 @@ class ExtensionAPI:
         and diagnosed on this extension's record — extensions never override
         an existing tool.
 
+        Use ``constraints=("local_working_directory",)`` if the handler requires a server
+        working directory. SSH Sessions omit that Tool and refuse its calls.
         ``family`` references an Extension-local id declared through
         :meth:`register_tool_family`. ``ready`` is an optional zero-arg readiness
         predicate (cheap, I/O-free):
@@ -255,6 +258,7 @@ class ExtensionAPI:
                 internal=internal,
                 catalog_visible=catalog_visible,
                 requires_opt_in=requires_opt_in,
+                constraints=tuple(constraints),
                 display=display,
                 ready=ready,
                 readiness_hint=readiness_hint,

@@ -28,6 +28,7 @@ from core.tools._powershell import (
     OUTPUT_COLUMNS,
     REQUEST_UNREADABLE_EXIT_CODE,
     PowerShellCulture,
+    PowerShellRequest,
     powershell_bootstrap,
     powershell_culture,
     powershell_literal,
@@ -58,12 +59,15 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
         target,
         "Get-ChildItem | ForEach-Object { $_.Name }; "
         "try { Move-Item -LiteralPath (Get-Location).Path -Destination ../moved } "
-        "catch { $_.FullyQualifiedErrorId }; cmd.exe /c exit 13",
+        "catch { $_.FullyQualifiedErrorId }; "
+        "function Invoke-Native { cmd.exe /c exit 13 }; Invoke-Native",
     )
-    assert isinstance(start.request, bytes)
+    assert isinstance(start.request, PowerShellRequest)
+    # The Windows SSH server's default command interpreter can be cmd.exe.
+    assert len(start.argv[-1]) < 8191
     result = subprocess.run(
         [native, *start.argv[-1].split()[1:]],
-        input=start.request,
+        input=start.request.data,
         capture_output=True,
         cwd=tmp_path,
         env={
@@ -74,7 +78,10 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
         },
         timeout=30,
     )
-    assert result.returncode == 13, result.stderr
+    assert start.request.ssh_prefix and result.stdout.startswith(
+        start.request.ssh_prefix + b"R\r\n"
+    )
+    assert result.returncode == 13 and not result.stderr, result.stderr
     assert b"canary" in result.stdout and b"VBotProtectedFolder" in result.stdout
     assert canary.read_text(encoding="utf-8") == "preserved"
 

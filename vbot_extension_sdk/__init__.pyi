@@ -24,8 +24,8 @@ from typing import (
 from ._exports import HostUnavailableError as HostUnavailableError
 from .tools import ToolContext
 
-API_VERSION: Final[int] = 42
-SDK_VERSION: Final[str] = "42.0.0"
+API_VERSION: Final[int] = 43
+SDK_VERSION: Final[str] = "43.0.0"
 
 def require_api(minimum: int = API_VERSION, *, maximum: int | None = None) -> int: ...
 
@@ -114,6 +114,7 @@ class ExtensionAPI:
         internal: bool = False,
         catalog_visible: bool = True,
         requires_opt_in: bool = False,
+        constraints: Sequence[str] = (),
         display: Any = None,
         ready: Callable[[], bool] | None = None,
         readiness_hint: str | None = None,

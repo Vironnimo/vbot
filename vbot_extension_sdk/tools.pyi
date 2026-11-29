@@ -9,7 +9,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import (
     Any,
 )
@@ -48,6 +48,7 @@ class Tool:
     handler_validates_arguments: bool = False
     coerce_arguments: bool = True
     argument_normalizer: Callable[[Any], Any] | None = None
+    contextual_argument_normalizer: Callable[[ToolContext, Any], Any] | None = None
     definition_profile_resolver: Any | None = None
     announce_changes: tuple[str, ...] = ()
     secret_sinks: Mapping[str, str] = ...
@@ -81,6 +82,7 @@ class ToolContext:
     agent_thinking_effort: str | None = None
     execution_owner: Any | None = None
     cwd: Path | None = None
+    ssh_directory: Any | None = field(default=None, kw_only=True)
     project_id: str | None = None
     skill_project_id: str | None = None
     working_project_id: str | None = None
@@ -223,7 +225,8 @@ class ToolContext:
     def attach_result_payload(self, payload: Any) -> str: ...
     def request_turn_end(self) -> None: ...
     def record_loaded_tools(self, names: Sequence[str]) -> None: ...
-    def record_worked_paths(self, *paths: Path) -> None: ...
+    def model_tool_name(self, name: str | None = None) -> str: ...
+    def record_worked_paths(self, *paths: Path | PurePosixPath) -> None: ...
 
 class ToolError(Exception): ...
 

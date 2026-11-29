@@ -216,6 +216,7 @@ class ExtensionCapabilityInstaller:
                 internal=declaration.internal,
                 catalog_visible=declaration.catalog_visible,
                 requires_opt_in=declaration.requires_opt_in,
+                constraints=declaration.constraints,
                 display=declaration.display,
                 ready=declaration.ready,
                 readiness_hint=declaration.readiness_hint,

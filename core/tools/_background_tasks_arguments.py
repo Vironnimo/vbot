@@ -47,13 +47,16 @@ NO_EFFECT_FILTER = "filter"
 # Offered only for SSH working directories, whose local log files are outside their filesystem.
 SSH_OUTPUT_PARAMETERS: JsonObject = {
     "offset": {
-        "anyOf": [{"type": "integer"}, {"type": "string"}],
-        "description": "First output line to read, counting from 1. Use next_offset to continue.",
+        "type": "string",
+        "description": (
+            'For SSH command status, pass "1" for the first output page or next_offset '
+            "to continue. Omit offset and limit for the usual status."
+        ),
     },
     "limit": {
         "type": "integer",
         "minimum": 1,
-        "description": "Maximum number of output lines in this page.",
+        "description": "For SSH status, lines per page. Omit for up to 2000.",
     },
 }
 BACKGROUND_TASKS_UNADVERTISED_PARAMETERS: JsonObject = {
@@ -156,6 +159,8 @@ def normalize_background_tasks_arguments(arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    if type(normalized.get("offset")) is int:
+        normalized["offset"] = str(normalized["offset"])
     _set_aside_no_effect_fields(normalized)
     _read_ids_by_value(normalized)
     for name in ("action", "id"):

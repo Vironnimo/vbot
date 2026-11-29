@@ -180,7 +180,8 @@ class BackgroundTasksTool:
                 ssh_allowed=not context.permissions.restricted,
             )
         action = arguments["action"]
-        if "offset" in arguments or "limit" in arguments:
+        requested_page = "offset" in arguments or "limit" in arguments
+        if context.ssh_directory is not None and requested_page:
             task_id = arguments.get("id")
             if action != "status" or not isinstance(task_id, str) or not task_id.startswith("cmd_"):
                 return tool_failure(
@@ -200,6 +201,10 @@ class BackgroundTasksTool:
         if task_id.startswith(TERMINAL_ID_PREFIX):
             return tool_failure("not_a_background_task", _terminal_refusal(task_id, names))
         notes: list[str] = []
+        if requested_page and action == "status" and task_id.startswith(COMMAND_ID_PREFIX):
+            notes.append(
+                "This is the usual status. Use offset and limit with read on the command log."
+            )
         if task_id.startswith(SESSION_ID_PREFIX):
             # A Session id from a result names the Sub-Agent working in it.
             working = tree.working_in(task_id)
@@ -219,7 +224,11 @@ class BackgroundTasksTool:
         if no_effect:
             if task_id.startswith(SUBAGENT_ID_PREFIX):
                 subagent = tree.subagent(task_id)
-                activity = subagent.activity_file if subagent is not None else None
+                activity = (
+                    subagent.activity_file
+                    if subagent is not None and tree.ssh_host is None
+                    else None
+                )
                 notes.extend(_no_effect_notes(no_effect, shown="subagent", log=activity))
             else:
                 log = self._output_location(task_id)
@@ -270,7 +279,7 @@ class BackgroundTasksTool:
         if subagent is None or self._subagents is None:
             return tool_failure("task_not_found", self._not_found(subagent_id, action, tree))
         if action == "status":
-            data = _subagent_fields(subagent, with_project=True)
+            data = _subagent_fields(subagent, with_project=True, local_files=tree.ssh_host is None)
             running = await self._subagents.running_work(subagent)
             if running:
                 data["running"] = list(running)
@@ -356,13 +365,19 @@ class BackgroundTasksTool:
         context.permissions.require_ssh_access()
         if context.ssh_directory is None or context.ssh_directory.host != report.ssh_host:
             return tool_failure("task_not_found", "This command belongs to another SSH host.")
-        return tool_success({"command_id": command_id, **page.data()})
+        data = page.data()
+        if page.next_offset is not None:
+            data["next_offset"] = str(page.next_offset)
+        return tool_success({"command_id": command_id, **data})
 
     # list
 
     def _list(self, caller: SessionAddress, tree: _Tree) -> JsonObject:
         reports = [r for r in self._commands.commands(tree.sessions) if tree.permits(r)]
-        rows = [_subagent_fields(item) for item in tree.subagents[:_SUBAGENT_ROWS_SHOWN]]
+        rows = [
+            _subagent_fields(item, local_files=tree.ssh_host is None)
+            for item in tree.subagents[:_SUBAGENT_ROWS_SHOWN]
+        ]
         rows.extend(_command_row(report, tree.sessions[report.owner]) for report in reports)
         data: JsonObject = {"tasks": rows}
         if not rows:
@@ -566,7 +581,9 @@ def _subagent_identity(subagent: SubAgentState) -> JsonObject:
     return data
 
 
-def _subagent_fields(subagent: SubAgentState, *, with_project: bool = False) -> JsonObject:
+def _subagent_fields(
+    subagent: SubAgentState, *, local_files: bool, with_project: bool = False
+) -> JsonObject:
     """One Sub-Agent in a list, or with its Project for its status."""
     data: JsonObject = {
         "id": subagent.id,
@@ -584,7 +601,7 @@ def _subagent_fields(subagent: SubAgentState, *, with_project: bool = False) -> 
         data["reply_to"] = "user"
     if subagent.status == "working" and subagent.last_tool is not None:
         data["last_tool"] = subagent.last_tool
-    if subagent.activity_file is not None:
+    if local_files and subagent.activity_file is not None:
         data["activity_file"] = subagent.activity_file
     return data
 
@@ -647,7 +664,7 @@ def _command_row(report: CommandReport, subagent: str | None) -> JsonObject:
         row["still_running"] = [process_text(process) for process in report.still_running]
     row["runtime"] = duration(report.elapsed_seconds)
     if report.log_path is not None and report.not_run is None:
-        row["log"] = model_path(report.log_path)
+        row["log"] = output_location(report, "") if report.ssh_host else model_path(report.log_path)
     lost = lost_output(report, name_file=False)
     if lost is not None:
         row["log_incomplete"] = f"{lost}."

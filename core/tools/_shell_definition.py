@@ -146,7 +146,7 @@ def project_ssh_process_definitions(
             projected.append(tool)
             continue
         parameters = tool["parameters"]
-        properties = dict(parameters["properties"])
+        properties = dict(parameters.get("properties", {}))
         if name == "background_tasks":
             description = tool["description"]
             properties.update(SSH_OUTPUT_PARAMETERS)
@@ -154,16 +154,21 @@ def project_ssh_process_definitions(
                 properties["action"] = {
                     **action,
                     "description": (
-                        "status shows one task's state and command output. For SSH commands, "
-                        "use offset and limit to read output in pages. stop closes the SSH "
-                        "connection. Processes the remote command started may keep running."
+                        "list shows your commands and Sub-Agents. status shows one task. "
+                        "stop ends a Sub-Agent and its work, or closes an SSH command's "
+                        "connection. Remote processes can keep running."
                     ),
                 }
         elif name == "bash":
             description = (
                 f"Run a {remote_shell} command in the SSH working directory and return its "
-                "output and exit code. Calls in one message run at the same time; "
-                "chain dependent commands in one call."
+                "output and exit code. Calls in one message run at the same time. "
+                + (
+                    "The host uses PowerShell 7 when installed or Windows PowerShell 5.1. "
+                    "Use if ($?) { ... } for a step that needs the previous command to succeed."
+                    if shell_name == "powershell"
+                    else "Chain dependent commands in one call."
+                )
             )
             properties.pop("env_keys", None)
             if background := properties.get("run_in_background"):
@@ -190,7 +195,9 @@ def project_ssh_process_definitions(
             {
                 **tool,
                 "description": description,
-                "parameters": {**parameters, "properties": properties},
+                "parameters": {**parameters, "properties": properties}
+                if "properties" in parameters or properties
+                else parameters,
             }
         )
     return projected

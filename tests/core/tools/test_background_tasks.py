@@ -327,7 +327,7 @@ async def test_status_shows_a_running_command_with_its_newest_output(
     process.write("listening on 8000\n")
     await tasks.commands.advance(30, step=5)
 
-    result = await tasks.call({"action": "status", "id": command_id})
+    result = await tasks.call({"action": "status", "id": command_id, "limit": 20})
     status = data(result)
 
     assert (status["status"], status["command_id"], status["output"]) == (

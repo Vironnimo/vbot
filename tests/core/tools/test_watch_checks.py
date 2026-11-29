@@ -348,6 +348,9 @@ async def test_a_context_command_returns_its_output_with_any_exit_code_within_th
     with pytest.raises(WatchCheckError):
         await runner.run_context_command("git status", workdir=remote, boundary=restricted(project))
     assert len(launches.calls) == 1
+    with pytest.raises(WatchCheckError, match="did not run"):
+        await runner.run_context_command("bad\0command", workdir=remote, boundary=open_boundary)
+    assert len(launches.calls) == 1
 
 
 @pytest.mark.asyncio

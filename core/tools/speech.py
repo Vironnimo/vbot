@@ -143,6 +143,8 @@ def make_generate_speech_handler(speech_service: Any):
         # can deliver it outside the web chat (e.g. channel_send); the UI-facing
         # artifacts payload stays path-free — the WebUI renders from `url`.
         artifact_payload = artifact.to_dict()
+        if context.ssh_directory is not None:
+            return tool_success({"artifact": artifact_payload}, artifacts=[artifact_payload])
         audio = Path(artifact.file_path)
         if context.permissions.restricted:
             # The shared audio store is no place a restricted Session may read.
