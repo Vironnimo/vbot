@@ -674,6 +674,46 @@ async def test_project_requests_scan_and_write_off_the_event_loop(
 
 
 @pytest.mark.asyncio
+async def test_saved_project_scan_allows_other_edits_and_follows_a_repoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, original = await _vbot_state(tmp_path, "builder.md")
+    other = _make_repo(tmp_path, "other", "healthy.md")
+    replacement = _make_repo(tmp_path, "replacement", "reviewer.md")
+    await rpc_result(state, "project.add", cwd=str(other))
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    resolver = state.runtime.agent_resolver
+    scan = resolver.scan_project_report
+
+    def held(project, *args, **kwargs):
+        if Path(project.cwd) == original:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+        return scan(project, *args, **kwargs)
+
+    monkeypatch.setattr(resolver, "scan_project_report", held)
+    pending = asyncio.create_task(
+        rpc_result(state, "project.set", project_id="vbot", display_name="Renamed")
+    )
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            healthy = await rpc_result(
+                state, "project.set", project_id="other", display_name="Independent"
+            )
+            assert healthy["project"]["display_name"] == "Independent"
+            moved = await rpc_result(state, "project.set", project_id="vbot", cwd=str(replacement))
+            assert _team(moved) == ["reviewer"]
+    finally:
+        release.set()
+    first = await pending
+    assert first["project"] == moved["project"]
+    assert _team(first) == ["reviewer"]
+
+
+@pytest.mark.asyncio
 async def test_show_drops_team_cache_so_a_new_repo_agent_resolves(tmp_path: Path) -> None:
     # Open drops the Team cache together with the skill cache, so an agent added to
     # the repo after an earlier run resolves on the next run instead of being

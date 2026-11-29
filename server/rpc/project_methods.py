@@ -33,8 +33,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
+from weakref import WeakValueDictionary
 
 from core.archive import ArchiveSubjectInUseError
 from core.computers.ssh import SshDirectory, SshError
@@ -73,7 +75,7 @@ from core.utils.context_commands import NEW_PROJECT_CONTEXT_COMMANDS, normalize_
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 from server.events import RESOURCE_KIND_AGENTS, RESOURCE_KIND_PROJECTS, RESOURCE_KIND_SKILLS
 from server.rpc._mutations import MutationHandler, serialized_mutation
 from server.rpc._permission_profiles import (
@@ -110,6 +112,13 @@ _MISSING = object()
 # on the Event Loop: pickers open one show per Project, and a write may wait for
 # a data snapshot.
 _PROJECT_WORKERS = BoundedWorkerPool(name="project", max_workers=2)
+_PROJECT_WRITES = OwnerWorkerPools[str](name="project-write", max_workers=1)
+_PROJECT_SCANS = OwnerWorkerPools[tuple[str, str, SshDirectory | None]](
+    name="project-preview", max_workers=1
+)
+_WRITE_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, int, str], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 
 # Project fields the Skill inventory shows: the Project's Skill directory and
 # origin label, and which Skills the Project activates.
@@ -149,14 +158,16 @@ def _invalidate_project_caches(state: Any, project_id: str) -> None:
 
 
 async def _add_project(state: Any, params: JsonObject) -> JsonObject:
-    project, scan = await _PROJECT_WORKERS.run(_add_project_record, state, params)
+    project = await _PROJECT_WRITES.for_owner(_add_owner(params)).run(
+        _add_project_record, state, params
+    )
     publish_resource_changed(state, RESOURCE_KIND_PROJECTS)
     _LOGGER.info(
         "Project added (project=%s sources=%s)",
         project.project_id,
         len(project.sources),
     )
-    return {"project": await _PROJECT_WORKERS.run(_project_response, project), "scan": scan}
+    return {"project": project}
 
 
 # A bare cwd is a valid Project (GLOSSARY → Project; plan: "Minimal-Projekt = nur
@@ -164,8 +175,8 @@ async def _add_project(state: Any, params: JsonObject) -> JsonObject:
 # preview's Team, never a hard add-time requirement, so add only validates that
 # the folder exists and is not already claimed. Sources are detected from the
 # repository unless an explicit ordered selection is supplied.
-def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonObject | None]:
-    """Validate, create and scan one Project on a worker thread."""
+def _add_project_record(state: Any, params: JsonObject) -> Project:
+    """Validate and create one Project on a worker thread."""
     _reject_unsupported(params, rpc_request_fields("project.add"), "project.add")
 
     remote = _checked_ssh_directory(params)
@@ -223,7 +234,7 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
     try:
         if remote is not None:
             validate_ssh_project_inputs(auto_load, sources or [])
-        project = _projects(state).create(
+        project: Project = _projects(state).create(
             project_id,
             resolved_display_name,
             cwd,
@@ -248,7 +259,7 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH Project inputs: {error}") from error
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return project, _scan_saved_project(state, project)
+    return project
 
 
 async def _list_projects(state: Any, params: JsonObject) -> JsonObject:
@@ -315,8 +326,8 @@ async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:
     if listing.order_changed:
         publish_resource_changed(state, RESOURCE_KIND_PROJECTS)
         _LOGGER.debug("Project order updated (projects=%s)", ",".join(project_ids))
-    return _ordered_projects_payload(
-        state, listing, include_scan=False, show_ssh=ssh_work_allowed()
+    return await _PROJECT_WORKERS.run(
+        _ordered_projects_payload, state, listing, False, show_ssh=ssh_work_allowed()
     )
 
 
@@ -379,7 +390,7 @@ def _project_show_response(state: Any, project: Project) -> JsonObject:
 
 async def _set_project(state: Any, params: JsonObject) -> JsonObject:
     project_id = _required_string(params, "project_id")
-    project, changed_fields = await _PROJECT_WORKERS.run(
+    project, changed_fields = await _PROJECT_WRITES.for_owner(project_id).run(
         _update_project_record, state, project_id, params
     )
     # Publish Project edits with fresh derived state. Identity Skill registries
@@ -388,7 +399,6 @@ async def _set_project(state: Any, params: JsonObject) -> JsonObject:
     # of which Project fields the discovery and Skill owners currently capture.
     if changed_fields:
         _invalidate_project_caches(state, project_id)
-    scan = await _PROJECT_WORKERS.run(_scan_saved_project, state, project)
     publish_resource_changed(state, RESOURCE_KIND_PROJECTS)
     if _SKILL_INVENTORY_FIELDS.intersection(changed_fields):
         publish_resource_changed(state, RESOURCE_KIND_SKILLS)
@@ -398,7 +408,7 @@ async def _set_project(state: Any, params: JsonObject) -> JsonObject:
             project_id,
             ",".join(changed_fields),
         )
-    return {"project": await _PROJECT_WORKERS.run(_project_response, project), "scan": scan}
+    return {"project": project}
 
 
 def _update_project_record(
@@ -454,13 +464,16 @@ def _update_project_record(
 
 
 async def _set_override(state: Any, params: JsonObject) -> JsonObject:
-    result, changed = await _PROJECT_WORKERS.run(_set_override_record, state, params)
+    project_id = _required_string(params, "project_id")
+    project, changed = await _PROJECT_WRITES.for_owner(project_id).run(
+        _set_override_record, state, params
+    )
     if changed:
         _publish_override_change(state)
-    return result
+    return {"project": project}
 
 
-def _set_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, bool]:
+def _set_override_record(state: Any, params: JsonObject) -> tuple[Project, bool]:
     """Override one field (``model`` / ``temperature`` / ``top_p`` / …) for an agent.
 
     Validates the field name and its value before the store write: ``model`` through
@@ -520,7 +533,7 @@ def _set_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, bo
             agent_id,
             field,
         )
-    return _override_result(state, project), changed
+    return project, changed
 
 
 def _check_reviewed_override(
@@ -545,13 +558,16 @@ def _check_reviewed_override(
 
 
 async def _clear_override(state: Any, params: JsonObject) -> JsonObject:
-    result, changed = await _PROJECT_WORKERS.run(_clear_override_record, state, params)
+    project_id = _required_string(params, "project_id")
+    project, changed = await _PROJECT_WRITES.for_owner(project_id).run(
+        _clear_override_record, state, params
+    )
     if changed:
         _publish_override_change(state)
-    return result
+    return {"project": project}
 
 
-def _clear_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, bool]:
+def _clear_override_record(state: Any, params: JsonObject) -> tuple[Project, bool]:
     """Clear one overridden field for an agent; return the refreshed project and a change.
 
     Clearing an absent field (or the agent's last field, which removes the entry) is
@@ -595,7 +611,7 @@ def _clear_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, 
             agent_id,
             field,
         )
-    return _override_result(state, project), had_override
+    return project, had_override
 
 
 def _publish_override_change(state: Any) -> None:
@@ -609,8 +625,8 @@ def _publish_override_change(state: Any) -> None:
     publish_resource_changed(state, RESOURCE_KIND_AGENTS)
 
 
-def _override_result(state: Any, project: Project) -> JsonObject:
-    """Return the standard override RPC result (refreshed project + live scan)."""
+def _saved_project_view(state: Any, project: Project) -> JsonObject:
+    """Render the committed Project and its current repository preview together."""
     scan = _scan_saved_project(state, project)
     return {"project": _project_response(project), "scan": scan}
 
@@ -1152,9 +1168,50 @@ def _finding_response(finding: ScanFinding, project: Project) -> JsonObject:
     }
 
 
-def _serialized(handler: MutationHandler) -> MutationHandler:
-    """Run Project edits one at a time, as they ran on the Event Loop before their workers."""
-    return serialized_mutation(handler, lock_attribute="_project_mutation_lock")
+def _add_owner(params: JsonObject) -> str:
+    # Group concurrent requests for the same candidate without resolving a host
+    # or changing which validation error its worker returns.
+    name = params.get("display_name")
+    if not isinstance(name, str) or not name.strip():
+        remote = params.get("ssh_directory")
+        if isinstance(remote, dict) and isinstance(remote.get("path"), str):
+            name = PurePosixPath(remote["path"]).name or remote.get("host")
+        else:
+            cwd = params.get("cwd")
+            name = _display_name_from_cwd(cwd) if isinstance(cwd, str) else None
+    try:
+        return slugify_project_id(name) if isinstance(name, str) else ""
+    except ValueError:
+        return ""
+
+
+def _with_saved_view(
+    handler: MutationHandler, *, adding: bool = False, team_override: bool = False
+) -> MutationHandler:
+    async def write(state: Any, params: JsonObject) -> JsonObject:
+        owner = _add_owner(params) if adding else _required_string(params, "project_id")
+        key = (asyncio.get_running_loop(), id(_projects(state)), owner)
+        lock = _WRITE_LOCKS.setdefault(key, asyncio.Lock())
+        async with lock:
+            return await settle_before_cancelling(handler(state, params))
+
+    # Settings and Agent-reference guards precede the Project write guard.
+    commit = guard_profile_assignment(write, team_override=True) if team_override else write
+
+    async def run(state: Any, params: JsonObject) -> JsonObject:
+        saved = await commit(state, params)
+        project = saved["project"]
+        scans = _PROJECT_SCANS.for_owner((project.project_id, project.cwd, project.ssh_directory))
+        try:
+            return await scans.run(
+                _projects(state).read_projection,
+                project.project_id,
+                partial(_saved_project_view, state),
+            )
+        except Exception as exc:
+            raise _map_expected_error(exc) from exc
+
+    return run
 
 
 def _guard_project_access(handler: MutationHandler) -> MutationHandler:
@@ -1175,18 +1232,16 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return the project RPC handlers."""
 
     handlers: dict[str, MutationHandler] = {
-        "project.add": _serialized(_add_project),
+        "project.add": _with_saved_view(_add_project, adding=True),
         "project.list": _list_projects,
         "project.show": _show_project,
-        "project.set": _serialized(_set_project),
-        "project.set_override": guard_profile_assignment(
-            _serialized(_set_override), team_override=True
-        ),
-        "project.clear_override": guard_profile_assignment(
-            _serialized(_clear_override), team_override=True
-        ),
+        "project.set": _with_saved_view(_set_project),
+        "project.set_override": _with_saved_view(_set_override, team_override=True),
+        "project.clear_override": _with_saved_view(_clear_override, team_override=True),
         "project.rm": _remove_project,
-        "project.reorder": _serialized(_reorder_projects),
+        "project.reorder": serialized_mutation(
+            _reorder_projects, lock_attribute="_project_order_lock"
+        ),
         "project.detect": _detect_project,
     }
     return {name: _guard_project_access(handler) for name, handler in handlers.items()}
