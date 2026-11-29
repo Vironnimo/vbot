@@ -261,7 +261,7 @@ class ActivityRecorder:
         with self._lock:
             previous, self._connection = self._connection, connection
             crashed = self._crashed and connection == "refused"
-            if connection in {"refused", "unreachable", "denied", "connected"}:
+            if connection in {"refused", "rejected", "denied", "connected"}:
                 self._stopping = self._crashed = False
             if connection != "connected":
                 entry = self._down_entry(previous, connection, crashed)

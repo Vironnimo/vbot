@@ -8,6 +8,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil  # type: ignore[import-untyped]
 import pytest
@@ -65,6 +66,59 @@ def test_report_names_the_ended_process_with_its_exit_code_and_exit_time(tmp_pat
     assert end.uptime == end.ended_at - datetime(2026, 10, 16, 13, tzinfo=UTC)
     fields = _logged_fields(target)
     assert (fields["pid"], fields["exit_code"]) == (str(child.pid), "7")
+
+
+def test_restart_requires_the_connected_installed_process_and_a_native_crash(tmp_path, monkeypatch):
+    target = _target(tmp_path)
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    closed = []
+    expected = True
+    monkeypatch.setattr(
+        server_exit.psutil,
+        "Process",
+        lambda pid: SimpleNamespace(create_time=lambda: started.timestamp()),
+    )
+    monkeypatch.setattr(server_exit, "process_started", lambda process: process.create_time())
+    watch = ServerExitWatch(
+        lambda: target,
+        now=lambda: started,
+        open_process=lambda pid: SimpleNamespace(
+            exit=lambda: exit_info, close=lambda: closed.append(pid)
+        ),
+        expected_server=lambda process: expected,
+    )
+
+    def end(*, code=0xC0000005, seconds=1, hello_offset=0):
+        nonlocal exit_info, started
+        started += timedelta(seconds=1)
+        record = create_server_control(
+            target.data_dir,
+            target.port,
+            pid=len(closed) + 100,
+            process_create_time=started.timestamp(),
+            token="token",
+        )
+        exit_info = None if code is None else (code, started + timedelta(seconds=seconds))
+        watch.track((started + timedelta(seconds=hello_offset)).isoformat())
+        watch.report()
+        crash = watch.take_crash()
+        assert watch.take_crash() is None and closed[-1] == record.pid
+        return crash
+
+    exit_info = None
+    # Still alive, clean, forced, failed startup/teardown, failed bootstrap, console break.
+    for code in (None, 0, 1, 3, 70, 111, 0xC000013A):
+        assert end(code=code) is None
+    expected = False
+    assert end() is None
+    expected = True
+    assert end(hello_offset=5) is None
+    for _ in range(3):
+        crash = end()
+        assert crash is not None and crash.still_owns(target)
+        watch.restarting()
+    assert end() is None
+    assert end(seconds=600) is not None
 
 
 def test_a_reused_pid_is_never_taken_for_the_server(

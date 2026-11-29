@@ -22,6 +22,7 @@ from cli.application.notifications import Toast
 
 if TYPE_CHECKING:
     from cli.application.operations import ServerRequest
+    from cli.application.server_exit import CrashedServer
 
 _LOGGER = logging.getLogger("vbot.application.tray")
 _SERVER_SHAPES = frozenset({"server", "server-desktop"})
@@ -35,6 +36,7 @@ _ACTION_TRANSITIONS = {
     "start_server": "starting",
     "stop_server": "stopping",
     "restart_server": "restarting",
+    "recover_server": "starting",
     "quit": "stopping",
 }
 _TRANSITIONS = frozenset({"starting", "stopping", "restarting"})
@@ -92,6 +94,7 @@ class TrayState:
     restart_pending: bool = False
     server_request: ServerRequest | None = None
     available_update: str = ""
+    crashed_server: CrashedServer | None = None
 
 
 class TraySink(Protocol):
@@ -114,6 +117,8 @@ class TrayActions(Protocol):
     def unwatch(self) -> None: ...
 
     def start_server(self) -> None: ...
+
+    def recover_server(self, crash: CrashedServer) -> None: ...
 
     def stop_server(self) -> None: ...
 
@@ -515,6 +520,10 @@ class TrayController:
             if update_dispatched:
                 self._update_requested = False
             quit_pending = "quit" in self._pending
+            operator_action = any(
+                action in {"start_server", "stop_server", "restart_server", "quit", "restart_tray"}
+                for action in self._pending
+            )
         if (request := state.server_request) is not None:
             # Shows as the tray's own transition, like a start or restart from its menu.
             self._queue(
@@ -525,6 +534,14 @@ class TrayController:
                 self._queue("quit", self._actions.quit)
         elif state.restart_pending:
             self._restart(state)
+        elif (
+            (crash := state.crashed_server) is not None
+            and state.server_state == "stopped"
+            and request is None
+            and not operator_action
+            and not self._update_active(state)
+        ):
+            self._queue("recover_server", lambda: self._actions.recover_server(crash))
         self._publish()
 
     def _restart(self, state: TrayState) -> None:

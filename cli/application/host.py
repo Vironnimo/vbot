@@ -26,7 +26,7 @@ from cli.application.activity import JOURNAL_NAME, ActivityJournal, ActivityReco
 from cli.application.availability import Availability
 from cli.application.monitor import MonitorStatus, ServerMonitor
 from cli.application.notifications import Notifier
-from cli.application.server_exit import ServerExitWatch
+from cli.application.server_exit import CrashedServer, ServerExitWatch
 from cli.application.state import (
     ApplicationError,
     Installation,
@@ -38,6 +38,9 @@ from cli.application.state import (
     loaded_version_id,
     read_json,
     write_json,
+)
+from cli.application.state import (
+    operations as stored_operations,
 )
 from cli.application.tray import TraySink, TrayState, run_tray
 from cli.server_management import (
@@ -114,7 +117,19 @@ class ApplicationFacade:
         self._availability: Availability | None = None
         self._availability_lock = threading.Lock()
         # Tells how the owned server process ended when it bypassed its shutdown.
-        self._server_exit = ServerExitWatch(self._server_target) if install.owns_server else None
+        self._server_exit = (
+            ServerExitWatch(
+                self._server_target,
+                expected_server=lambda process: (
+                    self._running_version is not None
+                    and processes.is_installed_server(
+                        install, process, version_id=self._running_version
+                    )
+                ),
+            )
+            if install.owns_server
+            else None
+        )
         self._activity = ActivityRecorder(
             ActivityJournal(install.root / "logs" / JOURNAL_NAME),
             owns_server=install.owns_server,
@@ -152,6 +167,9 @@ class ApplicationFacade:
             restart_pending=update_idle and self._activation_changed(),
             server_request=self._server_request,
             available_update=self._available_label(),
+            crashed_server=self._server_exit.take_crash()
+            if self._server_exit is not None
+            else None,
         )
         # A failed status read must leave an accepted request for the next poll.
         self._server_request = None
@@ -224,6 +242,39 @@ class ApplicationFacade:
         self._clear_status_error()
         self._reconnect()
         return result
+
+    def recover_server(self, crash: CrashedServer) -> None:
+        """Start a proven crashed normal server only while its target is still ours."""
+        watch = self._server_exit
+        if watch is None:
+            return
+        with (
+            self._recording("Could not recover the server after a crash"),
+            exclusive(self._install.root, "operation"),
+        ):
+            install = load_installation(self._install.root)
+            # Admit under the same dispatch lock as an update. Its worker then
+            # waits on our operation lock while the admitted server starts.
+            with exclusive(install.root, "dispatch"):
+                if (
+                    not install.owns_server
+                    or install.version().name != self._running_version
+                    or _valid_exit_request(install.root)
+                    or any(not operation.terminal for operation in stored_operations(install))
+                    or not crash.still_owns(processes.target(install))
+                ):
+                    return
+            if processes.server_state(install) != "absent":
+                return
+            watch.restarting()
+            self._activity.journal.record(
+                "server_recovery",
+                f"Starting the server after the crash of process {crash.pid}",
+            )
+            self._activity.expect_start()
+            self._require_success(processes.start(install))
+        self._clear_status_error()
+        self._reconnect()
 
     def stop_server(self, *, initiator: str = "tray_stop") -> None:
         self._require_server()
