@@ -37,11 +37,12 @@ from core.utils.directory_listing import DirectoryListingError, EntryKind, list_
 from core.utils.file_status import stat_or_none
 from core.utils.logging import get_logger
 from core.utils.search_binary import require_binary
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OwnerWorkerPools
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    from core.projects import Project
     from core.runtime.interfaces import RuntimeServices
     from core.sessions import WorkingProjectChoice
     from core.tools.file_state import FileReadState
@@ -65,8 +66,8 @@ MENTION_FILE_LIST_LIMIT = 20_000
 MENTION_FILE_LIST_TIMEOUT_SECONDS = 5.0
 
 # Listings read the filesystem and run the search engine, never on the Event Loop.
-_LISTING_WORKERS = BoundedWorkerPool(name="mention-listing", max_workers=2)
-_SSH_LISTING_WORKERS = BoundedWorkerPool(name="ssh-mention-listing", max_workers=2)
+_LISTING_WORKERS = OwnerWorkerPools[Path](name="mention-listing", max_workers=2)
+_SSH_LISTING_WORKERS = OwnerWorkerPools[str](name="ssh-mention-listing", max_workers=2)
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,7 @@ def resolve_mention_root(
     session_id: str | None = None,
     working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
     ssh_directory: SshDirectory | None = None,
+    project_snapshot: Project | None = None,
 ) -> Path | SshDirectory | None:
     """Resolve the directory ``@``-mentions work against for one chat address.
 
@@ -147,7 +149,12 @@ def resolve_mention_root(
     """
     resolver = runtime.agent_resolver
     agent = resolver.resolve_agent(
-        project_id, agent_id, session_id=session_id, require_model=False, include_temporary=True
+        project_id,
+        agent_id,
+        session_id=session_id,
+        require_model=False,
+        include_temporary=True,
+        project_snapshot=project_snapshot,
     )
     if isinstance(agent, TemporaryAgent):
         return None
@@ -167,7 +174,11 @@ def resolve_mention_root(
         project_id, agent, session_id=session_id, requested=working_project_id
     )
     if working_project_id is not None:
-        project = runtime.projects.get(working_project_id)
+        project = (
+            project_snapshot
+            if project_snapshot is not None
+            else runtime.projects.get(working_project_id)
+        )
         if project.ssh_directory is not None:
             return project.ssh_directory
         root = Path(project.cwd)
@@ -192,7 +203,9 @@ async def _run_ssh_listing[T](
             admission.reschedule(None)
 
         try:
-            return await _SSH_LISTING_WORKERS.run_guarded(admitted, listing, root, *args, deadline)
+            return await _SSH_LISTING_WORKERS.for_owner(root.host).run_guarded(
+                admitted, listing, root, *args, deadline
+            )
         except SshError as error:
             if time.monotonic() >= deadline:
                 raise TimeoutError("The SSH directory listing timed out.") from error
@@ -215,7 +228,7 @@ async def list_mention_files(root: Path | SshDirectory, *, ssh_draft: bool = Fal
             return MentionIndex((), (), True)
         except (ValueError, OSError) as error:
             raise ChatError(f"Cannot index the SSH working directory: {error}") from error
-    return await _LISTING_WORKERS.run(_index, root)
+    return await _LISTING_WORKERS.for_owner(root.absolute()).run(_index, root)
 
 
 async def list_mention_directory(
@@ -251,13 +264,14 @@ async def list_mention_directory(
                 "unreadable", f"Cannot list the SSH directory: {error}"
             ) from error
     base = root.expanduser().absolute()
+    workers = _LISTING_WORKERS.for_owner(base)
     try:
         listing = await list_directory(directory, root=str(base), include_files=True)
     except DirectoryListingError as error:
-        if error.reason == "not_found" and await _LISTING_WORKERS.run(_listable, base) is None:
+        if error.reason == "not_found" and await workers.run(_listable, base) is None:
             return MentionDirectory(entries=(), truncated=False)
         raise
-    ignored = await _LISTING_WORKERS.run(_ignored_names, base, listing)
+    ignored = await workers.run(_ignored_names, base, listing)
     return MentionDirectory(
         entries=tuple(
             MentionEntry(name=entry.name, kind=entry.kind, ignored=entry.name in ignored)

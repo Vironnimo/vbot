@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import stat
 import subprocess
 import sys
+import threading
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,6 +55,40 @@ def _write(root: Path, files: dict[str, str]) -> None:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ssh", [False, True], ids=["local-roots", "ssh-hosts"])
+async def test_index_on_another_root_remains_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ssh: bool
+) -> None:
+    blocked: Path | SshDirectory
+    available: Path | SshDirectory
+    if ssh:
+        blocked, available = SshDirectory("busy", "/repo"), SshDirectory("available", "/repo")
+    else:
+        blocked, available = tmp_path / "busy", tmp_path / "available"
+    loop = asyncio.get_running_loop()
+    started: asyncio.Queue[None] = asyncio.Queue()
+    resume = threading.Event()
+
+    def scan(root: Path | SshDirectory, *_args: Any) -> MentionIndex:
+        if root == blocked:
+            loop.call_soon_threadsafe(started.put_nowait, None)
+            assert resume.wait(3)
+        return MentionIndex(("file.txt",), (), False)
+
+    target = "core.chat._ssh_file_picker.list_index" if ssh else "core.chat.file_mentions._index"
+    monkeypatch.setattr(target, scan)
+    scans = [asyncio.create_task(list_mention_files(blocked)) for _ in range(2)]
+    try:
+        async with asyncio.timeout(2):
+            for _ in scans:
+                await started.get()
+            assert (await list_mention_files(available)).files == ("file.txt",)
+    finally:
+        resume.set()
+        await asyncio.gather(*scans)
 
 
 @pytest.mark.asyncio
