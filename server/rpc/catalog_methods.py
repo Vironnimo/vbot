@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from core.chat.file_mentions import (
@@ -18,7 +19,7 @@ from core.projects import (
 from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.tools.availability import activation_sources
 from core.tools.on_demand import always_loaded_tools
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OwnerWorkerPools
 from server.rpc._chat_reads import _mention_root
 from server.rpc._session_execution import (
     optional_ssh_directory,
@@ -26,7 +27,12 @@ from server.rpc._session_execution import (
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
-from server.rpc.payloads import _invalid_skill_response, _skill_response, _tool_response
+from server.rpc.payloads import (
+    _invalid_skill_response,
+    _skill_response,
+    _tool_response,
+    catalog_tool_ready,
+)
 from server.rpc.validation import (
     _chat_reply_surface,
     _draft_working_project,
@@ -42,30 +48,44 @@ _COMMAND_CATALOG_OUTPUT = {
     "detail": "transient",
     "state_change": "action",
 }
-_CATALOG_WORKERS = BoundedWorkerPool(name="catalog", max_workers=4)
+_CATALOG_WORKERS = OwnerWorkerPools[tuple[str, str]](name="catalog", max_workers=4)
 _DEFAULT_ALWAYS_LOADED = always_loaded_tools(None)
 
 
-def _list_tools(state: Any, params: JsonObject) -> JsonObject:
+async def _list_tools(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("tool.list"), "tool.list")
     try:
         # All registered tools (readiness default off): the Tool access editors see
         # every tool and style a not-ready one from the per-tool
         # ``ready``/``readiness_hint`` fields, rather than the tool vanishing. The
         # model-facing surfaces (provider/prompt definitions) still filter readiness.
-        tools = state.runtime.tools.list_tools(
-            include_session_scoped=True,
-            include_catalog_hidden=False,
-        )
-        _validate_tool_relationships(tools)
+        while True:
+            registry = state.runtime.tools
+            revision = getattr(registry, "revision", None)
+            tools = registry.list_tools(include_session_scoped=True, include_catalog_hidden=False)
+            ready = await asyncio.gather(*(catalog_tool_ready(state, tool) for tool in tools))
+            result = await _CATALOG_WORKERS.for_owner(("tools", "")).run(
+                _project_tool_catalog, tools, ready
+            )
+            if state.runtime.tools is registry and revision == getattr(registry, "revision", None):
+                return result
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return {"tools": [_project_annotated_tool_response(tool) for tool in tools]}
 
 
-def _project_annotated_tool_response(tool: Any) -> JsonObject:
+def _project_tool_catalog(tools: list[Any], ready: list[bool]) -> JsonObject:
+    _validate_tool_relationships(tools)
+    return {
+        "tools": [
+            _project_annotated_tool_response(tool, available)
+            for tool, available in zip(tools, ready, strict=True)
+        ]
+    }
+
+
+def _project_annotated_tool_response(tool: Any, ready: bool) -> JsonObject:
     """Project the generic Tool plus whether a Team member's override may name it."""
-    response = _tool_response(tool)
+    response = _tool_response(tool, ready=ready)
     reason = project_tool_configurability_reason(
         activation=tool.activation,
         constraints=tool.constraints,
@@ -93,16 +113,26 @@ def _validate_tool_relationships(tools: list[Any]) -> None:
             )
 
 
-def _list_skills(state: Any, params: JsonObject) -> JsonObject:
+async def _list_skills(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("skill.list"), "skill.list")
     try:
-        skills = state.runtime.skills.list_all()
-        invalid_skills = state.runtime.skills.invalid_diagnostics()
+        while True:
+            registry = state.runtime.skills
+            result = await _CATALOG_WORKERS.for_owner(("skills", "")).run(
+                _project_skill_catalog, registry
+            )
+            if state.runtime.skills is registry:
+                return result
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+
+
+def _project_skill_catalog(registry: Any) -> JsonObject:
     return {
-        "skills": [_skill_response(state.runtime.skills, skill) for skill in skills],
-        "invalid_skills": [_invalid_skill_response(diagnostic) for diagnostic in invalid_skills],
+        "skills": [_skill_response(registry, skill) for skill in registry.list_all()],
+        "invalid_skills": [
+            _invalid_skill_response(diagnostic) for diagnostic in registry.invalid_diagnostics()
+        ],
     }
 
 
@@ -191,7 +221,9 @@ async def _command_skill_suggestions(
     requirements on ``PATH``) run on the catalog pool.
     """
     if address is None:
-        return await _CATALOG_WORKERS.run(_sorted_filtered_skills, state.runtime.skills, ["*"])
+        return await _CATALOG_WORKERS.for_owner(("skills", "")).run(
+            _sorted_filtered_skills, state.runtime.skills, ["*"]
+        )
     agent_id, project_id = address
     resolver = state.runtime.agent_resolver
     agent = await resolver.resolve_agent_async(
@@ -203,7 +235,8 @@ async def _command_skill_suggestions(
         )
     except WorkingProjectMissingError:
         return []
-    return await _CATALOG_WORKERS.run(
+    owner = ("project", working_project) if working_project else ("agent", agent_id)
+    return await _CATALOG_WORKERS.for_owner(owner).run(
         _agent_skill_suggestions, state.runtime, project_id, agent, working_project
     )
 
@@ -249,35 +282,40 @@ async def _list_files(state: Any, params: JsonObject) -> JsonObject:
     if directory is not None and not isinstance(directory, str):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.directory must be a string or null")
     try:
-        root = await _mention_root(
+        async with _mention_root(
             state,
             agent_id,
             project_id,
             session_id=session_id,
             working_project_id=working_project_id,
             ssh_directory=ssh_directory,
-        )
-        if root is None:
-            result: JsonObject = {"root": None, "files": [], "directories": [], "truncated": False}
+        ) as root:
+            if root is None:
+                result: JsonObject = {
+                    "root": None,
+                    "files": [],
+                    "directories": [],
+                    "truncated": False,
+                }
+                if directory is not None:
+                    result["entries"] = []
+                return result
+            shown_root = f"{root.host}:{root.path}" if isinstance(root, SshDirectory) else str(root)
             if directory is not None:
-                result["entries"] = []
-            return result
-        shown_root = f"{root.host}:{root.path}" if isinstance(root, SshDirectory) else str(root)
-        if directory is not None:
-            listed = await list_mention_directory(
-                root, directory, ssh_draft=ssh_directory is not None
-            )
-            return {
-                "root": shown_root,
-                "files": [],
-                "directories": [],
-                "truncated": listed.truncated,
-                "entries": [
-                    {"name": entry.name, "kind": entry.kind, "ignored": entry.ignored}
-                    for entry in listed.entries
-                ],
-            }
-        index = await list_mention_files(root, ssh_draft=ssh_directory is not None)
+                listed = await list_mention_directory(
+                    root, directory, ssh_draft=ssh_directory is not None
+                )
+                return {
+                    "root": shown_root,
+                    "files": [],
+                    "directories": [],
+                    "truncated": listed.truncated,
+                    "entries": [
+                        {"name": entry.name, "kind": entry.kind, "ignored": entry.ignored}
+                        for entry in listed.entries
+                    ],
+                }
+            index = await list_mention_files(root, ssh_draft=ssh_directory is not None)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {

@@ -52,6 +52,11 @@ def state_lock(state: Any, lock_attribute: str) -> asyncio.Lock:
     return lock
 
 
+def mutation_revision(state: Any, lock_attribute: str) -> int:
+    """Identify serialized publications for readers projecting outside the lock."""
+    return int(getattr(state, f"{lock_attribute}_revision", 0))
+
+
 def require_mutation_available(state: Any, lock_attribute: str) -> None:
     """Reject recursive writes before admission or acquisition of another lock.
 
@@ -121,6 +126,12 @@ def serialized_mutation(
                 try:
                     return await handler(state, params)
                 finally:
+                    # Failed writes can also have published part of their state.
+                    setattr(
+                        state,
+                        f"{lock_attribute}_revision",
+                        mutation_revision(state, lock_attribute) + 1,
+                    )
                     _READ_LEASES.reset(token)
                     # Detached callback work may already have an admitted read.
                     # Keep the publication lock until its workers have settled.

@@ -16,7 +16,7 @@ from core.runs import ChatRunManager
 from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingProject
 from core.tools import ToolRegistry, tool_success
 from core.tools.load_tools import register_load_tools_tool
-from server.rpc.catalog_methods import _list_commands, _list_files, _list_tools
+from server.rpc.catalog_methods import _list_commands, _list_files
 from server.rpc.errors import RpcError
 from tests.server.rpc.chat_methods_test_support import (
     _InlineSessionPool,
@@ -514,7 +514,8 @@ class _ToolRegistry:
         return list(self._tools)
 
 
-def test_tool_list_projects_server_owned_configurability_policy() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_projects_server_owned_configurability_policy() -> None:
     runtime = SimpleNamespace(
         tools=_ToolRegistry(
             [
@@ -527,7 +528,7 @@ def test_tool_list_projects_server_owned_configurability_policy() -> None:
     )
     state = SimpleNamespace(runtime=runtime)
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     policy_by_name = {
         tool["name"]: (
@@ -544,7 +545,8 @@ def test_tool_list_projects_server_owned_configurability_policy() -> None:
     }
 
 
-def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> None:
     registry = ToolRegistry()
     registry.register(
         name="read",
@@ -562,7 +564,7 @@ def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> N
     )
     state = SimpleNamespace(runtime=SimpleNamespace(tools=registry))
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     assert [tool["name"] for tool in result["tools"]] == ["inbox", "read"]
     inbox = result["tools"][0]
@@ -571,7 +573,8 @@ def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> N
     assert inbox["project_configurable"] is False
 
 
-def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
     registry = ToolRegistry()
     registry.register(
         name="private_session_tool",
@@ -589,7 +592,7 @@ def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
         handler=lambda _context, _arguments: tool_success({}),
     )
 
-    result = _list_tools(SimpleNamespace(runtime=SimpleNamespace(tools=registry)), {})
+    result = await rpc_result(SimpleNamespace(runtime=SimpleNamespace(tools=registry)), "tool.list")
 
     assert [tool["name"] for tool in result["tools"]] == ["read"]
     assert [tool.name for tool in registry.list_tools(include_internal=True)] == [
@@ -598,28 +601,37 @@ def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
     ]
 
 
-def test_tool_list_returns_not_ready_tools_with_ready_false() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_returns_not_ready_tools_with_ready_false() -> None:
     # tool.list now RETURNS the not-ready tool (no more hiding) — the picker styles
     # it from ``ready: false`` while the ready tools report ``ready: true``.
+    observed: list[int] = []
+
+    def not_ready() -> bool:
+        observed.append(threading.get_ident())
+        return False
+
     runtime = SimpleNamespace(
         tools=_ToolRegistry(
             [
                 _tool_stub("read"),
                 _tool_stub("edit"),
-                _tool_stub("ha_call_service", ready=lambda: False),
+                _tool_stub("ha_call_service", ready=not_ready),
             ]
         )
     )
     state = SimpleNamespace(runtime=runtime)
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     ready_by_name = {tool["name"]: tool["ready"] for tool in result["tools"]}
     # The not-ready tool IS present, flagged ready == False; the ready ones True.
     assert ready_by_name == {"read": True, "edit": True, "ha_call_service": False}
+    assert len(observed) == 1 and observed[0] != threading.get_ident()
 
 
-def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
     # A tool with a readiness hint + owning extension surfaces both; a default tool
     # reports null for each. A RAISING ready predicate is treated as ready == False.
     runtime = SimpleNamespace(
@@ -640,7 +652,7 @@ def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
     )
     state = SimpleNamespace(runtime=runtime)
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     by_name = {tool["name"]: tool for tool in result["tools"]}
     assert by_name["ha_call_service"]["ready"] is False
@@ -713,9 +725,19 @@ async def test_tool_list_returns_public_tools_sorted_with_their_full_projection(
 
 
 @pytest.mark.asyncio
-async def test_skill_list_returns_loadable_and_invalid_diagnostics(tmp_path: Path) -> None:
+async def test_skill_list_returns_loadable_and_invalid_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = make_state(tmp_path, StubAdapter())
 
+    loop_thread = threading.get_ident()
+    registry = state.runtime.skills
+
+    def availability_for(name: str) -> SimpleNamespace:
+        assert threading.get_ident() != loop_thread
+        return SimpleNamespace(state="available", missing=(), optional_missing=())
+
+    monkeypatch.setattr(registry, "availability_for", availability_for, raising=False)
     result = await rpc_result(state, "skill.list")
 
     assert result == {
