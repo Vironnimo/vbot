@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast, override
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
+    from core.utils.workers import OwnerWorkerPools
 
 
 class ProcessIdentity(Protocol):
@@ -393,12 +393,12 @@ def outside_service_unit(arguments: list[str], *, platform_name: str = os.name) 
 
 
 @functools.cache
-def _launch_workers() -> BoundedWorkerPool:
+def _launch_workers() -> OwnerWorkerPools[tuple[str, str]]:
     # Imported on first launch: update and install paths import this module in an
     # interpreter without the application's third-party packages.
-    from core.utils.workers import BoundedWorkerPool
+    from core.utils.workers import OwnerWorkerPools
 
-    return BoundedWorkerPool(name="process-launch", max_workers=4)
+    return OwnerWorkerPools(name="process-launch", max_workers=4)
 
 
 @functools.cache
@@ -553,12 +553,17 @@ async def _create_windows_subprocess_exec(
             argv, stdin=stdin, stdout=stdout, stderr=stderr, bufsize=0, **popen_arguments
         )
         started.append(popen)
-        if on_created is not None:
-            on_created(popen.pid)
         return popen
 
     try:
-        popen = await _launch_workers().run(launch)
+        # A slow executable or working directory may live on a network share.
+        target = (
+            os.path.normcase(argv[0]),
+            os.path.normcase(os.fsdecode(popen_arguments.get("cwd") or "")),
+        )
+        popen = await _launch_workers().for_owner(target).run(launch)
+        if on_created is not None:
+            await _process_controls().for_owner(popen.pid).run(on_created, popen.pid)
     except BaseException:
         # Cancellation waits for a started launch; never leave its process behind.
         for orphan in started:
