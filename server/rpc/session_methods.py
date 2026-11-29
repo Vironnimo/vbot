@@ -218,7 +218,10 @@ async def _create_session(
             working_project_id=working_project_id if project_id is None else None,
             metadata={
                 **(initial_metadata or {}),
-                **AgentOverrides(**(overrides or {})).capture(agent).session_metadata(),
+                **AgentOverrides(**(overrides or {}))
+                .capture(agent)
+                .capture_access(agent)
+                .session_metadata(),
                 **({"execution": execution} if execution is not None else {}),
             },
             **({"initial_messages": initial_messages} if initial_messages else {}),

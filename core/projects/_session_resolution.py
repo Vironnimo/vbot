@@ -22,6 +22,7 @@ from core.projects._runtime_agent import (
     WorkingProjectMissingError,
 )
 from core.sessions import AGENT_DEFAULT_PROJECT
+from core.storage.errors import SettingsConflictError
 from core.utils.ids import is_safe_id
 from core.utils.logging import get_logger
 
@@ -182,9 +183,9 @@ class SessionResolution:
         )
 
     def capture_session_settings(
-        self, address: SessionAddress, agent: RuntimeAgent
+        self, address: SessionAddress, agent: RuntimeAgent, *, capture_access: bool = True
     ) -> AgentOverrides:
-        """Fill uncaptured Model settings once, preserving concurrent explicit choices."""
+        """Fill uncaptured start settings, preserving concurrent explicit choices."""
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
 
@@ -193,7 +194,20 @@ class SessionResolution:
             settings = AgentOverrides.from_stored(stored).capture(agent)
             metadata[AGENT_OVERRIDES_META_KEY] = {**stored, **settings.as_dict()}
 
-        _, updated = self._owner._sessions.ensure_metadata(address, capture)
+        sessions = self._owner._sessions
+        _, updated = sessions.ensure_metadata(address, capture)
+        saved = AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
+        if not capture_access or not saved.inherits_access:
+            return saved
+        # The resolved Run may already include Session Grants or inline overrides.
+        if getattr(agent, "builtin", None) or hasattr(agent, "extension_rules"):
+            return saved
+        base = self._owner.resolve_agent(address.project_id, address.agent_id, require_model=False)
+
+        def bind(metadata: Any) -> None:
+            self._bind_access(metadata, base)
+
+        _, updated = sessions.ensure_metadata(address, bind)
         return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
 
     def join_session_ceiling(
@@ -254,6 +268,7 @@ class SessionResolution:
         rules: Mapping[str, Any] | None = None,
         *,
         profile: str | None = None,
+        expected_ceiling: str | None = None,
     ) -> tuple[AgentOverrides, bool]:
         """Set the user's rule set or Permission Profile for one Session.
 
@@ -291,6 +306,10 @@ class SessionResolution:
             if requested.permission_profile is not None:
                 merged["permission_profile"] = requested.permission_profile
             if full_access:
+                if expected_ceiling is not None:
+                    current = AgentOverrides.from_stored(stored).ceiling()
+                    if (current.revision if current else "") != expected_ceiling:
+                        raise SettingsConflictError(("session.permission_ceiling",))
                 merged.pop("permission_ceiling", None)
             if merged:
                 metadata[AGENT_OVERRIDES_META_KEY] = merged
@@ -381,6 +400,55 @@ class SessionResolution:
         )
         return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
 
+    def preserve_agent_access(
+        self, project_id: str | None, agent_id: str, previous_profile: str | None
+    ) -> None:
+        sessions = self._owner._sessions
+        if sessions is None:
+            return
+        try:
+            agent = self._owner.resolve_agent(project_id, agent_id, require_model=False)
+        except AgentResolutionError:
+            if previous_profile is None:
+                raise
+
+            # A missing named profile already blocks these Runs. Keep that
+            # reference so repairing the Agent cannot silently re-enable them.
+            def keep_missing(metadata: dict[str, Any]) -> None:
+                fields = dict(metadata.get(AGENT_OVERRIDES_META_KEY) or {})
+                if fields.get("permission_rules") is not None:
+                    raise AgentResolutionError(
+                        "Restore the missing profile before changing partial Session rules."
+                    )
+                metadata[AGENT_OVERRIDES_META_KEY] = {
+                    **fields,
+                    "permission_profile": previous_profile,
+                }
+
+            sessions.capture_missing_access(project_id, agent_id, keep_missing)
+            return
+        self.bind_agent_access(project_id, agent_id, agent)
+
+    def bind_agent_access(self, project_id: str | None, agent_id: str, agent: RuntimeAgent) -> None:
+        sessions = self._owner._sessions
+        if sessions is None or getattr(agent, "builtin", None) or hasattr(agent, "extension_rules"):
+            return
+
+        sessions.capture_missing_access(
+            project_id, agent_id, lambda metadata: self._bind_access(metadata, agent)
+        )
+
+    @staticmethod
+    def _bind_access(metadata: dict[str, Any], agent: RuntimeAgent) -> None:
+        fields = metadata.get(AGENT_OVERRIDES_META_KEY) or {}
+        own = AgentOverrides.from_stored(fields)
+        if own.inherits_access:
+            captured = own.capture_access(agent)
+            metadata[AGENT_OVERRIDES_META_KEY] = {
+                **fields,
+                **captured.session_metadata()[AGENT_OVERRIDES_META_KEY],
+            }
+
     def preserve_agent_sessions(self, project_id: str | None, agent_id: str) -> None:
         """Keep existing Sessions' choices before changing their Agent's start values.
 
@@ -394,7 +462,7 @@ class SessionResolution:
         for address in self._owner._sessions.list_addresses(
             project_id, agent_id=agent_id, exclude_owner_managed=True
         ):
-            self.capture_session_settings(address, agent)
+            self.capture_session_settings(address, agent, capture_access=False)
 
     async def capture_session_settings_async(
         self, address: SessionAddress, agent: RuntimeAgent

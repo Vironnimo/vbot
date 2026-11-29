@@ -577,12 +577,10 @@
           !(await sessionSettings.flush(submissionDraft.key))
         )
           return false;
-        return await actions.sendDraft(
-          agent,
-          submissionDraft,
-          content,
-          options,
-        );
+        const submitted =
+          await sessionSettings.resolveDraftAccess(submissionDraft);
+        if (!submitted) return false;
+        return await actions.sendDraft(agent, submitted, content, options);
       };
     }
     const sessionState = target.activeSessionState;

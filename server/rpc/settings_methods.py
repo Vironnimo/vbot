@@ -31,6 +31,7 @@ from core.settings import (
 from core.settings.agent_defaults import effective_agent_defaults
 from core.settings.normalizers import normalize_model_task_settings
 from core.settings.settings import available_timezone_names, effective_timezone_name
+from core.settings.updates import apply_settings_update
 from core.tools.web_fetch import find_local_browser
 from core.utils.errors import StorageError
 from core.utils.logging import get_logger
@@ -173,6 +174,7 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
 
     def validate_candidate(previous: JsonObject, candidate: JsonObject) -> None:
         _validate_public_settings_candidate(state.runtime, previous, candidate, operations)
+        _preserve_shared_access(state.runtime, previous, candidate)
 
     try:
         previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
@@ -214,6 +216,16 @@ async def _get_settings(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
 
 
+def _preserve_shared_access(runtime: Any, previous: JsonObject, candidate: JsonObject) -> None:
+    def access(document: JsonObject) -> Any:
+        return effective_agent_defaults(document.get("defaults", {}).get("agent")).get(
+            "permission_rules"
+        )
+
+    if access(previous) != access(candidate):
+        runtime.agent_resolver.preserve_shared_access()
+
+
 async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
     sections = dict(params)
     raw_base = sections.pop("base", None)
@@ -249,6 +261,12 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
         newly_disabled = new_disabled - old_disabled
 
     try:
+        if "defaults" in settings_update:
+            candidate = deepcopy(previous_settings)
+            apply_settings_update(candidate, {"defaults": settings_update["defaults"]})
+            await SETTINGS_RPC_WORKERS.run(
+                _preserve_shared_access, state.runtime, previous_settings, candidate
+            )
         await SETTINGS_RPC_WORKERS.run(storage.update_settings_sections, settings_update, base=base)
         saved_settings = await SETTINGS_RPC_WORKERS.run(storage.load_settings)
         requested = {

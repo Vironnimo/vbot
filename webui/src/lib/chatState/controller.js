@@ -847,6 +847,10 @@ function normalizeBuiltInCommandName(value) {
 // Project) and the Agent overrides it holds (`agentOverrides`).
 function newSessionParams(draft) {
   const params = {};
+  if (draft.permissionProfile)
+    params.permission_profile = draft.permissionProfile;
+  else if (draft.permissionRules)
+    params.permission_rules = draft.permissionRules;
   if (draft.fastMode === true) params.fast_mode = true;
   if (isRecord(draft.execution)) params.execution = draft.execution;
   if (draft.sshDirectory) {

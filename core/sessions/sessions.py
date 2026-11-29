@@ -1244,6 +1244,15 @@ class ChatSessionManager:
         """
         return self._store.retarget_identity_agent_references(old_agent_id, new_agent_id)
 
+    def inherited_access_agents(self) -> builtins.list[tuple[str | None, str]]:
+        return self._store.inherited_access_agents()
+
+    def capture_missing_access(
+        self, project_id: str | None, agent_id: str, bind: Callable[[JsonObject], None]
+    ) -> None:
+        """Bind inherited access for live and individually archived Sessions."""
+        self._store.capture_missing_access(project_id, agent_id, bind)
+
     def retarget_metadata_value(
         self,
         agent_id: str,

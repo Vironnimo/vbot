@@ -155,6 +155,12 @@ class SessionMetadataStore(Protocol):
         create_missing: bool = False,
     ) -> tuple[Any, Any]: ...
 
+    def inherited_access_agents(self) -> list[tuple[str | None, str]]: ...
+
+    def capture_missing_access(
+        self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
+    ) -> None: ...
+
     def list_addresses(
         self,
         project_id: str | None = None,
@@ -562,7 +568,7 @@ class AgentResolver:
     def capture_session_settings(
         self, address: SessionAddress, agent: RuntimeAgent
     ) -> AgentOverrides:
-        """Fill uncaptured Model settings once, preserving concurrent explicit choices."""
+        """Fill uncaptured Session start settings, preserving concurrent explicit choices."""
         return self._session_resolution.capture_session_settings(address, agent)
 
     def join_session_ceiling(
@@ -581,13 +587,14 @@ class AgentResolver:
         rules: Mapping[str, Any] | None = None,
         *,
         profile: str | None = None,
+        expected_ceiling: str | None = None,
     ) -> tuple[AgentOverrides, bool]:
         """Set or clear the user's rules or profile for one Session; whether a ceiling was removed.
 
         Blocking; see ``SessionResolution.set_session_permission_rules``.
         """
         return self._session_resolution.set_session_permission_rules(
-            address, rules, profile=profile
+            address, rules, profile=profile, expected_ceiling=expected_ceiling
         )
 
     def change_session_permission_grants(
@@ -612,6 +619,24 @@ class AgentResolver:
             remove_folder=remove_folder,
             computer_id=computer_id,
         )
+
+    def preserve_shared_access(self) -> None:
+        """Bind legacy Sessions before the shared Agent permission defaults change."""
+        if self._sessions is None:
+            return
+        for project_id, agent_id in self._sessions.inherited_access_agents():
+            try:
+                agent = self.resolve_agent(project_id, agent_id, require_model=False)
+            except ResolutionAgentNotFoundError, ResolutionProjectNotFoundError:
+                continue
+            if getattr(agent, "permission_profile", None) is None:
+                self._session_resolution.bind_agent_access(project_id, agent_id, agent)
+
+    def preserve_agent_access(
+        self, project_id: str | None, agent_id: str, previous_profile: str | None
+    ) -> None:
+        """Bind older Sessions to their current access before an Agent permission edit."""
+        self._session_resolution.preserve_agent_access(project_id, agent_id, previous_profile)
 
     def preserve_agent_sessions(self, project_id: str | None, agent_id: str) -> None:
         """Keep existing Sessions' choices before changing their Agent's start values.
@@ -824,6 +849,7 @@ class AgentResolver:
         )
         return replace(
             result,
+            permission_profile=project.overrides.get(agent_id, {}).get("permission_profile"),
             project_memory_enabled=project.overrides.get(agent_id, {}).get(
                 "project_memory_enabled", True
             ),

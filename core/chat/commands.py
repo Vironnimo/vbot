@@ -712,7 +712,7 @@ class CommandDispatcher:
                 actor="command",
                 ssh_directory=context.ssh_directory,
                 metadata={
-                    **context.agent_overrides.session_metadata(),
+                    **context.agent_overrides.capture_access(agent).session_metadata(),
                     "fast_mode": context.fast_mode,
                     **({"execution": context.execution} if context.execution is not None else {}),
                 },

@@ -1,9 +1,9 @@
 <script>
+  import { untrack } from 'svelte';
   import {
     clearSessionCeiling,
     getSessionPermissions,
     removeSessionGrants,
-    setSessionPermissions,
   } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import { permissionProfileLabel } from '$lib/permissionRules.js';
@@ -12,23 +12,15 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
 
-  // The access of a Session (or a draft's next Session) in the composer: a
-  // lock with the name of the Permission Profile that applies, amber when its
-  // Runs work under Permission Rules. Its card is a short choice: the Agent's
-  // default (named by the profile it uses) or one of the profiles, which the
-  // Session keeps by name (`permissions.set_session_rules`). Full Access also
-  // removes inherited limits, so with stored ones it asks first. Limits the
-  // Session inherited (from the Session that started it, a scheduled job or an
-  // Extension) appear as one line each, removable after a confirmation
-  // (`permissions.clear_session_ceiling`). The rules that apply, the Session
-  // Grants (each removable, `permissions.remove_session_grants`) and the
-  // honest limits of the checks (`.vorch/domain-maps/permissions.md`) wait
-  // behind Details. The limits change elsewhere (the Agent's rules, the
-  // profiles, a Project override, the stored ceiling), so they are read again
-  // when `revision` changes and whenever the card is about to open.
+  // The same picker serves drafts and existing Sessions. The Session settings
+  // owner saves the profile, and remembers it for the Agent unless scoped here.
   let {
     agentAddress = '',
+    agentName = '',
     sessionId = '',
+    draftProfile,
+    onSelectProfile,
+    onAgentAccess,
     // A draft's chosen Working Project (null: the Agent's Workspace);
     // undefined for a Session or a Team member, whose folder is known.
     workingProjectId = undefined,
@@ -37,11 +29,13 @@
   } = $props();
 
   let summary = $state(null);
-  // The confirmation shown: 'clear' (inherited limits) or 'full' (full access).
+  // A clear action or the profile whose selection lifts inherited limits.
   let confirming = $state('');
+  let reviewedCeiling = $state('');
   let clearing = $state(false);
   let clearError = $state('');
   let choosing = $state(false);
+  let sessionOnly = $state(false);
   let chooseError = $state('');
   let removingGrant = $state('');
   let grantError = $state('');
@@ -52,13 +46,14 @@
       agentAddress,
       sessionId,
       workingProjectId ?? '\u0000',
+      draftProfile,
       revision,
     ]),
   );
 
   $effect(() => {
     const key = requestKey;
-    void load(key);
+    untrack(() => void load(key));
   });
 
   async function load(key) {
@@ -68,16 +63,22 @@
       return;
     }
     try {
-      const response = await getSessionPermissions({
+      const request = getSessionPermissions({
         agentId: agentAddress,
         sessionId,
         workingProjectId,
+        ...(draftProfile ? { profile: draftProfile } : {}),
       });
+      if (!sessionId) onAgentAccess?.(request);
+      const response = await request;
       if (ticket !== sequence || key !== requestKey) return;
       summary = response;
     } catch {
       // Unknown limits show no mark; the Tools still enforce them.
-      if (ticket === sequence) summary = null;
+      if (ticket === sequence && key === requestKey) {
+        summary = null;
+        if (!sessionId) onAgentAccess?.(null);
+      }
     }
   }
 
@@ -150,11 +151,6 @@
       ? summary.session_profile
       : '',
   );
-  let agentDefaultLabel = $derived(
-    summary?.agent_profile
-      ? permissionProfileLabel(summary.agent_profile)
-      : t('permissions.session.agentRules'),
-  );
   let restricted = $derived(Boolean(summary?.restricted));
   // The name on the lock: what the Session uses. Full Access under inherited
   // limits is no full access, so the lock then says Restricted.
@@ -172,11 +168,16 @@
   });
 
   function choose(value) {
-    if (choosing || value === choice) return;
+    if (choosing) return;
+    const profile = value.slice('profile:'.length);
     chooseError = '';
     // Full access also removes the limits the Session inherited.
-    if (value === `profile:${FULL_ACCESS}` && summary?.stored_ceiling) {
-      confirming = 'full';
+    if (
+      profiles.some((item) => item.name === profile && !item.restricted) &&
+      summary?.stored_ceiling
+    ) {
+      confirming = value;
+      reviewedCeiling = summary.ceiling_revision;
       return;
     }
     void applyAccess(value);
@@ -186,11 +187,19 @@
     choosing = true;
     clearError = '';
     try {
-      await setSessionPermissions({
-        agentId: agentAddress,
-        sessionId,
-        profile: value ? value.slice('profile:'.length) : null,
-      });
+      const saved = await onSelectProfile(
+        value === DEFAULT_CHOICE ? null : value.slice('profile:'.length),
+        value === DEFAULT_CHOICE ||
+          sessionOnly ||
+          Boolean(summary?.session_only),
+        ...(sessionId ? [confirming ? reviewedCeiling : ''] : []),
+        ...(value === DEFAULT_CHOICE && sessionId ? [summary.agent_rules] : []),
+      );
+      if (!saved) {
+        confirming = '';
+        await load(requestKey);
+        throw new Error(t('permissions.session.accessFailed'));
+      }
       confirming = '';
       await load(requestKey);
     } catch (error) {
@@ -323,6 +332,8 @@
     role="radio"
     class="session-permissions-card__choice"
     aria-checked={choice === value ||
+      (choice === DEFAULT_CHOICE &&
+        value === `profile:${summary?.agent_profile}`) ||
       (value === 'missing' && Boolean(missingProfile))}
     disabled={choosing || disabled}
     onclick={() => choose(value)}
@@ -373,66 +384,80 @@
       data-session-permissions-card
     >
       <div class="session-permissions-card__title">
-        {t('permissions.session.access')}
-        <InfoHint text={t('permissions.session.accessHelp')} />
+        {sessionOnly || summary.session_only
+          ? t('permissions.session.access')
+          : t('permissions.session.agentAccess', {
+              agent: agentName || agentAddress,
+            })}
+        <InfoHint
+          text={t(
+            summary.session_only || sessionOnly
+              ? 'permissions.session.accessHelp'
+              : 'permissions.session.agentAccessHelp',
+          )}
+        />
       </div>
 
-      {#if sessionId}
-        <div
-          class="session-permissions-card__choices"
-          role="radiogroup"
-          aria-label={t('permissions.session.access')}
-          data-session-access
-        >
+      {#if !summary.session_only}
+        <label class="session-permissions-card__scope">
+          <input
+            type="checkbox"
+            bind:checked={sessionOnly}
+            disabled={choosing}
+          />
+          {t('permissions.session.only')}
+        </label>
+      {/if}
+      <div
+        class="session-permissions-card__choices"
+        role="radiogroup"
+        aria-label={t('permissions.session.access')}
+        data-session-access
+      >
+        {#if summary.agent_rules || (!summary.agent_profile && choice === DEFAULT_CHOICE)}
           {@render option(
             DEFAULT_CHOICE,
-            t('permissions.session.agentDefault', {
-              profile: agentDefaultLabel,
-            }),
+            t('permissions.session.useAgentRules'),
             '',
+            choice === DEFAULT_CHOICE,
           )}
-          {#each profiles as profile (profile.name)}
-            {@render option(
-              `profile:${profile.name}`,
-              permissionProfileLabel(profile.name),
-              profileHint(profile),
-            )}
-          {/each}
-          {#if missingProfile}
-            {@render option(
-              'missing',
-              t('permissions.profile.missing', { name: missingProfile }),
-              '',
-              true,
-            )}
-          {/if}
-          {#if choice === RULES_CHOICE}
-            {@render option(
-              RULES_CHOICE,
-              t('permissions.session.customRules'),
-              '',
-              true,
-            )}
-          {/if}
-        </div>
-        {#if summary.session_profile_error}
-          <p class="session-permissions-card__error" role="alert">
-            {summary.session_profile_error}
-          </p>
         {/if}
-        {#if chooseError}
-          <p class="session-permissions-card__error" role="alert">
-            {chooseError}
-          </p>
+        {#each profiles as profile (profile.name)}
+          {@render option(
+            `profile:${profile.name}`,
+            permissionProfileLabel(profile.name),
+            profile.name === summary.agent_profile
+              ? t('permissions.session.defaultHint', {
+                  hint: profileHint(profile),
+                })
+              : profileHint(profile),
+          )}
+        {/each}
+        {#if missingProfile}
+          {@render option(
+            'missing',
+            t('permissions.profile.missing', { name: missingProfile }),
+            '',
+            true,
+          )}
         {/if}
-      {:else}
-        <p class="session-permissions-card__current" data-session-draft-access>
-          {t('permissions.session.agentDefault', {
-            profile: agentDefaultLabel,
-          })}
+        {#if choice === RULES_CHOICE}
+          {@render option(
+            RULES_CHOICE,
+            t('permissions.session.customRules'),
+            '',
+            true,
+          )}
+        {/if}
+      </div>
+      {#if summary.session_profile_error}
+        <p class="session-permissions-card__error" role="alert">
+          {summary.session_profile_error}
         </p>
-        <p class="session-permissions-card__note">
-          {t('permissions.session.draftHint')}
+      {/if}
+      {#if chooseError}
+        <p class="session-permissions-card__error" role="alert">
+          {chooseError}
         </p>
       {/if}
 
@@ -551,14 +576,14 @@
     onConfirm={clearInherited}
     onCancel={cancelConfirm}
   />
-{:else if confirming === 'full'}
+{:else if confirming.startsWith('profile:')}
   <ConfirmDialog
     title={t('permissions.session.fullConfirmTitle')}
     body={t('permissions.session.fullConfirmText')}
     confirmLabel={t('permissions.session.fullConfirm')}
     busy={choosing}
     error={clearError}
-    onConfirm={() => applyAccess(`profile:${FULL_ACCESS}`)}
+    onConfirm={() => applyAccess(confirming)}
     onCancel={cancelConfirm}
   />
 {/if}
@@ -684,9 +709,12 @@
   .session-permissions-card__choice-hint {
     color: var(--text-lo);
   }
-  .session-permissions-card__current {
-    margin: 0;
-    color: var(--text-hi);
+  .session-permissions-card__scope {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+    color: var(--text-med);
   }
   .session-permissions-card__inherited {
     flex-shrink: 0;

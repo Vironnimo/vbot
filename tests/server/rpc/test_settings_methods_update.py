@@ -23,6 +23,7 @@ from core.extensions.extensions import ExtensionDeclarations, ExtensionRecord
 from core.extensions.settings_schema import parse_settings_fields
 from core.model_tasks import TASK_TEXT_TO_SPEECH, TaskModelService
 from core.models import Capabilities, Model, ReasoningCapabilities
+from core.projects import AgentOverrides
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
 from core.storage import StorageError, StorageManager
 from core.utils.config import DEFAULT_PORT
@@ -959,6 +960,13 @@ def _extensions(disabled: list[str]) -> JsonObject:
             {"invalidated": ["agents"]},
             id="patch-default-permission-rules",
         ),
+        pytest.param(
+            {},
+            "settings.update",
+            {"defaults": {"agent": {"permission_rules": {"write": "scratch"}}}},
+            {"invalidated": ["agents"]},
+            id="update-default-permission-rules",
+        ),
         # Live effects run after the write, so they read the saved value.
         pytest.param(
             {},
@@ -976,11 +984,21 @@ async def test_saved_settings_apply_their_live_effects(
     runtime = state.runtime
     runtime.storage.save_settings(seed)
     previous_skills = runtime.skills
+    changes_access = "permission_rules" in json.dumps(params)
+    if changes_access:
+        runtime.agents.create("legacy")
+        legacy = runtime.chat_sessions.create("legacy").address
+        before = AgentOverrides().capture_access(
+            runtime.agent_resolver.resolve_agent(None, "legacy", require_model=False)
+        )
     keep_awake: list[bool] = []
     runtime.reload_keep_awake = lambda settings: keep_awake.append(settings["keep_awake"])
 
     await rpc_result(state, method, **params)
 
+    if changes_access:
+        after = runtime.agent_resolver.session_overrides(legacy)
+        assert not before.is_empty and before == after
     assert {
         "extension_reloads": runtime.extension_reload_count,
         "disabled_changes": runtime.extension_disabled_changes,

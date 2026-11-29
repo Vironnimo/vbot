@@ -18,7 +18,6 @@ vi.mock('$lib/api.js', () => ({
   removeSessionGrants: (...args) => removeGrantsMock(...args),
   getSessionPermissions: (...args) => permissionsMock(...args),
   clearSessionCeiling: (...args) => clearMock(...args),
-  setSessionPermissions: (...args) => setMock(...args),
 }));
 
 const { default: SessionPermissionsBadge } =
@@ -51,7 +50,7 @@ describe('SessionPermissionsBadge', () => {
   async function render(props) {
     component = mount(SessionPermissionsBadge, {
       target: document.body,
-      props: { agentAddress: 'coder', ...props },
+      props: { agentAddress: 'coder', onSelectProfile: setMock, ...props },
     });
     flushSync();
     await settle();
@@ -172,6 +171,7 @@ describe('SessionPermissionsBadge', () => {
       layers: [OWN_LAYER, CRON_LAYER],
       stored_ceiling: true,
       profiles: PROFILES,
+      ceiling_revision: 'parent-revision',
       agent_profile: 'Reviewer',
       session_profile: null,
       session_rules: null,
@@ -198,19 +198,14 @@ describe('SessionPermissionsBadge', () => {
     const lockText = () =>
       document.querySelector('[data-session-access-label]').textContent.trim();
     // The default names the profile the Agent uses, and so does the lock.
-    expect(choice('agent').getAttribute('aria-checked')).toBe('true');
-    expect(choice('agent').textContent).toContain(
-      t('permissions.session.agentDefault', { profile: 'Reviewer' }),
+    expect(choice('profile:Reviewer').getAttribute('aria-checked')).toBe(
+      'true',
     );
     expect(lockText()).toBe('Reviewer');
 
     choice('profile:restricted').click();
     await settle();
-    expect(setMock).toHaveBeenLastCalledWith({
-      agentId: 'coder',
-      sessionId: 's1',
-      profile: 'restricted',
-    });
+    expect(setMock).toHaveBeenLastCalledWith('restricted', false, '');
     expect(choice('profile:restricted').getAttribute('aria-checked')).toBe(
       'true',
     );
@@ -227,11 +222,11 @@ describe('SessionPermissionsBadge', () => {
       )
       .click();
     await settle();
-    expect(setMock).toHaveBeenLastCalledWith({
-      agentId: 'coder',
-      sessionId: 's1',
-      profile: 'full_access',
-    });
+    expect(setMock).toHaveBeenLastCalledWith(
+      'full_access',
+      false,
+      'parent-revision',
+    );
     expect(
       document
         .querySelector('[data-session-permissions]')
@@ -253,15 +248,32 @@ describe('SessionPermissionsBadge', () => {
       .dispatchEvent(new Event('pointerenter'));
     await settle();
     expect(choice('missing').getAttribute('aria-checked')).toBe('true');
+    expect(choice('profile:Reviewer').textContent).toContain('Agent default');
     expect(choice('missing').textContent).toContain(
       t('permissions.profile.missing', { name: 'Gone' }),
     );
     expect(
       document.querySelector('[data-session-permissions-card]').textContent,
     ).toContain('Gone no longer exists.');
+    permissionsMock.mockResolvedValue({
+      profiles: PROFILES,
+      session_profile: 'full_access',
+      agent_profile: null,
+      agent_rules: { write: 'scratch' },
+      restricted: false,
+    });
+    document
+      .querySelector('[data-session-permissions]')
+      .dispatchEvent(new Event('pointerenter'));
+    await settle();
+    choice('agent').click();
+    await settle();
+    expect(setMock).toHaveBeenLastCalledWith(null, true, '', {
+      write: 'scratch',
+    });
   });
 
-  it('shows a draft its default access, without access choices', async () => {
+  it('offers the same profiles in a draft with an explicit Session-only scope', async () => {
     permissionsMock.mockResolvedValue({
       restricted: false,
       layers: [],
@@ -273,14 +285,16 @@ describe('SessionPermissionsBadge', () => {
     const lock = document.querySelector('[data-session-permissions]');
     expect(lock.getAttribute('data-session-permissions')).toBe('full');
     expect(lock.textContent.trim()).toBe(t('permissions.preset.full_access'));
-    expect(document.querySelector('[data-access-choice]')).toBeNull();
-    expect(
-      document.querySelector('[data-session-draft-access]').textContent,
-    ).toContain(
-      t('permissions.session.agentDefault', {
-        profile: t('permissions.preset.full_access'),
-      }),
+    const choice = document.querySelector(
+      '[data-access-choice="profile:restricted"]',
     );
+    choice.click();
+    await settle();
+    expect(setMock).toHaveBeenLastCalledWith('restricted', false);
+    document.querySelector('.session-permissions-card__scope input').click();
+    choice.click();
+    await settle();
+    expect(setMock).toHaveBeenLastCalledWith('restricted', true);
   });
 
   it('names the scratch area and states the limits of the checks', async () => {

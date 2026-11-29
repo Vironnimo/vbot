@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from core.memory import MemoryPromptMode
 from core.permissions import (
+    BUILTIN_PERMISSION_PROFILES,
     PERMISSION_PRESETS,
     PERMISSION_RULE_PARTS,
     PermissionCeiling,
@@ -332,6 +333,37 @@ class AgentOverrides:
             return self
         return replace(self, permission_ceiling=joined.to_ceiling_dict())
 
+    @property
+    def inherits_access(self) -> bool:
+        if self.permission_profile is not None:
+            return False
+        if self.permission_rules is None:
+            return True
+        own = normalize_permission_rules(self.permission_rules)
+        return any(getattr(own, part) is None for part in PERMISSION_RULE_PARTS)
+
+    def capture_access(self, agent: RuntimeAgent) -> AgentOverrides:
+        """Keep the selected profile by name, or the complete unnamed starting rules."""
+        if not self.inherits_access:
+            return self
+        # Built-in and owner-managed participants get their policy from their owner.
+        if getattr(agent, "builtin", None) or hasattr(agent, "extension_rules"):
+            return self
+        if self.permission_rules is not None:
+            own = normalize_permission_rules(self.permission_rules)
+            full = PERMISSION_PRESETS["full_access"]
+            complete = resolve_rule_set(own, agent.permission_rules, full) or full
+            return replace(self, permission_rules=permission_rules_to_dict(complete))
+        profile = getattr(agent, "permission_profile", None)
+        if profile is not None:
+            return replace(self, permission_profile=profile)
+        rules = resolve_rule_set(agent.permission_rules, PERMISSION_PRESETS["full_access"])
+        if rules is None:
+            return replace(self, permission_profile="full_access")
+        if rules == BUILTIN_PERMISSION_PROFILES["restricted"]:
+            return replace(self, permission_profile="restricted")
+        return replace(self, permission_rules=permission_rules_to_dict(rules))
+
     def capture(self, agent: RuntimeAgent) -> AgentOverrides:
         """Keep this Session's Model and effort independently of later Agent edits."""
         effort = self.thinking_effort
@@ -441,6 +473,7 @@ class ConfigAgent:
     # Permission Rules resolved per part: the vBot override, then the repository
     # translation, then ``defaults.agent.permission_rules``; ``None`` is full access.
     permission_rules: PermissionRules | None = None
+    permission_profile: str | None = None
     # The profile, the repository files its rules come from (``AgentProfile.rule_files``)
     # and where a definition could replace the profile (``definition_locations``).
     rule_files: tuple[Path, ...] = ()

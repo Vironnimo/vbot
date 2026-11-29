@@ -12,7 +12,12 @@ import {
   renameAgentInKeys,
 } from '$lib/chatState.js';
 import { normalizeExecution } from '$lib/computers.svelte.js';
-import { updateAgent, setOverride } from '$lib/api.js';
+import {
+  getSessionPermissions,
+  updateAgent,
+  setOverride,
+  setSessionPermissions,
+} from '$lib/api.js';
 import {
   createAutosaveParticipant,
   useAutosaveContext,
@@ -55,22 +60,46 @@ export function createSessionSettings(context) {
         if (!entry) return true;
         saving = { ...saving, [owner.key]: true };
         try {
-          const { shown, changes } = entry;
-          const succeeded =
-            shown.kind === 'draft'
-              ? await writeDefaults(shown, changes)
-              : await writeOverrides(shown, changes);
-          if (!succeeded) return false;
-          const key = owner.key;
-          const remaining = { ...(unsaved[key]?.changes ?? {}) };
-          for (const [field, value] of Object.entries(changes)) {
-            if (remaining[field] === value) delete remaining[field];
+          const { shown } = entry;
+          const { sessionAccess, agentAccess, ...changes } = entry.changes;
+          if (sessionAccess) {
+            try {
+              await setSessionPermissions({
+                agentId: shown.agentAddress,
+                sessionId: shown.sessionId,
+                ...sessionAccess,
+              });
+            } catch (error) {
+              // A lost reply may follow a successful write. Consent to remove
+              // inherited limits cannot be replayed after a parent restores them.
+              if (
+                sessionAccess.expectedCeiling ||
+                error.code === 'settings_conflict'
+              )
+                acknowledge(owner.key, { sessionAccess, agentAccess });
+              context.onError(error.message, shown.key);
+              rowRevision += 1;
+              return false;
+            }
+            acknowledge(owner.key, { sessionAccess });
+            rowRevision += 1;
           }
-          const next = { ...unsaved };
-          if (Object.keys(remaining).length)
-            next[key] = { shown: unsaved[key].shown, changes: remaining };
-          else delete next[key];
-          unsaved = next;
+          if (agentAccess) {
+            const saved = await writeDefaults(
+              shown,
+              { permission_profile: agentAccess.profile },
+              () => acknowledge(owner.key, { agentAccess }),
+            );
+            if (!saved) return false;
+          }
+          if (Object.keys(changes).length) {
+            const saved =
+              shown.kind === 'draft'
+                ? await writeDefaults(shown, changes)
+                : await writeOverrides(shown, changes);
+            if (!saved) return false;
+            acknowledge(owner.key, changes);
+          }
           return true;
         } finally {
           const next = { ...saving };
@@ -93,10 +122,24 @@ export function createSessionSettings(context) {
         changes: { ...(unsaved[shown.key]?.changes ?? {}), ...changes },
       },
     };
-    void saveFor(shown.key).runSave();
+    return saveFor(shown.key).runSave();
   }
 
-  async function writeDefaults(shown, changes) {
+  function acknowledge(key, changes) {
+    const entry = unsaved[key];
+    if (!entry) return;
+    const remaining = { ...entry.changes };
+    for (const [field, value] of Object.entries(changes)) {
+      if (remaining[field] === value) delete remaining[field];
+    }
+    const next = { ...unsaved };
+    if (Object.keys(remaining).length)
+      next[key] = { shown: entry.shown, changes: remaining };
+    else delete next[key];
+    unsaved = next;
+  }
+
+  async function writeDefaults(shown, changes, onWritten = () => {}) {
     const { agentId, projectId } = parseAgentAddress(shown.agentAddress);
     try {
       if (projectId) {
@@ -113,6 +156,7 @@ export function createSessionSettings(context) {
             : {}),
         });
       }
+      onWritten();
       await context.refreshAgentDefaults(shown.agentAddress);
       return true;
     } catch (error) {
@@ -126,6 +170,7 @@ export function createSessionSettings(context) {
   // draft key -> { workingProjectId?, model, thinking_effort, fast_mode, execution? }. An absent
   // `workingProjectId` is the Agent's default Project; `null` the Workspace.
   let drafts = $state({});
+  let draftAccessRead = $state.raw(null);
   // Session key -> { workingProjectId, projectKnown, overrides, goal, fastMode,
   // execution? } as last read or written. Missing execution remains unknown
   // until a Session read succeeds; only a successfully read legacy row gets
@@ -187,10 +232,26 @@ export function createSessionSettings(context) {
     }
     const defaults = agentDefaults(shown.agentAddress);
     const { projectId: teamProjectId } = parseAgentAddress(shown.agentAddress);
+    const revision = `${context.agentsRefreshToken}:${context.sessionsRefreshToken}:${rowRevision}`;
     const base = {
       kind: shown.kind,
       agentAddress: shown.agentAddress,
       sessionId: shown.sessionId,
+      agentName: context.target.activeAgent?.name,
+      reportAgentAccess: (request) => {
+        draftAccessRead = request
+          ? { key: shown.key, revision, request }
+          : null;
+      },
+      selectAccess: (profile, sessionOnly, expectedCeiling, rules) => {
+        if (shown.kind === 'draft')
+          updateDraft(shown.key, { permissionProfile: profile || undefined });
+        const changes = {};
+        if (shown.sessionId)
+          changes.sessionAccess = { profile, expectedCeiling, rules };
+        if (profile && !sessionOnly) changes.agentAccess = { profile };
+        return Object.keys(changes).length ? remember(shown, changes) : true;
+      },
       catalog,
       catalogFailed,
       defaultModel: defaults.model,
@@ -203,7 +264,7 @@ export function createSessionSettings(context) {
       },
       // Changes when the server may have changed the Agent or this Session,
       // so a reader of other server state about them reads it again.
-      revision: `${context.agentsRefreshToken}:${context.sessionsRefreshToken}:${rowRevision}`,
+      revision,
     };
     const teamProject = teamProjectId
       ? { editable: false, known: true, team: true, value: teamProjectId }
@@ -223,6 +284,7 @@ export function createSessionSettings(context) {
       return {
         ...base,
         project,
+        permissionProfile: draft.permissionProfile,
         sshDirectory: draft.sshDirectory ?? null,
         // Until its first send, a draft can move to another Agent that can
         // work in its Project.
@@ -698,6 +760,12 @@ export function createSessionSettings(context) {
       const remote = sshDirectory || projectUsesSsh(workingProjectId);
       return {
         ...draft,
+        permissionProfile: settings.permissionProfile,
+        accessRead:
+          draftAccessRead?.key === draft.key &&
+          draftAccessRead.revision === view?.revision
+            ? draftAccessRead.request
+            : null,
         fastMode: settings.fast_mode === true,
         ...(settings.execution && !remote
           ? { execution: settings.execution }
@@ -714,10 +782,30 @@ export function createSessionSettings(context) {
         },
       };
     },
+    async resolveDraftAccess(draft) {
+      const { accessRead, ...submission } = draft;
+      if (submission.permissionProfile) return submission;
+      try {
+        const summary = await (accessRead ??
+          getSessionPermissions({
+            agentId: draft.agentAddress,
+            workingProjectId: draft.workingProjectId,
+          }));
+        if (summary && !summary.session_only) {
+          submission.permissionProfile = summary.agent_profile;
+          submission.permissionRules = summary.agent_rules;
+        }
+        return submission;
+      } catch (error) {
+        context.onError(error.message, draft.key);
+        return null;
+      }
+    },
     // The created Session starts from the submitted choices until its own
     // row answers. Only consume those choices; later draft edits still belong
     // to the next draft, not to the Session this older submission created.
     draftSent(draft, sessionState) {
+      if (draftAccessRead?.key === draft.key) draftAccessRead = null;
       const settings = drafts[draft.key] ?? {};
       const { projectId: teamProjectId } = parseAgentAddress(
         draft.agentAddress,
@@ -747,22 +835,26 @@ export function createSessionSettings(context) {
         },
       };
       const submitted = {
+        permissionProfile: draft.permissionProfile,
         workingProjectId: draft.workingProjectId,
         sshDirectory: draft.sshDirectory,
         fast_mode: draft.fastMode,
         execution: draft.execution,
         ...draft.agentOverrides,
       };
+      const remaining = { ...settings };
+      if (remaining.permissionProfile === submitted.permissionProfile)
+        delete remaining.permissionProfile;
+      const next = { ...drafts };
       if (
-        Object.entries(settings).every(
+        Object.entries(remaining).every(
           ([field, value]) =>
             value === submitted[field] || (!value && !submitted[field]),
         )
-      ) {
-        const next = { ...drafts };
+      )
         delete next[draft.key];
-        drafts = next;
-      }
+      else next[draft.key] = remaining;
+      drafts = next;
     },
     // `/model <value|reset>` wrote the Agent's Model and cleared the
     // Session's own: a draft drops the Model it held, a Session reads its

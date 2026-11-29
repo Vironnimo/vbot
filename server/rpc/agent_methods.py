@@ -296,6 +296,11 @@ def _update_agent_record(state: Any, params: JsonObject) -> tuple[JsonObject, li
             raw_agent = state.runtime.agents.get_raw(agent_id)
             if any(changes[field] != getattr(raw_agent, field) for field in start_fields):
                 state.runtime.agent_resolver.preserve_agent_sessions(None, agent_id)
+        if {"permission_profile", "permission_rules"}.intersection(changes):
+            raw_agent = state.runtime.agents.get_raw(agent_id)
+            state.runtime.agent_resolver.preserve_agent_access(
+                None, agent_id, raw_agent.permission_profile
+            )
         previous_agent = state.runtime.agents.get(agent_id)
         observe_configuration(state)
         if (

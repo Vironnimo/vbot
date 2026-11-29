@@ -504,7 +504,9 @@ class StubAgentResolver:
             overrides = self.session_overrides(SessionAddress(project_id, agent_id, session_id))
         changes = overrides.agent_changes()
         if overrides.changes_permission_rules and getattr(agent, "builtin", None) is None:
-            changes["permission_rules"] = overrides.rules_over(agent.permission_rules)
+            changes["permission_rules"] = self._overrides.session_profile_rules(
+                overrides
+            ).rules_over(agent.permission_rules)
         agent = replace(agent, **changes)
         if run_overrides is not None and not run_overrides.is_empty:
             agent = replace(agent, **run_overrides.agent_changes())
@@ -526,6 +528,14 @@ class StubAgentResolver:
 
     async def session_overrides_async(self, address: SessionAddress) -> AgentOverrides:
         return await self._overrides.session_overrides_async(address)
+
+    def preserve_shared_access(self) -> None:
+        self._overrides.preserve_shared_access()
+
+    def preserve_agent_access(
+        self, project_id: str | None, agent_id: str, previous_profile: str | None
+    ) -> None:
+        self._overrides.preserve_agent_access(project_id, agent_id, previous_profile)
 
     def preserve_agent_sessions(self, project_id: str | None, agent_id: str) -> None:
         self._overrides.preserve_agent_sessions(project_id, agent_id)

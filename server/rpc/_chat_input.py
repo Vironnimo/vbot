@@ -21,6 +21,12 @@ from core.chat import (
 from core.chat.content_blocks import ContentBlock
 from core.chat.file_mentions import MentionRead, expand_file_mentions
 from core.computers.ssh import SshDirectory
+from core.permissions import (
+    PermissionRulesError,
+    normalize_permission_profile_name,
+    normalize_permission_rules,
+    permission_rules_to_dict,
+)
 from core.projects import AgentOverrides, format_agent_address
 from core.runs import Run
 from core.sessions import (
@@ -33,7 +39,9 @@ from core.sessions import (
 )
 from core.sessions.errors import SessionNotFoundError
 from core.utils.logging import get_logger
+from server.access import current_principal
 from server.events import RESOURCE_KIND_AGENTS
+from server.extension_services import is_extension_service_call
 from server.rpc._chat_reads import _CHAT_RPC_WORKERS, _mention_root
 from server.rpc._session_execution import optional_execution, optional_ssh_directory
 from server.rpc.error_mapping import _map_expected_error
@@ -423,6 +431,8 @@ def _chat_target(
         {
             "session_id",
             "agent_overrides",
+            "permission_profile",
+            "permission_rules",
             "working_project_id",
             "ssh_directory",
             "ephemeral",
@@ -443,6 +453,31 @@ def _chat_target(
     overrides = _optional_agent_overrides(
         new_session, allow_clear=False, label="params.new_session"
     )
+    if "permission_profile" in new_session or "permission_rules" in new_session:
+        principal = current_principal()
+        if principal is None or principal.agent_cli or is_extension_service_call():
+            raise RpcError(
+                "access_denied", "Only the user can choose a Session's permission profile."
+            )
+        try:
+            choice: dict[str, Any]
+            if "permission_profile" in new_session and "permission_rules" in new_session:
+                raise PermissionRulesError("Select a permission profile or inline rules, not both.")
+            if "permission_profile" in new_session:
+                choice = {
+                    "permission_profile": normalize_permission_profile_name(
+                        new_session["permission_profile"]
+                    )
+                }
+            else:
+                choice = {
+                    "permission_rules": permission_rules_to_dict(
+                        normalize_permission_rules(new_session["permission_rules"])
+                    )
+                }
+        except PermissionRulesError as error:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
+        overrides = {**(overrides or {}), **choice}
     ephemeral = new_session.get("ephemeral", False)
     if not isinstance(ephemeral, bool):
         raise RpcError(

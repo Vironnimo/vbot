@@ -23,6 +23,7 @@ export const subscribeRunEventsMock = vi.fn(() => ({
 }));
 export const listSessionsMock = vi.fn(async () => ({ sessions: [] }));
 export const listSessionActivityMock = vi.fn(async () => ({ agents: [] }));
+export const getSessionPermissionsMock = vi.fn();
 export const getSessionMock = vi.fn(async () => ({ session: null }));
 export const listQueueMock = vi.fn(async () => ({ items: [] }));
 export const removeFromQueueMock = vi.fn(async () => ({ ok: true }));
@@ -55,6 +56,13 @@ vi.mock('$lib/api.js', () =>
     subscribeRunEvents: (...args) => subscribeRunEventsMock(...args),
     listSessions: (...args) => listSessionsMock(...args),
     listSessionActivity: (...args) => listSessionActivityMock(...args),
+    getSessionPermissions: (...args) => getSessionPermissionsMock(...args),
+    setSessionPermissions: ({ agentId, sessionId, profile }) =>
+      rpcMock('permissions.set_session_rules', {
+        agent_id: agentId,
+        session_id: sessionId,
+        profile,
+      }),
     getSession: (...args) => getSessionMock(...args),
     markSessionRead: (agentId, sessionId, through) =>
       rpcMock('session.mark_read', {
@@ -143,6 +151,7 @@ export function setupChatViewTestSuite() {
     }));
     resetMock(listSessionsMock, { sessions: [] });
     resetMock(listSessionActivityMock, { agents: [] });
+    resetMock(getSessionPermissionsMock, null);
     resetMock(getSessionMock, { session: null });
     resetMock(listQueueMock, { items: [] });
     resetMock(removeFromQueueMock, { ok: true });

@@ -411,10 +411,11 @@ async def test_session_create_stores_its_agent_overrides(
         "agent_overrides": overrides,
     }
     address = SessionAddress(None, "coder", "session-one")
-    assert sessions.metadata_value(address, "agent_overrides") == overrides
+    stored = {**overrides, "permission_profile": "full_access"}
+    assert sessions.metadata_value(address, "agent_overrides") == stored
     # The Session's row reports its overrides, so accessors can show them.
     row = await rpc_result(state, "session.get", agent_id="coder", session_id="session-one")
-    assert row["session"]["agent_overrides"] == overrides
+    assert row["session"]["agent_overrides"] == stored
 
 
 @pytest.mark.asyncio
@@ -437,9 +438,10 @@ async def test_project_session_creation_accepts_a_usable_session_model(tmp_path:
             "model": "openai/gpt-mini",
             "thinking_effort_default": True,
         }
-        assert (
-            runtime.sessions.metadata_value(address, "agent_overrides") == result["agent_overrides"]
-        )
+        assert runtime.sessions.metadata_value(address, "agent_overrides") == {
+            **result["agent_overrides"],
+            "permission_profile": "restricted",
+        }
     finally:
         runtime.sessions.close()
 
@@ -1058,9 +1060,10 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
             "temperature": {"value": 0.4, "source": "session"},
         },
     }
-    assert sessions.metadata_value(address, "agent_overrides") == result["agent_overrides"]
+    stored = {**result["agent_overrides"], "permission_profile": "full_access"}
+    assert sessions.metadata_value(address, "agent_overrides") == stored
     [row] = (await rpc_result(state, "session.list", agent_id="coder"))["sessions"]
-    assert row["agent_overrides"] == result["agent_overrides"]
+    assert row["agent_overrides"] == stored
     assert resource_changes(state, "sessions")[-1]["scope"] == {
         "project_id": None,
         **session,
@@ -1073,7 +1076,7 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
         agent_overrides={"model": None, "temperature": None},
     )
     [row] = (await rpc_result(state, "session.list", agent_id="coder"))["sessions"]
-    assert "agent_overrides" not in row
+    assert row["agent_overrides"] == {"permission_profile": "full_access"}
 
     remembered = await rpc_result(
         state,

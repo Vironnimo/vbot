@@ -457,7 +457,8 @@ async def _validate_target_agent(
                         overrides["thinking_effort"] = caller.agent_thinking_effort
                     else:
                         overrides["thinking_effort_default"] = True
-            overrides.update(AgentOverrides.from_stored(overrides).capture(target).as_dict())
+            captured = AgentOverrides.from_stored(overrides).capture(target).capture_access(target)
+            overrides.update(captured.session_metadata().get("agent_overrides", {}))
     except ResolutionProjectNotFoundError as error:
         return tool_failure("project_not_found", str(error))
     except ResolutionAgentNotFoundError as error:

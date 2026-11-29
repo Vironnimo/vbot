@@ -22,6 +22,8 @@ from core.chat import ReplySurface
 from core.chat.content_blocks import FileBlock, FileMentionBlock, MediaBlock, TextBlock
 from core.sessions import SessionAddress
 from core.tools import FileReadState, register_read_tool, tool_success
+from server.access import bound_principal
+from server.access._principal import HOST
 from server.app import create_app
 from tests.server.rpc.chat_methods_test_support import (
     CurrentSessionAgents,
@@ -718,6 +720,24 @@ async def test_stream_returns_the_running_run_without_waiting_for_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_cli", [False, True])
+async def test_a_non_operator_cannot_choose_a_new_sessions_profile(
+    tmp_path: Path, agent_cli: bool
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    with bound_principal(HOST if agent_cli else None, agent_cli=agent_cli):
+        error = await call(
+            state,
+            "chat.stream",
+            agent_id="coder",
+            content="Hi",
+            new_session={"permission_profile": "full_access"},
+        )
+    assert error["error"]["code"] == "access_denied"
+    assert not state.runtime.chat_sessions.list_addresses(None, agent_id="coder")
+
+
+@pytest.mark.asyncio
 async def test_send_to_a_missing_session_is_a_domain_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -758,20 +778,22 @@ async def test_new_session_is_created_with_its_first_message_and_overrides(
     state = make_state(tmp_path, adapter)
     state.runtime.projects.add(StubProject("vbot", "vBot", str(tmp_path)))
 
-    response = await call(
-        state,
-        method,
-        agent_id="coder",
-        new_session={
-            **({"session_id": requested_id} if requested_id else {}),
-            "agent_overrides": {"model": "openai/gpt-4.1-mini"},
-            "working_project_id": "vbot",
-            "fast_mode": True,
-            **({"ephemeral": True} if ephemeral else {}),
-        },
-        content="Hi",
-        reply_surface="tui",
-    )
+    with bound_principal(HOST):
+        response = await call(
+            state,
+            method,
+            agent_id="coder",
+            new_session={
+                **({"session_id": requested_id} if requested_id else {}),
+                "agent_overrides": {"model": "openai/gpt-4.1-mini"},
+                "working_project_id": "vbot",
+                "fast_mode": True,
+                "permission_profile": "restricted",
+                **({"ephemeral": True} if ephemeral else {}),
+            },
+            content="Hi",
+            reply_surface="tui",
+        )
 
     result = response["result"]
     assert result["ephemeral"] is ephemeral
@@ -789,6 +811,12 @@ async def test_new_session_is_created_with_its_first_message_and_overrides(
     ] == ["Hi"]
     # The first Run already uses the overrides, which stay on the Session.
     [request] = adapter.requests or adapter.stream_requests
+    assert (
+        state.runtime.agent_resolver.session_overrides(address).permission_profile == "restricted"
+    )
+    assert state.runtime.agent_resolver.resolve_agent(
+        None, "coder", session_id=session_id
+    ).permission_rules.restricts
     assert request["model_id"] == "gpt-4.1-mini"
     assert any("terminal TUI" in str(message.get("content")) for message in request["messages"])
     assert state.runtime.agent_resolver.session_overrides(address).model == "openai/gpt-4.1-mini"

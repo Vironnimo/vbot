@@ -564,14 +564,20 @@
 {/snippet}
 
 {#snippet permissionsContribution()}
-  <SessionPermissionsBadge
-    agentAddress={view.agentAddress}
-    sessionId={view.sessionId}
-    revision={view.revision}
-    workingProjectId={view.kind === 'draft' && !view.project.team
-      ? (view.project.value ?? null)
-      : undefined}
-  />
+  {#key [view.agentAddress, view.sessionId].join('::')}
+    <SessionPermissionsBadge
+      agentName={view.agentName}
+      onSelectProfile={view.selectAccess}
+      onAgentAccess={view.reportAgentAccess}
+      draftProfile={view.permissionProfile}
+      agentAddress={view.agentAddress}
+      sessionId={view.sessionId}
+      revision={view.revision}
+      workingProjectId={view.kind === 'draft' && !view.project.team
+        ? (view.project.value ?? null)
+        : undefined}
+    />
+  {/key}
 {/snippet}
 
 {#snippet moreContribution()}
