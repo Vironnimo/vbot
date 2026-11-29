@@ -465,7 +465,12 @@
     const result = await host?.listProjects?.();
     const projects = Array.isArray(result?.projects) ? result.projects : [];
     return projects
-      .filter((project) => typeof project?.cwd === 'string' && project.cwd)
+      .filter(
+        (project) =>
+          !project?.ssh_directory &&
+          typeof project?.cwd === 'string' &&
+          project.cwd,
+      )
       .map((project) => ({
         label: project.display_name || project.project_id || project.cwd,
         path: normalizeServerPath(project.cwd),

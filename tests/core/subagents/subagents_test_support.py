@@ -23,7 +23,8 @@ import pytest_asyncio
 from core.agents import AgentNotFoundError
 from core.chat import ChatMessage, ChatSessionManager
 from core.chat.messages import SubAgentMessage
-from core.computers import normalize_execution
+from core.computers.policy import working_directory_execution
+from core.computers.ssh import SshDirectory
 from core.database import write_bootstrap_marker
 from core.permissions import PermissionBoundary, PermissionCeiling
 from core.projects import (
@@ -165,9 +166,10 @@ class FakeAgentResolver:
         # Agent id -> the resolution error its resolution raises.
         self.failures: dict[str, Exception] = {}
         self.projects: set[str] = set()
+        self.ssh_directories: dict[str, SshDirectory] = {}
         self._overrides = AgentResolver(
             cast(Any, agents),
-            cast(Any, SimpleNamespace(exists=self.projects.__contains__)),
+            cast(Any, SimpleNamespace(exists=self.projects.__contains__, get=self.project)),
             cast(Any, self),
             dict,
             sessions=sessions,
@@ -177,7 +179,9 @@ class FakeAgentResolver:
         if model in self.unusable_models:
             raise ModelConfigurationError(f"model is not usable in this instance: {model}")
 
-    async def resolve_delegated_agent_async(self, project_id, agent_id, *, caller_model):
+    async def resolve_delegated_agent_async(
+        self, project_id, agent_id, *, caller_model, allow_ssh=True
+    ):
         return await self.resolve_agent_async(project_id, agent_id)
 
     async def resolve_agent_async(
@@ -189,6 +193,7 @@ class FakeAgentResolver:
         new_session_overrides: AgentOverrides | None = None,
         session_overrides: AgentOverrides | None = None,
         include_temporary: bool = False,
+        allow_ssh: bool | SshDirectory = True,
     ) -> SimpleNamespace:
         if agent_id in self.failures:
             raise self.failures[agent_id]
@@ -220,6 +225,12 @@ class FakeAgentResolver:
 
     async def session_working_project_async(self, target: SessionAddress) -> str | None:
         return await self._overrides.session_working_project_async(target)
+
+    def project(self, project_id: str) -> SimpleNamespace:
+        return SimpleNamespace(ssh_directory=self.ssh_directories.get(project_id))
+
+    def session_ssh_directory(self, target: SessionAddress) -> SshDirectory | None:
+        return self._overrides.session_ssh_directory(target)
 
     def join_session_ceiling(
         self, target: SessionAddress, ceiling: PermissionCeiling | None
@@ -311,7 +322,7 @@ class SubAgentHarness:
         self.runtime = SimpleNamespace(
             agents=agents,
             agent_resolver=self.resolver,
-            projects=SimpleNamespace(list=list),
+            projects=SimpleNamespace(list=list, get=self.resolver.project),
             chat_sessions=self.sessions,
             chat_run_manager=self.manager,
             storage=self.storage,
@@ -359,6 +370,7 @@ class SubAgentHarness:
         allowed_agents: list[str] | None = None,
         execution_owner: Any | None = None,
         working_project_id: str | None = None,
+        ssh_directory: SshDirectory | None = None,
         cancellation_hook: Callable[[], bool] | None = None,
         delegation_bindings: dict[str, str | int] | None = None,
         agent_model: str | None = None,
@@ -382,10 +394,11 @@ class SubAgentHarness:
             data_root=Path("data"),
             execution_owner=execution_owner,
             working_project_id=working_project_id,
+            ssh_directory=ssh_directory,
             agent_model=agent_model,
             agent_thinking_effort=agent_thinking_effort,
             permissions=permissions,
-            execution=normalize_execution(execution),
+            execution=working_directory_execution(execution, ssh_directory),
             session_tool_grants=grants,
             emit_hook=self._record_event,
             cancellation_hook=cancellation_hook,

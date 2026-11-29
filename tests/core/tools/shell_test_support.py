@@ -55,7 +55,9 @@ class FakeProjects:
     def get(self, project_id: str) -> Any:
         if project_id not in self.directories:
             raise ProjectNotFoundError(f"Project not found: {project_id}")
-        return SimpleNamespace(project_id=project_id, cwd=str(self.directories[project_id]))
+        return SimpleNamespace(
+            project_id=project_id, cwd=str(self.directories[project_id]), ssh_directory=None
+        )
 
 
 class Shell:

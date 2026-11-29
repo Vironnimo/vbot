@@ -605,11 +605,13 @@ export function addProject(params = {}, options = {}) {
     'project.add',
   );
 
-  requireNonEmptyString(
-    params.cwd,
-    'Project cwd must be a non-empty string',
-    'project.add',
-  );
+  if (!Object.hasOwn(params, 'ssh_directory')) {
+    requireNonEmptyString(
+      params.cwd,
+      'Project cwd must be a non-empty string',
+      'project.add',
+    );
+  }
 
   return rpc('project.add', params, options);
 }

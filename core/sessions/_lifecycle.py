@@ -8,6 +8,7 @@ from typing import Any
 
 from core.chat.errors import ChatSessionError
 from core.chat.messages import ChatMessage
+from core.computers.ssh import SshDirectory
 from core.runs import RunKind
 from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._io import _SessionWriteLock
@@ -79,6 +80,7 @@ class SessionLifecycle:
         run_kind: RunKind | None = None,
         metadata: JsonObject | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
         initial_messages: Sequence[ChatMessage] = (),
     ) -> ChatSession:
         """Create a Session.
@@ -104,6 +106,12 @@ class SessionLifecycle:
         if run_kind is not None and not isinstance(run_kind, RunKind):
             raise ChatSessionError("run kind must be a RunKind")
         requested = SessionAddress(project_id, agent_id, session_id or "")
+        if ssh_directory is not None:
+            if requested.project_id is not None or isinstance(working_project_id, str):
+                raise ChatSessionError(
+                    "A Session cannot select both a Project and an SSH directory"
+                )
+            working_project_id = None
         working_project = self._new_working_project(requested, working_project_id)
         address, generation_id, created = self._store.create(
             requested,
@@ -111,6 +119,7 @@ class SessionLifecycle:
             run_kind=None if run_kind is None else run_kind.value,
             metadata=metadata,
             working_project_id=working_project,
+            ssh_directory=ssh_directory,
             initial_messages=initial_messages,
         )
         if created:

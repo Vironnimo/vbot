@@ -385,6 +385,30 @@ async def test_a_subagent_whose_project_is_gone_cannot_continue(
     assert [turn.content for turn in harness.loop.turns] == ["review"]
 
 
+async def test_a_subagent_cannot_select_another_ssh_target(harness: SubAgentHarness) -> None:
+    from core.computers.policy import delegated_ssh_authority
+    from core.computers.ssh import SshDirectory
+
+    directory = SshDirectory("devbox", "/srv/app")
+    harness.resolver.projects.add("team")
+    harness.resolver.ssh_directories["team"] = directory
+    task = {"description": "Review", "content": "review", "agent_id": "worker@team"}
+    for other in (None, SshDirectory("another", "/srv/app"), SshDirectory("devbox", "/elsewhere")):
+        result = await harness.call(task, ssh_directory=other)
+        assert result["error"]["code"] == "computer_not_allowed"
+    result = await harness.call(task, ssh_directory=directory)
+    assert result["ok"], result
+    await harness.settle()
+    address = SessionAddress("team", "worker", result["data"]["session_id"])
+    assert delegated_ssh_authority(await harness.sessions.get_metadata_async(address)) == directory
+    harness.resolver.ssh_directories["team"] = SshDirectory(directory.host, "/elsewhere")
+    result = await harness.call(
+        {"action": "send", "id": result["data"]["id"], "content": "more"}, ssh_directory=directory
+    )
+    assert result["error"]["code"] == "computer_not_allowed"
+    assert [turn.content for turn in harness.loop.turns] == ["review"]
+
+
 @pytest.mark.parametrize(
     ("error", "code"),
     [

@@ -46,6 +46,8 @@
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Button from '../ui/Button.svelte';
+  import Modal from '../ui/Modal.svelte';
+  import SshDirectoryFields from '../ui/SshDirectoryFields.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
   import SaveStatus from '../ui/SaveStatus.svelte';
@@ -65,6 +67,7 @@
     // Until the Project list is read, a Project missing from it is unknown.
     projectsLoaded = false,
     onSelectProject = noop,
+    onSelectSshDirectory = noop,
     onSelectAgent = noop,
     onSelectModel = noop,
     onSelectFastMode = noop,
@@ -80,7 +83,31 @@
 
   // --- Project ---------------------------------------------------------
 
+  const sshChoice = ':ssh';
+  let sshForm = $state(null);
   let projectValue = $derived(view.project.value ?? null);
+  let remoteDirectory = $derived(
+    view.sshDirectory ??
+      projects.find((project) => project.project_id === projectValue)
+        ?.ssh_directory,
+  );
+  let remoteLabel = $derived(
+    remoteDirectory ? `${remoteDirectory.host}:${remoteDirectory.path}` : '',
+  );
+  function chooseProject(value) {
+    if (value === sshChoice) {
+      sshForm = { ...(view.sshDirectory ?? { host: '', path: '' }) };
+    } else {
+      onSelectProject(value);
+    }
+  }
+
+  function useSsh(event) {
+    event.preventDefault();
+    if (!sshForm?.host.trim() || !sshForm.path.trim()) return;
+    onSelectSshDirectory(sshForm);
+    sshForm = null;
+  }
   let projectListed = $derived(
     !projectValue ||
       projects.some((project) => project.project_id === projectValue),
@@ -95,9 +122,12 @@
   // A draft's own choice reads like a Model or effort override.
   let projectChosen = $derived(
     view.project.editable &&
-      projectValue !== (view.project.defaultValue ?? null),
+      (Boolean(view.sshDirectory) ||
+        projectValue !== (view.project.defaultValue ?? null)),
   );
-  let projectLabel = $derived(projectName(projectValue));
+  let projectLabel = $derived(
+    view.sshDirectory ? remoteLabel : projectName(projectValue),
+  );
   let projectOptions = $derived.by(() => {
     const defaultValue = view.project.defaultValue ?? null;
     const agentDefault = t('chat.sessionSettings.agentDefault');
@@ -110,7 +140,13 @@
       ...projects.map((project) => ({
         value: project.project_id,
         label: project.display_name || project.project_id,
-        secondaryLabel: project.project_id === defaultValue ? agentDefault : '',
+        secondaryLabel: [
+          project.ssh_directory &&
+            `${project.ssh_directory.host}:${project.ssh_directory.path}`,
+          project.project_id === defaultValue && agentDefault,
+        ]
+          .filter(Boolean)
+          .join(' · '),
       })),
     ];
     if (!projectListed) {
@@ -125,11 +161,20 @@
         disabled: projectMissing,
       });
     }
+    options.push({
+      value: sshChoice,
+      label: view.sshDirectory
+        ? remoteLabel
+        : t('computers.chooseSshDirectory'),
+      secondaryLabel: view.sshDirectory
+        ? t('computers.chooseSshDirectory')
+        : '',
+    });
     return options;
   });
   let projectTooltip = $derived({
     title: projectLabel,
-    text: projectHint(),
+    text: remoteDirectory && !view.sshDirectory ? remoteLabel : projectHint(),
     placement: 'top',
   });
 
@@ -150,6 +195,7 @@
     if (projectMissing) {
       return t('chat.sessionSettings.projectMissing');
     }
+    if (view.sshDirectory) return t('computers.sshDirectory');
     return view.project.editable
       ? t('chat.sessionSettings.projectDraftHint')
       : t('chat.sessionSettings.projectFixedHint');
@@ -406,7 +452,8 @@
         {
           id: 'computers',
           label: t('computers.label'),
-          hint: computerLabel,
+          hint: remoteLabel || computerLabel,
+          disabled: Boolean(remoteDirectory),
           onSelect: () => {
             computersOpen = true;
             void computers?.refresh();
@@ -444,13 +491,13 @@
       </svg>
       {#if view.project.editable}
         <Dropdown
-          value={projectValue ?? ''}
+          value={view.sshDirectory ? sshChoice : (projectValue ?? '')}
           options={projectOptions}
           ariaLabel={t('chat.sessionSettings.project')}
           triggerClass="session-settings__picker"
           triggerTooltip={projectTooltip}
           panelMinWidth={200}
-          onValueChange={(next) => onSelectProject(next)}
+          onValueChange={chooseProject}
         />
       {:else}
         <span
@@ -724,6 +771,36 @@
 </div>
 
 <ContextMenu menu={moreMenu} onClose={() => (moreMenu = null)} />
+
+{#if sshForm && view.kind === 'draft'}
+  <Modal
+    title={t('computers.sshDirectory')}
+    size="sm"
+    onClose={() => (sshForm = null)}
+  >
+    {#snippet body()}
+      <form onsubmit={useSsh}>
+        <div class="modal-body">
+          <SshDirectoryFields
+            value={sshForm}
+            onChange={(next) => (sshForm = next)}
+          />
+        </div>
+        <div class="modal-footer">
+          <Button variant="secondary" onClick={() => (sshForm = null)}
+            >{t('common.cancel')}</Button
+          >
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={!sshForm.host.trim() || !sshForm.path.trim()}
+            >{t('computers.useDirectory')}</Button
+          >
+        </div>
+      </form>
+    {/snippet}
+  </Modal>
+{/if}
 
 {#if computersOpen}
   <SessionComputerSettings

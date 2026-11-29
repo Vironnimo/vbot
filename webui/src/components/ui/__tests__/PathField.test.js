@@ -327,6 +327,11 @@ describe('PathField', () => {
     listProjects.mockResolvedValue({
       projects: [
         { project_id: 'vbot', display_name: 'vBot', cwd: 'C:\\work\\vBot' },
+        {
+          project_id: 'remote',
+          cwd: '/srv/shop',
+          ssh_directory: { host: 'devbox', path: '/srv/shop' },
+        },
       ],
     });
     const listDirectory = fakeServer({

@@ -1637,6 +1637,7 @@ async def test_a_background_result_is_delivered_once_when_the_command_ends(
             "execution_owner": None,
             "wake": True,
             "expected_session_generation_id": None,
+            "filter_body": None,
         }
     ]
     # Moved to the background, ended, handed to the sink, finished.

@@ -210,11 +210,11 @@ def test_memory_mode_selects_the_rendered_and_reported_memory_files(
 
     # Prompt capture and admission/Compaction stamping can be separated by I/O.
     # A rewrite in between must not mark unseen bytes as read by this Session.
-    for path, _stamp in read_paths:
+    for path in expected:
         path.write_text("Unseen replacement after prompt rendering", encoding="utf-8")
     state = FileReadState()
     stamp_prompt_files_read(state, "session", read_paths)
-    assert all(state.check_stale("session", path) == StaleReason.MODIFIED for path, _ in read_paths)
+    assert all(state.check_stale("session", path) == StaleReason.MODIFIED for path in expected)
 
 
 @pytest.mark.parametrize("agent_enabled", [False, True])
@@ -442,6 +442,39 @@ def test_runtime_environment_renders_provider_default_thinking_effort(
     )
     assert prompt == manager.build_system_prompt(equivalent_agent)
     assert "{thinking_effort}" not in prompt
+
+
+def test_ssh_directory_names_the_working_host_and_remote_project_instructions(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from core.computers.ssh import SshDirectory
+
+    manager = _manager(tmp_path)
+    agent = _agent(tmp_path / "identity", memory_prompt_mode=MEMORY_PROMPT_MODE_OFF)
+    ssh = SshDirectory("test-host", "/srv/repository", "linux")
+    snapshot = tmp_path / "instruction-cache"
+    snapshot.mkdir()
+    (snapshot / "AGENTS.md").write_text("remote instruction sentinel", encoding="utf-8")
+
+    standalone = manager.build_system_prompt(agent, ssh_directory=ssh)
+    assert ssh.path in standalone and ssh.host in standalone and "Linux" in standalone
+    assert "test-os" not in standalone
+    context = ProjectPromptContext.from_project(
+        "sample", "Sample", snapshot, ["AGENTS.md"], ssh_directory=ssh
+    )
+    reads: list[FileRead] = []
+    prompt = manager.build_system_prompt(agent, project_context=context, read_paths=reads)
+    assert reads == [
+        (
+            (ssh.host, ssh.resolve("AGENTS.md")),
+            hashlib.sha256(b"remote instruction sentinel").digest(),
+        )
+    ]
+    assert "remote instruction sentinel" in prompt
+    assert ssh.path in prompt and ssh.host in prompt
+    assert model_path(snapshot) not in prompt
 
 
 def test_runtime_date_defaults_to_today_in_the_configured_time_zone(tmp_path: Path) -> None:

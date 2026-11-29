@@ -172,6 +172,7 @@ def _with_offered_tool_names(
     registry: Any,
     *,
     removed: Collection[str] = (),
+    shell_name: str | None = None,
 ) -> ChatMessage:
     """Store each Tool Call under the offered Tool its called name clearly means.
 
@@ -185,7 +186,9 @@ def _with_offered_tool_names(
     tool_calls = assistant_message.tool_calls
     if not tool_calls:
         return assistant_message
-    resolved = _offered_tool_calls(tool_calls, offered, registry, removed=removed)
+    resolved = _offered_tool_calls(
+        tool_calls, offered, registry, removed=removed, shell_name=shell_name
+    )
     if resolved == tool_calls:
         return assistant_message
     return replace(assistant_message, tool_calls=resolved)
@@ -197,13 +200,20 @@ def _offered_tool_calls(
     registry: Any,
     *,
     removed: Collection[str] = (),
+    shell_name: str | None = None,
 ) -> list[ToolCall]:
     """Resolve each call's name as :func:`_with_offered_tool_names` does."""
     registered = _RegisteredNames(registry, frozenset(removed))
     resolved = []
     for call in tool_calls:
         name = (
-            called_tool_name(call.name, offered, registered=registered, arguments=call.arguments)
+            called_tool_name(
+                call.name,
+                offered,
+                registered=registered,
+                arguments=call.arguments,
+                shell_name=shell_name,
+            )
             if offered
             else call.name
         )
@@ -490,7 +500,11 @@ def _with_assistant_output_files(
     scope: OutputFileScope,
 ) -> ChatMessage:
     """Attach resolved output files once at the canonical Assistant boundary."""
-    if message.output_files is not None or not isinstance(message.content, str):
+    if (
+        not scope.server_files
+        or message.output_files is not None
+        or not isinstance(message.content, str)
+    ):
         return message
     output_files = resolve_assistant_file_references(
         message.content,

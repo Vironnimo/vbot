@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
@@ -171,10 +172,13 @@ def _load_tools(registry: ToolRegistry, context: ToolContext, arguments: JsonObj
         for name in dict.fromkeys([*context.loadable_tools, *sorted(context.unloadable_tools)])
         if name not in loadable
     ]
+    shell_name = context.ssh_directory.shell_name if context.ssh_directory else None
+    display_name = partial(model_tool_name, shell_name=shell_name)
+    loadable_names = sorted(map(display_name, loadable))
     shown = [name for name in (context.offered_tools or ()) if context.can_call(name)]
     candidates = [*loadable, *unavailable, *(name for name in shown if name not in loadable)]
     if not requested:
-        raise ToolContractError(_refusal(_EMPTY_CALL, loadable, unavailable, proxy=proxy))
+        raise ToolContractError(_refusal(_EMPTY_CALL, loadable_names, unavailable, proxy=proxy))
 
     lines: list[str] = []
     loaded: list[str] = []
@@ -182,22 +186,22 @@ def _load_tools(registry: ToolRegistry, context: ToolContext, arguments: JsonObj
     usable = False
     seen: set[str] = set()
     for raw in requested:
-        name = called_tool_name(raw, candidates)
+        name = called_tool_name(raw, candidates, shell_name=shell_name)
         if name in seen:
             continue
         if name in loadable:
             seen.add(name)
             loaded.append(name)
             usable = True
-            lines.append(_LOADED.format(name=model_tool_name(name)))
+            lines.append(_LOADED.format(name=display_name(name)))
         elif name in unavailable:
             seen.add(name)
-            lines.append(_unavailable_line(registry, name))
+            lines.append(_unavailable_line(registry, name, display_name(name)))
         elif name in shown:
             seen.add(name)
             usable = True
             available = _ALREADY_PROXY if proxy else _ALREADY_AVAILABLE
-            lines.append(available.format(name=model_tool_name(name)))
+            lines.append(available.format(name=display_name(name)))
         elif raw not in unknown:
             unknown.append(raw)
             lines.append(_NOT_LOADABLE.format(name=raw))
@@ -205,16 +209,17 @@ def _load_tools(registry: ToolRegistry, context: ToolContext, arguments: JsonObj
     if unknown and len(unknown) == len(lines):
         names = _joined(json.dumps(name, ensure_ascii=False) for name in unknown)
         raise ToolContractError(
-            _refusal(_NONE_FOUND.format(names=names), loadable, unavailable, proxy=proxy)
+            _refusal(_NONE_FOUND.format(names=names), loadable_names, unavailable, proxy=proxy)
         )
 
-    remaining = {name: definition for name, definition in loadable.items() if name not in seen}
-    if unknown and remaining:
+    if unknown and (
+        remaining := sorted(display_name(name) for name in loadable if name not in seen)
+    ):
         lines.append(_loadable_sentence(remaining))
     if not usable:
         return tool_failure(_UNAVAILABLE_CODE, "\n".join([_NOTHING_LOADED, *lines]))
     parts = ["\n".join(lines)]
-    parts.extend(_section(name, loadable[name]) for name in loaded)
+    parts.extend(_section(display_name(name), loadable[name]) for name in loaded)
     if loaded:
         parts.append(_CALL_LOADED_PROXY if proxy else _CALL_LOADED)
         context.record_loaded_tools(loaded)
@@ -226,13 +231,13 @@ def _section(name: str, definition: Mapping[str, Any]) -> str:
 
     schema = json.dumps(definition.get("parameters", {}), ensure_ascii=False, separators=(",", ":"))
     return _SECTION.format(
-        name=model_tool_name(name),
+        name=name,
         description=str(definition.get("description", "")).strip(),
         schema=schema,
     )
 
 
-def _unavailable_line(registry: ToolRegistry, name: str) -> str:
+def _unavailable_line(registry: ToolRegistry, name: str, display_name: str) -> str:
     """Report a listed Tool that cannot be loaded now, with its readiness hint if it has one."""
 
     try:
@@ -245,30 +250,26 @@ def _unavailable_line(registry: ToolRegistry, name: str) -> str:
         else ""
     )
     if hint:
-        return _UNAVAILABLE_HINT.format(name=model_tool_name(name), hint=hint)
-    return _UNAVAILABLE.format(name=model_tool_name(name))
+        return _UNAVAILABLE_HINT.format(name=display_name, hint=hint)
+    return _UNAVAILABLE.format(name=display_name)
 
 
 def _refusal(
-    cause: str, loadable: Mapping[str, Any], unavailable: Sequence[str], *, proxy: bool = False
+    cause: str, loadable: Sequence[str], unavailable: Sequence[str], *, proxy: bool = False
 ) -> str:
     """Say that nothing was loaded, why, and which call loads what the Agent can load."""
 
     if not loadable:
         available = _ALL_AVAILABLE_PROXY if proxy else _ALL_AVAILABLE
         return f"{cause} {_NONE_LOADABLE if unavailable else available}"
-    example = json.dumps({"names": _loadable_names(loadable)[:1]}, ensure_ascii=False)
+    example = json.dumps({"names": loadable[:1]}, ensure_ascii=False)
     return f"{cause} {_loadable_sentence(loadable)} {_RETRY.format(example=example)}"
 
 
-def _loadable_sentence(loadable: Mapping[str, Any]) -> str:
+def _loadable_sentence(loadable: Sequence[str]) -> str:
     """Name the Tools the Agent can load, sorted as the System Prompt lists them."""
 
-    return _LOADABLE_LIST.format(names=", ".join(_loadable_names(loadable)))
-
-
-def _loadable_names(loadable: Mapping[str, Any]) -> list[str]:
-    return sorted(model_tool_name(name) for name in loadable)
+    return _LOADABLE_LIST.format(names=", ".join(loadable))
 
 
 def _joined(items: Any) -> str:

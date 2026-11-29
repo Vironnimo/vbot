@@ -131,6 +131,7 @@ class ToolChange:
     detail: str | None = None
     summary: str | None = None
     proxy: bool = False
+    shell_name: str | None = None
 
     def note_content(self) -> str:
         """Return the note content that persists this change."""
@@ -152,6 +153,8 @@ class ToolChange:
             payload["summary"] = self.summary
         if self.proxy:
             payload["proxy"] = True
+        if self.shell_name is not None:
+            payload["shell_name"] = self.shell_name
         return TOOL_CHANGE_NOTE_PREFIX + json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")
         )
@@ -184,6 +187,7 @@ def tool_change_from_note(message: ChatMessage) -> ToolChange | None:
         or not isinstance(payload.get("listed"), bool)
         or not isinstance(payload.get("pinned"), bool)
         or (change == "on_demand" and payload.get("summary") is None)
+        or payload.get("shell_name") not in (None, "bash", "powershell")
         or not isinstance(payload.get("proxy", False), bool)
     ):
         return None
@@ -205,6 +209,7 @@ def tool_change_from_note(message: ChatMessage) -> ToolChange | None:
         detail=payload.get("detail"),
         summary=payload.get("summary"),
         proxy=payload.get("proxy", False),
+        shell_name=payload.get("shell_name"),
     )
 
 
@@ -215,7 +220,7 @@ def render_tool_change(change: ToolChange) -> str:
     the definition, so it renders as ``""`` and no request carries it.
     """
 
-    name = model_tool_name(change.tool)
+    name = model_tool_name(change.tool, shell_name=change.shell_name)
     if change.change == "loaded":
         return ""
     if change.change == "on_demand":

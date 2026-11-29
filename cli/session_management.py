@@ -168,6 +168,7 @@ def session_create(
     agent_id: str,
     session_id: str | None,
     make_current: bool,
+    ssh_directory: dict[str, str] | None = None,
 ) -> CommandResult:
     """Create a session via `session.create` RPC."""
 
@@ -176,15 +177,18 @@ def session_create(
         params["session_id"] = session_id
     if make_current:
         params["make_current"] = True
+    if ssh_directory is not None:
+        params["ssh_directory"] = ssh_directory
 
     payload = _rpc_call(instance, "session.create", params)
     if not payload.ok:
         return payload.to_command_result()
     created_id = _string_or_default(payload.data.get("session_id"), "?")
     current_suffix = " (now current)" if make_current else ""
+    where = f" at {ssh_directory['host']}:{ssh_directory['path']}" if ssh_directory else ""
     return CommandResult(
         ok=True,
-        message=f"created session {created_id} for {agent_id}{current_suffix}",
+        message=f"created session {created_id} for {agent_id}{where}{current_suffix}",
         instance=instance,
     )
 

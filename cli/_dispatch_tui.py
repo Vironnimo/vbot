@@ -26,6 +26,7 @@ def dispatch_tui_command(args: argparse.Namespace, instance: ServerInstance) -> 
                 agent_id=args.agent,
                 session_id=args.session,
                 project_id=args.project,
+                ssh_directory={"host": args.ssh[0], "path": args.ssh[1]} if args.ssh else None,
             )
         )
     except ModuleNotFoundError as error:
@@ -61,6 +62,8 @@ def open_tui_for_chat(args: argparse.Namespace, instance: ServerInstance) -> int
             return 1
         session_id = latest
     return dispatch_tui_command(
-        argparse.Namespace(agent=args.agent, session=session_id, project=args.working_project),
+        argparse.Namespace(
+            agent=args.agent, session=session_id, project=args.working_project, ssh=args.ssh
+        ),
         instance,
     )

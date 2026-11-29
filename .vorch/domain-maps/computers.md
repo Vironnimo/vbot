@@ -10,6 +10,11 @@ Capability owners keep their semantics: Terminal manages processes and output (`
 
 Shared terms Computer, Device, Session and Tool live in `.vorch/GLOSSARY.md`.
 
+An operator-selected SSH working directory uses `ssh.py::SshDirectory`. Its Computer id
+identifies the exact SSH host argument, including an explicit login. SSH has a separate
+transport from Desktop registration; Session and Project owners bind the directory and
+the native Tool owners use this transport for their own file or process semantics.
+
 ## Identity and storage
 
 - `server` is the local execution target, always online in the registry. Its native capability owners execute locally; `ComputerRegistry.call` routes only to Desktop connections. The server advertises Terminal everywhere and Computer Use on Windows.
@@ -59,6 +64,7 @@ This domain owns the selection and request failure messages in `core/computers/c
 Read these only when your task matches - not by default.
 
 - Changing Computer selection or remote-request failure wording -> `computers/agent-facing-text.md`
+- Changing SSH directory validation, SFTP, SSH process launch or host requirements -> `computers/ssh.md`
 - Changing Desktop sharing consent, connection credentials or native handler lifetime -> `desktop.md`
 - Changing native Terminal ownership, reconnect output or process identity -> `tools/terminal.md`
 - Changing Computer Use targets, approvals, screen references or input -> `extensions/computer-use.md`

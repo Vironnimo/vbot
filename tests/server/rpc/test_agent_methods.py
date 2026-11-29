@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.agents.agents import AgentStore
+from core.computers.ssh import SshDirectory
 from core.database import write_bootstrap_marker
 from core.models import Capabilities, Model, ReasoningCapabilities
 from core.permissions import BUILTIN_PERMISSION_PROFILES, PermissionRules, permission_rules_to_dict
@@ -26,6 +27,8 @@ from core.sessions import ChatSessionManager
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
 from core.storage import StorageManager
 from core.tools.tool_loading import DEFAULT_ALWAYS_LOADED_TOOLS
+from server.access import bound_principal
+from server.access._principal import HOST
 from tests.server.rpc_test_support import (
     JsonObject,
     StubAdapter,
@@ -61,6 +64,32 @@ def _add_model(state: Any, model_id: str, **fields: Any) -> None:
 # ---------------------------------------------------------------------------
 # Payload
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_agent_default_ssh_project_requires_operator_authority(tmp_path: Path) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    state.runtime.agents = _real_agent_state(tmp_path / "real", {}).runtime.agents
+    state.runtime.agents.create("coder")
+    state.runtime.projects = ProjectStore(tmp_path, sessions=state.runtime.chat_sessions)
+    directory = SshDirectory("builder", "/work")
+    state.runtime.projects.create(
+        "remote", "Remote", directory.path, ssh_directory=directory, sources=[]
+    )
+    state.runtime.projects.create("local", "Local", tmp_path)
+    with bound_principal(HOST, agent_cli=True):
+        assert (await rpc_result(state, "agent.update", id="coder", root_project_id="local"))[
+            "root_project_id"
+        ] == "local"
+        error = await rpc_error(state, "agent.update", id="coder", root_project_id="remote")
+        assert error["code"] == "access_denied"
+        assert state.runtime.agents.get_raw("coder").root_project_id == "local"
+        error = await rpc_error(state, "agent.create", id="cannot-select", root_project_id="remote")
+        assert error["code"] == "invalid_request"
+        assert "cannot-select" not in [agent.id for agent in state.runtime.agents.list()]
+    with bound_principal(HOST):
+        updated = await rpc_result(state, "agent.update", id="coder", root_project_id="remote")
+        assert updated["root_project_id"] == "remote"
 
 
 @pytest.mark.asyncio

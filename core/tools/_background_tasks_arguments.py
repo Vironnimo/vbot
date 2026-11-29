@@ -44,7 +44,20 @@ MESSAGE_CONTENT = "message_content"
 NO_EFFECT_FIELDS = "no_effect_fields"
 NO_EFFECT_WAIT = "wait"
 NO_EFFECT_FILTER = "filter"
+# Offered only for SSH working directories, whose local log files are outside their filesystem.
+SSH_OUTPUT_PARAMETERS: JsonObject = {
+    "offset": {
+        "anyOf": [{"type": "integer"}, {"type": "string"}],
+        "description": "First output line to read, counting from 1. Use next_offset to continue.",
+    },
+    "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Maximum number of output lines in this page.",
+    },
+}
 BACKGROUND_TASKS_UNADVERTISED_PARAMETERS: JsonObject = {
+    **SSH_OUTPUT_PARAMETERS,
     ACTION_MISSING: {"type": "boolean"},
     INPUT_ACTION: {"type": "string"},
     MESSAGE_CONTENT: {"type": "string"},

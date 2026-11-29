@@ -17,6 +17,7 @@ from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
     permitted_project_context,
+    require_ssh_prompt_access,
 )
 from core.chat._step_outcomes import _ToolProgress
 from core.chat._stream_draft import StreamDraft
@@ -40,16 +41,20 @@ from core.chat.wire_shaping import (
     request_tail_notes,
 )
 from core.computers import normalize_execution
+from core.computers.policy import working_directory_execution
+from core.computers.ssh import SshDirectory
 from core.extensions._declarations import SessionCapabilityExpiredError
 from core.json_documents import documents_written
 from core.permissions import PermissionBoundary
 from core.projects import (
     AgentOverrides,
     FolderInstructions,
+    ProjectError,
     resolve_prompt_project,
     resolve_skill_scope,
     runtime_agent_body,
 )
+from core.projects.instructions import SshFolderInstructions
 from core.prompts import PinnedSkillCatalog, ProjectPromptContext
 from core.prompts.pinned_context import (
     pinned_agent_body,
@@ -87,6 +92,7 @@ from core.tools import ToolContract
 from core.tools.file_state import FileRead
 from core.usage import classify_chat_origin
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_allowed
 
 if TYPE_CHECKING:
     from core.chat._context_commands import ContextCommandRunner
@@ -141,6 +147,7 @@ class RequestState:
     effort: EffortState | None = None
     # A Compaction projection owns this fresh budget until its checkpoint commits.
     image_budget: RequestImageBudget | None = None
+    model_shell_name: str | None = None
 
     @property
     def loadable_tools(self) -> dict[str, JsonObject]:
@@ -314,6 +321,7 @@ class _RunRequest:
     """Immutable input captured by one admitted Run executor."""
 
     content: str | list[ContentBlock] | None
+    allow_ssh: bool = field(default_factory=ssh_work_allowed)
     run_overrides: AgentOverrides | None = None
     internal: bool = False
     input_origin: InputOrigin | None = None
@@ -414,6 +422,7 @@ class _RunExecutionContext:
     # Every Tool Call of this Run checks its accesses against this boundary.
     permissions: PermissionBoundary
     permission_sources: RunPermissions
+    ssh_directory: SshDirectory | None = None
     fallback_routes: list[_ChainRoute] = field(default_factory=list)
     # Admission owner only; descendants do not inherit private Session grants.
     owner_binding: TemporarySessionBinding | None = None
@@ -431,7 +440,7 @@ class _RunExecutionContext:
     request_state: _RequestState | None = None
     # Finds the folder instruction files of the Working Project's subfolders;
     # ``None`` without a Working Project or with its folder instructions off.
-    folder_instructions: FolderInstructions | None = None
+    folder_instructions: FolderInstructions | SshFolderInstructions | None = None
     image_budget: RequestImageBudget = field(default_factory=RequestImageBudget)
     context_usage: RequestContextUsage = field(default_factory=RequestContextUsage)
     recovery: RecoveryBudget = field(default_factory=RecoveryBudget)
@@ -764,6 +773,7 @@ class RequestBuildInputs:
     soul_context: str | None = None
     memory_files_context: str | None = None
     agent_project_id: str | None = None
+    ssh_directory: SshDirectory | None = None
     skill_registry: SkillRegistry | None = None
     skill_catalog: PinnedSkillCatalog | None = None
     # Request-only message source; ``None`` loads the Session transcript.
@@ -824,6 +834,7 @@ class RequestBuildInputs:
             soul_context=context.soul_context,
             memory_files_context=context.memory_files_context,
             agent_project_id=context.project_id,
+            ssh_directory=context.ssh_directory,
             skill_registry=context.skill_registry,
             skill_catalog=context.skill_catalog,
             image_budget=context.image_budget,
@@ -890,14 +901,20 @@ class SessionTitleNotifier(Protocol):
 
 
 def _resolve_working_project(
-    requests: RequestBuilder,
     dependencies: ChatLoopDependencies,
     working_project_id: str,
     resolve_cwd: bool,
+    allow_ssh: bool | SshDirectory,
+    check_ssh: Callable[[], None],
 ) -> tuple[Path | None, Project | None]:
     """Read the Working Project's cwd and prompt Project. Blocking."""
-    project_cwd = requests.resolve_project_cwd(working_project_id) if resolve_cwd else None
-    return project_cwd, resolve_prompt_project(dependencies.projects, working_project_id)
+    try:
+        project = resolve_prompt_project(
+            dependencies.projects, working_project_id, allow_ssh=allow_ssh, check_ssh=check_ssh
+        )
+    except (ProjectError, OSError) as error:
+        raise ChatError(str(error)) from error
+    return project.local_cwd if resolve_cwd and project is not None else None, project
 
 
 async def refresh_run_permissions(
@@ -918,8 +935,18 @@ async def refresh_run_permissions(
     # running conversation underneath an admitted Tool batch.
     if metadata is None:
         metadata = await dependencies.sessions.get_metadata_async(context.session.address)
-    context.execution = normalize_execution(metadata.get("execution"))
     current = context.permission_sources
+    if context.ssh_directory is not None or (
+        context.run.working_project_id and (force or current.documents != documents_written())
+    ):
+        live_directory = await dependencies.sessions.run_async(
+            dependencies.agent_resolver.session_ssh_directory, context.session.address
+        )
+        if live_directory != context.ssh_directory:
+            raise ChatError("The SSH working directory changed during this Run. Start a new Run.")
+    context.execution = working_directory_execution(
+        metadata.get("execution"), context.ssh_directory
+    )
     if not (force or await current.changed(dependencies)):
         return False
     rebuilt = await live_run_permission_boundary(
@@ -931,6 +958,7 @@ async def refresh_run_permissions(
         project_root=current.project_root,
         skill_registry=context.skill_registry,
         sources=current.inputs.sources,
+        ssh_work=context.ssh_directory is not None,
     )
     context.permission_sources = rebuilt
     context.permissions = rebuilt.boundary
@@ -994,6 +1022,7 @@ async def resolve_run_agent(
         session_id=run.session_id,
         run_overrides=request.run_overrides,
         session_overrides=session_overrides,
+        allow_ssh=request.allow_ssh,
     )
 
 
@@ -1017,6 +1046,7 @@ async def create_run_execution_context(
     *,
     session: ChatSession,
     session_snapshot: _SessionSnapshot | None = None,
+    metadata: JsonObject | None = None,
 ) -> _RunExecutionContext:
     """Resolve all stable execution inputs once at the Run boundary."""
     if session_snapshot is None:
@@ -1048,18 +1078,8 @@ async def create_run_execution_context(
         session_address = SessionAddress(
             project_id=project_id, agent_id=run.agent_id, session_id=run.session_id
         )
-        prompt_cache_affinity_id = await _CHAT_TRANSFORM_WORKERS.run(
-            dependencies.sessions.prompt_cache_affinity_id, session_address
-        )
-        metadata = await dependencies.sessions.get_metadata_async(session_address)
-        if isinstance(target.adapter, ChatTransportPreparer):
-            target.adapter.start_chat_transport(
-                target.model_id,
-                agent_id=run.agent_id,
-                session_id=run.session_id,
-                affinity_id=prompt_cache_affinity_id,
-                fast_mode=metadata.get("fast_mode") is True,
-            )
+        if metadata is None:
+            metadata = await dependencies.sessions.get_metadata_async(session_address)
         commands = dependencies.get_command_manager()
         if commands is not None:
             # A cancelled Run stops the shell commands still inside their call;
@@ -1081,22 +1101,45 @@ async def create_run_execution_context(
                     "This Session has an invalid configuration. "
                     "Ask the user to check it through its Extension."
                 )
+        check_ssh = partial(require_ssh_prompt_access, agent, permission_inputs.overrides.ceiling())
         if working_project_id is None:
             project_cwd, prompt_project = None, None
         else:
             # The Working Project's anchor and repository are read off the Event Loop.
             project_cwd, prompt_project = await _CHAT_TRANSFORM_WORKERS.run(
                 _resolve_working_project,
-                requests,
                 dependencies,
                 working_project_id,
                 temporary_source is None,
+                request.allow_ssh,
+                check_ssh,
             )
+        ssh_directory = prompt_project.ssh_directory if prompt_project is not None else None
+        if "ssh_directory" in metadata:
+            ssh_directory = SshDirectory.from_dict(metadata["ssh_directory"])
+            check_ssh()
+        if ssh_directory is not None and not request.allow_ssh:
+            raise ChatError("This input cannot use an SSH working directory.")
         if temporary_cwd is not None:
+            if ssh_directory is not None:
+                raise ChatError("Temporary execution requires a server working directory.")
             project_cwd = temporary_cwd
+        prompt_cache_affinity_id = await _CHAT_TRANSFORM_WORKERS.run(
+            dependencies.sessions.bind_prompt_directory,
+            session_address,
+            ssh_directory.to_dict() if ssh_directory else None,
+        )
+        if isinstance(target.adapter, ChatTransportPreparer):
+            target.adapter.start_chat_transport(
+                target.model_id,
+                agent_id=run.agent_id,
+                session_id=run.session_id,
+                affinity_id=prompt_cache_affinity_id,
+                fast_mode=metadata.get("fast_mode") is True,
+            )
         folder_instructions = (
             await _CHAT_TRANSFORM_WORKERS.run(prompt_project.folder_instructions_finder)
-            if prompt_project is not None
+            if prompt_project is not None and prompt_project.ssh_directory == ssh_directory
             else None
         )
         agent_body = await _CHAT_TRANSFORM_WORKERS.run(
@@ -1153,9 +1196,10 @@ async def create_run_execution_context(
             partial(resolve_run_agent, dependencies, run, request),
             generation_id=session_snapshot.cursor.generation_id,
             address=session_address,
-            project_root=Path(prompt_project.cwd) if prompt_project is not None else None,
+            project_root=prompt_project.local_cwd if prompt_project is not None else None,
             skill_registry=skill_registry,
             resolved=(permission_revision, permission_inputs, agent),
+            ssh_work=ssh_directory is not None,
         )
         # The frame carries only the instruction files the Run may read.
         memory_workspace = (
@@ -1206,6 +1250,7 @@ async def create_run_execution_context(
             fallback_routes=fallback_routes,
             project_id=project_id,
             project_cwd=project_cwd,
+            ssh_directory=ssh_directory,
             project_prompt_context=project_prompt_context,
             working_project_context=working_project_context,
             soul_context=soul_context,
@@ -1231,7 +1276,7 @@ async def create_run_execution_context(
             subagent_tool_withheld=subagent_tool_withheld,
             goal_session=goal_session,
             permissions=permissions.boundary,
-            execution=normalize_execution(metadata.get("execution")),
+            execution=working_directory_execution(metadata.get("execution"), ssh_directory),
             permission_sources=permissions,
             folder_instructions=folder_instructions,
             # The Session's newest measurement still anchors this Run's Context.

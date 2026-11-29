@@ -29,6 +29,7 @@ from core.tools._patch_requests import (
 )
 from core.tools._patch_syntax import _HEADER, _Operation, _PatchError, quoted
 from core.tools._permission_preflight import authorize_paths
+from core.tools._ssh_files import SshFile, SshFiles, file_access
 from core.tools.arguments import split_text_lines
 from core.tools.contracts import ToolContractError
 from core.tools.file_state import FileReadState
@@ -66,8 +67,10 @@ def _locate_context(
 ) -> list[str]:
     """Show where the lines of a context-only hunk are in the file, if they are there."""
     try:
-        path = _resolve(context, name, access="read")
-        if path.stat().st_size > _CONTEXT_SEARCH_MAX_BYTES:
+        path = _resolve(context, name, access="read", ssh=batch.ssh)
+        if (
+            path.info().size if isinstance(path, SshFile) else path.stat().st_size
+        ) > _CONTEXT_SEARCH_MAX_BYTES:
             return []
         content = decode_text(path.read_bytes(), path)
     except OSError, _PatchError, PermissionDenied:
@@ -132,8 +135,10 @@ def _label_hunks(operations: list[_Operation]) -> None:
                 hunk.label = hunk.label or f"hunk {number}"
 
 
-def _execute(context: ToolContext, arguments: JsonObject, state: FileReadState) -> JsonObject:
-    batch = change_batch(context)
+def _execute(
+    context: ToolContext, arguments: JsonObject, state: FileReadState, ssh: SshFiles | None = None
+) -> JsonObject:
+    batch = change_batch(context, ssh=ssh)
     try:
         arguments = normalize_patch_arguments(arguments)
     except ValueError as error:
@@ -197,7 +202,8 @@ def _normalize_call(arguments: object) -> object:
 
 def make_apply_patch_handler(file_state: FileReadState) -> ToolHandler:
     def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        return _execute(context, arguments, file_state)
+        with file_access(context) as ssh:
+            return _execute(context, arguments, file_state, ssh)
 
     return handler
 
@@ -220,6 +226,9 @@ _HIDDEN_ARGUMENT_KEYS = (
 
 
 async def _preflight_patch(context: ToolContext, arguments: JsonObject) -> None:
+    if context.ssh_directory is not None:
+        context.permissions.require_ssh_access()
+        return
     try:
         paths = patch_targets(arguments)
     except ValueError, _PatchError:

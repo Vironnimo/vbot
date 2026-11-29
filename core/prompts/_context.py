@@ -60,7 +60,11 @@ def render_working_project(
         {
             "{project_id}": project_context.project_id,
             "{project_name}": " ".join(project_context.project_name.split()),
-            "{project_workspace}": model_path(project_context.cwd),
+            "{project_workspace}": (
+                project_context.ssh_directory.display_path
+                if project_context.ssh_directory
+                else model_path(project_context.cwd)
+            ),
             "{project_files}": "\n\n".join(project_files),
         },
     ).strip()
@@ -127,14 +131,11 @@ def _project_file_blocks(
     """Return each existing auto-load file as a ``<file>`` block, in list order.
 
     The Working Project renderer and the explicit-Tool renderer share this, so
-    path and fail-soft behavior cannot drift. Each path is used **as the user
-    wrote it** in the project's auto-load list: a relative path resolves against
-    the project ``cwd`` at any subfolder depth, an absolute path is read as-is.
-    There is deliberately **no location restriction** — the auto-load list is
-    the user's own config naming the user's own files (project philosophy:
-    maximum agency, minimal restrictions). Missing files are omitted (the
-    seeded AGENTS.md may not exist yet); the optional issue observer lets
-    callers explain omissions. Every other rule is :func:`render_prompt_file`'s.
+    path and fail-soft behavior cannot drift. Local Projects can include absolute
+    paths or resolve relative names against their repository. SSH Projects use the
+    repository-relative instruction files from their snapshot. Missing files are
+    omitted (the seeded AGENTS.md may not exist yet); the optional issue observer
+    lets callers explain omissions. Every other rule is :func:`render_prompt_file`'s.
     """
     blocks: list[str] = []
     for filename in project_context.auto_load:
@@ -143,6 +144,7 @@ def _project_file_blocks(
             model_path(filename),
             tool_available=tool_available,
             on_read=on_read,
+            ssh_source=project_context.ssh_directory,
             on_issue=on_issue,
         )
         if block is not None:

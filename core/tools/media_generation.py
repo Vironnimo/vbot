@@ -469,6 +469,7 @@ def _video_frame_paths(context: ToolContext, arguments: JsonObject) -> dict[str,
 
 
 def _output_dir(context: ToolContext, arguments: JsonObject, *, default_name: str) -> Path:
+    context.require_local_filesystem()
     value = optional_string(arguments.get("output_dir"), field_name="output_dir")
     if value:
         return context.resolve_path(value, access="write")

@@ -40,7 +40,9 @@ from ._command_types import (
     CompletionSink,
     LogLoss,
     NotRunReason,
+    SshOutputAllowed,
     StopReason,
+    ssh_output_filter,
 )
 
 _LOGGER = get_logger("tools.command_manager")
@@ -124,10 +126,12 @@ class CommandCheckpoints:
         *,
         retention_seconds: float,
         secrets: AgentSecrets | None = None,
+        ssh_output_allowed: SshOutputAllowed | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.store = store
         self._secrets = secrets
+        self._ssh_output_allowed = ssh_output_allowed
         self._sleep = sleep
         self._retention_seconds = retention_seconds
         self._retained_until: dict[str, float] = {}
@@ -219,6 +223,7 @@ class CommandCheckpoints:
             "command": report.command,
             "description": report.description,
             "workdir": str(report.workdir),
+            **({"ssh_host": report.ssh_host} if report.ssh_host else {}),
             "pid": report.pid,
             "ended": report.ended,
             "finished": report.finished,
@@ -540,6 +545,9 @@ class CommandCheckpoints:
                         execution_owner=entry.execution_owner,
                         wake=True,
                         expected_session_generation_id=self._generations[command_id],
+                        filter_body=ssh_output_filter(
+                            entry.report.ssh_host, command_id, self._ssh_output_allowed
+                        ),
                     )
                 )
             except asyncio.CancelledError:
@@ -579,12 +587,16 @@ class CommandCheckpoints:
                 return
             if not entry.pending:
                 return
+            filter_body = ssh_output_filter(
+                entry.report.ssh_host, entry.report.command_id, self._ssh_output_allowed
+            )
+            body = await filter_body(target, entry.body) if filter_body else entry.body
             try:
                 await self.store.run_async(
                     self.store.append_notes_once,
                     target,
                     f"command:{entry.report.command_id}",
-                    [entry.body],
+                    [body],
                     generation_id=generation_id,
                 )
             except SessionNotFoundError:
@@ -671,6 +683,7 @@ def _report(row: dict[str, Any]) -> CommandReport:
         command=state["command"],
         description=state["description"],
         workdir=Path(state["workdir"]),
+        ssh_host=state.get("ssh_host"),
         ended=bool(state["ended"]),
         finished=bool(state["finished"]),
         exit_code=state["exit_code"],

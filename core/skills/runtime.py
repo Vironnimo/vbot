@@ -70,6 +70,11 @@ class _ProjectSkillBundle:
         """
         return (
             self.project.cwd == project.cwd
+            and self.project.ssh_directory == project.ssh_directory
+            and (
+                project.ssh_directory is None
+                or self.project.source_snapshot == project.cached_repository_root
+            )
             and self.project.display_name == project.display_name
             and self.project.sources == project.sources
             and self.project.skills_project_disabled == project.skills_project_disabled
@@ -327,10 +332,11 @@ class SkillRuntime:
                 | {SkillPackageRef("agent", name, owner_id)},
             )
             projects: list[Project | None] = [None]
-            projects.extend(
-                self._projects.refresh_sources(project.project_id, skill_scan=scan)
-                for project in self._projects.list()
-            )
+            candidates = self._projects.list()
+            available = self._inventory.available_projects(scan, candidates=candidates)
+            if len(available) != len(candidates):
+                raise SkillMergeAccessError([(owner_id, None, "unknown_project_access")])
+            projects.extend(available)
             permitted: set[str] = set()
             blocked: list[tuple[str, str | None, str]] = []
             for agent_id in sorted({owner_id, *receivers}):
@@ -542,6 +548,8 @@ class SkillRuntime:
         project = self._projects.refresh_sources(project_id)
         environment = self._skill_environment(self._storage.load_environment())
         registry = load_project_skill_registry(project.skill_roots, [], environment)
+        if project.ssh_directory is not None:
+            registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
         return registry.list_all()
 
     def project_context_skills(self, project_id: str) -> list[SkillMetadata]:
@@ -793,6 +801,8 @@ class SkillRuntime:
         project_allowed_names: set[str] = set()
         if project_id is not None:
             project = project or self._projects.refresh_sources(project_id, skill_scan=scan)
+            if project.ssh_directory is not None:
+                project = replace(project, source_snapshot=project.repository_root())
             roots.extend(project.skill_roots)
             package_sources.extend(
                 ("folder", root.resolve().as_posix()) for root in project.skill_roots
@@ -844,7 +854,7 @@ class SkillRuntime:
             )
             - removed_own_names
         )
-        return SkillRegistry.load(
+        registry = SkillRegistry.load(
             roots[0],
             extra_dirs=roots[1:],
             environment=environment,
@@ -855,6 +865,10 @@ class SkillRuntime:
             allowlist_exclusions=exclusions,
             scan=scan,
         )
+
+        if project is not None and project.ssh_directory is not None:
+            registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
+        return registry
 
     def _receives_shared_skills(self, receiver_agent_id: str) -> bool:
         """Whether any other Identity Agent has shared Skills to this receiver.
@@ -1069,6 +1083,8 @@ class SkillRuntime:
     ) -> _ProjectSkillBundle:
         scan = scan or SkillScan()
         project = project or self._projects.refresh_sources(project_id, skill_scan=scan)
+        if project.ssh_directory is not None:
+            project = replace(project, source_snapshot=project.repository_root())
         settings = self._storage.load_settings()
         global_roots = self._global_roots(settings)
         scan_roots = [root.root for root in global_roots]
@@ -1085,6 +1101,8 @@ class SkillRuntime:
         )
         # A Project's own Skills are turned off by the Project itself
         # (``skills_project_disabled``), never by the Skill Policy.
+        if project.ssh_directory is not None:
+            registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
         names = scan_project_skill_names(project.skill_roots, environment, scan=scan)
         return _ProjectSkillBundle(registry=registry, names=names, project=project)
 

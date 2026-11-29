@@ -453,7 +453,12 @@ def make_skill_handler(
         if isinstance(file_path, str):
             try:
                 data = await run_tool_worker(
-                    load_skill_file, skill_name, skill.path, file_path, position
+                    load_skill_file,
+                    skill_name,
+                    skill.path,
+                    file_path,
+                    position,
+                    skill.resource_directory,
                 )
             except OSError as error:
                 return _skill_read_failure(skill_name, file_path, error)
@@ -469,7 +474,11 @@ def make_skill_handler(
         if position != ReadPosition(1):
             try:
                 page = await run_tool_worker(
-                    load_skill_instructions_page, skill_name, skill.path, position
+                    load_skill_instructions_page,
+                    skill_name,
+                    skill.path,
+                    position,
+                    skill.resource_directory,
                 )
             except OSError as error:
                 return _skill_read_failure(skill_name, "SKILL.md", error)
@@ -483,6 +492,7 @@ def make_skill_handler(
                 skill_name,
                 skill.path,
                 environment_requirement_names(skill.requirements),
+                skill.resource_directory,
             )
         except OSError as error:
             return _skill_read_failure(skill_name, "SKILL.md", error)

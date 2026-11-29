@@ -1116,11 +1116,15 @@ _REVIEWED_RULES = {
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
     "agent.create": {**_AGENT_OPERATOR_FIELDS, **_REVIEWED_RULES},
     "agent.update": {**_AGENT_OPERATOR_FIELDS, **_INLINE_RULE_GUARD, **_REVIEWED_RULES},
+    "project.detect": {"ssh_directory": "Only an operator chooses an SSH destination."},
+    "project.add": {"ssh_directory": "Only an operator can register an SSH working directory."},
+    "project.set": {"ssh_directory": "Only an operator can change an SSH working directory."},
     "project.set_override": {**_INLINE_RULE_GUARD, **_REVIEWED_RULES},
     "project.clear_override": _REVIEWED_RULES,
     "chat.send": dict(_CHAT_RPC_ONLY_FIELDS),
     "chat.stream": dict(_CHAT_RPC_ONLY_FIELDS),
     "session.create": {
+        "ssh_directory": "Only the operator may select an SSH working directory.",
         "execution": (
             "Computer execution grants require an authenticated human principal; "
             "Extensions cannot create grants."

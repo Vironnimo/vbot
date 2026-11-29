@@ -17,6 +17,8 @@ from core.utils.file_status import is_dir_strict, is_file_strict
 def project_sources_v1(data: dict[str, Any]) -> dict[str, Any]:
     if "sources" in data:
         return data
+    if "ssh_directory" in data:
+        return {**data, "sources": []}
     previous = data.get("source_format") or "opencode"
     if previous not in {"opencode", "claude"}:
         raise ValueError("Cannot backfill Project sources from an invalid source_format.")

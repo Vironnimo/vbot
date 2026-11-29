@@ -18,9 +18,15 @@ the Projects view and Chat's folder instructions apply the same names:
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Sequence
+import stat
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from core.computers._sftp import SftpClient
+    from core.computers.ssh import SshDirectory
 
 from core.utils.file_status import is_dir_strict, is_file_strict
 
@@ -100,37 +106,125 @@ class FolderInstructions:
         it is a repository-wide file, never the instructions of its folder.
         Blocking: checks the filesystem.
         """
-        root_key = _identity(self.root)
-        depth = len(Path(os.path.normpath(self.root)).parts)
-        found: list[Path] = []
-        main_locations = {_identity(self.root / name) for name in MAIN_INSTRUCTION_FILES}
-        known = set(self.loaded) | {_identity(path) for path in (*seen, *paths)}
-        checked: set[str] = set()
-        for path in paths:
-            folders: list[Path] = []
-            folder = path if _directory(path) else path.parent
-            while (key := _identity(folder)) != root_key and _inside(key, root_key):
-                if key in checked:
-                    break
-                checked.add(key)
-                folders.append(folder)
-                folder = folder.parent
-            for folder in reversed(folders):
-                if not _FOREIGN_FOLDERS.isdisjoint(folder.parts[depth:]):
-                    break
-                file = _folder_file(folder, main_locations)
-                if file is not None and (file_key := _identity(file)) not in known:
-                    known.add(file_key)
-                    found.append(file)
-        return found
+        return _governing_files(
+            self.root,
+            paths,
+            self.loaded | {_identity(path) for path in seen},
+            key=_identity,
+            directory=_directory,
+            present=_file_present,
+            separator=os.sep,
+        )
 
 
-def _folder_file(folder: Path, main_locations: set[str]) -> Path | None:
-    for name in FOLDER_INSTRUCTION_FILES:
-        path = folder / name
-        if _identity(path) not in main_locations and _file_present(path):
-            return path
-    return None
+@dataclass(frozen=True)
+class SshFolderInstructions:
+    """Find folder instructions under the selected remote repository only."""
+
+    target: SshDirectory
+    loaded: tuple[str, ...]
+
+    def key(self, path: PurePosixPath) -> str:
+        spelling = path.as_posix()
+        return spelling.casefold() if self.target.platform == "windows" else spelling
+
+    def file_id(self, path: PurePosixPath) -> str:
+        return f"ssh://{self.target.host}{self.key(path)}"
+
+    def files_for(
+        self,
+        client: SftpClient,
+        paths: Sequence[str],
+        *,
+        seen: set[str],
+    ) -> list[PurePosixPath]:
+        root = PurePosixPath(self.target.path)
+        prefix = self.key(root).rstrip("/") + "/"
+
+        def directory(path: PurePosixPath) -> bool:
+            try:
+                return stat.S_ISDIR(client.stat(str(path)).mode)
+            except FileNotFoundError, NotADirectoryError, PermissionError:
+                return False
+
+        def present(path: PurePosixPath) -> bool:
+            try:
+                # Automatic Project instruction discovery stays inside the repository.
+                canonical = PurePosixPath(client.realpath(str(path)))
+                return self.key(canonical).startswith(prefix) and stat.S_ISREG(
+                    client.stat(str(canonical)).mode
+                )
+            except PermissionError:
+                return True
+            except FileNotFoundError, NotADirectoryError:
+                return False
+
+        canonical_paths: list[PurePosixPath] = []
+        for spelling in dict.fromkeys(paths):
+            try:
+                resolved = PurePosixPath(client.realpath(spelling))
+            except FileNotFoundError, NotADirectoryError:
+                # A successful deletion still worked in its surviving parent.
+                try:
+                    resolved = PurePosixPath(client.realpath(str(PurePosixPath(spelling).parent)))
+                except FileNotFoundError, NotADirectoryError, PermissionError:
+                    continue
+            except PermissionError:
+                continue
+            if self.key(resolved).startswith(prefix):
+                canonical_paths.append(resolved)
+        return [
+            path
+            for path in _governing_files(
+                root,
+                canonical_paths,
+                {self.key(root / name) for name in self.loaded},
+                key=self.key,
+                directory=directory,
+                present=present,
+                separator="/",
+            )
+            if self.file_id(path) not in seen
+        ]
+
+
+def _governing_files[P: PurePath](
+    root: P,
+    paths: Sequence[P],
+    excluded: set[str] | frozenset[str],
+    *,
+    key: Callable[[P], str],
+    directory: Callable[[P], bool],
+    present: Callable[[P], bool],
+    separator: str,
+) -> list[P]:
+    root_key = key(root)
+    prefix = root_key.rstrip(separator) + separator
+    main_locations = {key(root / name) for name in MAIN_INSTRUCTION_FILES}
+    known = set(excluded) | {key(path) for path in paths}
+    checked: set[str] = set()
+    found: list[P] = []
+    for path in paths:
+        folders: list[P] = []
+        folder = path if directory(path) else path.parent
+        while (identity := key(folder)) != root_key and identity.startswith(prefix):
+            if identity in checked:
+                break
+            checked.add(identity)
+            folders.append(folder)
+            folder = folder.parent
+        for folder in reversed(folders):
+            if not _FOREIGN_FOLDERS.isdisjoint(key(folder)[len(prefix) :].split(separator)):
+                break
+            for name in FOLDER_INSTRUCTION_FILES:
+                candidate = folder / name
+                identity = key(candidate)
+                if identity not in main_locations and present(candidate):
+                    if identity not in known:
+                        known.add(identity)
+                        found.append(candidate)
+                    break
+    return found
 
 
 def _file_present(path: Path) -> bool:
@@ -151,7 +245,3 @@ def _identity(path: Path) -> str:
     """The comparison key of an absolute path: case-folded on Windows only."""
     text = os.path.normpath(path)
     return text.casefold() if _CASE_INSENSITIVE else text
-
-
-def _inside(key: str, root_key: str) -> bool:
-    return key.startswith(root_key.rstrip(os.sep) + os.sep)

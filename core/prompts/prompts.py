@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from core.computers.ssh import SshDirectory
 from core.json_documents import document_change
 from core.memory import (
     MemoryService,
@@ -229,7 +230,7 @@ class SystemPromptManager:
 
         Called by the runtime when extensions/skills reload so the block list and
         gate-2's ``extension:<name>`` membership refresh without an app restart
-        (the block list is rebuilt on every (re)load and re-handed here — no live
+        (the block list is rebuilt on every (re)load and re-handed here â€” no live
         registry, no per-run reload).
         """
         self._catalog.definitions = tuple(block_definitions)
@@ -243,6 +244,7 @@ class SystemPromptManager:
         agent_body: str = "",
         project_context: ProjectPromptContext | None = None,
         working_project_context: str | None = None,
+        ssh_directory: SshDirectory | None = None,
         soul_context: str | None = None,
         memory_files_context: str | None = None,
         agent_project_id: str | None = None,
@@ -268,10 +270,10 @@ class SystemPromptManager:
         through the deterministic assembly engine.
 
         ``agent_body`` is a config agent's imported prompt body, inserted verbatim
-        through the ``core:agent_body`` data block (empty for identity agents →
+        through the ``core:agent_body`` data block (empty for identity agents â†’
         collapses). ``project_context`` carries Project identity, Workspace, and
         auto-load files for the live ``core:working_project`` render (``None`` off a
-        Project → collapses). ``working_project_context`` is the already-rendered,
+        Project â†’ collapses). ``working_project_context`` is the already-rendered,
         prompt-epoch replacement used by Identity Sessions working in a Project and
         by Project Config Agents; when set it wins over ``project_context`` so Working Project files
         are not read again. ``soul_context`` and ``memory_files_context`` are the
@@ -279,7 +281,7 @@ class SystemPromptManager:
         producer; when set they emit verbatim instead of re-reading the workspace
         files. Chat replaces all three after Compaction. ``skill_registry`` overrides
         the registry the skills block is filtered
-        against — a project run passes its project-scoped registry; ``None`` uses the
+        against â€” a project run passes its project-scoped registry; ``None`` uses the
         configured global one (identity runs, unchanged). ``skill_catalog`` is a
         prompt-epoch snapshot: when present the skills block renders its frozen text
         instead of re-filtering the registry. Chat replaces it after Compaction.
@@ -290,7 +292,7 @@ class SystemPromptManager:
 
         ``read_paths``, when a list is passed, receives the resolved path and pre-read
         metadata of every prompt file whose content reached the assembled prompt
-        (a workspace ``{include:…}``, SOUL, the project auto-load files, the on-disk
+        (a workspace ``{include:â€¦}``, SOUL, the project auto-load files, the on-disk
         pinned-memory files). The chat loop stamps those as read-before-write so the
         agent can edit a file it was auto-shown without a separate read call. The
         assembled string is byte-for-byte identical whether or not a list is passed,
@@ -339,6 +341,7 @@ class SystemPromptManager:
             scope_key,
             project_context=project_context,
             working_project_context=working_project_context,
+            ssh_directory=ssh_directory,
             soul_context=soul_context,
             memory_files_context=memory_files_context,
             agent_project_id=agent_project_id,
@@ -387,7 +390,9 @@ class SystemPromptManager:
             ),
             override_resolver=self._catalog.override_resolver(prompt_scope),
             producers=producers,
-            replacements=self._inputs._runtime_replacements(agent, thinking_effort),
+            replacements=self._inputs._runtime_replacements(
+                agent, thinking_effort, context.ssh_directory
+            ),
             block_details=block_details,
         )
 
@@ -400,6 +405,7 @@ class SystemPromptManager:
         skip: Collection[str] = (),
         project_context: ProjectPromptContext | None = None,
         working_project_context: str | None = None,
+        ssh_directory: SshDirectory | None = None,
         soul_context: str | None = None,
         memory_files_context: str | None = None,
         agent_project_id: str | None = None,
@@ -443,6 +449,7 @@ class SystemPromptManager:
             scope_key,
             project_context=project_context,
             working_project_context=working_project_context,
+            ssh_directory=ssh_directory,
             soul_context=soul_context,
             memory_files_context=memory_files_context,
             agent_project_id=agent_project_id,
@@ -511,7 +518,9 @@ class SystemPromptManager:
                     context,
                     override_resolver=self._catalog.override_resolver(prompt_scope),
                     producers=producers,
-                    replacements=self._inputs._runtime_replacements(agent, thinking_effort),
+                    replacements=self._inputs._runtime_replacements(
+                        agent, thinking_effort, context.ssh_directory
+                    ),
                 )
                 rendered[definition.id] = RenderedBlock(
                     text,
@@ -552,6 +561,7 @@ class SystemPromptManager:
         *,
         project_context: ProjectPromptContext | None,
         working_project_context: str | None,
+        ssh_directory: SshDirectory | None,
         soul_context: str | None,
         memory_files_context: str | None,
         agent_project_id: str | None,
@@ -564,6 +574,8 @@ class SystemPromptManager:
             agent=agent,
             project_context=project_context,
             working_project_context=working_project_context,
+            ssh_directory=ssh_directory
+            or (project_context.ssh_directory if project_context else None),
             soul_context=soul_context,
             memory_files_context=memory_files_context,
             agent_project_id=agent_project_id,
@@ -627,7 +639,7 @@ class SystemPromptManager:
         text from the active scope's prompt resources; the data blocks (SOUL,
         Working Project, agent body) carry their per-run content. The contributed
         blocks (memory, tools, extensions) are merged in next, and the user's own
-        custom blocks last — assembly dedupes by id (first wins), so a core block
+        custom blocks last â€” assembly dedupes by id (first wins), so a core block
         can never be shadowed by a contributor or a custom block. A custom
         ``user:`` block has no contributor definition; it is synthesized from the
         scope's *layout* (its existence is layout entry + override file, T1) so it
@@ -675,12 +687,12 @@ class SystemPromptManager:
         ``always``; each collapses to nothing when its content is empty (gate 3):
 
         - ``core:soul`` renders the workspace ``SOUL.md`` via a ``render`` that uses
-          the same ``{include:SOUL.md}`` expansion as before — empty when the file
+          the same ``{include:SOUL.md}`` expansion as before â€” empty when the file
           is missing or the workspace is ``""`` (a config agent).
         - ``core:working_project`` renders the file-backed Project identity,
           Workspace, and auto-load-file template; empty only without a Project.
         - ``core:agent_body`` carries the verbatim config-agent body as ``data``
-          default text, so its ``{…}`` is never re-interpreted; empty for identity
+          default text, so its ``{â€¦}`` is never re-interpreted; empty for identity
           agents.
         """
         return [
@@ -707,9 +719,9 @@ class SystemPromptManager:
     def _render_soul_block(self, context: BlockRenderContext) -> str:
         """Render the ``core:soul`` data block from the workspace ``SOUL.md``.
 
-        Reuses the single ``{include:…}`` expansion path so fail-soft behavior
-        (missing/unreadable → dropped, unsafe path → ``PromptError``, empty workspace
-        → no read, oversized → notice) never drifts from a normal include. The
+        Reuses the single ``{include:â€¦}`` expansion path so fail-soft behavior
+        (missing/unreadable â†’ dropped, unsafe path â†’ ``PromptError``, empty workspace
+        â†’ no read, oversized â†’ notice) never drifts from a normal include. The
         context's read observer (if any) is threaded through so an inlined SOUL.md
         is stamped as read-before-write. A session-pinned ``soul_context`` wins
         verbatim so the prompt cache stays stable between Compactions.
@@ -790,7 +802,7 @@ class SystemPromptManager:
     ) -> str:
         """Render the project's auto-loaded files as ``<file>``-wrapped blocks.
 
-        The ``auto_load`` files in list order. AGENTS.md is no longer special — it
+        The ``auto_load`` files in list order. AGENTS.md is no longer special â€” it
         is seeded as the first entry at project creation, so the list is the single
         source of what loads. Lazy: returns ``""`` when there is no project context
         or no readable file, so the placeholder collapses. *tool_available* tells
@@ -799,7 +811,7 @@ class SystemPromptManager:
         and :func:`render_prompt_file` for the size limit and fail-soft rules.
 
         ``on_read``, when given, receives the resolved path and pre-read metadata of every
-        file actually inlined, so the caller can stamp it as read-before-write —
+        file actually inlined, so the caller can stamp it as read-before-write â€”
         used both for prompt assembly and the explicit ``project`` Tool.
         ``on_issue`` reports omissions so the Tool can explain partial loads.
         """
@@ -848,7 +860,7 @@ class SystemPromptManager:
         """Return provider tool definitions filtered by the agent allowlist.
 
         ``skill`` and ``skill_manage`` are ordinary allow-list tools, so they are
-        offered exactly when the agent allows them — toggleable per agent like any
+        offered exactly when the agent allows them â€” toggleable per agent like any
         tool. The only extra rule is identity-only visibility (applied inside
         :class:`PromptToolPolicy`): ``skill_manage`` writes to the
         agent's own private skill home, so it is withheld from a config/project agent
@@ -937,7 +949,7 @@ class SystemPromptManager:
             return self._catalog.update_block(block_id, content, scope)
 
     def reset_block(self, block_id: str, scope: Any = None) -> JsonObject:
-        """Reset a block to its inherited/default text (T5 "reset → inherited")."""
+        """Reset a block to its inherited/default text (T5 "reset â†’ inherited")."""
         with document_change(self._prompt_documents), self._edit_lock:
             return self._catalog.reset_block(block_id, scope)
 

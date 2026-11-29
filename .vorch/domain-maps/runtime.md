@@ -86,4 +86,4 @@ Read these only when your task matches - not by default.
 - Changing Runtime's Extension host side (`ExtensionHostFactory`, temporary execution groups, editor catalogs, `inspect_prompt`, `_prompt_blocks.py`, Extension sampling, `resolve_tool_agent`) -> `runtime/extension-host.md`
 - Changing the Identity Agent rename or `agent_references` -> `runtime/agent-rename.md`
 - Adding, removing or reordering a service in bootstrap or shutdown, or tracing why a phase or step sits where it does -> `runtime/lifecycle-steps.md`
-- Wiring native execution, Computer identity or Desktop capability routing -> `computers.md`
+- Wiring native execution, SSH or Desktop routing -> `computers.md`

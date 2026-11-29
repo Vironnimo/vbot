@@ -56,8 +56,10 @@ from ._command_types import (
     CompletionSink,
     NotRunReason,
     OutputCallback,
+    SshOutputAllowed,
     StopReason,
     command_status,
+    ssh_output_filter,
 )
 from .process_tree import (
     IDLE_CPU_SECONDS,
@@ -91,6 +93,7 @@ class CommandServices:
     checkpoint: Callable[[str], None]
     flush: Callable[[str], Awaitable[None]]
     already_delivered: Callable[[str, CommandOwner, str], Awaitable[bool]] | None
+    ssh_output_allowed: SshOutputAllowed | None = None
 
 
 @dataclass(slots=True)
@@ -126,6 +129,7 @@ class CommandRecord:
         services: CommandServices,
         not_run_codes: Mapping[int, NotRunReason] | None = None,
         consumed_once_secrets: bool = False,
+        ssh_host: str | None = None,
     ) -> None:
         self.command_id = command_id
         self.owner = owner
@@ -138,6 +142,7 @@ class CommandRecord:
         self._command = command
         self._description = description
         self._workdir = workdir
+        self._ssh_host = ssh_host
         self._formatter = formatter
         self._on_output = on_output
         self._output = output
@@ -287,6 +292,7 @@ class CommandRecord:
             command=self._command,
             description=self._description,
             workdir=self._workdir,
+            ssh_host=self._ssh_host,
             ended=self.ended,
             finished=self.finished,
             exit_code=self._exit_code,
@@ -1001,6 +1007,9 @@ class CommandRecord:
                     execution_owner=self.execution_owner,
                     wake=True,
                     expected_session_generation_id=self._generation_id,
+                    filter_body=ssh_output_filter(
+                        self._ssh_host, self.command_id, self._services.ssh_output_allowed
+                    ),
                 )
                 self._end_handoff(handoff)
                 # Only the sink withdraws a claimed result.

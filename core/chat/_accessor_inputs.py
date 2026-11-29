@@ -16,6 +16,7 @@ from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.app_view import app_view_note
 from core.chat.content_blocks import ContentBlock, masked_content
 from core.chat.errors import ChatError, QueueItemSteeringError
+from core.chat.file_mentions import MentionRead, record_mention_reads
 from core.chat.messages import (
     ChatMessage,
     InputOrigin,
@@ -34,12 +35,13 @@ from core.sessions import (
     WorkingProjectChoice,
 )
 from core.sessions.errors import SessionNotFoundError
-from core.tools.file_state import FileRead
 from core.utils.ids import new_id
+from core.utils.ssh_authority import ssh_work_allowed
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat.chat import ChatLoop
+    from core.computers.ssh import SshDirectory
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,7 @@ class AccessorInputs:
         run_overrides: AgentOverrides | None = None,
         input_source_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
         ephemeral: bool = False,
         fast_mode: bool = False,
         execution: dict[str, Any] | None = None,
@@ -112,7 +115,7 @@ class AccessorInputs:
         expected_working_project_id: str | None = None,
         source: SessionAddress | None = None,
         expected_source_generation_id: str | None = None,
-        file_reads: Sequence[FileRead] = (),
+        file_reads: Sequence[MentionRead] = (),
     ) -> AccessorChatSubmission:
         await self.restore()
         # Once mutation begins, cancellation waits for both durable acceptance
@@ -131,6 +134,7 @@ class AccessorInputs:
                     input_source_id=input_source_id,
                     working_project_id=working_project_id,
                     ephemeral=ephemeral,
+                    ssh_directory=ssh_directory,
                     fast_mode=fast_mode,
                     execution=execution,
                     input_origin=input_origin,
@@ -160,6 +164,7 @@ class AccessorInputs:
         run_overrides: AgentOverrides | None,
         input_source_id: str | None,
         working_project_id: WorkingProjectChoice,
+        ssh_directory: SshDirectory | None,
         ephemeral: bool,
         fast_mode: bool,
         execution: dict[str, Any] | None,
@@ -173,7 +178,7 @@ class AccessorInputs:
         expected_working_project_id: str | None,
         source: SessionAddress | None,
         expected_source_generation_id: str | None,
-        file_reads: Sequence[FileRead],
+        file_reads: Sequence[MentionRead],
     ) -> AccessorChatSubmission:
         from core.chat.chat import _NewSession, _reject_live_input, _stored_working_project
 
@@ -194,6 +199,7 @@ class AccessorInputs:
                     agent_overrides=agent_overrides or AgentOverrides(),
                     working_project_id=working_project_id,
                     ephemeral=ephemeral,
+                    ssh_directory=ssh_directory,
                     fast_mode=fast_mode,
                     execution=execution,
                     actor=f"input:{input_source_id}" if input_source_id else "rpc",
@@ -202,6 +208,8 @@ class AccessorInputs:
                 else None
             )
             if new is None:
+                if ssh_directory is not None:
+                    raise ChatError("SSH directory selection can accompany only a new Session.")
                 if execution is not None:
                     raise ChatError("Computer selection can accompany only a new Session.")
                 if session_id is None:
@@ -283,6 +291,7 @@ class AccessorInputs:
                     session_id=new.session_id,
                     project_id=project_id,
                     actor=new.actor,
+                    ssh_directory=new.ssh_directory,
                     metadata={
                         **new.metadata(session_agent, None),
                         **({"input_source_id": input_source_id} if input_source_id else {}),
@@ -343,8 +352,7 @@ class AccessorInputs:
                     expected_source_generation_id=expected_source_generation_id,
                     expected_working_project_id=expected_working_project_id,
                 )
-                for path, stamp in file_reads:
-                    deps.file_read_state.record_stamp(session.generation_id, path, stamp)
+                record_mention_reads(deps.file_read_state, session.generation_id, file_reads)
 
             try:
                 item = await deps.run_manager.enqueue(
@@ -460,10 +468,16 @@ class AccessorInputs:
                     raise RunNotFoundError(f"queued item not found: {item_id}")
                 if not item.steerable or item.internal or item.admission.owner is not None:
                     raise ChatError("this queued input cannot steer a Run")
+                patch = {"steering": True}
+                executor = item.executor
+                if isinstance(executor, QueuedChatInput) and not ssh_work_allowed():
+                    patch["allow_ssh"] = False
+                    executor = replace(executor, request=replace(executor.request, allow_ssh=False))
                 if item.admission.accessor_input_id is not None:
                     await self.loop._dependencies.sessions.update_accessor_input_async(
-                        address, item.admission.accessor_input_id, payload_patch={"steering": True}
+                        address, item.admission.accessor_input_id, payload_patch=patch
                     )
+                item.executor = executor
                 return manager.steer_queued(
                     address.agent_id, address.session_id, item_id, project_id=address.project_id
                 )
@@ -478,7 +492,7 @@ class AccessorInputs:
         *,
         input_origin: InputOrigin | None,
         reply_surface: ReplySurface | None,
-        file_reads: Sequence[FileRead],
+        file_reads: Sequence[MentionRead],
     ) -> bool:
         item = self._item(address, item_id)
         if item is None:
@@ -534,10 +548,11 @@ class AccessorInputs:
                     editable=queue_content_is_editable(safe_content),
                 )
                 if updated:
-                    for path, stamp in file_reads:
-                        self.loop._dependencies.file_read_state.record_stamp(
-                            current.admission.expected_session_generation_id, path, stamp
-                        )
+                    record_mention_reads(
+                        self.loop._dependencies.file_read_state,
+                        current.admission.expected_session_generation_id,
+                        file_reads,
+                    )
                 return updated
 
             return await settle_before_cancelling(change())
@@ -560,6 +575,7 @@ def _payload(request: _RunRequest, working_project_id: str | None) -> dict[str, 
     note = request.context_note
     return {
         "format_version": 1,
+        "allow_ssh": request.allow_ssh,
         "message": ChatMessage.user(
             request.content, input_origin=request.input_origin, sender=request.sender
         ).to_dict(),
@@ -593,6 +609,7 @@ def _request(payload: dict[str, Any], *, fallback_notes: Sequence[ChatMessage] =
         note = next((saved for saved in fallback_notes if saved.content == note), note)
     return _RunRequest(
         content=message.content,
+        allow_ssh=payload.get("allow_ssh") is True,
         extension_app_chat=payload.get("extension_app_chat") is True,
         run_overrides=AgentOverrides.from_stored(payload["run_overrides"])
         if "run_overrides" in payload

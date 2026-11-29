@@ -1,4 +1,14 @@
 export default {
+  'computers.useSsh': 'Use SSH',
+  'computers.sshHost': 'SSH host',
+  'computers.sshHostHelp':
+    'The vBot server account must already trust this host and be able to sign in without a prompt.',
+  'computers.sshDirectory': 'Remote working directory',
+  'computers.sshAccessHelp':
+    'To start a Run over SSH, select Full access for the Agent or Session. An inherited permission restriction prevents SSH Runs.',
+  'computers.sshPathPlaceholder': '/srv/project',
+  'computers.chooseSshDirectory': 'Choose SSH directory…',
+  'computers.useDirectory': 'Use directory',
   'computers.server': 'Server',
   'computers.label': 'Computer',
   'computers.offline': 'Offline',

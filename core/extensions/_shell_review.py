@@ -40,13 +40,18 @@ async def review_shell(
     if context.invocation_approved(arguments, cwd=cwd):
         await context.revalidate_permissions()
         return True
+    remote = context.ssh_directory
     prepared: dict[str, Any] = {
-        "platform": "windows" if sys.platform == "win32" else "linux",
+        "platform": remote.platform
+        if remote
+        else ("windows" if sys.platform == "win32" else "linux"),
         "shell": shell,
-        "cwd": cwd.as_posix(),
+        "cwd": remote.resolve(arguments.get("workdir") or ".") if remote else cwd.as_posix(),
         "command": command,
         "evidence": {"environment": dict(environment)},
     }
+    if remote is not None:
+        prepared["evidence"]["ssh_host"] = remote.host
     if context.shell_credential_sources:
         prepared["evidence"]["credential_sources"] = dict(context.shell_credential_sources)
     needs_approval = False
@@ -81,7 +86,11 @@ async def review_shell(
     target = json.dumps(prepared, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     allowed = await context.request_approval(
         "Shell review could not establish that this command is covered by your request.",
-        [ApprovalRequirement.review(target, computer_id="server")],
+        [
+            ApprovalRequirement.review(
+                target, computer_id=remote.computer_id if remote else "server"
+            )
+        ],
         arguments=arguments,
         cwd=cwd,
     )

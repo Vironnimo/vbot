@@ -764,7 +764,8 @@ def _files_state(
     session_projects: dict[str, str | None] | None = None,
 ) -> Any:
     projects = SimpleNamespace(
-        get=lambda project_id: SimpleNamespace(cwd=project_cwd), exists=lambda _id: True
+        get=lambda project_id: SimpleNamespace(cwd=project_cwd, ssh_directory=None),
+        exists=lambda _id: True,
     )
     working_projects = _working_projects(projects, session_projects)
     runtime = SimpleNamespace(
@@ -778,7 +779,10 @@ def _files_state(
             resolve_working_project=working_projects.resolve_working_project,
         ),
         storage=SimpleNamespace(data_dir=data_dir),
-        chat_sessions=_InlineSessionPool(),
+        chat_sessions=SimpleNamespace(
+            run_async=_InlineSessionPool().run_async,
+            working_project=_SessionProjects(session_projects or {}).working_project,
+        ),
     )
     return SimpleNamespace(runtime=runtime)
 
@@ -951,6 +955,12 @@ async def test_files_list_missing_rooted_cwd_maps_error_without_workspace_fallba
     ("params", "code", "data"),
     [
         pytest.param({"limit": 5}, "invalid_request", None, id="unknown-param"),
+        pytest.param(
+            {"ssh_directory": {"host": "lab", "path": "/a"}},
+            "access_denied",
+            None,
+            id="operator-required-for-ssh",
+        ),
         pytest.param({"directory": 3}, "invalid_request", None, id="directory-not-a-string"),
         pytest.param({"directory": "../x"}, "invalid_request", None, id="outside-the-root"),
         pytest.param(

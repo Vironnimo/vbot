@@ -14,8 +14,8 @@ class _Resolver:
     def __init__(self, teams: dict[str, list[SimpleNamespace]]) -> None:
         self._teams = teams
 
-    def team_for_project(self, project_id: str) -> list[SimpleNamespace]:
-        return list(self._teams[project_id])
+    def team_for_project(self, project: SimpleNamespace) -> list[SimpleNamespace]:
+        return list(self._teams[project.project_id])
 
 
 def _member(
@@ -44,7 +44,11 @@ def _runtime(
             ),
         ),
         projects=SimpleNamespace(
-            list=lambda: [SimpleNamespace(project_id=project_id) for project_id in active_teams]
+            get=lambda project_id: SimpleNamespace(project_id=project_id, ssh_directory=None),
+            list=lambda: [
+                SimpleNamespace(project_id=project_id, ssh_directory=None)
+                for project_id in active_teams
+            ],
         ),
         agent_resolver=_Resolver(active_teams),
     )

@@ -5,15 +5,136 @@ from __future__ import annotations
 from typing import Any, cast
 
 from core.computers import ComputerError, normalize_execution
+from core.computers.policy import working_directory_execution
+from core.computers.ssh import SshDirectory
+from core.projects import ProjectNotFoundError
+from core.projects.projects import SshProjectAccessError
 from core.runs import RunAdmissionBlockedError
-from core.sessions import SUBAGENT_PARENT_META_KEY
+from core.sessions import (
+    AGENT_DEFAULT_PROJECT,
+    SUBAGENT_PARENT_META_KEY,
+    SessionAddress,
+    WorkingProjectChoice,
+)
 from core.subagents.links import read_link
+from core.tools.shell import check_ssh_workdir
 from core.utils.workers import settle_before_cancelling
 from server.access import current_principal
+from server.extension_services import is_extension_service_call
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RPC_ERROR_SESSION_BUSY, RpcError
 from server.rpc.event_bridge import publish_session_changed
 from server.rpc.validation import _reject_unsupported, _required_session_address
+
+
+def is_ssh_operator() -> bool:
+    principal = current_principal()
+    return principal is not None and not principal.agent_cli and not is_extension_service_call()
+
+
+def require_ssh_operator() -> None:
+    if not is_ssh_operator():
+        raise RpcError("access_denied", "Only the user can select an SSH working directory.")
+
+
+def optional_ssh_directory(
+    params: dict[str, Any], project_id: str | None, *, label: str = "params"
+) -> SshDirectory | None:
+    if "ssh_directory" not in params:
+        return None
+    require_ssh_operator()
+    if project_id is not None or "working_project_id" in params or "execution" in params:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Choose one working directory for this Session.")
+    raw = params["ssh_directory"]
+    if not isinstance(raw, dict):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{label}.ssh_directory must be an object.")
+    _reject_unsupported(raw, {"host", "path"}, f"{label}.ssh_directory")
+    try:
+        return SshDirectory.from_dict(raw)
+    except ValueError as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
+
+
+async def check_project_ssh_selection(
+    state: Any, project_id: str | None, *, execution: dict[str, Any] | None = None
+) -> SshDirectory | None:
+    """Read the selected Project directory and check its operator grant."""
+    if project_id is None:
+        return None
+    from server.rpc._chat_reads import _CHAT_RPC_WORKERS
+
+    try:
+        project = await _CHAT_RPC_WORKERS.run(state.runtime.projects.get, project_id)
+    except ProjectNotFoundError:
+        # A Session remains readable after its Project was removed. Operations
+        # requiring a repository resolve it again under the Run's SSH ceiling.
+        return None
+    if project.ssh_directory is not None:
+        require_ssh_operator()
+        if execution is not None:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST, "The SSH Project already selects its working computer."
+            )
+    return cast(SshDirectory | None, project.ssh_directory)
+
+
+async def check_existing_ssh_selection(state: Any, address: SessionAddress) -> str | None:
+    """Pin an unprivileged caller to the checked Session while admitting its work."""
+    if is_ssh_operator():
+        return None
+    binding = await state.runtime.chat_sessions.working_project_async(address)
+    if binding.ssh_directory is not None:
+        require_ssh_operator()
+    await check_project_ssh_selection(state, binding.project_id)
+    return cast(str | None, binding.generation_id)
+
+
+async def check_new_ssh_selection(
+    state: Any,
+    agent_id: str,
+    project_id: str | None,
+    requested: WorkingProjectChoice,
+    execution: dict[str, Any] | None,
+) -> WorkingProjectChoice:
+    """Freeze the checked Project choice before an unprivileged draft is created."""
+    if is_ssh_operator() and execution is None:
+        return requested
+    selected = requested
+    if project_id is None and requested is AGENT_DEFAULT_PROJECT:
+        agent = await state.runtime.chat_sessions.run_async(state.runtime.agents.get_raw, agent_id)
+        project_id = agent.root_project_id
+        selected = project_id
+    elif project_id is None and isinstance(requested, str):
+        project_id = requested
+    await check_project_ssh_selection(state, project_id, execution=execution)
+    return selected
+
+
+async def checked_ssh_directory(directory: SshDirectory) -> SshDirectory:
+    from server.rpc._chat_reads import _CHAT_RPC_WORKERS
+
+    try:
+        return await _CHAT_RPC_WORKERS.run(check_ssh_workdir, directory)
+    except (ValueError, OSError) as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
+
+
+def describe_session_execution(state: Any, summary: dict[str, Any]) -> dict[str, Any] | None:
+    """Describe the usable Computer without opening a connection or changing stored grants."""
+    directory = None
+    project_id = summary.get("working_project_id")
+    if project_id is not None:
+        try:
+            directory = state.runtime.projects.get(project_id).ssh_directory
+        except ProjectNotFoundError, SshProjectAccessError:
+            return None
+    elif "ssh_directory" in summary:
+        directory = SshDirectory.from_dict(summary["ssh_directory"])
+    try:
+        return working_directory_execution(summary.get("execution"), directory)
+    except ValueError:
+        # A changed Project can invalidate a stored laptop or delegated SSH grant.
+        return None
 
 
 def optional_execution(
@@ -52,6 +173,8 @@ async def set_session_execution(state: Any, params: dict[str, Any]) -> dict[str,
         # This edit may grant a linked child only computers its Parent grants
         # now. Parent edits alone do not rewrite the child's stored policy;
         # a later delegation send intersects it with the Parent's grants.
+        if state.runtime.agent_resolver.session_ssh_directory(address) is not None:
+            raise ValueError("This Session already has an SSH working directory.")
         if sessions.metadata_value(address, SUBAGENT_PARENT_META_KEY) is not None:
             link = read_link(sessions, address, strict=True)
             if link is None:

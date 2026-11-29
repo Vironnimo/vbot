@@ -11,7 +11,7 @@ from typing import Any, cast
 from core.chat import ChatMessage, CommandDispatcher
 from core.chat.messages import queue_content_is_editable
 from core.runs import ActiveRunError, ChatRunManager, QueuedRunItem, Run, RunCancelledError
-from core.sessions import SessionAddress
+from core.sessions import SessionAddress, SessionWorkingProject
 from core.sessions.errors import AccessorInputConflictError
 from server.events import ServerEventBus
 from server.file_delivery import FileDelivery
@@ -220,6 +220,12 @@ class _InlineSessionPool:
     def __init__(self) -> None:
         self.metadata: JsonObject = {}
 
+    def working_project(self, address: SessionAddress) -> SessionWorkingProject:
+        return SessionWorkingProject(address.project_id)
+
+    async def working_project_async(self, address: SessionAddress) -> SessionWorkingProject:
+        return self.working_project(address)
+
     def get_metadata(self, address: SessionAddress) -> JsonObject:
         return self.metadata
 
@@ -248,7 +254,7 @@ class CurrentSessionAgents:
         self.updates: list[tuple[str, str]] = []
 
     def get(self, agent_id: str) -> SimpleNamespace:
-        return SimpleNamespace(current_session_id=self.current_session_id)
+        return SimpleNamespace(current_session_id=self.current_session_id, root_project_id=None)
 
     get_raw = get
 
@@ -259,6 +265,9 @@ class CurrentSessionAgents:
 def chat_state(loop: _RecordingLoop | None = None, **runtime: Any) -> SimpleNamespace:
     """Minimal server state for chat RPCs: a recording loop, real Runs and event bus."""
     runtime.setdefault("agents", CurrentSessionAgents())
+    runtime.setdefault(
+        "projects", SimpleNamespace(get=lambda _id: SimpleNamespace(ssh_directory=None))
+    )
     state = SimpleNamespace(
         chat_loop=loop or _RecordingLoop(),
         chat_runs=ChatRunManager(),

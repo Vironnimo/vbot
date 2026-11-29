@@ -80,9 +80,14 @@ export function createProjectDialogs({
   function updateAddField(field, value) {
     state.addForm[field] = value;
     state.addError = '';
-    if (field !== 'cwd') {
-      return;
+    if (field === 'ssh_directory') {
+      clearDetect();
+      state.addDetect = null;
+      if (value !== null) return;
+      field = 'cwd';
+      value = state.addForm.cwd;
     }
+    if (field !== 'cwd' || state.addForm.ssh_directory) return;
     state.addDetect = null;
     scheduleDetect(value, (result, detectedCwd) => {
       if (!state.isAddOpen || state.addForm.cwd.trim() !== detectedCwd) {
@@ -93,7 +98,7 @@ export function createProjectDialogs({
   }
 
   async function submitAdd() {
-    if (state.addForm.cwd.trim().length === 0) {
+    if (!state.addForm.ssh_directory && state.addForm.cwd.trim().length === 0) {
       state.addError = t('projects.add.missingCwd');
       return;
     }
@@ -101,9 +106,11 @@ export function createProjectDialogs({
     state.addError = '';
     state.statusMessage = '';
     try {
+      const { cwd, ssh_directory, display_name } = state.addForm;
       const payload = buildAddProjectPayload({
-        cwd: state.addForm.cwd,
-        display_name: state.addForm.display_name,
+        cwd,
+        ssh_directory,
+        display_name,
       });
       const result = await operations.addProject(payload);
       if (!isActive()) {
@@ -231,6 +238,9 @@ export function createProjectDialogs({
   function openRePoint(project) {
     state.rePointProject = project;
     state.rePointCwd = '';
+    state.rePointSshDirectory = project.ssh_directory
+      ? { ...project.ssh_directory }
+      : null;
     state.rePointError = '';
   }
 
@@ -247,7 +257,7 @@ export function createProjectDialogs({
     if (!state.rePointProject) {
       return;
     }
-    if (state.rePointCwd.trim().length === 0) {
+    if (!state.rePointSshDirectory && state.rePointCwd.trim().length === 0) {
       state.rePointError = t('projects.rePoint.missingCwd');
       return;
     }
@@ -258,7 +268,7 @@ export function createProjectDialogs({
       const projectId = state.rePointProject.project_id;
       const result = await operations.setProject(
         projectId,
-        buildRePointPayload(state.rePointCwd),
+        buildRePointPayload(state.rePointCwd, state.rePointSshDirectory),
       );
       if (!isActive()) {
         return;

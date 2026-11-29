@@ -19,6 +19,7 @@ from typing import Any, Literal, Protocol
 
 from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import quote_external_value
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.runs import RunKind
 from core.secrets.agent_secrets import SecretMasker
@@ -50,7 +51,7 @@ class ContextCommandRunner(Protocol):
     """Runs one context command; ``core.tools.watch_checks.WatchCheckRunner`` implements it."""
 
     async def run_context_command(
-        self, command: str, *, workdir: Path, boundary: PermissionBoundary
+        self, command: str, *, workdir: Path | SshDirectory, boundary: PermissionBoundary
     ) -> tuple[int, str]:
         """The command's exit code and output.
 
@@ -65,7 +66,7 @@ class ContextCommands:
 
     scope: ContextScope
     commands: tuple[str, ...]
-    workdir: Path
+    workdir: Path | SshDirectory
 
 
 @dataclass(frozen=True)
@@ -101,9 +102,10 @@ def configured_commands(
     """
     if project is not None:
         commands = tuple(getattr(project, "context_commands", ()) or ())
-        if not commands or project_cwd is None:
+        workdir = project.ssh_directory or project_cwd
+        if not commands or workdir is None:
             return None
-        return ContextCommands("project", commands, project_cwd)
+        return ContextCommands("project", commands, workdir)
     commands = tuple(getattr(agent, "context_commands", ()) or ())
     if not commands:
         return None
@@ -132,7 +134,10 @@ async def run_context_commands(
 
 
 async def _run_one(
-    runner: ContextCommandRunner, command: str, workdir: Path, boundary: PermissionBoundary
+    runner: ContextCommandRunner,
+    command: str,
+    workdir: Path | SshDirectory,
+    boundary: PermissionBoundary,
 ) -> _Outcome:
     try:
         code, output = await runner.run_context_command(command, workdir=workdir, boundary=boundary)
@@ -167,9 +172,15 @@ def context_commands_note(
         if planned.scope == "project"
         else "for your new Sessions in your Workspace"
     )
+    directory = planned.workdir
+    shown = (
+        f"{directory.host}:{directory.path}"
+        if isinstance(directory, SshDirectory)
+        else directory.as_posix()
+    )
     sentences = [
         f"Right after this Session's first message arrived, vBot ran the commands the user "
-        f"set up {owner}, in {planned.workdir.as_posix()}.",
+        f"set up {owner}, in {shown}.",
         "The JSON record holds each command with its exit code and output, or why it did not run.",
         "Use these outputs instead of running the same commands again, unless the state they "
         "show may have changed since.",

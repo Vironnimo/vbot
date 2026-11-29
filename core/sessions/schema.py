@@ -119,6 +119,7 @@ CREATE TABLE sessions (
   metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata_json) AND json_type(metadata_json) = 'object'),
   agent_overrides_json TEXT CHECK (agent_overrides_json IS NULL OR (json_valid(agent_overrides_json) AND json_type(agent_overrides_json) = 'object')),
   working_project_id TEXT,
+  ssh_directory_json TEXT,
   notification_policy TEXT NOT NULL DEFAULT 'all',
   pinned_at TEXT,
   CHECK ((latest_completion_run_key IS NULL) = (latest_completion_status IS NULL)),

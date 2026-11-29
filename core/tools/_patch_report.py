@@ -21,7 +21,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import PurePath
 from typing import Literal
 
 from core.tools._change_preview import _PREVIEW_CONTEXT_LINES, _change_preview
@@ -164,7 +164,7 @@ def _changed_places(before: str, after: str) -> tuple[str, bool]:
 
 
 def file_report(
-    path: Path,
+    path: PurePath,
     label: str,
     kind: str,
     before: str | None,
@@ -201,7 +201,7 @@ def file_report(
     return report
 
 
-def _escaped_breaks(path: Path, lines: list[tuple[int, str]]) -> list[str]:
+def _escaped_breaks(path: PurePath, lines: list[tuple[int, str]]) -> list[str]:
     """Note written lines that hold many escaped line breaks outside a string.
 
     The text is written as sent; the note says that the text after the first

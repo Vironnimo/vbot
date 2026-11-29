@@ -52,6 +52,7 @@ import httpx
 
 from core.agents import default_workspace_dir
 from core.automation.cron import CronWatch, WatchCheckError
+from core.computers.ssh import SshDirectory, ssh_client_cwd
 from core.permissions import (
     CommandChecker,
     PermissionBoundary,
@@ -61,6 +62,7 @@ from core.permissions import (
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress, WorkingProjectChoice
 from core.tools._command_launch import PipeLauncher, ShellProcess
+from core.tools._powershell import PowerShellRequest
 from core.tools._public_http import PublicFetchError, _decoded, fetch_public
 from core.tools.process_tree import ProcessTreeTracker, track_process_tree
 from core.tools.shell import (
@@ -197,7 +199,7 @@ class WatchCheckRunner:
         return text
 
     async def run_context_command(
-        self, command: str, *, workdir: Path, boundary: PermissionBoundary
+        self, command: str, *, workdir: Path | SshDirectory, boundary: PermissionBoundary
     ) -> tuple[int, str]:
         """Run a Session's context ``command`` in ``workdir``; its exit code and output.
 
@@ -206,6 +208,12 @@ class WatchCheckRunner:
         Tool runs it for that Session.
         """
         withheld: Container[str] | None = None
+        if isinstance(workdir, SshDirectory):
+            try:
+                boundary.require_ssh_access()
+            except PermissionDenied as error:
+                raise WatchCheckError(str(error)) from error
+            return await self._run(command, workdir, None, noun="command")
         if boundary.restricted:
             withheld = self._credential_names()
             refused = await self._command_refusal(command, workdir, boundary, withheld)
@@ -220,7 +228,12 @@ class WatchCheckRunner:
         return await self._run(command, workdir, withheld, noun="command")
 
     async def _run(
-        self, command: str, workdir: Path, withheld: Container[str] | None, *, noun: str
+        self,
+        command: str,
+        workdir: Path | SshDirectory,
+        withheld: Container[str] | None,
+        *,
+        noun: str,
     ) -> tuple[int, str]:
         """Run ``command`` in the host shell; its exit code and output.
 
@@ -228,9 +241,16 @@ class WatchCheckRunner:
         PowerShell that did not run it, and a timeout.
         """
         try:
-            start = await _WORKERS.run(
-                _shell_start, command, workdir, withheld, self._protected_folders
-            )
+            if isinstance(workdir, SshDirectory):
+                from core.tools.shell import ssh_shell_start
+
+                start = await _WORKERS.run(ssh_shell_start, workdir, command)
+                client_cwd = ssh_client_cwd()
+            else:
+                start = await _WORKERS.run(
+                    _shell_start, command, workdir, withheld, self._protected_folders
+                )
+                client_cwd = workdir
         except HostShellMissingError as error:
             raise WatchCheckError(f"The {noun} did not run: {error}") from error
         except UnicodeEncodeError:
@@ -240,7 +260,7 @@ class WatchCheckRunner:
         try:
             process = await self._launcher.launch(
                 start.argv,
-                workdir,
+                client_cwd,
                 start.env,
                 self._tracker,
                 start.request,
@@ -264,7 +284,12 @@ class WatchCheckRunner:
             await settle_before_cancelling(_WORKERS.run(_release, process))
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
-        if (problem := _not_run_problem(code, start, workdir, noun)) is not None:
+        if isinstance(workdir, SshDirectory) and code == 255:
+            raise WatchCheckError(
+                f"The SSH connection to {workdir.host} ended; the command outcome is unknown",
+                transient=False,
+            )
+        if (problem := _not_run_problem(code, start, client_cwd, noun)) is not None:
             raise WatchCheckError(problem)
         return code, output.text()
 
@@ -408,8 +433,20 @@ class WatchCheckRunner:
             )
             if working_project is not None:
                 project = await _WORKERS.run(self._projects.get, working_project)
+                if project.ssh_directory is not None:
+                    raise WatchCheckError("Command checks require a server working directory.")
                 path = Path(project.cwd)
             else:
+                if (
+                    session_id is not None
+                    and (
+                        await self._sessions.working_project_async(
+                            SessionAddress(project_id, agent_id, session_id)
+                        )
+                    ).ssh_directory
+                    is not None
+                ):
+                    raise WatchCheckError("Command checks require a server working directory.")
                 workspace = getattr(agent, "workspace", None)
                 path = (
                     Path(workspace)
@@ -482,7 +519,11 @@ def _release(process: ShellProcess) -> None:
 
 def _not_run_problem(code: int, start: HostShellStart, workdir: Path, noun: str) -> str | None:
     """Why PowerShell did not run the command behind exit ``code``, or ``None``."""
-    reason = start.request.not_run_codes.get(code) if start.request is not None else None
+    reason = (
+        start.request.not_run_codes.get(code)
+        if isinstance(start.request, PowerShellRequest)
+        else None
+    )
     if reason == "workdir_unavailable":
         return f"The {noun} did not run: PowerShell could not enter {workdir}"
     if reason == "language_mode_unavailable":

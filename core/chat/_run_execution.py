@@ -71,6 +71,7 @@ from core.chat.usage import (
     latest_session_context_usage,
 )
 from core.chat.wire_shaping import _strip_assistant_reasoning_fields, extend_request_with_notes
+from core.computers.policy import delegated_ssh_authority
 from core.extensions import HookContext, SessionRequestContext
 from core.performance import measure, session_track
 from core.providers.errors import ProviderUsageLimitError
@@ -92,6 +93,7 @@ from core.tools.scratch_areas import ScratchUnavailableError
 from core.utils.errors import ConfigError, ProviderError, VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import admitted_ssh_scope
 from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
@@ -138,18 +140,25 @@ class RunExecution:
         run: Run,
         request: _RunRequest,
     ) -> ChatMessage:
-        with measure(
-            "chat.run",
-            track=session_track(run.agent_id, run.session_id, run.project_id),
-            name="run",
-            args={"run_id": run.id, "run_kind": str(run.run_kind)},
+        address = SessionAddress(run.project_id, run.agent_id, run.session_id)
+        metadata = await self._dependencies.sessions.get_metadata_async(address)
+        authority = delegated_ssh_authority(metadata) if request.allow_ssh else False
+        with (
+            measure(
+                "chat.run",
+                track=session_track(run.agent_id, run.session_id, run.project_id),
+                name="run",
+                args={"run_id": run.id, "run_kind": str(run.run_kind)},
+            ),
+            admitted_ssh_scope(authority),
         ):
-            return await self._execute_admitted_run(run, request)
+            return await self._execute_admitted_run(run, request, metadata)
 
     async def _execute_admitted_run(
         self,
         run: Run,
         request: _RunRequest,
+        metadata: dict[str, Any],
     ) -> ChatMessage:
         run.internal = request.internal
         extension_registry = self._dependencies.get_extension_registry()
@@ -192,6 +201,7 @@ class RunExecution:
                 request,
                 session=session,
                 session_snapshot=session_snapshot,
+                metadata=metadata,
             )
             if self._compaction_service is not None:
                 run.set_compaction_state("idle")
@@ -685,12 +695,16 @@ class RunExecution:
     def _configured_context_commands(self, context: _RunExecutionContext) -> ContextCommands | None:
         """The commands of the Run's Working Project or Identity Agent. Blocking."""
         working_project_id = context.run.working_project_id
+        if working_project_id is None and context.ssh_directory is not None:
+            # Identity Agent commands are configured for its own Workspace.
+            return None
+        project = (
+            self._dependencies.projects.get(working_project_id) if working_project_id else None
+        )
+        if project is not None and project.ssh_directory != context.ssh_directory:
+            raise ChatError("The Project working directory changed during this Run.")
         return configured_commands(
-            project=(
-                self._dependencies.projects.get(working_project_id)
-                if working_project_id is not None
-                else None
-            ),
+            project=project,
             project_cwd=context.project_cwd,
             agent=context.agent,
             workspace=_agent_workspace(context.agent, Path(self._dependencies.storage.data_dir)),

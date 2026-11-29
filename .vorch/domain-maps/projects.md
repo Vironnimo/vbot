@@ -24,7 +24,7 @@ The format-neutral definition of one Team member that a Source adapter reads fro
 
 ## Boundary & Invariants
 
-- `project_id` is stable and names the Project Anchor; `cwd` is a mutable pointer to the repository. Repository equality and working-directory equality never establish Project identity.
+- `project_id` is stable and names the Project Anchor; `cwd` is a mutable pointer to the repository. An SSH Project also specifies its host. Its `cwd` belongs to that host: use `local_cwd` for server execution and `repository_root()` only to read configuration (`projects/configuration.md` -> SSH repositories). Repository equality and working-directory equality never establish Project identity.
 - Project-owned state lives under the data directory. The repository and every Skill folder Source are read-only configuration sources: adapters may read their Agent and Skill files, but removal archives only the Project Anchor and never deletes or modifies their content.
 - A Project combines ordered, switchable Sources for Agents and Skills. Earlier active names win; shadowed definitions and unreadable inputs remain visible. New Sources activate on detection unless an active Agent/Skill name collides. Instruction files are no Sources: the version 1 converter turns old `*.instructions` selections into `auto_load` entries (`projects/configuration.md` -> Format conversion).
 - `project.json` owns Project defaults, the Skill selection (the Project's Skill ceiling), and per-Agent overrides. Runtime resolution combines those values with freshly read repository Agent configuration and global defaults; it does not copy repository Agent files into the Project Anchor.

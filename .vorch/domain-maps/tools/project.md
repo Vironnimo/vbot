@@ -20,6 +20,8 @@ There is no `tool:project` System Prompt block or registration. The Tool descrip
 - Display shows `Project Context loaded.` with the path, any partial-load warning, and `data.content` by reference. Failures show their actionable error.
 - Chat recovers the latest successful activation from `data.status == "loaded"` and `data.project_id` (`core/sessions/history.py::project_tool_context_id`). A partial success still activates the Project's effective Skill set; a failure loads no new Project Context and leaves the previous activation intact.
 
+For an SSH Project, the Tool checks the Session's exact SSH binding and requires Full Access before opening its Project configuration snapshot. `project_path` and Shell guidance use the remote host's spelling and Shell. A mismatched binding returns `project_work_location_mismatch` and directs the Agent to ask the user for a Session in that Project.
+
 ## Errors
 
 All handler failures say no new Project Context was loaded, identify the input or Project, and give a next step. OS text, validator diagnostics, and internal exception details remain in logs.

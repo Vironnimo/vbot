@@ -25,6 +25,7 @@ from core.tools import (
     builtin_payload_owner,
     edit_tool_siblings,
 )
+from core.tools._tool_context import WorkedPath
 from core.tools.availability import (
     resolve_tool_access,
 )
@@ -33,6 +34,7 @@ from core.utils.ids import new_id
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
     from core.skills.skills import SkillRegistry
 
 
@@ -71,6 +73,7 @@ class ToolDispatchContext:
     approval_ancestors: Callable[[SessionAddress], Awaitable[list[SessionAddress]]] | None = None
     execution: JsonObject = field(default_factory=lambda: normalize_execution(None))
     project_cwd: Path | None = None
+    ssh_directory: SshDirectory | None = None
     project_id: str | None = None
     skill_project_id: str | None = None
     skill_registry: SkillRegistry | None = None
@@ -125,7 +128,7 @@ class ToolDispatchContext:
     _tool_loads: list[tuple[str, tuple[str, ...]]] = field(
         default_factory=list, init=False, repr=False, compare=False
     )
-    _worked_paths: list[tuple[str, tuple[Path, ...]]] = field(
+    _worked_paths: list[tuple[str, tuple[WorkedPath, ...]]] = field(
         default_factory=list, init=False, repr=False, compare=False
     )
     _invocation_keys: dict[str, int] = field(
@@ -253,12 +256,12 @@ class ToolDispatchContext:
         """Keep the Tools a successful ``load_tools`` call loaded, for its Result's batch."""
         self._tool_loads.append((tool_call_id, tuple(names)))
 
-    def record_worked_paths(self, tool_call_id: str, paths: Sequence[Path]) -> None:
+    def record_worked_paths(self, tool_call_id: str, paths: Sequence[WorkedPath]) -> None:
         """Keep the paths a finished call worked in, for its Result's batch."""
         self._worked_paths.append((tool_call_id, tuple(paths)))
 
     @property
-    def worked_paths(self) -> tuple[tuple[str, tuple[Path, ...]], ...]:
+    def worked_paths(self) -> tuple[tuple[str, tuple[WorkedPath, ...]], ...]:
         """``(tool_call_id, absolute paths)`` of each call that recorded paths."""
         return tuple(self._worked_paths)
 

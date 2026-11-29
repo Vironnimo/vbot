@@ -152,8 +152,8 @@ class RequestBuilder:
         """Resolve a working Project cwd, failing closed when unavailable."""
         if project_id is None:
             return None
-        cwd = Path(self._dependencies.projects.get(project_id).cwd)
-        if not cwd.is_dir():
+        cwd = self._dependencies.projects.get(project_id).local_cwd
+        if cwd is not None and not cwd.is_dir():
             raise ChatError(f"Project repository is unavailable: {cwd}")
         return cwd
 
@@ -388,6 +388,7 @@ class RequestBuilder:
         """The System Prompt inputs dynamic blocks render from, for builds and pins alike."""
         return {
             "project_context": inputs.project_context,
+            "ssh_directory": inputs.ssh_directory,
             "working_project_context": inputs.working_project_context,
             "soul_context": inputs.soul_context,
             "memory_files_context": inputs.memory_files_context,
@@ -528,6 +529,7 @@ class RequestBuilder:
                     else inputs.tool_route_model_family
                 ),
                 route_on_demand=inputs.tool_route_on_demand_tools,
+                ssh_directory=inputs.ssh_directory,
                 told=pin.names if pin is not None else (),
             )
         if pin is None:
@@ -660,6 +662,7 @@ class RequestBuilder:
             prompt_blocks,
             tool_loads,
             effort,
+            model_shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
         )
 
     async def rebuild_live_request_state(

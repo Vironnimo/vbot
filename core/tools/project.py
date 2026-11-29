@@ -9,7 +9,6 @@ import json
 import stat
 from collections.abc import Callable, Sequence
 from difflib import get_close_matches
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.memory import MemoryError, MemoryService
@@ -47,6 +46,7 @@ from core.utils.file_status import stat_or_none
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
+from core.utils.ssh_authority import ssh_work_scope
 
 if TYPE_CHECKING:
     from core.prompts.blocks import PromptFileIssue
@@ -117,12 +117,24 @@ def make_project_handler(
     def load(context: ToolContext, project: Project) -> JsonObject:
         from core.prompts import ProjectPromptContext
 
-        project_path = model_path(project.cwd)
-        # Loading reads the Project's files, so the rules must permit reading its folder.
-        refusal = context.permission_access.check_path(project.cwd, "read")
-        if refusal is not None:
-            raise PermissionDenied(refusal)
-        status = stat_or_none(project.cwd)
+        project_path = (
+            project.ssh_directory.display_path if project.ssh_directory else model_path(project.cwd)
+        )
+        if project.ssh_directory != context.ssh_directory:
+            return tool_failure(
+                "project_work_location_mismatch",
+                f"{_NO_LOAD} This Project uses a different working location. "
+                "Ask the user to start a Session in that Project.",
+                retryable=False,
+            )
+        if project.ssh_directory:
+            context.permissions.require_ssh_access()
+        else:
+            refusal = context.permission_access.check_path(project.cwd, "read")
+            if refusal is not None:
+                raise PermissionDenied(refusal)
+        root = project.repository_root()
+        status = stat_or_none(root)
         if status is None:
             return tool_failure(
                 "project_path_missing",
@@ -146,7 +158,7 @@ def make_project_handler(
         refused: list[str] = []
         permitted: list[str] = []
         for name in project.instruction_files:
-            path = Path(project.cwd) / name
+            path = root / name
             if context.permissions.check_path(path, "read") is None or (
                 context.permission_access.search_read_allowed(path, project.cwd)
             ):
@@ -155,7 +167,11 @@ def make_project_handler(
                 refused.append(f"Not included: {model_path(path)} {_REFUSED_FILE}")
         rendered_files = renderer.render_project_files(
             ProjectPromptContext.from_project(
-                project.project_id, project.display_name, project.cwd, permitted
+                project.project_id,
+                project.display_name,
+                root,
+                permitted,
+                ssh_directory=project.ssh_directory,
             ),
             tool_available=context.can_call,
             on_read=read_paths.append,
@@ -206,8 +222,8 @@ def make_project_handler(
             data["note"] = "Some Project instruction files were not included." + (
                 "\n" + "\n".join(notices) if notices else " See the file notices below."
             )
-        for path, stamp in read_paths:
-            file_state.record_stamp(context.session_generation_id, path, stamp)
+        for file_key, stamp in read_paths:
+            file_state.record_stamp(context.session_generation_id, file_key, stamp)
         return tool_success(data)
 
     def project_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
@@ -233,8 +249,14 @@ def make_project_handler(
             if PROJECT_ID_PATTERN.fullmatch(project_id) is None:
                 raise ProjectNotFoundError(project_id)
             project = projects.get(project_id)
-            subject += f" at {model_path(project.cwd)}"
-            return load(context, project)
+            location = (
+                project.ssh_directory.display_path
+                if project.ssh_directory
+                else model_path(project.cwd)
+            )
+            subject += f" at {location}"
+            with ssh_work_scope(context.ssh_directory or False):
+                return load(context, project)
         except PermissionDenied:
             # Tool execution reports the refusal as permission_denied.
             raise
@@ -401,9 +423,14 @@ def register_project_tool(
         except Exception:
             # The handler owns the Project-specific failure and logging.
             return
-        await authorize_paths(
-            context, [(project.cwd, "read", {"filtered": True})], arguments=arguments
-        )
+        if project.ssh_directory != context.ssh_directory:
+            return  # The handler reports the mismatch before opening either repository.
+        if project.ssh_directory:
+            context.permissions.require_ssh_access()
+        else:
+            await authorize_paths(
+                context, [(project.cwd, "read", {"filtered": True})], arguments=arguments
+            )
 
         async def unchanged() -> None:
             try:
@@ -412,7 +439,7 @@ def register_project_tool(
                 raise ToolContractError(
                     "The Project changed while it was being loaded. Call project again."
                 ) from error
-            if current.cwd != project.cwd:
+            if current.cwd != project.cwd or current.ssh_directory != project.ssh_directory:
                 raise ToolContractError(
                     "The Project changed while it was being loaded. Call project again."
                 )
@@ -468,9 +495,10 @@ def _render_project_context(
     if any(context.can_call(name) for name in ("read", "edit", "write", "apply_patch")):
         preamble += " For file work in this Project, use absolute file paths."
     if context.can_call("bash"):
+        shell_name = context.ssh_directory.shell_name if context.ssh_directory else SHELL_MODEL_NAME
         preamble += (
             " For shell work in this Project, set `workdir` to `project_path` "
-            f"on each `{SHELL_MODEL_NAME}` call."
+            f"on each `{shell_name}` call."
         )
     if context.can_call("skill") and context.skill_project_id != project.project_id:
         preamble += " Project Skills now resolve from this Project."

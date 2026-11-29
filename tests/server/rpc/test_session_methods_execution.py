@@ -9,13 +9,20 @@ from typing import Any
 import pytest
 
 from core.computers import ComputerError, ComputerInfo
+from core.computers.ssh import SshDirectory
 from core.sessions import SessionAddress
 from core.subagents.links import link_session
 from core.tools import ToolContext, tool_success
 from server.access import bound_principal
 from server.access._principal import HOST
 from tests.core.chat.chat_loop_tools_test_support import final, tool_turn
-from tests.server.rpc_test_support import StubAdapter, make_state, rpc_error, rpc_result
+from tests.server.rpc_test_support import (
+    StubAdapter,
+    StubProject,
+    make_state,
+    rpc_error,
+    rpc_result,
+)
 
 SERVER = {"computer_id": "server", "allowed_computer_ids": ["server"]}
 LAPTOP = {"computer_id": "laptop", "allowed_computer_ids": ["laptop", "server"]}
@@ -81,22 +88,41 @@ async def test_only_an_operator_can_grant_known_computers_to_an_idle_session(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["chat.send", "chat.stream"])
+@pytest.mark.parametrize(
+    ("method", "ssh"), [("chat.send", False), ("chat.stream", False), ("chat.send", True)]
+)
 async def test_new_session_selection_is_persisted_before_its_first_tool_call(
-    tmp_path: Path, method: str
+    tmp_path: Path, method: str, ssh: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _state(tmp_path, StubAdapter([tool_turn(("call_1", "probe")), final("Done")]))
     observed: list[dict[str, Any]] = []
+    directory = SshDirectory("devbox", "/srv/shop")
+    checked = []
+
+    def check(request: SshDirectory) -> SshDirectory:
+        checked.append(request)
+        return directory
+
+    monkeypatch.setattr(SshDirectory, "checked", check)
+    selection = (
+        {"ssh_directory": {"host": directory.host, "path": directory.path}}
+        if ssh
+        else {"execution": LAPTOP}
+    )
+    expected = (
+        {"computer_id": directory.computer_id, "allowed_computer_ids": [directory.computer_id]}
+        if ssh
+        else LAPTOP
+    )
 
     def probe(context: ToolContext, _arguments: Any) -> Any:
         observed.append(context.execution)
-        assert (
-            state.runtime.chat_sessions.metadata_value(
-                SessionAddress(context.project_id, context.agent_id, context.session_id),
-                "execution",
-            )
-            == LAPTOP
-        )
+        address = SessionAddress(context.project_id, context.agent_id, context.session_id)
+        if ssh:
+            assert state.runtime.chat_sessions.working_project(address).ssh_directory == directory
+            assert context.ssh_directory == directory
+        else:
+            assert state.runtime.chat_sessions.metadata_value(address, "execution") == LAPTOP
         return tool_success({})
 
     state.runtime.tools.register("probe", "Probe.", {"type": "object"}, probe)
@@ -104,23 +130,25 @@ async def test_new_session_selection_is_persisted_before_its_first_tool_call(
         "agent_id": "coder",
         "content": "Work",
         "input_id": "first-input",
-        "new_session": {"session_id": "s1", "execution": LAPTOP},
+        "new_session": {"session_id": "s1", **selection},
     }
     denied = await rpc_error(state, method, **params)
     assert denied["code"] == "access_denied"
     with bound_principal(HOST):
         submitted = await rpc_result(state, method, **params)
     await state.chat_runs.get(submitted["run_id"]).wait()
-    assert observed == [LAPTOP]
+    assert observed == [expected]
     with bound_principal(HOST):
         repeated = await rpc_result(state, method, **params)
     assert repeated["run_id"] == submitted["run_id"]
-    assert observed == [LAPTOP]
+    assert checked == ([directory] if ssh else [])
+    assert observed == [expected]
 
 
 @pytest.mark.asyncio
 async def test_creating_and_forking_a_session_preserve_its_operator_selection(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = _state(tmp_path)
     params = {"agent_id": "coder", "session_id": "s1", "execution": LAPTOP}
@@ -133,6 +161,65 @@ async def test_creating_and_forking_a_session_preserve_its_operator_selection(
     fork = await state.runtime.chat_sessions.fork(source)
     result = await rpc_result(state, "session.get", agent_id="coder", session_id=fork.id)
     assert result["session"]["execution"] == LAPTOP
+
+    requested = {"host": "devbox", "path": "/alias"}
+    canonical = SshDirectory("devbox", "/srv/shop")
+    ssh_params = {"agent_id": "coder", "session_id": "ssh", "ssh_directory": requested}
+    monkeypatch.setattr(SshDirectory, "checked", lambda self: canonical)
+    assert (await rpc_error(state, "session.create", **ssh_params))["code"] == "access_denied"
+    with bound_principal(HOST, agent_cli=True):
+        assert (await rpc_error(state, "session.create", **ssh_params))["code"] == "access_denied"
+    with bound_principal(HOST):
+        for conflict in ({"working_project_id": None}, {"execution": SERVER}):
+            assert (await rpc_error(state, "session.create", **ssh_params, **conflict))[
+                "code"
+            ] == "invalid_request"
+        created = await rpc_result(state, "session.create", **ssh_params)
+        assert created["ssh_directory"] == canonical.to_dict()
+        assert created["execution"]["computer_id"] == canonical.computer_id
+        state.runtime.projects.add(StubProject("shared", "Shared", "", ssh_directory=canonical))
+        project_session = await rpc_result(
+            state, "session.create", agent_id="coder", working_project_id="shared"
+        )
+        assert project_session["execution"] == created["execution"]
+        saved = await rpc_result(
+            state, "session.get", agent_id="coder", session_id=project_session["session_id"]
+        )
+        assert saved["session"]["execution"] == created["execution"]
+        assert "ssh_directory" not in saved["session"]
+        assert (
+            await rpc_error(
+                state, "session.set_execution", agent_id="coder", session_id="ssh", execution=LAPTOP
+            )
+        )["code"] == "invalid_request"
+    # The native SFTP and shell marker probes passed, but this Windows policy
+    # rejects the one-shot runner. Do not create a broken Session.
+    from core.computers import _ssh_process
+
+    windows = SshDirectory("devbox", "C:/shop", "windows")
+    monkeypatch.setattr(SshDirectory, "checked", lambda self: windows)
+    checked_guards: list[bytes] = []
+
+    def refuse_guards(argv: list[str], marker: bytes, *, request: bytes) -> bool:
+        assert argv[-2] == windows.host
+        assert marker == b"vbot-ssh-guards"
+        checked_guards.append(request)
+        return False
+
+    monkeypatch.setattr(_ssh_process, "probe_command", refuse_guards)
+    with bound_principal(HOST):
+        failure = await rpc_error(
+            state, "session.create", agent_id="coder", session_id="windows", ssh_directory=requested
+        )
+    assert failure["code"] == "invalid_request" and "command guards" in failure["message"]
+    assert len(checked_guards) == 1 and checked_guards[0].endswith(b"\n.\n")
+    remote_fork = await state.runtime.chat_sessions.fork(SessionAddress(None, "coder", "ssh"))
+    result = await rpc_result(state, "session.get", agent_id="coder", session_id=remote_fork.id)
+    assert result["session"]["ssh_directory"] == canonical.to_dict()
+    assert result["session"]["execution"] == {
+        "computer_id": canonical.computer_id,
+        "allowed_computer_ids": [canonical.computer_id],
+    }
 
 
 @pytest.mark.asyncio

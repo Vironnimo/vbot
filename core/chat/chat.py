@@ -26,6 +26,7 @@ from core.chat.errors import (
     ChatSessionError,
     CompactionUnavailableError,
 )
+from core.chat.file_mentions import MentionRead
 from core.chat.messages import (
     ChatMessage,
     InputOrigin,
@@ -41,6 +42,7 @@ from core.chat.model_resolution import (
 from core.chat.request_runner import WireRequestRunner
 from core.compaction.run_coordination import CompactionRunCoordinator
 from core.computers import normalize_execution
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionCeiling
 from core.projects import AgentOverrides
 from core.runs import (
@@ -67,12 +69,12 @@ from core.sessions import (
     editable_session_message_index,
 )
 from core.sessions.errors import SessionNotFoundError
-from core.tools.file_state import FileRead
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, ReflectionNotifier, SessionTitleNotifier
     from core.compaction import CompactionService
+    from core.computers.ssh import SshDirectory
 
 _LOGGER = get_logger("chat")
 
@@ -95,6 +97,7 @@ class _NewSession:
     working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT
     ephemeral: bool = False
     fast_mode: bool = False
+    ssh_directory: SshDirectory | None = None
     execution: JsonObject | None = None
 
     def metadata(self, agent: Any, permission_ceiling: PermissionCeiling | None) -> JsonObject:
@@ -179,6 +182,7 @@ class ChatLoop:
         input_source_id: str | None = None,
         expected_generation_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
         ephemeral: bool = False,
         fast_mode: bool = False,
         execution: JsonObject | None = None,
@@ -187,7 +191,7 @@ class ChatLoop:
         project_id: str | None = None,
         context_note: str | ChatMessage | None = None,
         ui_context: dict[str, str | list[str]] | None = None,
-        file_reads: Sequence[FileRead] = (),
+        file_reads: Sequence[MentionRead] = (),
     ) -> AccessorChatSubmission:
         """Commit normal Accessor input and install it in the shared Run Queue."""
         return await self._accessor_inputs.submit(
@@ -205,6 +209,7 @@ class ChatLoop:
             ephemeral=ephemeral,
             fast_mode=fast_mode,
             execution=execution,
+            ssh_directory=ssh_directory,
             input_origin=input_origin,
             reply_surface=reply_surface,
             project_id=project_id,
@@ -274,7 +279,7 @@ class ChatLoop:
         *,
         input_origin: InputOrigin | None = None,
         reply_surface: ReplySurface | None = None,
-        file_reads: Sequence[FileRead] = (),
+        file_reads: Sequence[MentionRead] = (),
     ) -> bool:
         """Persist edited captured input before replacing its queued executor."""
         return await self._accessor_inputs.update(
@@ -468,6 +473,7 @@ class ChatLoop:
         agent_overrides: AgentOverrides | None = None,
         run_overrides: AgentOverrides | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
         ephemeral: bool = False,
         execution: JsonObject | None = None,
         actor: str | None = None,
@@ -522,6 +528,7 @@ class ChatLoop:
                 working_project_id=working_project_id,
                 ephemeral=ephemeral,
                 execution=execution,
+                ssh_directory=ssh_directory,
             ),
             internal=internal,
             input_origin=input_origin,
@@ -921,6 +928,7 @@ class ChatLoop:
                     project_id=project_id,
                     actor=new_session.actor,
                     metadata=new_session.metadata(session_agent, permission_ceiling),
+                    ssh_directory=new_session.ssh_directory,
                     working_project_id=_stored_working_project(project_id, working_project_id),
                 )
             elif session is None:
@@ -1230,11 +1238,15 @@ class ChatLoop:
             )
 
     async def preview_tool_definitions(
-        self, agent: Any, *, session_tool_grants: Sequence[str] = ()
+        self,
+        agent: Any,
+        *,
+        session_tool_grants: Sequence[str] = (),
+        ssh_directory: SshDirectory | None = None,
     ) -> list[JsonObject]:
         """Inspect production Tool visibility without starting a Run or calling a Model."""
         return await self._requests.tool_catalog.preview_tool_definitions(
-            agent, session_tool_grants=session_tool_grants
+            agent, session_tool_grants=session_tool_grants, ssh_directory=ssh_directory
         )
 
     def account_credentials_changed(

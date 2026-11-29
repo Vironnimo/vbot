@@ -14,6 +14,7 @@ from core.automation.cron import (
 )
 from core.projects import format_agent_address
 from core.sessions import AGENT_DEFAULT_PROJECT
+from server.rpc._session_execution import is_ssh_operator
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
@@ -135,6 +136,7 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
                 watch=watch,
                 email=email,
                 actor="rpc",
+                allowed_ssh_directory="operator" if is_ssh_operator() else None,
                 **_execution_fields(params, creating=True),
                 **event_fields,
             )
@@ -302,7 +304,12 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
     try:
         # Any update may select another Agent, Project or Session.
         async with _agent_reference_lock(state):
-            job = await state.runtime.cron_service.update_job(job_id, actor="rpc", **updates)
+            job = await state.runtime.cron_service.update_job(
+                job_id,
+                actor="rpc",
+                allowed_ssh_directory="operator" if is_ssh_operator() else None,
+                **updates,
+            )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return _cron_job_response(state.runtime.cron_service, job)
@@ -352,7 +359,9 @@ async def _cron_enable(state: Any, params: JsonObject) -> JsonObject:
 
     job_id = _required_string(params, "id")
     try:
-        job = await state.runtime.cron_service.enable_job(job_id, actor="rpc")
+        job = await state.runtime.cron_service.enable_job(
+            job_id, actor="rpc", allowed_ssh_directory="operator" if is_ssh_operator() else None
+        )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return _cron_job_response(state.runtime.cron_service, job)

@@ -20,7 +20,7 @@ from core.channels import ChannelConfigError
 from core.chat.commands import create_side_chat
 from core.chat.messages import ChatMessage
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
-from core.computers import normalize_execution
+from core.computers.policy import working_directory_execution
 from core.projects import (
     AGENT_OVERRIDE_FIELDS,
     AgentOverrides,
@@ -50,7 +50,15 @@ from server.events import (
     RESOURCE_KIND_AGENTS,
     RESOURCE_KIND_PROJECTS,
 )
-from server.rpc._session_execution import optional_execution, set_session_execution
+from server.rpc._session_execution import (
+    check_existing_ssh_selection,
+    check_project_ssh_selection,
+    checked_ssh_directory,
+    describe_session_execution,
+    optional_execution,
+    optional_ssh_directory,
+    set_session_execution,
+)
 from server.rpc._session_reads import resolve_session, show_session
 from server.rpc.agent_refs import _agent_reference_lock, _guard_agent_lifecycle
 from server.rpc.archive_methods import not_purged, purge_permanently
@@ -187,7 +195,12 @@ async def _create_session(
         )
     overrides = _optional_agent_overrides(params, allow_clear=False)
     execution = optional_execution(state, params)
-    requested_project = _optional_working_project(params, project_id)
+    directory = optional_ssh_directory(params, project_id)
+    if directory is not None:
+        directory = await checked_ssh_directory(directory)
+    requested_project = (
+        None if directory is not None else _optional_working_project(params, project_id)
+    )
     chat_sessions = state.runtime.chat_sessions
     resolver = state.runtime.agent_resolver
     working_project_id: str | None = None
@@ -198,6 +211,7 @@ async def _create_session(
             session_id=session_id,
             project_id=project_id,
             actor="rpc",
+            ssh_directory=directory,
             working_project_id=working_project_id if project_id is None else None,
             metadata={
                 **(initial_metadata or {}),
@@ -217,6 +231,7 @@ async def _create_session(
             # One resolver seam validates both sources: identity agents through the
             # store, project agents through the team scan. The session is then created
             # under the matching anchor (identity dir vs. project anchor).
+            await check_project_ssh_selection(state, project_id, execution=execution)
             agent = await resolver.resolve_agent_async(
                 project_id,
                 agent_id,
@@ -233,6 +248,9 @@ async def _create_session(
             # Project; a Team Agent's Session in its Team's Project.
             working_project_id = await resolver.resolve_working_project_async(
                 project_id, agent, requested=requested_project
+            )
+            project_directory = await check_project_ssh_selection(
+                state, working_project_id, execution=execution
             )
             await preparation.bind_working_project(working_project_id)
             session = await chat_sessions.run_async(create_session)
@@ -252,8 +270,11 @@ async def _create_session(
     response["agent_overrides"] = AgentOverrides(**(overrides or {})).capture(agent).as_dict()
     if include_generation:
         response["generation_id"] = session.generation_id
-    if execution is not None:
-        response["execution"] = execution
+    if directory is not None:
+        response["ssh_directory"] = directory.to_dict()
+    effective_directory = directory or project_directory
+    if execution is not None or effective_directory is not None:
+        response["execution"] = working_directory_execution(execution, effective_directory)
     return response
 
 
@@ -728,12 +749,15 @@ async def _get_session(state: Any, params: JsonObject) -> JsonObject:
     address = _required_session_address(params)
     try:
         chat_sessions = state.runtime.chat_sessions
-        summary = await chat_sessions.run_async(chat_sessions.summary, address)
-        execution = (
-            normalize_execution(await chat_sessions.metadata_value_async(address, "execution"))
-            if summary is not None
-            else None
-        )
+
+        def read() -> JsonObject | None:
+            summary = chat_sessions.summary(address, metadata_keys=("execution",))
+            if summary is None:
+                return None
+            summary["execution"] = describe_session_execution(state, summary)
+            return cast(JsonObject, summary)
+
+        summary = await chat_sessions.run_async(read)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     if summary is None:
@@ -743,7 +767,6 @@ async def _get_session(state: Any, params: JsonObject) -> JsonObject:
     session.pop("project_id", None)
     session.pop(COMPACTION_POLICY_META_KEY, None)
     session["agent_address"] = format_agent_address(address.agent_id, address.project_id)
-    session["execution"] = execution
     return {"session": session}
 
 
@@ -1012,6 +1035,8 @@ async def _fork_session(state: Any, params: JsonObject) -> JsonObject:
     try:
         # Resolve both endpoints through the one seam so an unknown source or
         # target agent fails before any file work (mirrors session.create/delete).
+        generation = await check_existing_ssh_selection(state, source_address)
+        await check_project_ssh_selection(state, target_project_id)
         await resolver.resolve_agent_async(source_project_id, source_agent_id, require_model=False)
         if re_homed:
             await resolver.resolve_agent_async(
@@ -1019,6 +1044,7 @@ async def _fork_session(state: Any, params: JsonObject) -> JsonObject:
             )
         fork = await state.runtime.chat_sessions.fork(
             source_address,
+            expected_source_generation_id=generation,
             target_agent_id=target_agent_id if target_explicit else None,
             # Without a target the fork stays in the source's scope, which for a
             # Project Session is its Project.

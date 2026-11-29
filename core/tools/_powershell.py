@@ -694,6 +694,56 @@ def powershell_bootstrap(cache_dir: Path | None = None) -> str:
     )
 
 
+@functools.cache
+def _remote_bootstrap_line() -> bytes:
+    bootstrap = (
+        LANGUAGE_MODE_STATEMENT.replace("{unreadable}", str(REQUEST_UNREADABLE_EXIT_CODE))
+        + f"{SETUP_STATEMENT}\n"
+        + _powershell_host.in_memory_host_statement()
+        + RUNNER_STATEMENTS
+        + REQUEST_STATEMENTS.replace("{unreadable}", str(REQUEST_UNREADABLE_EXIT_CODE))
+        + RUN_STATEMENTS
+    )
+    return base64.b64encode(bootstrap.encode("utf-8")) + b"\n"
+
+
+def remote_powershell_command(command: str, workdir: str, protected: str) -> tuple[str, bytes]:
+    """Select installed PowerShell 7 or Windows PowerShell before a single guarded launch.
+
+    Only stdin carries the vBot bootstrap, compiled into its PowerShell
+    process. The transport has no local Windows event on the execution target.
+    EOF ends the request before the command starts, with no replay on disconnect.
+    """
+    invoke = (
+        "$__vbotLines = @($input); "
+        "if ($__vbotLines.Count -lt 2) { throw 'Incomplete SSH PowerShell request' }; "
+        "$__vbotScript = [Text.Encoding]::UTF8.GetString("
+        "[Convert]::FromBase64String($__vbotLines[0])); "
+        "$__vbotLines[1..($__vbotLines.Length-1)] | "
+        "& ([scriptblock]::Create($__vbotScript))"
+    )
+    encoded = base64.b64encode(invoke.encode("utf-16-le")).decode("ascii")
+    # Starting the executable directly also keeps stdin and the raw output
+    # streams out of Windows PowerShell's native pipeline transcoding.
+    select = (
+        "$__vbotPwsh = Get-Command pwsh.exe -CommandType Application -TotalCount 1 "
+        "-ErrorAction SilentlyContinue\n"
+        "$__vbotExe = if ($__vbotPwsh) { $__vbotPwsh.Source } else { "
+        "[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName }\n"
+        "$__vbotStart = [Diagnostics.ProcessStartInfo]::new()\n"
+        "$__vbotStart.UseShellExecute = $false\n"
+        "$__vbotStart.FileName = $__vbotExe\n"
+        "$__vbotStart.WorkingDirectory = $PWD.ProviderPath\n"
+        "$__vbotStart.Arguments = '-NoProfile -NonInteractive -OutputFormat Text "
+        f"-EncodedCommand {encoded}'\n"
+        "$__vbotProcess = [Diagnostics.Process]::Start($__vbotStart)\n"
+        "try { $__vbotProcess.WaitForExit(); exit $__vbotProcess.ExitCode } "
+        "finally { $__vbotProcess.Dispose() }"
+    )
+    request = powershell_request(command, workdir, {}, (protected,))
+    return select, _remote_bootstrap_line() + request.data
+
+
 @dataclass(frozen=True, slots=True)
 class PowerShellRequest:
     """What ``powershell_bootstrap`` reads from stdin, and how it says it ran nothing."""

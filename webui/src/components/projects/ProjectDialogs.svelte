@@ -4,6 +4,7 @@
   import FormField from '../ui/FormField.svelte';
   import TextField from '../ui/TextField.svelte';
   import PathField from '../ui/PathField.svelte';
+  import SshDirectoryFields from '../ui/SshDirectoryFields.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -11,7 +12,10 @@
   let { projectsState = $bindable(), projectsController } = $props();
 
   let canSubmitAdd = $derived(
-    projectsState.addForm.cwd.trim().length > 0 && !projectsState.addingProject,
+    (projectsState.addForm.ssh_directory
+      ? projectsState.addForm.ssh_directory.host.trim() &&
+        projectsState.addForm.ssh_directory.path.trim()
+      : projectsState.addForm.cwd.trim()) && !projectsState.addingProject,
   );
   let removeName = $derived(
     projectsState.removeConfirmProject?.display_name ||
@@ -67,17 +71,37 @@
     {#snippet body()}
       <form onsubmit={submitAdd}>
         <div class="modal-body">
-          <FormField controlId="projects-add-cwd" label={t('projects.add.cwd')}>
-            <PathField
-              id="projects-add-cwd"
-              variant="modal"
-              mode="directory"
-              value={projectsState.addForm.cwd}
-              placeholder={t('projects.add.cwdPlaceholder')}
+          <Checkbox
+            checked={Boolean(projectsState.addForm.ssh_directory)}
+            disabled={projectsState.addingProject}
+            onChange={(next) =>
+              updateAddField(
+                'ssh_directory',
+                next ? { host: '', path: '' } : null,
+              )}>{t('computers.useSsh')}</Checkbox
+          >
+          {#if projectsState.addForm.ssh_directory}
+            <SshDirectoryFields
+              value={projectsState.addForm.ssh_directory}
               disabled={projectsState.addingProject}
-              onInput={(next) => updateAddField('cwd', next)}
+              onChange={(value) => updateAddField('ssh_directory', value)}
             />
-          </FormField>
+          {:else}
+            <FormField
+              controlId="projects-add-cwd"
+              label={t('projects.add.cwd')}
+            >
+              <PathField
+                id="projects-add-cwd"
+                variant="modal"
+                mode="directory"
+                value={projectsState.addForm.cwd}
+                placeholder={t('projects.add.cwdPlaceholder')}
+                disabled={projectsState.addingProject}
+                onInput={(next) => updateAddField('cwd', next)}
+              />
+            </FormField>
+          {/if}
 
           <FormField
             controlId="projects-add-display-name"
@@ -141,24 +165,47 @@
     {#snippet body()}
       <form onsubmit={submitRePoint}>
         <div class="modal-body">
-          <FormField
-            controlId="projects-repoint-cwd"
-            label={t('projects.rePoint.cwd')}
+          <Checkbox
+            checked={Boolean(projectsState.rePointSshDirectory)}
+            disabled={projectsState.rePointing}
+            onChange={(next) => {
+              projectsState.rePointSshDirectory = next
+                ? { host: '', path: '' }
+                : null;
+              projectsState.rePointError = '';
+            }}>{t('computers.useSsh')}</Checkbox
           >
-            <PathField
-              id="projects-repoint-cwd"
-              variant="modal"
-              mode="directory"
-              value={projectsState.rePointCwd}
-              startPath={projectsState.rePointProject.cwd}
-              placeholder={t('projects.rePoint.cwdPlaceholder')}
+          {#if projectsState.rePointSshDirectory}
+            <SshDirectoryFields
+              value={projectsState.rePointSshDirectory}
               disabled={projectsState.rePointing}
-              onInput={(next) => {
-                projectsState.rePointCwd = next;
+              onChange={(next) => {
+                projectsState.rePointSshDirectory = next;
                 projectsState.rePointError = '';
               }}
             />
-          </FormField>
+          {:else}
+            <FormField
+              controlId="projects-repoint-cwd"
+              label={t('projects.rePoint.cwd')}
+            >
+              <PathField
+                id="projects-repoint-cwd"
+                variant="modal"
+                mode="directory"
+                value={projectsState.rePointCwd}
+                startPath={projectsState.rePointProject.ssh_directory
+                  ? ''
+                  : projectsState.rePointProject.cwd}
+                placeholder={t('projects.rePoint.cwdPlaceholder')}
+                disabled={projectsState.rePointing}
+                onInput={(next) => {
+                  projectsState.rePointCwd = next;
+                  projectsState.rePointError = '';
+                }}
+              />
+            </FormField>
+          {/if}
 
           {#if projectsState.rePointError}
             <Banner variant="error" role="alert">

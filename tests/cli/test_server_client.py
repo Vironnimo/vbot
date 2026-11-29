@@ -12,6 +12,7 @@ from cli._server_target import resolve_instance
 from cli.server_client import access_refusal, http_options, websocket_target
 from cli.server_management import ServerInstance
 from cli.sign_ins import SignIn, SignInStore
+from core.access import AGENT_CLI_HEADER
 from tests.cli.cli_test_support import make_instance, start_local_token
 
 DEVICE_TOKEN = "vbt_dev1_" + "d" * 43
@@ -99,6 +100,27 @@ def test_a_request_to_another_origin_carries_no_credential(tmp_path: Path) -> No
     _sign_in(instance.url)
 
     assert _sent_authorization(instance, "https://elsewhere.example.com/api/rpc") == [None]
+
+
+def test_run_cli_requests_identify_themselves_at_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = make_instance(tmp_path)
+    seen: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(AGENT_CLI_HEADER in request.headers)
+        return httpx.Response(200)
+
+    monkeypatch.delenv("VBOT_RUN_AGENT_ID", raising=False)
+    monkeypatch.delenv("VBOT_RUN_SESSION_ID", raising=False)
+    with httpx.Client(transport=httpx.MockTransport(handler), **http_options(instance)) as client:
+        client.post(f"{instance.url}/api/rpc")
+        monkeypatch.setenv("VBOT_RUN_AGENT_ID", "coder")
+        monkeypatch.setenv("VBOT_RUN_SESSION_ID", "work")
+        client.post(f"{instance.url}/api/rpc")
+        client.post("https://elsewhere.example.com/api/rpc")
+    assert seen == [False, True, False]
 
 
 def test_a_rejected_local_token_is_read_again_once(tmp_path: Path) -> None:

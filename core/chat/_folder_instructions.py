@@ -11,19 +11,31 @@ rendered then, so every later request repeats it byte for byte.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from core.chat._message_history import effective_compaction_messages
 from core.chat.messages import ChatMessage
 from core.permissions import PermissionBoundary
 from core.projects import FolderInstructions
-from core.prompts.blocks import ToolAvailability, render_prompt_file
-from core.tools.file_state import FileRead
+from core.projects.instructions import SshFolderInstructions
+from core.prompts.blocks import (
+    INLINE_FILE_MAX_BYTES,
+    ToolAvailability,
+    oversized_file_frame,
+    render_prompt_file,
+    wrap_include_file,
+)
+from core.tools._tool_context import WorkedPath
+from core.tools.file_state import FileRead, ssh_file_read
+from core.utils.logging import get_logger
 
+_LOGGER = get_logger("chat")
 FOLDER_INSTRUCTIONS_NOTE_PREFIX = "[folder-instructions] "
 _NOTE_VERSION = 1
 
@@ -89,8 +101,8 @@ def folder_instructions_from_note(message: ChatMessage) -> FolderInstructionsNot
 
 
 def folder_instruction_notes(
-    finder: FolderInstructions,
-    worked_paths: Sequence[Path],
+    finder: FolderInstructions | SshFolderInstructions,
+    worked_paths: Sequence[WorkedPath],
     session_messages: list[ChatMessage],
     *,
     permissions: PermissionBoundary,
@@ -104,13 +116,29 @@ def folder_instruction_notes(
     read (a deny rule, a link out of the readable area); one too large to inline
     shows its frame with the reader's notice. Blocking: reads the filesystem.
     """
-    seen = [
-        Path(note.file)
+    seen = {
+        note.file
         for message in effective_compaction_messages(session_messages)
         if (note := folder_instructions_from_note(message)) is not None
-    ]
+    }
+    if isinstance(finder, SshFolderInstructions):
+        if permissions.restricted:
+            return []
+        remote_paths = [
+            item[1]
+            for item in worked_paths
+            if isinstance(item, tuple)
+            and item[0] == finder.target.host
+            and item[1] != finder.target.path
+        ]
+        return _ssh_notes(
+            finder, remote_paths, seen, tool_available=tool_available, on_read=on_read
+        )
     notes: list[ChatMessage] = []
-    for file in finder.files_for(worked_paths, seen=seen):
+    local_paths = [path for path in worked_paths if isinstance(path, Path)]
+    for file in finder.files_for(
+        local_paths, seen=(Path(item) for item in seen if not item.startswith("ssh://"))
+    ):
         if permissions.check_path(file, "read") is not None:
             continue
         label = _relative(file, finder.root)
@@ -124,6 +152,66 @@ def folder_instruction_notes(
             text=text,
         )
         notes.append(ChatMessage.note(note.note_content()))
+    return notes
+
+
+def _ssh_notes(
+    finder: SshFolderInstructions,
+    paths: list[str],
+    seen: set[str],
+    *,
+    tool_available: ToolAvailability,
+    on_read: Callable[[FileRead], None] | None,
+) -> list[ChatMessage]:
+    if not paths:
+        return []
+    target = finder.target
+    root = PurePosixPath(target.path)
+    prefix = finder.key(root).rstrip("/") + "/"
+    notes: list[ChatMessage] = []
+    try:
+        with target.sftp() as client:
+            for file in finder.files_for(client, paths, seen=seen):
+                # Read the canonical target we checked, independently of either
+                # local paths or a subsequent retargeting of the instruction link.
+                try:
+                    actual = client.realpath(str(file))
+                    if not finder.key(PurePosixPath(actual)).startswith(prefix):
+                        continue
+                    with client.open_read(actual) as stream:
+                        info = stream.stat()
+                        if not stat.S_ISREG(info.mode):
+                            continue
+                        with io.BufferedReader(stream) as reader:
+                            data = reader.read(INLINE_FILE_MAX_BYTES + 1)
+                    # Slice components, preserving the host's case even when its
+                    # returned canonical root uses another case on Windows.
+                    relative = PurePosixPath(*file.parts[len(root.parts) :])
+                    label = relative.as_posix()
+                    if len(data) > INLINE_FILE_MAX_BYTES:
+                        text = oversized_file_frame(
+                            label,
+                            max(info.size, len(data)),
+                            target.native_path(str(file)),
+                            tool_available,
+                        )
+                    else:
+                        content = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                        text = wrap_include_file(label, content)
+                        if on_read is not None:
+                            on_read(ssh_file_read(target, actual, data))
+                except FileNotFoundError, PermissionError, UnicodeError:
+                    continue
+                note = FolderInstructionsNote(
+                    file=finder.file_id(file),
+                    label=label,
+                    folder=relative.parent.as_posix(),
+                    text=text,
+                )
+                notes.append(ChatMessage.note(note.note_content()))
+    except OSError:
+        # The Tool Results remain valid. An unread file can be tried by the next batch.
+        _LOGGER.debug("SSH Project folder instructions could not be read.")
     return notes
 
 

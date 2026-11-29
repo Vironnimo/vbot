@@ -813,7 +813,7 @@ export default Object.freeze({
     'Choose Add project (+) to connect your first repository.',
   'projects.add.title': 'Add project',
   'projects.add.subtitle':
-    'Choose an existing repository folder on this machine. vBot reads it but never writes to it.',
+    'Choose an existing repository folder on the vBot server or an SSH host.',
   'projects.add.cwd': 'Repository path',
   'projects.add.cwdPlaceholder': 'C:/path/to/repository',
   'projects.add.displayName': 'Display name',

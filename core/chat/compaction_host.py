@@ -20,6 +20,7 @@ from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
     permitted_project_context,
+    require_ssh_prompt_access,
 )
 from core.chat._run_state import (
     ChatLoopDependencies,
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
 
     from core.chat._run_state import _RunExecutionContext
     from core.compaction.compaction import CompactionService, CompactionSettings
+    from core.computers.ssh import SshDirectory
     from core.runs import Run
     from core.sessions import SessionReadCursor, TemporarySessionBinding
 
@@ -206,10 +208,29 @@ class ChatCompactionHost:
         try:
             summary_model_id, summary_provider_id = await self.run_transform(acquire_adapters)
             assert adapter is not None
+
+            def check_ssh() -> None:
+                ceiling = self._dependencies.agent_resolver.session_overrides(
+                    session.address
+                ).ceiling()
+                require_ssh_prompt_access(agent, ceiling)
+
+            selection = await self._dependencies.sessions.working_project_async(session.address)
+            if selection.ssh_directory:
+                await self.run_transform(check_ssh)
             prompt_project = await self.run_transform(
                 resolve_prompt_project,
                 self._dependencies.projects,
                 run.working_project_id,
+                check_ssh=check_ssh,
+            )
+            ssh_directory = selection.ssh_directory or (
+                prompt_project.ssh_directory if prompt_project else None
+            )
+            await self.run_transform(
+                self._dependencies.sessions.bind_prompt_directory,
+                session.address,
+                ssh_directory.to_dict() if ssh_directory else None,
             )
             soul_context = await self.run_transform(
                 pinned_soul_context,
@@ -291,8 +312,9 @@ class ChatCompactionHost:
                 run,
                 resolve_permissions_agent,
                 address=session.address,
-                project_root=Path(prompt_project.cwd) if prompt_project is not None else None,
+                project_root=prompt_project.local_cwd if prompt_project is not None else None,
                 skill_registry=skill_registry,
+                ssh_work=ssh_directory is not None,
             )
             permissions = await refresh_permissions()
             prompt_context = (
@@ -327,6 +349,7 @@ class ChatCompactionHost:
                 run.project_id,
             )
             inputs = RequestBuildInputs(
+                ssh_directory=ssh_directory,
                 replay_policy=adapter.reasoning_replay_policy(model_id),
                 reasoning_scope_model=model_reference,
                 input_modalities=_model_input_modalities_for_target(
@@ -417,6 +440,7 @@ class ChatCompactionHost:
             run,
             agent,
             request.project_cwd,
+            request.request_inputs.ssh_directory,
             request.activation_skill_project_id,
             getattr(request.request_inputs.skill_registry, "selection_ceiling", None),
             request.refresh_permissions,
@@ -434,11 +458,13 @@ class ChatCompactionHost:
             project_root=context.permission_sources.project_root,
             sources=context.permission_sources.inputs.sources,
             skill_registry=context.skill_registry,
+            ssh_work=context.ssh_directory is not None,
         )
         return await self._prepare_prompt_refresh(
             context.run,
             context.agent,
             context.project_cwd,
+            context.ssh_directory,
             context.skill_project_id,
             getattr(context.skill_registry, "selection_ceiling", None),
             refresh_permissions,
@@ -449,6 +475,7 @@ class ChatCompactionHost:
         run: Run,
         agent: Any,
         project_cwd: Path | None,
+        ssh_directory: SshDirectory | None,
         activation_skill_project_id: str | None,
         skill_ceiling: frozenset[str] | None,
         refresh_permissions: Callable[[], Awaitable[RunPermissions]],
@@ -463,6 +490,7 @@ class ChatCompactionHost:
                 project_id=run.project_id,
                 working_project_id=run.working_project_id,
                 project_cwd=project_cwd,
+                ssh_directory=ssh_directory,
                 activation_skill_project_id=activation_skill_project_id,
                 permissions=permissions,
                 skill_ceiling=skill_ceiling,
@@ -483,6 +511,7 @@ class ChatCompactionHost:
         project_id: str | None,
         working_project_id: str | None,
         project_cwd: Path | None,
+        ssh_directory: SshDirectory | None,
         activation_skill_project_id: str | None,
         permissions: RunPermissions,
         skill_ceiling: frozenset[str] | None = None,
@@ -490,7 +519,12 @@ class ChatCompactionHost:
         from core.agents.temporary import TemporaryAgent
 
         is_temporary = isinstance(agent, TemporaryAgent)
-        prompt_project = resolve_prompt_project(self._dependencies.projects, working_project_id)
+        prompt_project = resolve_prompt_project(
+            self._dependencies.projects,
+            working_project_id,
+            allow_ssh=ssh_directory or False,
+            check_ssh=permissions.boundary.require_ssh_access,
+        )
         project_prompt_context = (
             permitted_project_context(
                 prompt_project,

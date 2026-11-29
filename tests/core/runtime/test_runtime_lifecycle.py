@@ -906,6 +906,7 @@ _ASYNC_SHUTDOWN = (
     "recall.aclose",
     "statistics_index.aclose",
     "model_usage.aclose",
+    "projects.close",
     "sessions.close",
     "logging.close",
 )
@@ -936,6 +937,7 @@ _SYNC_SHUTDOWN = (
     "recall.close",
     "statistics_index.close",
     "model_usage.close",
+    "projects.close",
     "sessions.close",
     "logging.close",
 )
@@ -1040,6 +1042,7 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
         ("_recall", "recall"),
         ("_statistics_index", "statistics_index"),
         ("_usage_recorder", "model_usage"),
+        ("_projects", "projects"),
         ("_chat_sessions", "sessions"),
         ("_log_manager", "logging"),
     ):

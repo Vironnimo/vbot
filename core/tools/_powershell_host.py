@@ -23,6 +23,16 @@ def cache_directory(home: Path) -> Path:
     return home / ".cache" / "vbot-powershell-host"
 
 
+_CMDLET_REFERENCES = r"""$cmdlets = @(
+        (Get-Command Microsoft.PowerShell.Management\Get-Location
+            ).ImplementingType.Assembly.Location
+        [psobject].Assembly.Location
+        'netstandard', 'System.Runtime', 'System.Collections', 'System.Linq', 'System.Console',
+        'System.Runtime.Extensions', 'System.Runtime.InteropServices', 'System.ObjectModel',
+        'System.Text.RegularExpressions'
+    )"""
+
+
 # One bounded, checksummed entry is published atomically, never a DLL/receipt pair.
 # Loading bytes leaves no file locked and uses the actual shell's dependencies.
 # The runtime key includes module ids: a patch-level assembly replacement must
@@ -33,14 +43,7 @@ _LOAD_HOST = r"""& {
     $root = {cache_dir}
     # The assembly of the file cmdlets the guards extend.
     # Naming one reference drops Add-Type's default ones, so all are named.
-    $cmdlets = @(
-        (Get-Command Microsoft.PowerShell.Management\Get-Location
-            ).ImplementingType.Assembly.Location
-        [psobject].Assembly.Location
-        'netstandard', 'System.Runtime', 'System.Collections', 'System.Linq', 'System.Console',
-        'System.Runtime.Extensions', 'System.Runtime.InteropServices', 'System.ObjectModel',
-        'System.Text.RegularExpressions'
-    )
+    {cmdlet_references}
     $hash = [System.Security.Cryptography.SHA256]::Create()
     $loaded = $false
     $lock = $null
@@ -123,6 +126,29 @@ _LOAD_HOST = r"""& {
 
 def host_statement(cache_dir_literal: str, source_path_literal: str) -> str:
     """Return the host loader for an already quoted, absolute cache directory and source file."""
-    return _LOAD_HOST.replace("{cache_dir}", cache_dir_literal).replace(
-        "{source_path}", source_path_literal
+    return (
+        _LOAD_HOST.replace("{cmdlet_references}", _CMDLET_REFERENCES)
+        .replace("{cache_dir}", cache_dir_literal)
+        .replace("{source_path}", source_path_literal)
+    )
+
+
+def in_memory_host_statement() -> str:
+    """Compile the same cmdlet guards inside one remote PowerShell process."""
+    import base64
+
+    source = base64.b64encode(HOST_SOURCE_PATH.read_bytes()).decode("ascii")
+    return (
+        "& { $ErrorActionPreference = 'Stop'\n"
+        + "if ($PSVersionTable.PSVersion.Major -lt 6) {\n"
+        + "$cmdlets = @([psobject].Assembly.Location, 'System.Core', 'System', "
+        + "(Get-Command Microsoft.PowerShell.Management\\Get-Location)"
+        + ".ImplementingType.Assembly.Location)\n"
+        + "} else {\n"
+        + _CMDLET_REFERENCES
+        + "\n}"
+        + "\n$source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+        + source
+        + "'))\nAdd-Type -TypeDefinition $source -ReferencedAssemblies $cmdlets "
+        + "-ErrorAction Stop }\n"
     )

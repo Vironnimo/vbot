@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
+from core.chat._run_permissions import require_ssh_prompt_access
 from core.projects import (
     resolve_prompt_project,
     resolve_skill_scope,
     runtime_agent_body,
 )
 from core.prompts import ProjectPromptContext, PromptError, SystemPromptManager
+from core.sessions import SessionAddress
 from core.tools.on_demand import on_demand_tools
 from core.utils.log_viewer import LogViewer
 from core.utils.logging import get_logger
@@ -273,27 +275,39 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
     session_id = _optional_string(params, "session_id")
     requested_project = _draft_working_project(params, project_id, session_id)
 
-    def resolve_preview_agent() -> tuple[Any, Any | None]:
+    def resolve_preview_agent() -> tuple[Any, Any | None, Any | None]:
         resolver = state.runtime.agent_resolver
         resolved_agent = resolver.resolve_agent(project_id, agent_id, session_id=session_id)
         working_project_id = resolver.resolve_working_project(
             project_id, resolved_agent, session_id=session_id, requested=requested_project
         )
-        return resolved_agent, resolve_prompt_project(
-            state.runtime.projects,
-            working_project_id,
+        address = SessionAddress(project_id, agent_id, session_id) if session_id else None
+
+        def check_ssh() -> None:
+            ceiling = resolver.session_overrides(address).ceiling() if address else None
+            require_ssh_prompt_access(resolved_agent, ceiling)
+
+        project = resolve_prompt_project(
+            state.runtime.projects, working_project_id, check_ssh=check_ssh
         )
+        ssh_directory = project.ssh_directory if project is not None else None
+        if project is None and address is not None:
+            ssh_directory = resolver.session_ssh_directory(address)
+            if ssh_directory:
+                check_ssh()
+        return resolved_agent, project, ssh_directory
 
     try:
-        agent, prompt_project = await _PROMPT_RPC_WORKERS.run(resolve_preview_agent)
+        agent, prompt_project, ssh_directory = await _PROMPT_RPC_WORKERS.run(resolve_preview_agent)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     project_context = (
         ProjectPromptContext.from_project(
             prompt_project.project_id,
             prompt_project.display_name,
-            prompt_project.cwd,
+            await _PROMPT_RPC_WORKERS.run(prompt_project.repository_root),
             prompt_project.auto_load,
+            ssh_directory=ssh_directory,
             memory_workspace=await _PROMPT_RPC_WORKERS.run(
                 state.runtime.projects.memory_workspace, prompt_project.project_id
             ),
@@ -327,6 +341,7 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
             agent_body=runtime_agent_body(agent),
             project_context=project_context,
             working_project_context=working_project_context,
+            ssh_directory=ssh_directory,
             agent_project_id=project_id,
             skill_registry=skill_registry,
         )
@@ -336,7 +351,9 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
     # prompt text but is not part of it — report it separately so the preview
     # reflects the request's real prompt-side footprint. An On-demand Tool is
     # not in that array (the prompt text lists it), so only listed Tools count.
-    tool_definitions = await state.chat_loop.preview_tool_definitions(agent)
+    tool_definitions = await state.chat_loop.preview_tool_definitions(
+        agent, ssh_directory=ssh_directory
+    )
     left_out = on_demand_tools(agent, (str(d["name"]) for d in tool_definitions))
     listed = [definition for definition in tool_definitions if definition["name"] not in left_out]
 

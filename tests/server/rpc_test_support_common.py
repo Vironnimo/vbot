@@ -16,6 +16,7 @@ import pytest
 
 from core.agents import (
     AgentAlreadyExistsError,
+    AgentNotFoundError,
     AgentOrderConflictError,
     AgentReferencedError,
     AgentRename,
@@ -24,6 +25,7 @@ from core.agents import (
     InvalidAgentOrderError,
     default_workspace_dir,
 )
+from core.computers.ssh import SshDirectory
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE
 from core.models import Capabilities, Model, ModelQuery, ReasoningCapabilities
 from core.models.models import ModelRegistry
@@ -190,7 +192,10 @@ class StubAgents:
         return await asyncio.to_thread(self.get, agent_id)
 
     def get_raw(self, agent_id: str) -> StubAgent:
-        return self._get_raw(agent_id)
+        try:
+            return self._get_raw(agent_id)
+        except KeyError as exc:
+            raise AgentNotFoundError(f"Agent not found: {agent_id}") from exc
 
     def resolved_placement(self, agent, roster=None):
         from core.agents import _placement
@@ -366,6 +371,15 @@ class StubProject:
     auto_load: tuple[str, ...] = ()
     memory_enabled: bool = True
 
+    ssh_directory: SshDirectory | None = None
+
+    @property
+    def local_cwd(self) -> Path:
+        return Path(self.cwd)
+
+    def repository_root(self, *, refresh: bool = False) -> Path:
+        return Path(self.cwd)
+
     @property
     def instruction_files(self) -> list[str]:
         return list(self.auto_load)
@@ -461,6 +475,7 @@ class StubAgentResolver:
         new_session_overrides: AgentOverrides | None = None,
         session_overrides: AgentOverrides | None = None,
         run_overrides: AgentOverrides | None = None,
+        allow_ssh: bool | SshDirectory = True,
         require_model: bool = True,
         include_temporary: bool = False,
     ) -> StubAgent | ConfigAgent:
@@ -547,6 +562,9 @@ class StubAgentResolver:
         self, project_id: str | None, agent: Any, **options: Any
     ) -> str | None:
         return await self._overrides.resolve_working_project_async(project_id, agent, **options)
+
+    def session_ssh_directory(self, address: SessionAddress) -> SshDirectory | None:
+        return self._overrides.session_ssh_directory(address)
 
     def new_session_working_project(
         self, project_id: str | None, agent: Any, *options: Any

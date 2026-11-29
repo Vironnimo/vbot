@@ -26,8 +26,11 @@ from core.attachments import sniff_media_type
 from core.chat._file_picker import list_selected_files, unselected_names
 from core.chat.content_blocks import ContentBlock, FileMentionBlock, TextBlock
 from core.chat.errors import ChatError
+from core.computers.ssh import SshDirectory
 from core.prompts import INLINE_FILE_MAX_BYTES
-from core.sessions import AGENT_DEFAULT_PROJECT
+from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress
+from core.sessions.errors import SessionNotFoundError
+from core.tools.file_state import FileRead
 from core.utils.directory_listing import DirectoryListingError, EntryKind, list_directory
 from core.utils.file_status import stat_or_none
 from core.utils.logging import get_logger
@@ -39,7 +42,7 @@ if TYPE_CHECKING:
 
     from core.runtime.interfaces import RuntimeServices
     from core.sessions import WorkingProjectChoice
-    from core.tools.file_state import FileRead, FileReadState
+    from core.tools.file_state import FileReadState
     from core.utils.directory_listing import DirectoryListing
 
 _LOGGER = get_logger("chat.file_mentions")
@@ -98,6 +101,27 @@ class MentionDirectory:
     truncated: bool
 
 
+@dataclass(frozen=True)
+class SshMentionRead:
+    directory: SshDirectory
+    path: str
+    data: bytes
+
+
+type MentionRead = FileRead | SshMentionRead
+
+
+def record_mention_reads(
+    state: FileReadState, generation_id: str | None, reads: Sequence[MentionRead]
+) -> None:
+    for item in reads:
+        if isinstance(item, SshMentionRead):
+            state.record_ssh_read(generation_id, item.directory, item.path, item.data)
+        else:
+            path, stamp = item
+            state.record_stamp(generation_id, path, stamp)
+
+
 def resolve_mention_root(
     runtime: RuntimeServices,
     agent_id: str,
@@ -105,7 +129,8 @@ def resolve_mention_root(
     *,
     session_id: str | None = None,
     working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
-) -> Path | None:
+    ssh_directory: SshDirectory | None = None,
+) -> Path | SshDirectory | None:
     """Resolve the directory ``@``-mentions work against for one chat address.
 
     Mirrors tool path resolution (``ToolContext.effective_cwd``): a Session
@@ -123,11 +148,26 @@ def resolve_mention_root(
     )
     if isinstance(agent, TemporaryAgent):
         return None
+    if ssh_directory is not None:
+        return ssh_directory
+    if session_id and project_id is None:
+        try:
+            bound = runtime.chat_sessions.working_project(
+                SessionAddress(None, agent_id, session_id)
+            )
+        except SessionNotFoundError:
+            pass  # The first message can reserve its id before creating the Session.
+        else:
+            if bound.ssh_directory is not None:
+                return bound.ssh_directory
     working_project_id = resolver.resolve_working_project(
         project_id, agent, session_id=session_id, requested=working_project_id
     )
     if working_project_id is not None:
-        root = Path(runtime.projects.get(working_project_id).cwd)
+        project = runtime.projects.get(working_project_id)
+        if project.ssh_directory is not None:
+            return project.ssh_directory
+        root = Path(project.cwd)
         if not root.is_dir():
             raise ChatError(f"Project repository is unavailable: {root}")
         return root
@@ -137,17 +177,24 @@ def resolve_mention_root(
     return default_workspace_dir(runtime.storage.data_dir, agent_id)
 
 
-async def list_mention_files(root: Path) -> MentionIndex:
+async def list_mention_files(root: Path | SshDirectory) -> MentionIndex:
     """Index the files and directories under ``root`` for the ``@`` picker.
 
     The index stops at ``MENTION_FILE_LIST_LIMIT`` files or after
     ``MENTION_FILE_LIST_TIMEOUT_SECONDS`` and is then marked truncated. A missing
     root lists as empty: a fresh Workspace is a valid, empty picker source.
     """
+    if isinstance(root, SshDirectory):
+        from core.chat._ssh_file_picker import list_index
+
+        try:
+            return await _LISTING_WORKERS.run(list_index, root)
+        except (ValueError, OSError) as error:
+            raise ChatError(f"Cannot index the SSH working directory: {error}") from error
     return await _LISTING_WORKERS.run(_index, root)
 
 
-async def list_mention_directory(root: Path, directory: str) -> MentionDirectory:
+async def list_mention_directory(root: Path | SshDirectory, directory: str) -> MentionDirectory:
     """List the direct entries of ``directory`` under ``root`` for the ``@`` picker.
 
     ``directory`` is relative to ``root`` (``""`` is the root) and must stay inside
@@ -158,6 +205,21 @@ async def list_mention_directory(root: Path, directory: str) -> MentionDirectory
     outside ``root`` and :class:`~core.utils.directory_listing.DirectoryListingError`
     when the directory cannot be listed or its entries cannot be marked in time.
     """
+    if isinstance(root, SshDirectory):
+        from core.chat._ssh_file_picker import list_entries
+
+        try:
+            return await _LISTING_WORKERS.run(list_entries, root, directory)
+        except FileNotFoundError as error:
+            raise DirectoryListingError(
+                "not_found", "This SSH directory does not exist."
+            ) from error
+        except NotADirectoryError as error:
+            raise DirectoryListingError("not_a_directory", "Choose an SSH directory.") from error
+        except (OSError, ValueError) as error:
+            raise DirectoryListingError(
+                "unreadable", f"Cannot list the SSH directory: {error}"
+            ) from error
     base = root.expanduser().absolute()
     try:
         listing = await list_directory(directory, root=str(base), include_files=True)
@@ -247,10 +309,10 @@ def expand_file_mentions(
     content: str | list[ContentBlock],
     mentions: Sequence[str],
     *,
-    root: Path,
+    root: Path | SshDirectory,
     generation_id: str | None,
     file_state: FileReadState,
-    on_read: Callable[[FileRead], None] | None = None,
+    on_read: Callable[[MentionRead], None] | None = None,
 ) -> str | list[ContentBlock]:
     """Append one send-time snapshot block per mentioned file.
 
@@ -267,6 +329,24 @@ def expand_file_mentions(
     blocks: list[ContentBlock] = (
         [TextBlock(type="text", text=content)] if isinstance(content, str) else list(content)
     )
+    if isinstance(root, SshDirectory):
+        from core.chat._ssh_file_picker import snapshot
+
+        try:
+            with root.sftp() as client:
+                base = client.realpath(root.path)
+                if not stat.S_ISDIR(client.stat(base).mode):
+                    raise ChatError("The SSH working directory is unavailable.")
+                for mention in unique_mentions:
+                    block, captured = snapshot(root, base, client, mention)
+                    blocks.append(block)
+                    if captured is not None:
+                        record_mention_reads(file_state, generation_id, (captured,))
+                        if on_read is not None:
+                            on_read(captured)
+        except (OSError, ValueError) as error:
+            raise ChatError(f"Cannot attach the SSH file: {error}") from error
+        return blocks
     for mention in unique_mentions:
         blocks.append(
             _snapshot_mention(
@@ -314,7 +394,7 @@ def _snapshot_mention(
     root: Path,
     generation_id: str | None,
     file_state: FileReadState,
-    on_read: Callable[[FileRead], None] | None = None,
+    on_read: Callable[[MentionRead], None] | None = None,
 ) -> FileMentionBlock:
     resolved = _resolve_mention_path(root, mention)
     try:

@@ -3,7 +3,7 @@
 - Your display name: `{agent_name}`; your Agent id: `{agent_id}`
 - Server hostname: `{server_hostname}`
 - vBot version: `{vbot_version}`
-- Your Identity and Memory Workspace: `{identity_workspace}` (your working directory unless a Working Project is set)
+- Your Identity and Memory Workspace: `{identity_workspace}`{identity_workspace_role}
 - vBot root: `{vbot_root}`
 - vBot data root: `{data_root}`
 

@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from core.computers.ssh import SshDirectory, ssh_client_cwd
 from core.permissions import PermissionBoundary
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets
@@ -94,6 +95,56 @@ from tests.core.tools.tools_test_support import dispatch_as_executor
 async def shell(tmp_path: Path) -> AsyncIterator[Shell]:
     async with started_shell(tmp_path) as harness:
         yield harness
+
+
+@pytest.mark.asyncio
+async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
+    shell: Shell,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    target = SshDirectory("devbox", "/srv/remote")
+    context = replace(shell.context(), ssh_directory=target)
+    monkeypatch.setattr(shell, "context", lambda: context)
+    monkeypatch.setenv("SERVER_ONLY", "do-not-export")
+    command = ["printf", "%s", "remote result!"]
+    result = await shell.call({"command": command, "workdir": "subdir", "run_in_background": True})
+    assert result["ok"], result
+    assert shell.launcher.argv == [
+        target.shell_argv("printf %s 'remote result!'", cwd="/srv/remote/subdir")
+    ]
+    assert shell.launcher.cwds == [ssh_client_cwd()]
+    assert "SERVER_ONLY" not in shell.launcher.envs[0]
+    assert shell.launcher.warm == [False]
+    process = shell.launcher.processes[0]
+    process.write("first line\nsecond line\nthird line\n")
+    process.exit(255)
+    await shell.manager.wait(result["data"]["command_id"], seconds=None)
+    report = shell.manager.report(result["data"]["command_id"])
+    assert report.ssh_host == "devbox"
+    register_background_tasks_tool(shell.registry, shell.manager)
+    args = {"action": "status", "id": report.command_id, "offset": 1, "limit": 1}
+    background = dataclasses.replace(context, tool_name=BACKGROUND_TASKS_TOOL_NAME)
+    allowed = [BACKGROUND_TASKS_TOOL_NAME]
+    first = data(await dispatch_as_executor(shell.registry, background, args, allowed))
+    assert "1| first line" in first["content"]
+    args["offset"] = first["next_offset"]
+    second = data(await dispatch_as_executor(shell.registry, background, args, allowed))
+    assert "2| second line" in second["content"]
+    for other in (
+        dataclasses.replace(background, ssh_directory=SshDirectory("other", "/srv/remote")),
+        dataclasses.replace(background, session_id="unrelated"),
+        dataclasses.replace(background, permissions=restricted(shell.commands.cwd)),
+    ):
+        denied = await dispatch_as_executor(shell.registry, other, args, allowed)
+        assert denied["error"]["code"] == "task_not_found"
+        assert "second line" not in str(denied)
+    assert report.exit_code == 255
+    assert len(shell.launcher.processes) == 1
+    refused = await shell.call({"command": "ignored", "env_keys": ["API_TOKEN"]})
+    assert not refused["ok"]
+    assert len(shell.launcher.processes) == 1
 
 
 _STOP_CALL = re.compile(r"background_tasks (\{.*?\})")

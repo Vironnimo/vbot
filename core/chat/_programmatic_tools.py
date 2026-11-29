@@ -120,6 +120,7 @@ class ProgrammaticTools(_EmittingToolRegistry):
             name,
             self._config.allowed_tools or (),
             arguments=arguments if not positional else None,
+            shell_name=context.ssh_directory.shell_name if context.ssh_directory else None,
             registered={
                 *context.removed_tool_names,
                 *(tool.name for tool in context.registry.list_tools(include_internal=True)),

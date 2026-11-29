@@ -30,6 +30,7 @@ from .conversation import PERMISSION_RULES
 from .settings import MODEL_TASKS, SETTINGS_PATCH, SETTINGS_UPDATE, TASK_OPTIONS
 
 RPC_ONLY_FIELDS = {
+    "files.list": {"ssh_directory": "Only the operator can select a draft SSH directory."},
     "provider.custom_save": {
         "api_key": "Provider credentials are configured through the operator credential surface.",
     },

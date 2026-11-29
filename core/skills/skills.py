@@ -16,7 +16,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from core.skills._availability import RequirementEvaluator
 from core.skills.policy import SkillPackageRef
@@ -35,6 +35,9 @@ from core.skills.skill_validator import (
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
 
 WILDCARD_ALLOWLIST = "*"
 SKILL_FILENAME = "SKILL.md"
@@ -201,6 +204,7 @@ class SkillMetadata:
     # was given no origins (e.g. a single-directory scan), which renders ungrouped.
     origin: str | None = None
     package_ref: SkillPackageRef | None = None
+    resource_directory: str | None = None
 
 
 @dataclass(frozen=True)
@@ -419,6 +423,21 @@ class SkillRegistry:
         """Refresh requirement inputs while preserving loaded packages and policy."""
         self._environment = _requirement_environment(environment)
         self._environment_source = None
+
+    def bind_ssh_resources(self, snapshot: Path, directory: SshDirectory) -> None:
+        """Use executable remote paths and stable package references for SSH Skills."""
+        for name, skill in self._skills.items():
+            if not skill.path.is_relative_to(snapshot):
+                continue
+            relative = skill.path.parent.relative_to(snapshot).as_posix()
+            remote = directory.resolve(relative)
+            ref = skill.package_ref
+            if ref is not None and ref.location is not None:
+                home = Path(ref.location).relative_to(snapshot).as_posix()
+                ref = replace(ref, location=f"ssh://{directory.host}{directory.resolve(home)}")
+            self._skills[name] = replace(
+                skill, resource_directory=directory.native_path(remote), package_ref=ref
+            )
 
     def get(self, name: str) -> SkillMetadata:
         """Return one skill by name.

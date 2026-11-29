@@ -710,6 +710,7 @@ class CommandDispatcher:
                 session_id=context.session_id,
                 project_id=context.project_id,
                 actor="command",
+                ssh_directory=context.ssh_directory,
                 metadata={
                     **context.agent_overrides.session_metadata(),
                     "fast_mode": context.fast_mode,

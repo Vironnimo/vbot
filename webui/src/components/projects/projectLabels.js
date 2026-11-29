@@ -16,6 +16,11 @@ export function formatLabel(formatKey) {
   return FORMAT_LABELS[formatKey] ? FORMAT_LABELS[formatKey]() : formatKey;
 }
 
+export function projectLocation(project) {
+  const remote = project?.ssh_directory;
+  return remote ? `${remote.host}:${remote.path}` : project?.cwd || '';
+}
+
 /**
  * Details card of a Project list row: why it needs re-pointing (lead), the
  * complete repository path, id (when a name leads) and when
@@ -29,7 +34,7 @@ export function projectRowDetails(project, { nowMs = Date.now() } = {}) {
     rows: [
       {
         label: t('projects.details.repository'),
-        value: project?.cwd || '',
+        value: projectLocation(project),
         mono: true,
       },
       {

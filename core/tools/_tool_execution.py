@@ -187,6 +187,7 @@ class ToolExecutor:
                 agent_thinking_effort=config.agent_thinking_effort,
                 execution_owner=config.execution_owner,
                 cwd=config.cwd,
+                ssh_directory=config.ssh_directory,
                 project_id=config.project_id,
                 skill_project_id=config.skill_project_id,
                 working_project_id=config.working_project_id,

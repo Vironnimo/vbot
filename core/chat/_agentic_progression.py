@@ -90,6 +90,7 @@ from core.sessions import (
 )
 from core.tools import model_tool_name
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import restrict_ssh_work
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
@@ -225,6 +226,8 @@ class AgenticProgression:
             awaiting_steering = False
             rebuilt = delivered
             if delivered:
+                if not context.request.allow_ssh:
+                    restrict_ssh_work()
                 context.tool_progress.repeated_calls.reset()
                 await rebuild_after_steering(context, target, self._requests)
             else:
@@ -499,6 +502,7 @@ class AgenticProgression:
                 if workspace
                 else None,
                 context.permissions,
+                server_files=context.ssh_directory is None,
             )
             tool_dispatch_context = self._model_step.tool_context(
                 context, target, state, removed_tool_names
@@ -536,6 +540,7 @@ class AgenticProgression:
                     offered_tool_names,
                     self._dependencies.tools,
                     removed=removed_tool_names,
+                    shell_name=context.ssh_directory.shell_name if context.ssh_directory else None,
                 )
                 # A restart before the turn persists still shows these calls.
                 context.stream_draft.record_tool_calls(model=public_model, tool_calls=tool_calls)
@@ -589,6 +594,9 @@ class AgenticProgression:
                             tools,
                             run,
                             passed_only=context.subagent_session,
+                            shell_name=context.ssh_directory.shell_name
+                            if context.ssh_directory
+                            else None,
                             finish_response=partial(
                                 self._model_step.finish_response,
                                 context=context,

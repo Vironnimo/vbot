@@ -286,6 +286,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             parser.error(
                 f"--{clear.replace('_', '-')} cannot be combined with --{value.replace('_', '-')}"
             )
+    if getattr(args, "ssh", None) and "@" in (getattr(args, "agent", None) or ""):
+        parser.error(
+            "--ssh selects a directory for an Identity Agent; a Project Agent uses its Project"
+        )
     if getattr(args, "area", None) == "chat":
         _check_chat_arguments(parser, args)
     if args.area == "setup":

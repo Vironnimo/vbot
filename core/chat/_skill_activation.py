@@ -94,6 +94,7 @@ def _activate_triggered_skills(
             data = load_skill_content(
                 skill.name,
                 skill.path,
+                resource_directory=getattr(skill, "resource_directory", None),
                 env_keys=environment_requirement_names(
                     getattr(skill, "requirements", SkillRequirements())
                 ),

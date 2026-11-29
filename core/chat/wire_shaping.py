@@ -261,6 +261,8 @@ def model_facing_request(
     messages: list[JsonObject],
     tools: list[JsonObject],
     masker: SecretMasker = EMPTY_MASKER,
+    *,
+    shell_name: str | None = None,
 ) -> tuple[list[JsonObject], list[JsonObject]]:
     """Project one Provider request onto what the Model reads.
 
@@ -284,9 +286,12 @@ def model_facing_request(
 
     def renamed(item: JsonObject) -> JsonObject:
         name = item.get("name")
-        if not isinstance(name, str) or model_tool_name(name) == name:
-            return item
-        return {**item, "name": model_tool_name(name)}
+        if (
+            isinstance(name, str)
+            and (shown := model_tool_name(name, shell_name=shell_name)) != name
+        ):
+            return {**item, "name": shown}
+        return item
 
     projected: list[JsonObject] = []
     for message in mask_request_messages(messages, masker):

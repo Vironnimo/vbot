@@ -22,6 +22,7 @@ from core.sessions import (
     AGENT_DEFAULT_PROJECT,
     FORK_SOURCE_META_KEY,
     ArchiveEntryRef,
+    SessionWorkingProject,
 )
 from core.tools.command_manager import CommandManager
 from server.events import ServerEventBus
@@ -117,6 +118,7 @@ class FakeSessions:
         actor: str | None = None,
         working_project_id: Any = None,
         metadata: Any = None,
+        ssh_directory: Any = None,
     ) -> Any:
         self.created.append(
             {
@@ -133,6 +135,9 @@ class FakeSessions:
         if address.session_id in self.missing:
             raise ChatSessionError(f"session does not exist: {address.session_id}")
         return SimpleNamespace(id=address.session_id)
+
+    async def working_project_async(self, address: Any) -> SessionWorkingProject:
+        return SessionWorkingProject(address.project_id)
 
     async def get_async(self, address: Any) -> Any:
         return self.get(address)
@@ -220,6 +225,7 @@ class FakeSessions:
         target_project_id: str | None = None,
         title: str | None = None,
         run_kind: Any = None,
+        expected_source_generation_id: str | None = None,
     ) -> Any:
         source_agent_id = source.agent_id
         session_id = source.session_id
@@ -317,6 +323,7 @@ def stub_session_state() -> tuple[SimpleNamespace, FakeResolver, FakeSessions]:
     runtime = SimpleNamespace(
         agent_resolver=resolver,
         chat_sessions=sessions,
+        projects=SimpleNamespace(get=lambda _id: SimpleNamespace(ssh_directory=None)),
         chat_run_manager=chat_runs,
         snapshot_barrier=SnapshotBarrier(),
         bootstrap_service=StubJobService(),

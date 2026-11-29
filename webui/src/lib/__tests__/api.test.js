@@ -295,6 +295,16 @@ describe('RPC wrappers', () => {
       { agent_id: 'agent-1', working_project_id: 'vbot' },
     ],
     [
+      'files.list for a draft on an SSH host',
+      (o) =>
+        api.listFiles(
+          'agent-1',
+          { sshDirectory: { host: 'lab', path: '/src' } },
+          o,
+        ),
+      { agent_id: 'agent-1', ssh_directory: { host: 'lab', path: '/src' } },
+    ],
+    [
       'files.list for a draft in the Workspace',
       (o) => api.listFiles('agent-1', { workingProjectId: null }, o),
       { agent_id: 'agent-1', working_project_id: null },
@@ -475,6 +485,15 @@ describe('RPC wrappers', () => {
       'memory.revert (Project)',
       (o) => api.revertProjectMemory('demo', 3, o),
       { project_id: 'demo', revisions: [3] },
+    ],
+    [
+      'project.add',
+      (o) =>
+        api.addProject(
+          { ssh_directory: { host: 'devbox', path: '/srv/shop' } },
+          o,
+        ),
+      { ssh_directory: { host: 'devbox', path: '/srv/shop' } },
     ],
     [
       'project.add',

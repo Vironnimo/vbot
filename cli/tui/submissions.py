@@ -67,6 +67,11 @@ class SubmissionController:
                                 "mentions",
                             )
                         },
+                        **(
+                            {"ssh_directory": copy.deepcopy(record["ssh_directory"])}
+                            if record.get("ssh_directory")
+                            else {}
+                        ),
                         **recovery,
                         "text": record["draft"],
                         "draft_id": identifier,
@@ -258,6 +263,7 @@ class SubmissionController:
             "generation_id": view.generation_id,
             "project": view.project,
             "project_selected": view.project_selected,
+            **({"ssh_directory": view.ssh_directory} if view.ssh_directory else {}),
             "draft_id": str(uuid.uuid4()),
             "retry_submission": copy.deepcopy(view.retry_submission),
         }
@@ -430,7 +436,7 @@ class SubmissionController:
                     # its proposed Session cannot belong to the earlier attempt.
                     view.pending_session_id = new_id("ses")
                     request["new_session"]["session_id"] = view.pending_session_id
-                mention_params = view.params(draft=True)
+                mention_params = view.params(draft=True, files=True)
                 request_agent = view.agent
                 mention_paths = await resolve_mentions(self.app.client, mention_params, text)
                 if not view.available or view.agent != request_agent:

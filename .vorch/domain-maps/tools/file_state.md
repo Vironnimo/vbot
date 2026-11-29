@@ -47,12 +47,21 @@ Under Permission Rules a Run learns nothing about a path its rules refuse to rea
 - The change pipeline carries `ChangeBatch.permissions`. Every file the Run may change it may also read (`permissions.md` -> Requirements), so failures show their usual excerpts; the recent-files hint leaves out files the rules now refuse to read. A Move whose destination is refused touches nothing. `edit` resolves its target with `write` access.
 - Coverage: `test_read.py::test_permission_rules_name_refused_entries_in_listings_and_suggestions`, `test_file_changes_permissions.py`, and the permission cases in `test_image_inputs.py`, `test_channel_send_files.py`, `test_media_generation.py` and `test_project.py`.
 
+## SSH file operations
+
+For a Session with an SSH working directory, `_ssh_files.py` binds `read`, `apply_patch`, `edit` and `write` to one SFTP channel per call (transport in `computers.md`). Relative and absolute file arguments resolve on that host. Remote file entries cannot be passed to a local filesystem operation. Permission preflight and the handler both require SSH access before connecting.
+
+The ordinary change planner, file reports and read-before-replace guard operate on remote snapshots. Locks and stamps include the SSH host and canonical remote path. A remote read stamps the actual content digest, since SFTP v3 reports modification times in whole seconds. An inlined SSH `@`-mention calls `record_ssh_read` with the bytes it showed. The edit snapshot ceiling is 16 MiB per file. Larger text reads stream from SFTP. Local path suggestions and local media URLs do not inspect a remote namesake.
+
+A change uploads an exclusive temporary file in the target directory, reapplies its permission bits when replacing, and rechecks source content before installing it. Creation uses a no-clobber rename. Replacement requires the server's atomic rename extension. A connection failure with uncertain effects ends the call without retry. Remote Run change statistics qualify filenames with the host. The public Tool dispatch contract is covered by `tests/core/tools/test_ssh_file_tools.py`.
+
 ## Agent-facing text
 
 The refusals of `resolve_path` (`core/tools/_tool_context.py`), shown by every Tool that resolves a path; the change pipeline shows the reason after `Cannot use path <path>: `.
 
 | Text | Reason |
 |---|---|
+| `SFTP edits support files up to ... MiB` | Names the bounded snapshot size so an Agent can use the remote shell for larger files (F5). |
 | `<tool> was not run: cannot use path "<path>": ` | Says nothing ran and quotes the path as sent, so a trailing space or a URL stays visible (F4). |
 | `Windows file and folder names cannot contain ":". Use another character, such as "-"` | A time stamp such as `meeting 10:30.md` failed as `invalid argument` after creating its folder, and a `:` in a folder name reached a file below the server's working directory (review 2026-10-22). Names the forbidden character and a replacement, so the Agent renames instead of resending (F5). |
 | `this looks like a list of paths. Send one path as plain text` | On Windows a string starting like a quoted JSON list cannot name a literal file. A clipped list containing a drive letter previously blamed the colon. |

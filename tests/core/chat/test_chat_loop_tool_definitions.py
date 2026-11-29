@@ -104,6 +104,57 @@ async def test_provider_requests_use_model_tool_names_while_the_session_keeps_re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform,shell_name", [("linux", "bash"), ("windows", "powershell")])
+async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
+    tmp_path: Path, platform: Any, shell_name: str
+) -> None:
+    from core.computers.ssh import SshDirectory
+    from core.tools.background_tasks import (
+        BACKGROUND_TASKS_TOOL_DESCRIPTION,
+        BACKGROUND_TASKS_TOOL_PARAMETERS,
+    )
+
+    tools = ToolRegistry()
+    dispatched: list[str] = []
+    tools.register(
+        "bash",
+        SHELL_TOOL_DESCRIPTION,
+        SHELL_TOOL_PARAMETERS,
+        _recording_handler(dispatched),
+        open_input_schema=True,
+    )
+    tools.register(
+        "background_tasks",
+        BACKGROUND_TASKS_TOOL_DESCRIPTION,
+        BACKGROUND_TASKS_TOOL_PARAMETERS,
+        _recording_handler(dispatched),
+        open_input_schema=True,
+    )
+    runtime = tool_runtime(
+        tmp_path,
+        tools,
+        [tool_turn(("one", shell_name, {"command": "echo ready"})), final("done")],
+        allowed_tools=["bash", "background_tasks"],
+    )
+    target = SshDirectory("test-host", "/srv/repo" if platform == "linux" else "/C:/repo", platform)
+    runtime.chat_sessions.create(
+        "coder", session_id="session-one", working_project_id=None, ssh_directory=target
+    )
+    await build_chat_loop(runtime).send("coder", "read the project", session_id="session-one")
+    assert dispatched == ["bash"]
+    assert _call_names(history(runtime)) == ["bash"]
+    wire = runtime.adapter.requests[-1]
+    assert _wire_call_names(wire) == [shell_name]
+    definitions = {definition["name"]: definition for definition in wire["kwargs"]["tools"]}
+    paging = definitions["background_tasks"]["parameters"]["properties"]
+    assert {"offset", "limit"} <= paging.keys()
+    assert "stop closes the SSH connection" in paging["action"]["description"]
+    definition = definitions[shell_name]
+    assert "SSH" in definition["description"]
+    assert "env_keys" not in definition["parameters"]["properties"]
+
+
+@pytest.mark.asyncio
 async def test_damaged_unicode_is_refused_before_running_or_forwarding_code(
     tmp_path: Path,
 ) -> None:

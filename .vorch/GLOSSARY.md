@@ -66,7 +66,7 @@ Which clients a vBot server admits and whether they must sign in: `local`, `lan`
 A client installation (browser profile, Desktop or CLI) approved by the host or another Device to sign in in Access Mode `authenticated`, with a revocable token (`access.md`). Not an Accessor kind, a Client in the server's presence registry, a Channel, or the computer itself: one computer can hold several Devices.
 
 ## Computer
-An execution target for a Session: the server host or a Desktop installation sharing native capabilities such as Terminal and Computer Use (`computers.md`). Not a Device, which grants access to a server, or a second Agent runtime.
+A Session execution target: the server, a Desktop sharing native capabilities, or an SSH host for files and shell (`computers.md`). A Device grants access to a server.
 
 ## Streaming
 Incremental output from an executing Run as the server delivers it to Accessors. Same Run and semantics as a normal send, delivered while it happens; not a separate chat system.
@@ -99,7 +99,7 @@ A named set of Permission Rules shared by the Agents that select it. Editing a c
 A value such as a password, API key or login that the user gives an Agent to use by reference without the Agent seeing it; vBot inserts the value only where a Tool accepts it (`secrets.md`). Not the Secret Store's credentials or OAuth tokens, such as Provider keys, which vBot itself uses and no Agent can reference.
 
 ## Workspace
-An Identity Agent's own home for its identity and Memory files (`agent.md`). Not a Project, even when its path equals one, and not a Session owner; a Session of an Identity Agent works in it only when it has no Working Project.
+An Identity Agent's home for identity and Memory files (`agent.md`). Separate from Project and Session ownership, it is the working directory unless a Project or SSH directory is selected.
 
 ## Project
 A registered repository with Sources, Team, defaults, Skills and Team overrides; its runtime state lives in vBot's data directory (`projects.md`). Not the repository directory itself, an Agent, or a Workspace.
@@ -135,4 +135,4 @@ An Identity Agent vBot creates and keeps itself and hides from the user's roster
 vBot's built-in hidden Identity Agent that keeps other Identity Agents' own Skills small and current, in passes the user can open as Sessions (`agent.md`, `automation.md` -> Librarian). Not a Tool, a Reflection, or a user's Agent that happens to be named "librarian".
 
 ## Default Project
-The Project in which an Identity Agent's new Sessions work unless their creator names another Project or the Workspace (`agent.md`). Not Team membership; code calls it Rooting (`agent.md` -> Terms -> Rooting).
+The Project in which an Identity Agent's new Sessions work unless their creator selects another Project, the Workspace or an SSH working directory (`agent.md`). Not Team membership; code calls it Rooting (`agent.md` -> Terms -> Rooting).

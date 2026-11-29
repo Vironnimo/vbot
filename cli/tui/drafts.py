@@ -40,6 +40,7 @@ _FIELDS = frozenset(
         "generation_id",
         "project",
         "project_selected",
+        "ssh_directory",
         "title",
         "draft",
         "attachments",
@@ -97,6 +98,12 @@ def _validate(value: Any) -> list[JsonDiagnostic]:
         for key in ("session", "generation_id", "project", "pending_session_id"):
             if record.get(key) is not None and not isinstance(record[key], str):
                 add_error(errors, f"{location}.{key}", "must be a string or null")
+        ssh = record.get("ssh_directory")
+        if ssh is not None and not (
+            isinstance(ssh, dict)
+            and all(isinstance(ssh.get(key), str) and ssh[key] for key in ("host", "path"))
+        ):
+            add_error(errors, f"{location}.ssh_directory", "must name an SSH host and directory")
         for key in ("project_selected", "uncertain"):
             if not isinstance(record.get(key), bool):
                 add_error(errors, f"{location}.{key}", "must be a boolean")
@@ -195,6 +202,7 @@ def saved_input_record(value: JsonObject) -> JsonObject:
         generation_id=value.get("generation_id"),
         project=value.get("project"),
         project_selected=value.get("project_selected", False),
+        ssh_directory=value.get("ssh_directory"),
         draft=kept_draft(value["text"]),
         attachments=copy.deepcopy(value.get("attachments", [])),
         mentions=list(value.get("mentions", [])),

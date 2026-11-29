@@ -35,6 +35,15 @@ from core.tools._read_text import (
     render_text_path,
 )
 from core.tools._refused_notes import listing_note
+from core.tools._ssh_files import (
+    MAX_EDIT_BYTES,
+    FileStamp,
+    FileTarget,
+    SshFile,
+    SshFiles,
+    content_stamp,
+    file_access,
+)
 from core.tools._swarm_references import wiki_page_call
 from core.tools.arguments import optional_int, split_text_lines
 from core.tools.contracts import ToolContractError
@@ -73,12 +82,12 @@ _FILE_PROBE_BYTES = 64 * 1024
 
 @dataclass(frozen=True)
 class _PreparedAudio:
-    resolved: Path
+    resolved: FileTarget
     label: str
     raw: bytes
     media_type: str
     # Read stamp captured before the bytes; recorded after a successful transcription.
-    stamp: tuple[float, int] | None = None
+    stamp: FileStamp | None = None
 
 
 READ_TOOL_NAME = "read"
@@ -143,7 +152,7 @@ def _call_cwd(context: ToolContext) -> Path:
         return context.effective_cwd
 
 
-def _read_file_bytes_with_limit(resolved: Path, max_bytes: int) -> bytes:
+def _read_file_bytes_with_limit(resolved: FileTarget, max_bytes: int) -> bytes:
     """Read at most one byte beyond a full-file consumer's input ceiling."""
     with resolved.open("rb") as handle:
         raw = handle.read(max_bytes + 1)
@@ -205,6 +214,12 @@ def make_read_handler(
         raise ValueError("speech_max_size_bytes must be a positive integer")
 
     def prepare_read(context: ToolContext, arguments: JsonObject) -> JsonObject | _PreparedAudio:
+        with file_access(context) as ssh:
+            return prepare_file(context, arguments, ssh)
+
+    def prepare_file(
+        context: ToolContext, arguments: JsonObject, ssh: SshFiles | None
+    ) -> JsonObject | _PreparedAudio:
         encoding = arguments.get("encoding")
         if encoding is not None:
             try:
@@ -220,6 +235,41 @@ def make_read_handler(
                     'Use a text encoding such as "utf-8", "utf-16", "utf-16-le" or "utf-16-be".',
                 )
             arguments = {**arguments, "encoding": encoding}
+        if ssh is not None:
+            try:
+                remote = ssh.resolve(arguments["path"])
+                info = remote.info()
+                context.record_worked_paths(remote)
+                label = ssh.shown(remote)
+                if stat.S_ISDIR(info.mode):
+                    if arguments.get("pattern") is not None:
+                        return tool_failure(
+                            "invalid_arguments", f"{label} is a directory. Omit pattern to list it."
+                        )
+                    return _list_ssh_directory(remote, arguments, label)
+                if not stat.S_ISREG(info.mode):
+                    return tool_failure("not_a_file", f"{label} is neither a file nor a directory.")
+                # Render and stamp the very same bytes. SFTP v3 timestamps have
+                # one-second resolution, insufficient for detecting external edits.
+                remote_stamp = None
+                if info.size <= MAX_EDIT_BYTES:
+                    remote.read_snapshot = remote.read_bytes()
+                    remote_stamp = content_stamp(remote.read_snapshot)
+                result = read_resolved(context, arguments, remote, label)
+                if isinstance(result, _PreparedAudio):
+                    return replace(result, stamp=remote_stamp)
+                if result.get("ok") and remote_stamp is not None:
+                    file_state.record_stamp(context.session_generation_id, remote, remote_stamp)
+                return result
+            except FileNotFoundError:
+                return tool_failure("file_not_found", f"File not found: {arguments['path']}.")
+            except ValueError as error:
+                return tool_failure("invalid_path", str(error))
+            except OSError as error:
+                return tool_failure(
+                    "file_read_error",
+                    f"Could not read {arguments['path']}: {os_error_reason(error)}.",
+                )
         try:
             resolved = context.resolve_path(arguments["path"], access="read")
         except RuntimeError as error:
@@ -272,10 +322,12 @@ def make_read_handler(
         return result
 
     def read_resolved(
-        context: ToolContext, arguments: JsonObject, resolved: Path, label: str
+        context: ToolContext, arguments: JsonObject, resolved: FileTarget, label: str
     ) -> JsonObject | _PreparedAudio:
         def read_error(error: OSError) -> JsonObject:
-            reason = os_error_reason(error, reading=resolved)
+            reason = os_error_reason(
+                error, reading=resolved if isinstance(resolved, Path) else None
+            )
             return tool_failure("file_read_error", f"Could not read {label}: {reason}.")
 
         filtering = arguments.get("pattern") is not None
@@ -307,11 +359,13 @@ def make_read_handler(
         # bytes look like, also when they start like an image or a PDF.
         if arguments.get("encoding") is not None:
             return read_text(command_log=False)
-        if _is_command_log(context, resolved):
+        if isinstance(resolved, Path) and _is_command_log(context, resolved):
             return read_text(command_log=True)
 
         try:
-            file_size = resolved.stat().st_size
+            file_size = (
+                resolved.info().size if isinstance(resolved, SshFile) else resolved.stat().st_size
+            )
             with resolved.open("rb") as handle:
                 probe = handle.read(_FILE_PROBE_BYTES)
         except OSError as error:
@@ -520,15 +574,18 @@ def _read_extracted_document(
 
 def _read_image(
     context: ToolContext,
-    resolved: Path,
+    resolved: FileTarget,
     raw: bytes,
     media_type: str,
 ) -> JsonObject:
     """Pass loaded pixels to Chat without creating a persistent attachment."""
-    context.add_display_media(resolved, media_type)
+    if isinstance(resolved, Path):
+        context.add_display_media(resolved, media_type)
     context.result_media.append(
         {
-            "path": str(resolved),
+            "path": f"ssh://{resolved.files.directory.host}{resolved}"
+            if isinstance(resolved, SshFile)
+            else str(resolved),
             "filename": resolved.name,
             "media_type": media_type,
             "base64": base64.b64encode(raw).decode("ascii"),
@@ -539,7 +596,7 @@ def _read_image(
 
 async def _read_audio(
     speech_service: Any,
-    resolved: Path,
+    resolved: FileTarget,
     raw: bytes,
     media_type: str,
     label: str,
@@ -604,6 +661,36 @@ def _read_video(label: str, media_type: str) -> JsonObject:
     return tool_success(
         {"content": f"[{label} is a video ({media_type}); this model cannot view video.]"}
     )
+
+
+@dataclass(frozen=True)
+class _RemoteEntry:
+    path: SshFile
+    name: str
+    mode: int
+    st_size: int
+
+    def is_dir(self) -> bool:
+        if stat.S_ISLNK(self.mode):
+            return stat.S_ISDIR(self.path.info().mode)
+        return stat.S_ISDIR(self.mode)
+
+    def stat(self) -> _RemoteEntry:
+        if stat.S_ISLNK(self.mode):
+            info = self.path.info()
+            return replace(self, mode=info.mode, st_size=info.size)
+        return self
+
+
+def _list_ssh_directory(resolved: SshFile, arguments: JsonObject, label: str) -> JsonObject:
+    entries = [
+        _RemoteEntry(resolved / name, name, attributes.mode, attributes.size)
+        for name, attributes in resolved.files.client.listdir_attr(str(resolved))
+    ]
+    try:
+        return tool_success(render_directory_listing(entries, arguments, label).data())
+    except ValueError as error:
+        return tool_failure("invalid_arguments", str(error))
 
 
 def _list_directory(
@@ -700,6 +787,9 @@ def _display_line_number(value: object) -> int | None:
 
 
 async def _preflight_read(context: ToolContext, arguments: JsonObject) -> None:
+    if context.ssh_directory is not None:
+        context.permissions.require_ssh_access()
+        return
     path = arguments.get("path")
     if isinstance(path, str) and path:
         await authorize_paths(context, [(path, "read", {})], arguments=arguments)

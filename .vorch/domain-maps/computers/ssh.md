@@ -1,0 +1,43 @@
+# SSH working directories
+
+An SSH target is an OpenSSH host or alias (optionally user@host), an absolute
+directory and its verified shell platform. The operator can bind it directly to
+a Session or configure it on a Project. Directory equality alone never identifies
+a Computer. The Computer id hashes the exact SSH target spelling, including login.
+A server-account SSH configuration change to an alias changes where it connects.
+
+The vBot server account requires the system OpenSSH client, a known host key and
+noninteractive authentication. Configure the alias, port, user and keys in that account's
+OpenSSH configuration or load a key into its SSH agent. The remote account needs working
+shell and SFTP access to the same directory. It needs Bash on a POSIX target or native
+Windows PowerShell on a Windows target. Applications called by an Agent need to exist
+on the SSH host. vBot installs nothing there.
+
+- The setup probe runs off the Event Loop. It asks SFTP for the canonical directory
+  and its attributes, identifies the SSH account's actual shell family, and checks
+  that its shell can enter the returned path. On Windows, setup also runs the guarded
+  PowerShell launcher, which must load its command checks successfully.
+  A Windows SFTP drive path uses the form `/C:/repo`. Agent-supplied relative paths
+  retain symlink-sensitive `..` components until the remote filesystem traverses them.
+- All SSH launches use the server account's system client, home and a minimal
+  environment. They verify known host keys, disable prompts, interactive SSH escape
+  commands, proxies, multiplexing and forwarding, and send only the requested remote
+  command or subsystem. Account SSH configuration and private keys stay on the server.
+  A missing directory ends a launch, including interactive Windows PowerShell.
+- A file operation uses one call-scoped SFTP subsystem connection. Paramiko supplies
+  the binary SFTP protocol over system SSH stdin/stdout, including seekable read
+  handles, bounded listings with metadata, exclusive creates and OpenSSH POSIX rename
+  for overwrite. Each write and its handle close require a success reply. A dropped
+  mutation raises `SshOutcomeUnknown`; reconnecting never replays it. No operation
+  falls back to a server-side path or process. Setup and SFTP each have bounded waits.
+- File Tools and the Project source reader own their path scopes, read limits,
+  mutation conflict checks and read-only repository projections. Shell and Terminal
+  own command policy, process lifetime, events and output.
+
+- A Run binds file and process Tools to the operator's SSH directory from its Working Project or directly from its Session. Chat passes this through normal and programmatic Tool dispatch and rechecks the binding before remote work. A changed target interrupts the Run. Server-only path consumers refuse remote paths; Assistant file markers in SSH Sessions never resolve against the server.
+- The Extension temporary-execution catalog offers Projects with a server working directory. Its execution API accepts a server path, and refuses a Project on SSH during preparation. Recovered Tool receipts use the Session's current SSH selection and permissions.
+
+An SSH working directory requires Full Access with no restricted inherited ceiling. File and process Tools check `PermissionBoundary.require_ssh_access()` before connecting. The server's path, protected-folder and command checks cannot enforce rules against the remote filesystem. An OpenSSH alias also hides the resolved account and may point back to this server.
+
+Evidence: `tests/core/computers/test_ssh.py`, the SSH file/Project/Session contracts,
+and real loopback validation with a separate known-hosts file and sshd.

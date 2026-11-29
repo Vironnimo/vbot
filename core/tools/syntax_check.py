@@ -37,7 +37,7 @@ import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import PurePath
 
 import yaml
 
@@ -164,7 +164,7 @@ _CHECKERS_BY_SUFFIX: dict[str, Callable[[str], _Problem | None]] = {
 }
 
 
-def _checker_for(path: Path) -> Callable[[str], _Problem | None] | None:
+def _checker_for(path: PurePath) -> Callable[[str], _Problem | None] | None:
     return _CHECKERS_BY_SUFFIX.get(path.suffix.lower())
 
 
@@ -196,7 +196,7 @@ def _with_excerpt(lead: str, problem: _Problem, content: str) -> str:
     return "\n".join(shown)
 
 
-def warning_for_written_file(path: Path, content: str) -> str | None:
+def warning_for_written_file(path: PurePath, content: str) -> str | None:
     """Return a syntax warning for freshly written content, or None.
 
     The whole file is new, so any parse error belongs to this write. Files with
@@ -220,7 +220,7 @@ def warning_for_written_file(path: Path, content: str) -> str | None:
     )
 
 
-def warning_for_edited_file(path: Path, before: str, after: str) -> str | None:
+def warning_for_edited_file(path: PurePath, before: str, after: str) -> str | None:
     """Return a syntax warning for an edit, never blaming pre-existing breakage.
 
     Returns None when the post-edit content parses (the edit kept or made the

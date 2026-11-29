@@ -75,8 +75,14 @@ async def dispatch_method(
     if handler is None:
         raise RpcError(RPC_ERROR_METHOD_NOT_FOUND, f"unknown RPC method: {method}")
 
+    from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
+    from server.rpc._session_execution import is_ssh_operator
+
     # Only registered names are measured, so request input cannot grow the metric set.
-    with measure(f"rpc.{method}", track="rpc", name=method):
+    with (
+        ssh_work_scope(ssh_work_allowed() and is_ssh_operator()),
+        measure(f"rpc.{method}", track="rpc", name=method),
+    ):
         result = handler(state, params)
         if isawaitable(result):
             result = await result

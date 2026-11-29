@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from core.prompts._block_types import (
     MAPPING_PROXY_EMPTY,
@@ -17,10 +17,13 @@ from core.prompts._block_types import (
     ToolAvailability,
 )
 from core.tools import READ_TOOL_NAME, model_tool_name
-from core.tools.file_state import FileRead
+from core.tools.file_state import FileRead, ssh_file_read
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
+
+if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
 
 _LOGGER = get_logger("prompts")
 # Unknown markers the process has already logged.
@@ -189,7 +192,7 @@ FILE_READ_HINT = (
 class PromptFileIssue:
     """Why an automatic file load omitted content; the caller owns its presentation."""
 
-    path: Path
+    path: str | Path
     name: str
     reason: Literal["missing", "access_denied", "not_file", "encoding", "unreadable", "too_large"]
 
@@ -201,6 +204,7 @@ def render_prompt_file(
     tool_available: ToolAvailability,
     on_read: Callable[[FileRead], None] | None = None,
     warn_missing: bool = False,
+    ssh_source: SshDirectory | None = None,
     on_issue: Callable[[PromptFileIssue], None] | None = None,
 ) -> str | None:
     """Return one file as a ``<file name="…">`` block for a Model's Context.
@@ -226,7 +230,9 @@ def render_prompt_file(
     """
     # Keyed with the missing-file policy, so a file that is both included and
     # auto-loaded cannot flip one condition between logged and silent on every build.
-    condition = (warn_missing, str(path))
+    remote_path = ssh_source.resolve(name) if ssh_source else None
+    display_path = ssh_source.native_path(remote_path) if ssh_source and remote_path else path
+    condition = (warn_missing, ssh_source.host if ssh_source else None, str(display_path))
     try:
         with path.open("rb") as handle:
             status = os.fstat(handle.fileno())
@@ -241,7 +247,7 @@ def render_prompt_file(
         )
     except FileNotFoundError:
         if on_issue is not None:
-            on_issue(PromptFileIssue(path, name, "missing"))
+            on_issue(PromptFileIssue(display_path, name, "missing"))
         if not warn_missing:
             # An optional file that does not exist yet is normal, not a condition.
             _FILE_CONDITIONS.ended(condition)
@@ -263,11 +269,11 @@ def render_prompt_file(
                 reason = "access_denied"
             elif isinstance(exc, UnicodeError):
                 reason = "encoding"
-            on_issue(PromptFileIssue(path, name, reason))
+            on_issue(PromptFileIssue(display_path, name, reason))
         return None
     if content is None:
         if on_issue is not None:
-            on_issue(PromptFileIssue(path, name, "too_large"))
+            on_issue(PromptFileIssue(display_path, name, "too_large"))
         if _FILE_CONDITIONS.started(condition, "too_large"):
             _LOGGER.warning(
                 "Replaced oversized prompt file with a notice (path=%s bytes=%d limit=%d)",
@@ -275,23 +281,33 @@ def render_prompt_file(
                 size,
                 INLINE_FILE_MAX_BYTES,
             )
-        read_hint = (
-            FILE_READ_HINT.format(
-                path=model_path(os.path.abspath(path)),
-                read_tool=model_tool_name(READ_TOOL_NAME),
-            )
-            if tool_available(READ_TOOL_NAME)
-            else ""
+        return oversized_file_frame(
+            name,
+            size,
+            model_path(display_path if remote_path else os.path.abspath(path)),
+            tool_available,
         )
-        notice = FILE_TOO_LARGE_NOTICE.format(
-            size=size, limit=INLINE_FILE_MAX_BYTES, read_hint=read_hint
-        )
-        return wrap_include_file(name, notice)
     if _FILE_CONDITIONS.ended(condition):
         _LOGGER.info("Loaded prompt file whole again (path=%s)", path)
     if on_read is not None:
-        on_read((path.resolve(), stamp))
+        on_read(
+            ssh_file_read(ssh_source, remote_path, raw)
+            if ssh_source and remote_path
+            else (path.resolve(), stamp)
+        )
     return wrap_include_file(name, content)
+
+
+def oversized_file_frame(name: str, size: int, path: str, tool_available: ToolAvailability) -> str:
+    read_hint = (
+        FILE_READ_HINT.format(path=path, read_tool=model_tool_name(READ_TOOL_NAME))
+        if tool_available(READ_TOOL_NAME)
+        else ""
+    )
+    notice = FILE_TOO_LARGE_NOTICE.format(
+        size=size, limit=INLINE_FILE_MAX_BYTES, read_hint=read_hint
+    )
+    return wrap_include_file(name, notice)
 
 
 def wrap_include_file(filename: str, content: str) -> str:

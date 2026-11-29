@@ -67,7 +67,7 @@ def working_project(
 ) -> SessionWorkingProject:
     """Read the Working Project and its archive binding in one live snapshot."""
     row = connection.execute(
-        "SELECT s.project_id, s.working_project_id, "
+        "SELECT s.project_id, s.working_project_id, s.ssh_directory_json, s.generation_id, "
         "EXISTS(SELECT 1 FROM session_working_project_archives a "
         "WHERE a.session_key = s.session_key) AS archived FROM sessions s "
         "WHERE s.project_id = ? AND s.agent_id = ? AND s.session_id = ? AND s.state = 'live'",
@@ -75,7 +75,16 @@ def working_project(
     ).fetchone()
     if row is None:
         raise SessionNotFoundError(f"session does not exist: {address.session_id}")
+    ssh_directory = None
+    if row["ssh_directory_json"] is not None:
+        from core.computers.ssh import SshDirectory
+
+        ssh_directory = SshDirectory.from_dict(
+            _store_values._json_from_payload(row["ssh_directory_json"], "Session SSH directory")
+        )
     return SessionWorkingProject(
+        ssh_directory=ssh_directory,
+        generation_id=str(row["generation_id"]),
         project_id=_store_values._working_project_from_state(row),
         archived=bool(row["archived"]),
     )

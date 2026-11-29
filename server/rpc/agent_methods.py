@@ -22,6 +22,7 @@ from core.permissions import (
     normalize_permission_rules,
     permission_rules_to_dict,
 )
+from core.projects import ProjectNotFoundError
 from core.prompts import INLINE_FILE_MAX_BYTES, load_bundled_default_layout
 from core.runs import RunAdmissionBlockedError
 from core.settings import (
@@ -282,11 +283,13 @@ def _update_agent_record(state: Any, params: JsonObject) -> tuple[JsonObject, li
             check_reviewed_rules(params, effective["permission_rules"])
         copy_workspace_identity_files = changes.pop("copy_workspace_identity_files", False)
         root_project_id = changes.get("root_project_id")
-        if root_project_id is not None and not state.runtime.projects.exists(root_project_id):
-            raise RpcError(
-                RPC_ERROR_INVALID_REQUEST,
-                f"unknown Project: {root_project_id}",
-            )
+        if root_project_id is not None:
+            try:
+                state.runtime.projects.get(root_project_id)
+            except ProjectNotFoundError as exc:
+                raise RpcError(
+                    RPC_ERROR_INVALID_REQUEST, f"unknown Project: {root_project_id}"
+                ) from exc
         _ensure_agent_model_connections(state, changes)
         start_fields = {"model", "thinking_effort"}.intersection(changes)
         if start_fields:
@@ -358,9 +361,14 @@ async def _create_agent(state: Any, params: JsonObject) -> JsonObject:
 
 @_guard_agent_lifecycle
 async def _update_agent(state: Any, params: JsonObject) -> JsonObject:
-    response, changed_fields = await _run_agent_operation(
-        state, _update_agent_record, state, params, profile=params
-    )
+    def update() -> tuple[JsonObject, list[str]]:
+        if params.get("root_project_id") is None:
+            return _update_agent_record(state, params)
+        # The same cross-store lock order as a Skill merge: Agent first, then Project.
+        with state.runtime.agents.lifecycle_guard(), state.runtime.projects.configuration_guard():
+            return _update_agent_record(state, params)
+
+    response, changed_fields = await _run_agent_operation(state, update, profile=params)
     publish_resource_changed(state, RESOURCE_KIND_AGENTS)
     if changed_fields:
         _LOGGER.info(

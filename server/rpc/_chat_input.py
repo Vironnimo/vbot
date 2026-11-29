@@ -19,7 +19,8 @@ from core.chat import (
     ReplySurface,
 )
 from core.chat.content_blocks import ContentBlock
-from core.chat.file_mentions import expand_file_mentions, resolve_mention_root
+from core.chat.file_mentions import MentionRead, expand_file_mentions
+from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides, format_agent_address
 from core.runs import Run
 from core.sessions import (
@@ -31,11 +32,10 @@ from core.sessions import (
     WorkingProjectChoice,
 )
 from core.sessions.errors import SessionNotFoundError
-from core.tools.file_state import FileRead
 from core.utils.logging import get_logger
 from server.events import RESOURCE_KIND_AGENTS
-from server.rpc._chat_reads import _CHAT_RPC_WORKERS
-from server.rpc._session_execution import optional_execution
+from server.rpc._chat_reads import _CHAT_RPC_WORKERS, _mention_root
+from server.rpc._session_execution import optional_execution, optional_ssh_directory
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
@@ -218,6 +218,7 @@ class _NewSessionTarget:
     ephemeral: bool = False
     fast_mode: bool = False
     execution: JsonObject | None = None
+    ssh_directory: SshDirectory | None = None
 
 
 async def _execute_new_session_chat_command(
@@ -249,6 +250,7 @@ async def _execute_new_session_chat_command(
                 agent_overrides=target.agent_overrides,
                 fast_mode=target.fast_mode,
                 execution=target.execution,
+                ssh_directory=target.ssh_directory,
                 working_project_id=target.working_project_id,
                 on_change=on_change,
                 session_id=target.session_id,
@@ -272,8 +274,9 @@ async def _expand_content_file_mentions(
     content: str | list[ContentBlock],
     file_mentions: list[str],
     *,
-    file_reads: list[FileRead],
+    file_reads: list[MentionRead],
     new_session_project: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+    new_session_ssh_directory: SshDirectory | None = None,
 ) -> str | list[ContentBlock]:
     """Snapshot ``@``-mentioned files into the outgoing content, if any.
 
@@ -288,14 +291,13 @@ async def _expand_content_file_mentions(
         return content
     runtime = state.runtime
     try:
-        root = await runtime.chat_sessions.run_async(
-            lambda: resolve_mention_root(
-                runtime,
-                address.agent_id,
-                address.project_id,
-                session_id=address.session_id,
-                working_project_id=new_session_project,
-            )
+        root = await _mention_root(
+            state,
+            address.agent_id,
+            address.project_id,
+            session_id=address.session_id,
+            working_project_id=new_session_project,
+            ssh_directory=new_session_ssh_directory,
         )
         if root is None:
             raise RpcError(
@@ -422,6 +424,7 @@ def _chat_target(
             "session_id",
             "agent_overrides",
             "working_project_id",
+            "ssh_directory",
             "ephemeral",
             "fast_mode",
             "execution",
@@ -450,11 +453,15 @@ def _chat_target(
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "params.new_session.fast_mode must be true or false"
         )
+    directory = optional_ssh_directory(new_session, project_id, label="params.new_session")
     return _NewSessionTarget(
         AgentOverrides(**overrides) if overrides else AgentOverrides(),
-        _optional_working_project(new_session, project_id, label="params.new_session"),
+        None
+        if directory is not None
+        else _optional_working_project(new_session, project_id, label="params.new_session"),
         requested_id,
         ephemeral,
         fast_mode,
         optional_execution(state, new_session, label="params.new_session"),
+        directory,
     )

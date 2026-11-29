@@ -44,6 +44,7 @@ _CRON_PARAMS: JsonObject = {
     "cron_expression": "*/5 * * * *",
 }
 _CREATE_DEFAULTS: JsonObject = {
+    "allowed_ssh_directory": None,
     "notification_policy": "all",
     "name": None,
     "cron_expression": None,
@@ -650,7 +651,9 @@ async def test_cron_update_passes_only_the_given_fields(
 
     assert (result["id"], result["target"]) == ("job-123", "main")
     assert result["status"] == updates.get("status", "active")
-    cron_service.update_job.assert_called_once_with("job-1", actor="rpc", **updates)
+    cron_service.update_job.assert_called_once_with(
+        "job-1", actor="rpc", allowed_ssh_directory=None, **updates
+    )
 
 
 @pytest.mark.asyncio
@@ -672,7 +675,7 @@ async def test_cron_job_actions_address_one_job(
 
     assert response.items() >= result.items()
     getattr(state.runtime.cron_service, service_method).assert_called_once_with(
-        "job-1", actor="rpc"
+        "job-1", actor="rpc", **({"allowed_ssh_directory": None} if method == "cron.enable" else {})
     )
 
 

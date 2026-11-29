@@ -837,7 +837,10 @@ def test_installed_package_exposes_nonconventional_resources(tmp_path: Path) -> 
         assert (result["data"]["status"], result["data"]["content"]) == ("file_loaded", text)
 
 
-def test_load_skill_content_resolves_base_dir_and_lists_package_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("resource_directory", [None, "/srv/app/.agents/skills/deploy"])
+def test_load_skill_content_resolves_base_dir_and_lists_package_files(
+    tmp_path: Path, resource_directory: str | None
+) -> None:
     skill_dir = tmp_path / "skills" / "deploy"
     files = [
         "scripts/ship.py",
@@ -857,9 +860,9 @@ def test_load_skill_content_resolves_base_dir_and_lists_package_files(tmp_path: 
         encoding="utf-8",
     )
 
-    result = load_skill_content("deploy", skill_file)
+    result = load_skill_content("deploy", skill_file, resource_directory=resource_directory)
 
-    directory = skill_dir.resolve().as_posix()
+    directory = resource_directory or skill_dir.resolve().as_posix()
     assert result["content"] == f"Run `python {directory}/scripts/ship.py` to deploy."
     assert result["resource_files"]["files"] == [
         f"{directory}/scripts/nested/helper.py",

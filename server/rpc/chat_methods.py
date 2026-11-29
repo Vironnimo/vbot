@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from time import monotonic
 from typing import Any
 
 from core.chat import AccessorChatSubmission, ChatLoop, ChatMessage, CommandDispatcher, ReplySurface
 from core.chat.content_blocks import ContentBlock
+from core.chat.file_mentions import MentionRead
 from core.chat.messages import WidgetState
 from core.chat.widget_states import widget_state_note
 from core.projects import format_agent_address
@@ -29,7 +31,6 @@ from core.tools.command_manager import (
     CommandReport,
     CommandStopError,
 )
-from core.tools.file_state import FileRead
 from core.tools.show_widget import SHOW_WIDGET_TOOL_NAME, WIDGET_PAYLOAD_TITLE
 from core.utils.ids import new_id
 from server.extension_services import is_extension_service_call
@@ -61,6 +62,11 @@ from server.rpc._chat_reads import (
     _subagent_tree,
 )
 from server.rpc._chat_search import chat_search
+from server.rpc._session_execution import (
+    check_existing_ssh_selection,
+    check_new_ssh_selection,
+    checked_ssh_directory,
+)
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
@@ -154,9 +160,11 @@ async def _submit_chat(
                 "Extension Chat input requires an existing Session and cannot invoke commands",
             )
         try:
+            generation = await check_existing_ssh_selection(state, target)
             return await chat_loop.start_run(
                 agent_id,
                 content,
+                expected_session_generation_id=generation,
                 session_id=target.session_id,
                 project_id=project_id,
                 run_kind=RunKind.SYSTEM,
@@ -197,6 +205,17 @@ async def _submit_chat(
                 return moved
             return previous
     if isinstance(target, _NewSessionTarget):
+        try:
+            checked_project = await check_new_ssh_selection(
+                state, agent_id, project_id, target.working_project_id, target.execution
+            )
+            target = replace(target, working_project_id=checked_project)
+        except Exception as exc:
+            raise _map_expected_error(exc) from exc
+        if target.ssh_directory is not None:
+            target = replace(
+                target, ssh_directory=await checked_ssh_directory(target.ssh_directory)
+            )
         if prepared_command is not None:
             return await _execute_new_session_chat_command(
                 state,
@@ -219,6 +238,12 @@ async def _submit_chat(
             request_hash=request_hash,
         )
     address = target
+    try:
+        generation = await check_existing_ssh_selection(state, address)
+        if expected_generation is None:
+            expected_generation = generation
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
     if prepared_command is not None:
         return await _execute_chat_command(
             state,
@@ -252,7 +277,7 @@ async def _submit_chat(
                 run_options["input_origin"] = input_origin
             if widget_states and (note := await _widget_state_note(state, address, widget_states)):
                 run_options["context_note"] = note
-            file_reads: list[FileRead] = []
+            file_reads: list[MentionRead] = []
             content = await _expand_content_file_mentions(
                 state, address, content, file_mentions, file_reads=file_reads
             )
@@ -336,7 +361,7 @@ async def _start_chat_in_new_session(
     is an Ephemeral Session.
     """
     # The admission binds these send-time snapshots to the new Session generation.
-    file_reads: list[FileRead] = []
+    file_reads: list[MentionRead] = []
     session_id = target.session_id or (new_session_id() if file_mentions else None)
     if file_mentions:
         assert session_id is not None
@@ -346,6 +371,7 @@ async def _start_chat_in_new_session(
             content,
             file_mentions,
             new_session_project=target.working_project_id,
+            new_session_ssh_directory=target.ssh_directory,
             file_reads=file_reads,
         )
     chat_loop: ChatLoop = state.chat_loop
@@ -363,6 +389,7 @@ async def _start_chat_in_new_session(
             ephemeral=target.ephemeral,
             fast_mode=target.fast_mode,
             execution=target.execution,
+            ssh_directory=target.ssh_directory,
             input_origin=input_origin,
             reply_surface=reply_surface,
             project_id=project_id,

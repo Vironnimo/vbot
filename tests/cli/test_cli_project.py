@@ -112,17 +112,24 @@ def test_project_add_sends_every_option_and_previews_the_scan(
     assert "model: not_supported - Set a Model mapping." in out
 
 
+@pytest.mark.parametrize(
+    ("options", "location"),
+    [
+        (("./my-repo",), {"cwd": "./my-repo"}),
+        (("--ssh", "lab", "/src"), {"ssh_directory": {"host": "lab", "path": "/src"}}),
+    ],
+)
 def test_project_add_without_options_lets_the_server_detect_sources(
-    rpc: FakeRpc, run_cli: RunCli
+    rpc: FakeRpc, run_cli: RunCli, options: tuple[str, ...], location: dict[str, Any]
 ) -> None:
     rpc.reply(
         "project.add", {"project": _project(default_model="", auto_load=[]), "scan": CLEAN_SCAN}
     )
 
-    code, out, _err = run_cli("project", "add", "./my-repo")
+    code, out, _err = run_cli("project", "add", *options)
 
     assert code == 0
-    assert rpc.calls == [("project.add", {"cwd": "./my-repo"})]
+    assert rpc.calls == [("project.add", location)]
     assert "added project vbot" in out
     assert {"  team: (empty)", "  report: clean"} <= set(out.splitlines())
 
@@ -222,6 +229,8 @@ def test_project_show_renders_the_team_and_the_default_knobs(
 @pytest.mark.parametrize(
     ("options", "changes"),
     [
+        pytest.param(("--ssh", "lab", "/work"), {"ssh_directory": {"host": "lab", "path": "/work"}},
+                     id="ssh"),
         pytest.param(("--default-agent", "builder"), {"default_agent": "builder"}, id="agent"),
         pytest.param(
             (

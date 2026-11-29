@@ -14,16 +14,15 @@ from __future__ import annotations
 import codecs
 import io
 import json
-import os
 import re
 from bisect import bisect_right
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
-from typing import IO, Any, override
+from typing import IO, Any, Protocol, override
 
 from core.tools._command_decoding import CommandOutputDecoder, add_line_range
+from core.tools._ssh_files import FileTarget
 from core.tools.arguments import (
     LINE_NUMBER_GUTTER_SEPARATOR,
     TEXT_LINE_BREAK,
@@ -73,7 +72,7 @@ _NOTE_RANGES = 6
 
 
 def _open_text(
-    resolved: Path, log: _LogDecoding | None = None, encoding: str | None = None
+    resolved: FileTarget, log: _LogDecoding | None = None, encoding: str | None = None
 ) -> IO[str]:
     """Open *resolved* as text: invalid bytes read as U+FFFD, line ends stay.
 
@@ -175,7 +174,7 @@ class _LogDecoding:
     def __init__(self) -> None:
         self._decoders: list[CommandOutputDecoder] = []
 
-    def open(self, resolved: Path) -> _LogBytes:
+    def open(self, resolved: FileTarget) -> _LogBytes:
         decoder = CommandOutputDecoder(ansi_fallback=True)
         self._decoders.append(decoder)
         return _LogBytes(resolved.open("rb", buffering=0), decoder)
@@ -595,7 +594,7 @@ def _split_stream_fragments(
 
 
 def render_text_path(
-    resolved: Path, arguments: JsonObject, *, command_log: bool = False
+    resolved: FileTarget, arguments: JsonObject, *, command_log: bool = False
 ) -> ReadPage:
     """Render a local text file with bounded memory and early truncation.
 
@@ -610,7 +609,7 @@ def render_text_path(
 
 
 def _render_path(
-    resolved: Path,
+    resolved: FileTarget,
     arguments: JsonObject,
     log: _LogDecoding | None,
     encoding: str | None,
@@ -809,7 +808,7 @@ def _render_path(
 
 
 def count_lines(
-    resolved: Path,
+    resolved: FileTarget,
     *,
     max_bytes: int | None = None,
     log: _LogDecoding | None = None,
@@ -859,7 +858,7 @@ def _without_bom(lines: Iterable[str]) -> Iterator[str]:
 
 
 def render_matching_path(
-    resolved: Path, arguments: JsonObject, label: str, *, command_log: bool = False
+    resolved: FileTarget, arguments: JsonObject, label: str, *, command_log: bool = False
 ) -> ReadPage:
     """Show the lines of a local text file that match ``pattern``, as ``render_matching_lines``.
 
@@ -992,8 +991,21 @@ def _matching_lines(
         resume_at = shown_numbers.pop()
 
 
+class ListingStat(Protocol):
+    @property
+    def st_size(self) -> int: ...
+
+
+class ListingEntry(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    def is_dir(self) -> bool: ...
+    def stat(self) -> ListingStat: ...
+
+
 def render_directory_listing(
-    entries: Sequence[os.DirEntry[str]], arguments: JsonObject, label: str
+    entries: Sequence[ListingEntry], arguments: JsonObject, label: str
 ) -> ReadPage:
     """List directory entries one per line, paged like the lines of a file.
 
@@ -1036,7 +1048,7 @@ def render_directory_listing(
     return ReadPage(output, end + 1 if end < total else None)
 
 
-def _entry_name(entry: os.DirEntry[str]) -> str:
+def _entry_name(entry: ListingEntry) -> str:
     try:
         is_directory = entry.is_dir()
     except OSError:
@@ -1044,11 +1056,11 @@ def _entry_name(entry: os.DirEntry[str]) -> str:
     return entry.name + ("/" if is_directory else "")
 
 
-def _listing_order(item: tuple[str, os.DirEntry[str]]) -> tuple[str, str]:
+def _listing_order(item: tuple[str, ListingEntry]) -> tuple[str, str]:
     return item[0].casefold(), item[0]
 
 
-def _with_size(name: str, entry: os.DirEntry[str]) -> str:
+def _with_size(name: str, entry: ListingEntry) -> str:
     """Return ``name`` with the entry's size, or alone when it cannot be read."""
     try:
         size = entry.stat().st_size

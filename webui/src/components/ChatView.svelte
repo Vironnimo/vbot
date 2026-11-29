@@ -377,6 +377,9 @@
     get chatController() {
       return chatController;
     },
+    get projects() {
+      return projects;
+    },
     get selectedProjectId() {
       return selectedProjectId;
     },
@@ -1332,6 +1335,7 @@
                         {projects}
                         {projectsLoaded}
                         onSelectProject={sessionSettings.selectProject}
+                        onSelectSshDirectory={sessionSettings.selectSshDirectory}
                         onSelectAgent={moveDraftToAgent}
                         onSelectModel={sessionSettings.selectModel}
                         onSelectFastMode={sessionSettings.selectFastMode}

@@ -40,6 +40,7 @@ from core.projects import (
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
 )
+from core.projects.projects import SshProjectAccessError
 from core.runs import ActiveRunError, RunCancelledError, RunError, RunNotFoundError
 from core.sessions import SessionPageCursorError
 from core.sessions.errors import AccessorInputConflictError, HistoryEditForkBlockedError
@@ -185,6 +186,8 @@ def _map_expected_error(error: Exception) -> RpcError:
     # address reports the same not-found code as a direct store lookup.
     if isinstance(error, (ProjectNotFoundError, ResolutionProjectNotFoundError)):
         return RpcError(RPC_ERROR_PROJECT_NOT_FOUND, str(error))
+    if isinstance(error, SshProjectAccessError):
+        return RpcError("access_denied", str(error))
     if isinstance(error, ProjectAlreadyExistsError):
         return RpcError(RPC_ERROR_PROJECT_ALREADY_EXISTS, str(error))
     if isinstance(error, ProjectOrderConflictError):

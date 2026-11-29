@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.tools._ssh_files import FileTarget, SshFile
 from core.tools.tools import JsonObject
 from core.utils.paths import model_path
 
@@ -215,12 +216,16 @@ class _PatchError(Exception):
         super().__init__(self.text())
 
     def text(
-        self, shown: Callable[[Path], str] = model_path, templates: Mapping[str, str] | None = None
+        self,
+        shown: Callable[[FileTarget], str] = model_path,
+        templates: Mapping[str, str] | None = None,
     ) -> str:
         """Render the message; ``templates`` replaces the wording of some templates."""
         if self._message is not None:
             return self._message
-        values = {k: shown(v) if isinstance(v, Path) else v for k, v in self.values.items()}
+        values = {
+            k: shown(v) if isinstance(v, (Path, SshFile)) else v for k, v in self.values.items()
+        }
         if "path" in values:
             label = values.get("label")
             values.setdefault("where", f"{values['path']}, {label}" if label else values["path"])

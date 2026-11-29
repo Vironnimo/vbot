@@ -408,7 +408,14 @@ async def _run_cron_action(
             return await _handle_delete(cron_service, arguments)
         if action == "enable":
             return _job_success(
-                cron_service, await cron_service.enable_job(arguments["id"], actor="tool")
+                cron_service,
+                await cron_service.enable_job(
+                    arguments["id"],
+                    actor="tool",
+                    allowed_ssh_directory=None
+                    if context.permissions.restricted
+                    else context.ssh_directory,
+                ),
             )
         return _job_success(
             cron_service, await cron_service.disable_job(arguments["id"], actor="tool")
@@ -533,6 +540,7 @@ async def _handle_create(
         watch=watch,
         email=email,
         permission_ceiling=ceiling,
+        allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
         **execution,
         actor="tool",
     )
@@ -674,7 +682,12 @@ async def _handle_update(
             session_id=updates.get("session_id", current.session_id),
             working_project_id=updates.get("working_project_id", current.working_project_id),
         )
-    job = await cron_service.update_job(job_id, actor="tool", **updates)
+    job = await cron_service.update_job(
+        job_id,
+        actor="tool",
+        allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
+        **updates,
+    )
     notes = [note] if note else []
     # A job that just became a webhook job got its secret with this call.
     secret = None if was_webhook else await _new_webhook_secret(cron_service, job, notes)

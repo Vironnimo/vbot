@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import quote_external_value
+from core.computers.policy import working_directory_execution
 from core.sessions import SessionAddress
 from core.tools import ToolContext, resolve_tool_access, tool_failure_for_exception
 from core.utils.ids import new_id
@@ -40,7 +41,15 @@ def _prepare(
     resolver = runtime.agent_resolver
     agent = resolver.resolve_agent(project_id, agent_id, session_id=session_id, require_model=False)
     working_project = resolver.resolve_working_project(project_id, agent, session_id=session_id)
-    root = Path(runtime.projects.get(working_project).cwd) if working_project else None
+    project = runtime.projects.get(working_project) if working_project else None
+    root = project.local_cwd if project else None
+    ssh_directory = (
+        project.ssh_directory
+        if project
+        else runtime.chat_sessions.working_project(address).ssh_directory
+        if address
+        else None
+    )
     ceiling = resolver.session_overrides(address).ceiling() if address else None
     access = resolve_tool_access(
         agent.tool_access,
@@ -59,7 +68,12 @@ def _prepare(
         tool_call_index=0,
         tool_name=tool,
         workspace=Path(agent.workspace),
-        cwd=root or Path(agent.workspace),
+        cwd=root,
+        ssh_directory=ssh_directory,
+        execution=working_directory_execution(
+            runtime.chat_sessions.metadata_value(address, "execution") if address else None,
+            ssh_directory,
+        ),
         working_project_id=working_project,
         data_root=runtime.storage.data_dir,
         vbot_root=Path(__file__).resolve().parents[2],

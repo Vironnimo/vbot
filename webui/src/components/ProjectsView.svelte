@@ -32,7 +32,10 @@
   import ProjectMemoryPanel from './projects/ProjectMemoryPanel.svelte';
   import ProjectAccessPanel from './projects/ProjectAccessPanel.svelte';
   import ProjectDialogs from './projects/ProjectDialogs.svelte';
-  import { projectRowDetails } from './projects/projectLabels.js';
+  import {
+    projectLocation,
+    projectRowDetails,
+  } from './projects/projectLabels.js';
 
   const noop = () => {};
 
@@ -270,7 +273,7 @@
         id: 'copy-path',
         label: t('projects.menu.copyPath'),
         group: 'project',
-        onSelect: () => void copyProjectPath(project.cwd),
+        onSelect: () => void copyProjectPath(projectLocation(project)),
       },
     ];
     if (needsRePoint(project))
@@ -414,7 +417,9 @@
                         </StatusChip>
                       {/if}
                     </span>
-                    <span class="project-item-cwd">{project.cwd}</span>
+                    <span class="project-item-cwd"
+                      >{projectLocation(project)}</span
+                    >
                   </span>
                 </button>
                 <RowMenuButton
@@ -461,7 +466,9 @@
                       </StatusChip>
                     {/if}
                   </div>
-                  <div class="detail-sub">{selectedProject.cwd}</div>
+                  <div class="detail-sub">
+                    {projectLocation(selectedProject)}
+                  </div>
                 </div>
               </div>
             </div>
@@ -480,15 +487,13 @@
               >
                 {#snippet repositoryActions()}
                   <div class="detail-btns">
-                    {#if needsRePoint(selectedProject)}
-                      <Button
-                        variant="secondary"
-                        data-testid={`project-repoint-${selectedProject.project_id}`}
-                        onClick={() => openRePoint(selectedProject)}
-                      >
-                        {t('projects.rePoint.submit')}
-                      </Button>
-                    {/if}
+                    <Button
+                      variant="secondary"
+                      data-testid={`project-repoint-${selectedProject.project_id}`}
+                      onClick={() => openRePoint(selectedProject)}
+                    >
+                      {t('projects.rePoint.submit')}
+                    </Button>
                     <Button
                       variant="danger"
                       data-testid={`project-remove-${selectedProject.project_id}`}

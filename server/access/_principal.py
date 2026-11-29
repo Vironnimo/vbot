@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from core.access.devices import HOST_PRINCIPAL, Device
@@ -24,6 +24,7 @@ class Principal:
 
     kind: PrincipalKind
     device: Device | None = None
+    agent_cli: bool = False
 
     @property
     def actor(self) -> str:
@@ -65,8 +66,10 @@ def scope_principal(scope: Mapping[str, Any]) -> Principal | None:
 
 
 @contextmanager
-def bound_principal(principal: Principal | None) -> Iterator[None]:
+def bound_principal(principal: Principal | None, *, agent_cli: bool = False) -> Iterator[None]:
     """Let RPC handlers in this task act for ``principal``; ``None`` for none."""
+    if principal is not None and agent_cli:
+        principal = replace(principal, agent_cli=True)
     token = _CURRENT.set(_Binding(principal, _current_task()))
     try:
         yield

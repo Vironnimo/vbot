@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import Mock
 
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.tools.apply_patch import make_apply_patch_handler, register_apply_patch_tool
 from core.tools.edit import register_edit_tools
@@ -76,6 +77,7 @@ async def call(
     *,
     tools: ToolRegistry | None = None,
     name="apply_patch",
+    ssh_directory: SshDirectory | None = None,
     permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
 ):
     """Run one call through the Tool executor and return its result envelope."""
@@ -91,6 +93,7 @@ async def call(
             data_root=root / "data",
             vbot_root=root,
             allowed_tools=["apply_patch", "edit", "write", "read"],
+            ssh_directory=ssh_directory,
             permissions=permissions,
         ),
     )

@@ -154,6 +154,19 @@ def test_prompt_cache_affinity_id_is_prompt_state_not_metadata(manager, monkeypa
     with pytest.raises(SessionNotFoundError):
         manager.prompt_cache_affinity_id(_address("coder", "missing"))
 
+    # A repointed SSH Project gets fresh target-dependent pins, on the first Run after the edit.
+    location = {"host": "devbox", "path": "/srv/project", "platform": "linux"}
+    manager.ensure_prompt_pin(address, "pinned_dynamic_blocks", {"blocks": {}}, bool)
+    assert manager.bind_prompt_directory(address, None) == default
+    remote_affinity = manager.bind_prompt_directory(address, location)
+    assert remote_affinity != default
+    assert manager.prompt_pin(address, "pinned_dynamic_blocks") is None
+    manager.ensure_prompt_pin(address, "pinned_working_project_context", {"text": "remote"}, bool)
+    assert manager.bind_prompt_directory(address, location) == remote_affinity
+    assert manager.prompt_pin(address, "pinned_working_project_context") == {"text": "remote"}
+    assert manager.bind_prompt_directory(address, None) != remote_affinity
+    assert manager.prompt_pin(address, "pinned_working_project_context") is None
+
 
 def test_metadata_activity_and_stream_drafts_change_state_not_history(manager) -> None:
     address = _address("coder", "session-one")

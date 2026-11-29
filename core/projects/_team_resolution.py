@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from core.projects._resolution_values import _overridden_model, effective_project_allowed_skills
 from core.projects._runtime_agent import AgentResolutionError, ResolutionAgentNotFoundError
+from core.projects._ssh_repository import require_source_access
 from core.projects.scan_report import FindingType, ScanFinding
 from core.projects.sources import AgentProfile, ScanResult, Translation, read_profile, scan_project
 from core.projects.sources._translation import rules_allow
@@ -58,9 +59,12 @@ class TeamResolution:
         report = result.report.with_findings(model_findings + pointer_findings)
         return replace(result, team=translated, report=report)
 
-    def team_for_project(self, project_id: str) -> list[AgentProfile]:
+    def team_for_project(self, project_id: str | Project) -> list[AgentProfile]:
         """Return the current cached Team snapshot for one registered Project."""
-        return list(self._project_team(self._owner._load_project(project_id)))
+        project = (
+            self._owner._load_project(project_id) if isinstance(project_id, str) else project_id
+        )
+        return list(self._project_team(project))
 
     def rescan_project(self, project: Project) -> ScanResult:
         """Re-scan the repository and serve the report on its new Team."""
@@ -98,6 +102,8 @@ class TeamResolution:
         return self._with_live_report(project, self._cached_structure(project))
 
     def _cached_structure(self, project: Project) -> ScanResult:
+        if project.ssh_directory is not None:
+            require_source_access(project.ssh_directory)
         with self._cache_lock:
             cached = self._owner._team_cache.get(project.project_id)
         # A changed Source list, location or Model mapping (a background Source
@@ -130,8 +136,15 @@ class TeamResolution:
                 selected = next(
                     (member for member in cached[1].team if member.agent_id == agent_id), None
                 )
+            root = project.repository_root(refresh=project.ssh_directory is not None)
+            if (
+                selected is not None
+                and project.ssh_directory is not None
+                and not selected.source_path.is_relative_to(root)
+            ):
+                selected = None
             member = read_profile(
-                _project_root(project),
+                root,
                 project.sources,
                 agent_id,
                 self._owner._source_adapters,
@@ -311,8 +324,13 @@ def _orphan_finding(agent_id: str, detail: str) -> ScanFinding:
 
 def _project_root(project: Project) -> Path:
     """Return the repo root a project's scan runs against (its cwd)."""
-    return Path(project.cwd)
+    return project.repository_root()
 
 
 def _team_key(project: Project) -> Hashable:
-    return (project.cwd, tuple(project.sources), tuple(sorted(project.model_mappings.items())))
+    return (
+        project.cwd,
+        project.ssh_directory,
+        tuple(project.sources),
+        tuple(sorted(project.model_mappings.items())),
+    )

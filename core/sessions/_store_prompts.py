@@ -226,6 +226,40 @@ def prompt_cache_affinity_id(connection: sqlite3.Connection, address: SessionAdd
     return affinity_of(_store_values._require_live(connection, address))
 
 
+def prompt_directory_affinity(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    directory: JsonObject | None,
+    *,
+    update: bool,
+) -> str | None:
+    """Keep target-specific prompt state together when a Working Project is repointed."""
+    state = _store_values._require_live(connection, address)
+    key = int(state["session_key"])
+    slot = "pinned_ssh_directory"
+    if _pin_value(_pin_row(connection, key, slot)) == directory:
+        return affinity_of(state)
+    if not update:
+        return None
+    for cached in (
+        "pinned_working_project_context",
+        "pinned_agent_body",
+        "pinned_skill_catalog",
+        "pinned_tool_definitions",
+        "pinned_dynamic_blocks",
+    ):
+        _set_pin(connection, key, cached, None)
+    _set_pin(connection, key, slot, directory)
+    affinity = _new_prompt_cache_affinity_id()
+    connection.execute("DELETE FROM session_seen_skills WHERE session_key = ?", (key,))
+    connection.execute(
+        "UPDATE sessions SET prompt_cache_affinity_id = ?, seen_skills_initialized = 0 "
+        "WHERE session_key = ?",
+        (affinity, key),
+    )
+    return affinity
+
+
 def carry_prompt_state(
     connection: sqlite3.Connection,
     *,

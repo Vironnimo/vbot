@@ -177,8 +177,10 @@ _HARNESS_NAMES: dict[str, tuple[str, ...]] = {
 }
 
 
-def model_tool_name(name: str) -> str:
+def model_tool_name(name: str, *, shell_name: str | None = None) -> str:
     """Return the name the Model sees for the registry Tool ``name``."""
+    if name == BASH_TOOL_NAME and shell_name is not None:
+        return shell_name
     return _MODEL_NAMES.get(name, name)
 
 
@@ -198,8 +200,11 @@ def called_tool_name(
     *,
     registered: Container[str] = (),
     arguments: object = None,
+    shell_name: str | None = None,
 ) -> str:
     """Resolve a Model call before scheduling, authorization and persistence."""
+    if shell_name == name and BASH_TOOL_NAME in offered:
+        return BASH_TOOL_NAME
     resolved = _called_name(name, offered, registered=registered)
     if (
         resolved == "computer"

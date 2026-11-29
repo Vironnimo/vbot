@@ -766,6 +766,26 @@ class PermissionBoundary:
                     )
         return None
 
+    def require_ssh_access(self) -> None:
+        """Refuse remote operations when any layer needs server-side enforcement.
+
+        Host allow rules alone cannot authorize a path reached through SSH.
+        An SSH alias can even reach this server under another account, outside
+        its protected path and command checks.
+        """
+        if not self._layers:
+            return
+        raise PermissionDenied(
+            PermissionRefusal(
+                "connect",
+                "the SSH working directory",
+                "unanalyzable",
+                detail="vBot cannot enforce these Permission Rules on the SSH host",
+                hint="Ask the user to select a local working directory "
+                "or an Agent with full access.",
+            )
+        )
+
     def check_url(self, url: str, *, by_program: bool = False) -> PermissionRefusal | None:
         """Whether fetching ``url`` (http or https) is permitted (``by_program``: see check_host).
 

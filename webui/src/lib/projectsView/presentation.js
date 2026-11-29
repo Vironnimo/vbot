@@ -12,6 +12,7 @@ export const emptyScanSkills = () => ({ project: [], bundled: [], global: [] });
 export function createProjectAddForm() {
   return {
     cwd: '',
+    ssh_directory: null,
     display_name: '',
   };
 }
@@ -96,6 +97,7 @@ export function createProjectsState({ selectedProjectId = '' } = {}) {
     toolCatalog: [],
     rePointProject: null,
     rePointCwd: '',
+    rePointSshDirectory: null,
     rePointing: false,
     rePointError: '',
     showAllModels: false,
@@ -183,14 +185,12 @@ export const PROJECT_THINKING_EFFORT_OPTIONS = Object.freeze([
   'max',
 ]);
 
-// Build the project.add payload from the add-form values. cwd is required (the
-// thin api wrapper enforces it too); the optional display name is only included
-// when the user actually typed something, matching the backend's
-// "non-empty string" rule for these params.
+// Local and SSH locations are mutually exclusive in Project mutations.
 export function buildAddProjectPayload(formValues) {
-  const payload = {
-    cwd: asText(formValues?.cwd).trim(),
-  };
+  const payload = buildRePointPayload(
+    formValues?.cwd,
+    formValues?.ssh_directory,
+  );
 
   const displayName = optionalText(formValues?.display_name);
   if (displayName !== null) {
@@ -443,9 +443,15 @@ export function needsRePoint(project) {
   return project?.cwd_exists === false;
 }
 
-// The change set for a Re-Point: project.set with the new cwd only. The caller
-// passes the project_id separately to setProject, so this is just `{ cwd }`.
-export function buildRePointPayload(cwd) {
+export function buildRePointPayload(cwd, sshDirectory = null) {
+  if (sshDirectory) {
+    return {
+      ssh_directory: {
+        host: sshDirectory.host.trim(),
+        path: sshDirectory.path.trim(),
+      },
+    };
+  }
   return { cwd: asText(cwd).trim() };
 }
 
@@ -500,6 +506,7 @@ export function normalizeProject(project) {
     project_id: asText(project?.project_id),
     display_name: asText(project?.display_name),
     cwd: asText(project?.cwd),
+    ...(project?.ssh_directory ? { ssh_directory: project.ssh_directory } : {}),
     cwd_exists: project?.cwd_exists === true,
     default_agent: asText(project?.default_agent),
     default_model: asText(project?.default_model),

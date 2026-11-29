@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from core.chat import ChatLoop
+from core.chat.file_mentions import MentionRead
 from core.runs import ChatRunManager, QueuedRunItem
 from core.sessions import (
     SessionAddress,
 )
-from core.tools.file_state import FileRead
 from server.events import RESOURCE_KIND_QUEUE
 from server.rpc._chat_input import _expand_content_file_mentions
 from server.rpc.error_mapping import _map_expected_error
@@ -154,7 +154,7 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
         # the same anchor; otherwise a project session is looked up in the identity
         # anchor and the rebuild fails with session-not-found.
         chat_loop: ChatLoop = state.chat_loop
-        file_reads: list[FileRead] = []
+        file_reads: list[MentionRead] = []
         content = await _expand_content_file_mentions(
             state, address, content, file_mentions, file_reads=file_reads
         )

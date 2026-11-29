@@ -22,7 +22,6 @@ path dialect runs each item in order under all of the call's file locks.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from pathlib import Path
 from typing import Any, Literal
 
 from core.tools._edit_arguments import (
@@ -44,6 +43,7 @@ from core.tools._patch_requests import APPLY_PATCH_TOOL_NAME
 from core.tools._patch_syntax import _Operation, _PatchError
 from core.tools._permission_preflight import authorize_paths
 from core.tools._replacement_requests import content_operation, replacement_operation
+from core.tools._ssh_files import FileTarget, SshFiles, file_access
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.file_state import FileReadState
 from core.tools.model_names import model_tool_name
@@ -169,7 +169,12 @@ def offered_edit_tool(context: ToolContext) -> str | None:
 
 
 def _edit_operations(
-    context: ToolContext, path: str, edits: Sequence[JsonObject], *, combine: bool = True
+    context: ToolContext,
+    path: str,
+    edits: Sequence[JsonObject],
+    *,
+    ssh: SshFiles | None = None,
+    combine: bool = True,
 ) -> list[_Operation]:
     """Return creations and replacements, combining one-file calls into a single write.
 
@@ -178,13 +183,13 @@ def _edit_operations(
     """
     total = len(edits)
     operations: list[_Operation] = []
-    refused: set[Path | str] = set()
-    identities: dict[str, Path | str] = {}
+    refused: set[FileTarget | str] = set()
+    identities: dict[str, FileTarget | str] = {}
     for number, edit in enumerate(edits, 1):
         target = edit.get("path", path)
         if target not in identities:
             try:
-                identities[target] = _resolve(context, target, access="write")
+                identities[target] = _resolve(context, target, access="write", ssh=ssh)
             except _PatchError:
                 # The pipeline reports an invalid path; it cannot alias a valid one.
                 identities[target] = target
@@ -321,16 +326,18 @@ def _partial_lead(failed: Sequence[int], total: int, unchanged: Collection[int] 
     )
 
 
-def _execute_edit(context: ToolContext, arguments: JsonObject, state: FileReadState) -> JsonObject:
+def _execute_edit(
+    context: ToolContext, arguments: JsonObject, state: FileReadState, ssh: SshFiles | None = None
+) -> JsonObject:
     edits = arguments["edits"]
     if any("path" in edit for edit in edits):
-        return _execute_multi_edit(context, arguments, state)
+        return _execute_multi_edit(context, arguments, state, ssh)
     total = len(edits)
     # Edits that leave the file as it was, such as a change and its reversal.
     result = "these edits would leave it" if total > 1 else "this edit would leave it"
     already = {"already_applied": f"{{where}} already reads as {result}."}
-    batch = change_batch(context, {**_EDIT_TEMPLATES, **already})
-    operations = _edit_operations(context, arguments["path"], edits)
+    batch = change_batch(context, {**_EDIT_TEMPLATES, **already}, ssh=ssh)
+    operations = _edit_operations(context, arguments["path"], edits, ssh=ssh)
     run_operations(context, state, batch, operations, one_write=True)
     [outcome] = batch.results
     refused: list[JsonObject] = [
@@ -399,7 +406,7 @@ def _execute_edit(context: ToolContext, arguments: JsonObject, state: FileReadSt
 
 
 def _execute_multi_edit(
-    context: ToolContext, arguments: JsonObject, state: FileReadState
+    context: ToolContext, arguments: JsonObject, state: FileReadState, ssh: SshFiles | None = None
 ) -> JsonObject:
     """Apply explicit per-item targets in input order under the shared path locks."""
     edits = arguments["edits"]
@@ -410,8 +417,9 @@ def _execute_multi_edit(
             **_EDIT_TEMPLATES,
             "already_applied": "{where} already reads as this edit would leave it.",
         },
+        ssh=ssh,
     )
-    operations = _edit_operations(context, arguments["path"], edits, combine=False)
+    operations = _edit_operations(context, arguments["path"], edits, ssh=ssh, combine=False)
     run_operations(context, state, batch, operations)
     outcomes = iter(zip(batch.results, operations, strict=True))
     entries: list[JsonObject] = []
@@ -486,8 +494,10 @@ def _execute_multi_edit(
     return result
 
 
-def _execute_write(context: ToolContext, arguments: JsonObject, state: FileReadState) -> JsonObject:
-    batch = change_batch(context, _WRITE_TEMPLATES)
+def _execute_write(
+    context: ToolContext, arguments: JsonObject, state: FileReadState, ssh: SshFiles | None = None
+) -> JsonObject:
+    batch = change_batch(context, _WRITE_TEMPLATES, ssh=ssh)
     operation = content_operation(arguments["path"], arguments["content"])
     run_operations(context, state, batch, [operation])
     return patch_result(
@@ -499,7 +509,8 @@ def make_edit_handler(file_state: FileReadState) -> ToolHandler:
     def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         if _PAGE_ID in arguments:
             return _page_id_refusal(context, EDIT_TOOL_NAME, arguments[_PAGE_ID])
-        return _execute_edit(context, arguments, file_state)
+        with file_access(context) as ssh:
+            return _execute_edit(context, arguments, file_state, ssh)
 
     return handler
 
@@ -508,7 +519,8 @@ def make_write_handler(file_state: FileReadState) -> ToolHandler:
     def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         if _PAGE_ID in arguments:
             return _page_id_refusal(context, WRITE_TOOL_NAME, arguments[_PAGE_ID])
-        return _execute_write(context, arguments, file_state)
+        with file_access(context) as ssh:
+            return _execute_write(context, arguments, file_state, ssh)
 
     return handler
 
@@ -566,6 +578,9 @@ _RESULT_SCHEMA: JsonObject = {"type": "object", "required": ["content"]}
 
 
 async def _preflight_change(context: ToolContext, arguments: JsonObject) -> None:
+    if context.ssh_directory is not None:
+        context.permissions.require_ssh_access()
+        return
     if _PAGE_ID in arguments:
         return
     path = arguments.get("path")

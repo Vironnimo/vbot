@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic
 from typing import Any, cast
 
@@ -12,14 +14,17 @@ from core.automation.inputs import DirectInputError
 from core.chat import (
     latest_session_context_usage,
 )
+from core.chat.file_mentions import resolve_mention_root
 from core.chat.usage import with_context_window
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
+from core.computers.ssh import SshDirectory
 from core.projects import AgentResolutionError, format_agent_address
 from core.runs import ChatRunManager, Run
 from core.sessions import (
     ChatSession,
     SessionAddress,
     SessionChatHistorySnapshot,
+    WorkingProjectChoice,
 )
 from core.subagents.links import descendants
 from core.tools.shell import (
@@ -30,6 +35,12 @@ from core.tools.shell import (
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 from server.live._context import LIVE_OUTPUT_MASKER
+from server.rpc._mutations import state_read_lock
+from server.rpc._session_execution import (
+    check_project_ssh_selection,
+    is_ssh_operator,
+    require_ssh_operator,
+)
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
@@ -58,6 +69,39 @@ MAX_CHAT_HISTORY_LIMIT = 500
 # Shared bounded off-loop work for Chat RPC projections and file snapshots.
 _CHAT_RPC_WORKERS = BoundedWorkerPool(name="chat-rpc", max_workers=4)
 _LOGGER = get_logger("server.rpc.chat")
+
+
+async def _mention_root(
+    state: Any,
+    agent_id: str,
+    project_id: str | None,
+    *,
+    session_id: str | None,
+    working_project_id: WorkingProjectChoice,
+    ssh_directory: SshDirectory | None,
+) -> Path | SshDirectory | None:
+    # Resolving a Team member can read its repository configuration. Keep an
+    # unprivileged resolution on the checked Project until its target is captured.
+    guard = (
+        state_read_lock(state, "_project_mutation_lock")
+        if project_id is not None and not is_ssh_operator()
+        else nullcontext()
+    )
+    async with guard:
+        await check_project_ssh_selection(state, project_id)
+        root: Path | SshDirectory | None = await state.runtime.chat_sessions.run_async(
+            lambda: resolve_mention_root(
+                state.runtime,
+                agent_id,
+                project_id,
+                session_id=session_id,
+                working_project_id=working_project_id,
+                ssh_directory=ssh_directory,
+            )
+        )
+    if isinstance(root, SshDirectory):
+        require_ssh_operator()
+    return root
 
 
 @dataclass(frozen=True)

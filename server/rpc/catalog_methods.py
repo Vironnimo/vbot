@@ -7,8 +7,8 @@ from typing import Any
 from core.chat.file_mentions import (
     list_mention_directory,
     list_mention_files,
-    resolve_mention_root,
 )
+from core.computers.ssh import SshDirectory
 from core.projects import (
     WorkingProjectMissingError,
     project_tool_configurability_reason,
@@ -19,6 +19,10 @@ from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.tools.availability import activation_sources
 from core.tools.on_demand import always_loaded_tools
 from core.utils.workers import BoundedWorkerPool
+from server.rpc._chat_reads import _mention_root
+from server.rpc._session_execution import (
+    optional_ssh_directory,
+)
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -236,30 +240,33 @@ async def _list_files(state: Any, params: JsonObject) -> JsonObject:
     agent_id, project_id = _required_agent_address(params, "agent_id")
     session_id = _optional_string(params, "session_id")
     working_project_id = _draft_working_project(params, project_id, session_id)
+    ssh_directory = optional_ssh_directory(params, project_id)
+    if session_id and ssh_directory:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "An existing Session uses its saved SSH directory."
+        )
     directory = params.get("directory")
     if directory is not None and not isinstance(directory, str):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.directory must be a string or null")
     try:
-        # Resolving the root reads the Agent, whose current-Session pointer it
-        # verifies, and the Session, so it runs on the Session database's pool.
-        root = await state.runtime.chat_sessions.run_async(
-            lambda: resolve_mention_root(
-                state.runtime,
-                agent_id,
-                project_id,
-                session_id=session_id,
-                working_project_id=working_project_id,
-            )
+        root = await _mention_root(
+            state,
+            agent_id,
+            project_id,
+            session_id=session_id,
+            working_project_id=working_project_id,
+            ssh_directory=ssh_directory,
         )
         if root is None:
             result: JsonObject = {"root": None, "files": [], "directories": [], "truncated": False}
             if directory is not None:
                 result["entries"] = []
             return result
+        shown_root = f"{root.host}:{root.path}" if isinstance(root, SshDirectory) else str(root)
         if directory is not None:
             listed = await list_mention_directory(root, directory)
             return {
-                "root": str(root),
+                "root": shown_root,
                 "files": [],
                 "directories": [],
                 "truncated": listed.truncated,
@@ -272,7 +279,7 @@ async def _list_files(state: Any, params: JsonObject) -> JsonObject:
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {
-        "root": str(root),
+        "root": shown_root,
         "files": list(index.files),
         "directories": list(index.directories),
         "truncated": index.truncated,

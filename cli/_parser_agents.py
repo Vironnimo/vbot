@@ -396,6 +396,19 @@ def _permissions_argument(raw: str) -> PresetName | dict[str, object]:
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def _add_ssh_directory(parser: argparse._ActionsContainer) -> None:
+    parser.add_argument(
+        "--ssh",
+        nargs=2,
+        metavar=("<host>", "<absolute-path>"),
+        help=(
+            "Work in this directory on an SSH host known to the vBot server. "
+            "An SSH Run requires explicit Full Access for its Agent or Session. "
+            "An inherited restriction blocks the Run."
+        ),
+    )
+
+
 def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     project_parser = subparsers.add_parser(
         "project",
@@ -410,9 +423,11 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         PROJECT_HELP["add"],
         example="project add ./my-repo --name vbot --default-agent orchestrator",
     )
-    add_parser.add_argument(
-        "cwd", metavar="<path>", help="Repo directory the project's tools resolve paths against"
+    location = add_parser.add_mutually_exclusive_group(required=True)
+    location.add_argument(
+        "cwd", nargs="?", metavar="<path>", help="Repository directory on the vBot server"
     )
+    _add_ssh_directory(location)
     add_parser.add_argument("--name", metavar="<display-name>", help="Project display name")
     add_parser.add_argument("--default-agent", metavar="<agent-id>", help="Project default agent")
     add_parser.add_argument(
@@ -486,7 +501,9 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         example="project set vbot --default-agent builder",
     )
     set_parser.add_argument("id", metavar="<project-id>", help="Project id to update")
-    set_parser.add_argument(
+    location = set_parser.add_mutually_exclusive_group()
+    _add_ssh_directory(location)
+    location.add_argument(
         "--cwd", metavar="<path>", help="Re-point the repo directory of the project"
     )
     set_parser.add_argument("--name", metavar="<display-name>", help="New project display name")
@@ -645,12 +662,14 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         "--yes", action="store_true", help="Confirm a permanent deletion (with --permanent)"
     )
 
-    _add_command_parser(
+    detect = _add_command_parser(
         project_subparsers,
         "detect",
         PROJECT_HELP["detect"],
         example="project detect C:/Development/projects/vBot",
-    ).add_argument(
+    ).add_mutually_exclusive_group()
+    _add_ssh_directory(detect)
+    detect.add_argument(
         "cwd",
         nargs="?",
         metavar="<path>",
@@ -847,6 +866,7 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     create_parser.add_argument(
         "--id", metavar="<session-id>", help="Explicit session id; omitted means server-generated"
     )
+    _add_ssh_directory(create_parser)
     create_parser.add_argument(
         "--make-current",
         action="store_true",
@@ -1053,6 +1073,7 @@ def _add_tui_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPars
         help="Agent as agent or agent@project. Omit to select an Agent in the TUI.",
     )
     target = parser.add_mutually_exclusive_group()
+    _add_ssh_directory(target)
     target.add_argument(
         "--session",
         metavar="<session-id>",
@@ -1098,6 +1119,7 @@ def _add_chat_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
         help=f"Agent as agent or agent@project (default: {DEFAULT_CHAT_AGENT})",
     )
     session_choice = chat_parser.add_mutually_exclusive_group()
+    _add_ssh_directory(session_choice)
     session_choice.add_argument(
         "-c",
         "--continue",

@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from core.chat.content_blocks import ContentBlock
 from core.chat.messages import MessageSender, ReplySurface
+from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides
 from core.runs import (
     Run,
@@ -186,6 +187,7 @@ class NewSessionCommandContext:
     agent_overrides: AgentOverrides = field(default_factory=AgentOverrides)
     fast_mode: bool = False
     execution: dict[str, Any] | None = None
+    ssh_directory: SshDirectory | None = None
     working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT
     on_change: CommandChangeObserver | None = None
     session_id: str | None = None

@@ -59,6 +59,7 @@ from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+    from core.computers.ssh import SshDirectory
     from core.database import Database
     from core.runs import Run
     from core.secrets.store import SecretStore
@@ -197,6 +198,7 @@ class ChatSessionManager:
         run_kind: RunKind | None = None,
         metadata: JsonObject | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
         initial_messages: Sequence[ChatMessage] = (),
     ) -> ChatSession:
         return self._lifecycle.create(
@@ -207,6 +209,7 @@ class ChatSessionManager:
             run_kind=run_kind,
             metadata=metadata,
             working_project_id=working_project_id,
+            ssh_directory=ssh_directory,
             initial_messages=initial_messages,
         )
 
@@ -315,6 +318,7 @@ class ChatSessionManager:
         run_kind: RunKind | None = None,
         metadata: JsonObject | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
     ) -> ChatSession:
         return await self._store.run_async(
             lambda: self.create(
@@ -325,6 +329,7 @@ class ChatSessionManager:
                 run_kind=run_kind,
                 metadata=metadata,
                 working_project_id=working_project_id,
+                ssh_directory=ssh_directory,
             )
         )
 
@@ -445,6 +450,10 @@ class ChatSessionManager:
 
     async def metadata_value_async(self, address: SessionAddress, key: str) -> Any:
         return await self._store.run_async(self.metadata_value, address, key)
+
+    def bind_prompt_directory(self, address: SessionAddress, directory: JsonObject | None) -> str:
+        """Return cache affinity after binding the prompt to the Run's working directory."""
+        return self._store.bind_prompt_directory(address, directory)
 
     def prompt_cache_affinity_id(self, address: SessionAddress) -> str:
         """Return the Session's prompt-cache affinity id (forks in one scope share it)."""

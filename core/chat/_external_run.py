@@ -21,7 +21,11 @@ from typing import TYPE_CHECKING, Any
 
 from core.agents.app_chats import app_chat_tool_grants
 from core.chat._response_ingestion import ingest_tool_call
-from core.chat._run_permissions import RunPermissions, live_run_permission_boundary
+from core.chat._run_permissions import (
+    RunPermissions,
+    live_run_permission_boundary,
+    require_ssh_prompt_access,
+)
 from core.chat._run_state import _resolve_working_project
 from core.chat._secret_history import project_secret_result
 from core.chat._step_outcomes import _offered_tool_calls, _RegisteredNames, tool_result_facts
@@ -38,7 +42,7 @@ from core.chat.messages import (
     _new_message_id,
 )
 from core.chat.tool_dispatch import ToolDispatchContext, ToolRound
-from core.computers import normalize_execution
+from core.computers.policy import working_directory_execution
 from core.permissions import PermissionBoundary
 from core.projects import resolve_skill_scope
 from core.providers.adapter import normalize_tool_call_candidate
@@ -54,12 +58,14 @@ from core.sessions import AGENT_DEFAULT_PROJECT, ChatSession, SessionAddress
 from core.tools import called_tool_name, tool_failure
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_authority
 from core.utils.surrogates import replace_lone_surrogates
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
     from core.chat._run_state import ChatLoopDependencies
+    from core.computers.ssh import SshDirectory
     from core.secrets.agent_secrets import SecretMasker
     from core.skills.skills import SkillRegistry
 
@@ -102,6 +108,7 @@ class ExternalRun:
         session_tool_grants: tuple[str, ...],
         on_cancel: Callable[[], None] | None,
         project_cwd: Path | None,
+        ssh_directory: SshDirectory | None = None,
         skill_project_id: str | None,
         skill_registry: SkillRegistry,
     ) -> None:
@@ -114,6 +121,7 @@ class ExternalRun:
         self._session_tool_grants = session_tool_grants
         self._on_cancel = on_cancel
         self._project_cwd = project_cwd
+        self._ssh_directory = ssh_directory
         self._skill_project_id = skill_project_id
         self._skill_registry = skill_registry
         # The Run's Permission Boundary, built once the Run is admitted
@@ -164,6 +172,7 @@ class ExternalRun:
             self._allowed_tools,
             registered=_RegisteredNames(self._dependencies.tools),
             arguments=arguments,
+            shell_name=self._ssh_directory.shell_name if self._ssh_directory else None,
         )
 
     def model_tool_result(self, name: str, result: JsonObject) -> JsonObject:
@@ -234,14 +243,15 @@ class ExternalRun:
                 fallback_id=new_id("call"),
             )
         )
-        [call] = _offered_tool_calls([candidate], self._allowed_tools, self._dependencies.tools)
+        [call] = _offered_tool_calls(
+            [candidate],
+            self._allowed_tools,
+            self._dependencies.tools,
+            shell_name=self._ssh_directory.shell_name if self._ssh_directory else None,
+        )
         self._iteration += 1
         assistant_id = _new_message_id()
-        execution = normalize_execution(
-            await self._dependencies.sessions.metadata_value_async(
-                self._session.address, "execution"
-            )
-        )
+        execution = await self._current_execution()
         if self.ended:
             return tool_failure("tool_stopped", _STOPPED)
         dispatch_context = self._dispatch_context(run, permissions, execution)
@@ -348,6 +358,7 @@ class ExternalRun:
             ),
             project_root=project_root,
             skill_registry=self._skill_registry,
+            ssh_work=self._ssh_directory is not None,
         )
 
     async def _current_permissions(self, run: Run, *, force: bool = False) -> PermissionBoundary:
@@ -365,6 +376,20 @@ class ExternalRun:
                 current = await self._build_permissions(run, current.project_root)
                 self._permissions = current
             return current.boundary
+
+    async def _current_execution(self) -> JsonObject:
+        dependencies = self._dependencies
+        address = self._session.address
+        if self._require_run().working_project_id is not None:
+            current = await dependencies.sessions.run_async(
+                dependencies.agent_resolver.session_ssh_directory, address
+            )
+            if current != self._ssh_directory:
+                raise ChatError(
+                    "The SSH working directory changed during this Run. Start a new Run."
+                )
+        execution = await dependencies.sessions.metadata_value_async(address, "execution")
+        return working_directory_execution(execution, self._ssh_directory)
 
     def _require_run(self) -> Run:
         if self._run is None:
@@ -448,9 +473,7 @@ class ExternalRun:
 
         async def refresh_approval(force: bool):
             boundary = await self._current_permissions(run, force=force)
-            execution = normalize_execution(
-                await dependencies.sessions.metadata_value_async(self._session.address, "execution")
-            )
+            execution = await self._current_execution()
             return boundary, execution
 
         return ToolDispatchContext(
@@ -467,6 +490,7 @@ class ExternalRun:
             approval_refresh_hook=refresh_approval,
             execution=execution,
             project_cwd=self._project_cwd,
+            ssh_directory=self._ssh_directory,
             skill_project_id=self._skill_project_id,
             skill_registry=self._skill_registry,
             base_allowed_tools=self._allowed_tools,
@@ -498,7 +522,12 @@ async def start_external_run(
         # Chat Run reads them; an unavailable repository refuses the start.
         project_cwd, prompt_project = (
             await _CHAT_TRANSFORM_WORKERS.run(
-                _resolve_working_project, requests, dependencies, working_project_id, True
+                _resolve_working_project,
+                dependencies,
+                working_project_id,
+                True,
+                ssh_work_authority(),
+                partial(require_ssh_prompt_access, agent, None),
             )
             if working_project_id is not None
             else (None, None)
@@ -509,7 +538,9 @@ async def start_external_run(
         )
         grants = app_chat_tool_grants(agent, ())
         definitions = await requests.tool_catalog.preview_tool_definitions(
-            agent, session_tool_grants=grants
+            agent,
+            session_tool_grants=grants,
+            ssh_directory=prompt_project.ssh_directory if prompt_project else None,
         )
         offered = {str(definition.get("name")) for definition in definitions}
         extra = [name for name in dict.fromkeys(extra_tools) if name not in offered]
@@ -535,11 +566,14 @@ async def start_external_run(
             agent=agent,
             session=session,
             model=model,
-            tool_definitions=_neutral_definitions(definitions),
+            tool_definitions=_neutral_definitions(
+                definitions, ssh_directory=prompt_project.ssh_directory if prompt_project else None
+            ),
             allowed_tools=allowed,
             session_tool_grants=grants,
             on_cancel=on_cancel,
             project_cwd=project_cwd,
+            ssh_directory=prompt_project.ssh_directory if prompt_project else None,
             skill_project_id=skill_project_id,
             skill_registry=skill_registry,
         )
@@ -558,7 +592,7 @@ async def start_external_run(
             handle.bind(run)
             await run.wait_admitted()
             await handle.bind_permissions(
-                Path(prompt_project.cwd) if prompt_project is not None else None
+                prompt_project.local_cwd if prompt_project is not None else None
             )
         except BaseException:
             # The Run ends before its Session goes: a Run left on a removed Session
@@ -590,10 +624,14 @@ async def _discard(
         )
 
 
-def _neutral_definitions(definitions: Sequence[JsonObject]) -> list[JsonObject]:
+def _neutral_definitions(
+    definitions: Sequence[JsonObject], *, ssh_directory: SshDirectory | None = None
+) -> list[JsonObject]:
     return [
         {
-            "name": definition.get("name"),
+            "name": ssh_directory.shell_name
+            if ssh_directory and definition.get("name") == "bash"
+            else definition.get("name"),
             "description": definition.get("description", ""),
             "parameters": definition.get("parameters") or {"type": "object", "properties": {}},
         }

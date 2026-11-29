@@ -33,10 +33,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from core.archive import ArchiveSubjectInUseError
+from core.computers.ssh import SshDirectory
 from core.permissions import normalize_permission_rules, permission_rules_to_dict
 from core.projects import (
     Project,
@@ -45,7 +46,7 @@ from core.projects import (
     normalize_cwd,
     slugify_project_id,
 )
-from core.projects.projects import OVERRIDE_FIELDS
+from core.projects.projects import OVERRIDE_FIELDS, validate_ssh_project_inputs
 from core.projects.scan_report import ScanFinding, ScanReport
 from core.projects.sources import (
     AgentProfile,
@@ -62,10 +63,12 @@ from core.settings import (
     validate_top_p,
 )
 from core.tools.availability import normalize_tool_access
+from core.tools.shell import check_ssh_workdir
 from core.tools.tool_loading import normalize_tool_loading
 from core.utils.context_commands import NEW_PROJECT_CONTEXT_COMMANDS, normalize_context_commands
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_AGENTS, RESOURCE_KIND_PROJECTS, RESOURCE_KIND_SKILLS
 from server.rpc._mutations import MutationHandler, serialized_mutation
@@ -75,6 +78,7 @@ from server.rpc._permission_profiles import (
     inline_profile_precondition,
     validate_profile_selection,
 )
+from server.rpc._session_execution import is_ssh_operator, require_ssh_operator
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.archive_methods import not_purged, purge_permanently
 from server.rpc.dispatcher import RpcMethodHandler
@@ -108,6 +112,7 @@ _PROJECT_WORKERS = BoundedWorkerPool(name="project", max_workers=2)
 _SKILL_INVENTORY_FIELDS = frozenset(
     {
         "cwd",
+        "ssh_directory",
         "display_name",
         "sources",
         "model_mappings",
@@ -147,7 +152,7 @@ async def _add_project(state: Any, params: JsonObject) -> JsonObject:
         project.project_id,
         len(project.sources),
     )
-    return {"project": _project_response(project), "scan": scan}
+    return {"project": await _PROJECT_WORKERS.run(_project_response, project), "scan": scan}
 
 
 # A bare cwd is a valid Project (GLOSSARY → Project; plan: "Minimal-Projekt = nur
@@ -159,8 +164,9 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
     """Validate, create and scan one Project on a worker thread."""
     _reject_unsupported(params, rpc_request_fields("project.add"), "project.add")
 
-    cwd = _required_string(params, "cwd")
-    if not cwd_exists(cwd):
+    remote = _checked_ssh_directory(params)
+    cwd = remote.path if remote else _required_string(params, "cwd")
+    if remote is None and not cwd_exists(cwd):
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
             f"params.cwd is not an existing directory: {cwd}",
@@ -182,8 +188,9 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
     default_top_p = (
         _validate_default_top_p(params["default_top_p"]) if "default_top_p" in params else None
     )
+    auto_load = _optional_auto_load(params)
     sources = (
-        _validated_sources(params["sources"], root=normalize_cwd(cwd), known=set())
+        _project_sources(state, params["sources"], remote, cwd, auto_load, set())
         if "sources" in params
         else None
     )
@@ -192,7 +199,6 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
         if "model_mappings" in params
         else None
     )
-    auto_load = _optional_auto_load(params)
     auto_instructions = _optional_bool(params, "auto_instructions", default=True)
     folder_instructions = _optional_bool(params, "folder_instructions", default=True)
     memory_enabled = _optional_bool(params, "memory_enabled", default=True)
@@ -205,14 +211,19 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
         )
         if field in params
     }
-    resolved_display_name = display_name or _display_name_from_cwd(cwd)
+    resolved_display_name = display_name or (
+        PurePosixPath(cwd).name or remote.host if remote else _display_name_from_cwd(cwd)
+    )
     project_id = _slug_from_display_name(resolved_display_name)
 
     try:
+        if remote is not None:
+            validate_ssh_project_inputs(auto_load, sources or [])
         project = _projects(state).create(
             project_id,
             resolved_display_name,
             cwd,
+            ssh_directory=remote,
             default_agent=default_agent or "",
             default_model=default_model or "",
             default_temperature=default_temperature,
@@ -227,6 +238,10 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
             context_commands=list(NEW_PROJECT_CONTEXT_COMMANDS),
             **skill_lists,
         )
+    except OSError as error:
+        if remote is None:
+            raise
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH Project inputs: {error}") from error
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return project, _scan_saved_project(state, project)
@@ -235,26 +250,32 @@ def _add_project_record(state: Any, params: JsonObject) -> tuple[Project, JsonOb
 async def _list_projects(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("project.list"), "project.list")
     include_scan = _optional_bool(params, "include_scan", default=False)
-    return await _PROJECT_WORKERS.run(_project_list_response, state, include_scan)
+    return await _PROJECT_WORKERS.run(
+        _project_list_response, state, include_scan, ssh_work_allowed()
+    )
 
 
-def _project_list_response(state: Any, include_scan: bool) -> JsonObject:
+def _project_list_response(state: Any, include_scan: bool, show_ssh: bool) -> JsonObject:
     try:
         listing = _projects(state).list_with_order()
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return _ordered_projects_payload(state, listing, include_scan)
+    return _ordered_projects_payload(state, listing, include_scan, show_ssh=show_ssh)
 
 
-def _ordered_projects_payload(state: Any, listing: Any, include_scan: bool) -> JsonObject:
+def _ordered_projects_payload(
+    state: Any, listing: Any, include_scan: bool, *, show_ssh: bool = True
+) -> JsonObject:
     """The Projects in the user's order plus the revision a reorder must name."""
-    if include_scan:
-        projects = [
-            {**_project_response(project), "scan": _cached_scan_preview(state, project)}
-            for project in listing.projects
-        ]
-    else:
-        projects = [_project_response(project) for project in listing.projects]
+    projects = []
+    for project in listing.projects:
+        if project.ssh_directory is not None and not show_ssh:
+            continue
+        row = _project_response(project)
+        if include_scan:
+            can_scan = project.ssh_directory is None or project.cached_repository_root is not None
+            row["scan"] = _cached_scan_preview(state, project) if can_scan else None
+        projects.append(row)
     return {"projects": projects, "order_revision": listing.order_revision}
 
 
@@ -286,7 +307,9 @@ async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:
     if listing.order_changed:
         publish_resource_changed(state, RESOURCE_KIND_PROJECTS)
         _LOGGER.debug("Project order updated (projects=%s)", ",".join(project_ids))
-    return _ordered_projects_payload(state, listing, include_scan=False)
+    return _ordered_projects_payload(
+        state, listing, include_scan=False, show_ssh=ssh_work_allowed()
+    )
 
 
 def _cached_scan_preview(state: Any, project: Project) -> JsonObject | None:
@@ -367,7 +390,7 @@ async def _set_project(state: Any, params: JsonObject) -> JsonObject:
             project_id,
             ",".join(changed_fields),
         )
-    return {"project": _project_response(project), "scan": scan}
+    return {"project": await _PROJECT_WORKERS.run(_project_response, project), "scan": scan}
 
 
 def _update_project_record(
@@ -377,6 +400,8 @@ def _update_project_record(
     _reject_unsupported(params, rpc_request_fields("project.set"), "project.set")
 
     changes = _set_changes(params)
+    if "ssh_directory" in params:
+        changes["ssh_directory"] = _checked_ssh_directory(params)
     if "model_mappings" in changes:
         changes["model_mappings"] = _validated_model_mappings(state, changes["model_mappings"])
     if not changes:
@@ -392,11 +417,22 @@ def _update_project_record(
 
     try:
         current_project = _projects(state).get(project_id)
+        remote = changes.get(
+            "ssh_directory", None if "cwd" in changes else current_project.ssh_directory
+        )
+        if remote is not None and "auto_load" in changes:
+            try:
+                validate_ssh_project_inputs(changes["auto_load"], changes.get("sources", []))
+            except ValueError as error:
+                raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH Project inputs: {error}") from error
         if "sources" in changes:
-            changes["sources"] = _validated_sources(
+            changes["sources"] = _project_sources(
+                state,
                 changes["sources"],
-                root=normalize_cwd(changes.get("cwd", current_project.cwd)),
-                known={source.id for source in current_project.sources},
+                remote,
+                changes.get("cwd", current_project.cwd),
+                changes.get("auto_load", current_project.auto_load),
+                {source.id for source in current_project.sources},
             )
         project = _projects(state).update(project_id, **changes)
         changed_fields = sorted(
@@ -897,8 +933,61 @@ def _validated_model_mappings(state: Any, value: Any) -> dict[str, str]:
 
 async def _detect_project(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("project.detect"), "project.detect")
+    if "ssh_directory" in params:
+        return await _PROJECT_WORKERS.run(_detect_ssh_sources, state, params)
     cwd = _optional_string(params, "cwd")
     return await _PROJECT_WORKERS.run(_detect_project_sources, cwd)
+
+
+def _guard_ssh_selection(params: JsonObject) -> None:
+    if "ssh_directory" in params:
+        require_ssh_operator()
+        raw = params["ssh_directory"]
+        if not isinstance(raw, dict):
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "ssh_directory must be an object.")
+        _reject_unsupported(raw, {"host", "path"}, "ssh_directory")
+        if "cwd" in params:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "Choose either cwd or ssh_directory.")
+
+
+def _checked_ssh_directory(params: JsonObject) -> SshDirectory | None:
+    if "ssh_directory" not in params:
+        return None
+    try:
+        return check_ssh_workdir(SshDirectory.from_dict(params["ssh_directory"]))
+    except (ValueError, OSError) as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH working directory: {error}") from error
+
+
+def _project_sources(
+    state: Any,
+    raw: Any,
+    remote: SshDirectory | None,
+    cwd: str,
+    auto_load: list[str],
+    known: set[str],
+) -> list[dict[str, Any]]:
+    selections = _validated_sources(raw)
+    if remote is None:
+        root = normalize_cwd(cwd)
+    else:
+        try:
+            root = _projects(state).ssh_sources.root(
+                remote, auto_load, normalize_sources(selections), refresh=True
+            )
+        except (OSError, ValueError) as error:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH Project inputs: {error}") from error
+    return _validated_sources(selections, root=root, known=known)
+
+
+def _detect_ssh_sources(state: Any, params: JsonObject) -> JsonObject:
+    remote = _checked_ssh_directory(params)
+    assert remote is not None
+    try:
+        root = _projects(state).ssh_sources.root(remote, [], [], refresh=True)
+        return {"cwd_exists": True, "sources": [item.to_dict() for item in detect_sources(root)]}
+    except (ValueError, OSError) as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH Project inputs: {error}") from error
 
 
 def _detect_project_sources(cwd: str | None) -> JsonObject:
@@ -938,11 +1027,14 @@ def _slug_from_display_name(display_name: str) -> str:
 
 
 def _project_response(project: Project) -> JsonObject:
+    root = project.cached_repository_root
+    exists = root.is_dir() if root is not None else None
     return {
         "project_id": project.project_id,
         "display_name": project.display_name,
         "cwd": project.cwd,
-        "cwd_exists": cwd_exists(project.cwd),
+        **({"ssh_directory": project.ssh_directory.to_dict()} if project.ssh_directory else {}),
+        "cwd_exists": exists,
         "default_agent": project.default_agent,
         "default_model": project.default_model,
         "default_temperature": project.default_temperature,
@@ -954,7 +1046,7 @@ def _project_response(project: Project) -> JsonObject:
         "auto_load": list(project.auto_load),
         "folder_instructions": project.folder_instructions,
         "memory_enabled": project.memory_enabled,
-        "instruction_status": _instruction_status(project),
+        "instruction_status": _instruction_status(project, root if exists else None),
         "context_commands": list(project.context_commands),
         "skills_bundled_enabled": list(project.skills_bundled_enabled),
         "skills_global_enabled": list(project.skills_global_enabled),
@@ -964,23 +1056,24 @@ def _project_response(project: Project) -> JsonObject:
     }
 
 
-def _instruction_status(project: Project) -> JsonObject:
+def _instruction_status(project: Project, root: Path | None) -> JsonObject:
     """Which file is the main instruction file and which additional files are missing.
 
     The main file is reported while automatic loading is off too, so the Projects
     view can say what switching it on would load. Blocking.
     """
-    root = Path(project.cwd)
     return {
-        "main_file": main_instruction_file(root) if cwd_exists(project.cwd) else None,
-        "missing": [name for name in project.auto_load if not (root / name).is_file()],
+        "main_file": main_instruction_file(root) if root is not None else None,
+        "missing": [
+            name for name in project.auto_load if root is None or not (root / name).is_file()
+        ],
     }
 
 
 def _scan_response(resolver: Any, result: ScanResult, project: Project) -> JsonObject:
     return {
         "team": [_team_member_response(resolver, member, project) for member in result.team],
-        "report": _report_response(result.report),
+        "report": _report_response(result.report, project),
         "sources": list(result.sources),
         "shadowed": [
             _team_member_response(resolver, member, project) for member in result.shadowed
@@ -1002,7 +1095,7 @@ def _team_member_response(resolver: Any, member: AgentProfile, project: Project)
         "available": member.unavailable_reason is None,
         "translations": [item.to_dict() for item in member.translations],
         "unavailable_reason": member.unavailable_reason,
-        "source_path": str(member.source_path),
+        "source_path": project.source_path(member.source_path),
         # The vBot Tools this agent's repository definition turns off, sorted.
         "denied_tools": sorted(member.denied_tools),
         "tools": resolver.effective_tools_for_member(project, member),
@@ -1023,19 +1116,21 @@ def _team_member_response(resolver: Any, member: AgentProfile, project: Project)
     }
 
 
-def _report_response(report: ScanReport) -> JsonObject:
+def _report_response(report: ScanReport, project: Project) -> JsonObject:
     return {
         "clean": report.is_clean,
-        "findings": [_finding_response(finding) for finding in report.findings],
+        "findings": [_finding_response(finding, project) for finding in report.findings],
     }
 
 
-def _finding_response(finding: ScanFinding) -> JsonObject:
+def _finding_response(finding: ScanFinding, project: Project) -> JsonObject:
     return {
         "type": finding.type.value,
         "detail": finding.detail,
         "agent_id": finding.agent_id,
-        "source_path": str(finding.source_path) if finding.source_path is not None else None,
+        "source_path": project.source_path(finding.source_path)
+        if finding.source_path is not None
+        else None,
     }
 
 
@@ -1044,10 +1139,21 @@ def _serialized(handler: MutationHandler) -> MutationHandler:
     return serialized_mutation(handler, lock_attribute="_project_mutation_lock")
 
 
+def _guard_project_access(handler: MutationHandler) -> MutationHandler:
+    async def run(state: Any, params: JsonObject) -> JsonObject:
+        _guard_ssh_selection(params)
+        # A serialized mutation admits its work in a child task. Carry only the
+        # source grant, bound at operator ingress, to the actual Project worker.
+        with ssh_work_scope(ssh_work_allowed() and is_ssh_operator()):
+            return await handler(state, params)
+
+    return run
+
+
 def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return the project RPC handlers."""
 
-    return {
+    handlers: dict[str, MutationHandler] = {
         "project.add": _serialized(_add_project),
         "project.list": _list_projects,
         "project.show": _show_project,
@@ -1062,3 +1168,4 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "project.reorder": _serialized(_reorder_projects),
         "project.detect": _detect_project,
     }
+    return {name: _guard_project_access(handler) for name, handler in handlers.items()}

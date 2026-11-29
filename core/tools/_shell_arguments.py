@@ -19,8 +19,8 @@ import shlex
 import sys
 from collections.abc import Container, Mapping
 from dataclasses import dataclass, replace
-from functools import cache
-from pathlib import Path
+from functools import cache, partial
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from core.permissions import PermissionBoundary
@@ -154,7 +154,7 @@ def _repair_contract() -> ToolContract:
     )
 
 
-def normalize_shell_arguments(arguments: Any) -> Any:
+def normalize_shell_arguments(arguments: Any, *, windows: bool | None = None) -> Any:
     """Map one shell call onto command, workdir, timeout, run_in_background, env_keys, and env.
 
     Fields that cannot have an effect are collected under ``NO_EFFECT_FIELDS``.
@@ -165,7 +165,7 @@ def normalize_shell_arguments(arguments: Any) -> Any:
         _repair_contract(),
         arguments,
         field_aliases=_FIELD_ALIASES,
-        field_normalizers={"command": _command_text, "mode": _mode_value},
+        field_normalizers={"command": partial(_command_text, windows=windows), "mode": _mode_value},
         empty_as_omitted=("command", "workdir", "description", "mode", "run_in_background"),
     )
     if not isinstance(normalized, dict):
@@ -183,7 +183,7 @@ def normalize_shell_arguments(arguments: Any) -> Any:
                         )
                     )
                 del inner[key]
-        for key, value in normalize_shell_arguments(inner).items():
+        for key, value in normalize_shell_arguments(inner, windows=windows).items():
             if key in normalized and normalized[key] != value:
                 raise ValueError(_not_run(f"{key} is given twice with different values."))
             normalized[key] = value
@@ -213,27 +213,29 @@ def _lift_command_list(arguments: dict[str, Any]) -> dict[str, Any]:
     return lifted
 
 
-def _command_text(value: Any) -> Any:
+def _command_text(value: Any, *, windows: bool | None = None) -> Any:
     """Return an argv array as one command line for the host shell."""
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return value
     if not value:
         return None
-    script = _host_shell_script(value)
+    if windows is None:
+        windows = sys.platform == "win32"
+    script = _host_shell_script(value, windows=windows)
     if script is not None:
         return script
-    if sys.platform == "win32":
+    if windows:
         return _powershell_command_line(value)
     return shlex.join(value)
 
 
-def _host_shell_script(argv: list[str]) -> str | None:
+def _host_shell_script(argv: list[str], *, windows: bool) -> str | None:
     """Unwrap a shell invocation only when its options match the host shell."""
     # Only an unqualified host-shell wrapper is representation. An explicit
     # path names a particular executable, even when its basename is pwsh/bash.
     if "/" in argv[0] or "\\" in argv[0]:
         return None
-    if sys.platform == "win32":
+    if windows:
         if argv[0].casefold() not in {"pwsh", "pwsh.exe"}:
             return None
         for index, argument in enumerate(argv[1:], start=1):
@@ -686,6 +688,7 @@ class _ShellCall:
     secret_keys: tuple[str, ...] = ()
     secret_variables: tuple[tuple[str, str], ...] = ()
     inherited_variables: tuple[str, ...] = ()
+    ssh_workdir: str | None = None
 
     def with_scratch(self, scratch: ScratchFolder, opaque_names: set[str]) -> _ShellCall:
         reserved = scratch_environment(scratch)
@@ -800,8 +803,20 @@ def _parse_call(
     if isinstance(no_effect, dict):
         notes.extend(no_effect_notes(no_effect, terminal=terminal_available))
 
-    workdir = _workdir(context, arguments, projects)
-    context.record_worked_paths(workdir)
+    ssh_workdir = None
+    if context.ssh_directory is None:
+        workdir = _workdir(context, arguments, projects)
+        context.record_worked_paths(workdir)
+    else:
+        raw = optional_string(arguments.get("workdir"), field_name="workdir")
+        if raw and is_project_workdir(raw):
+            raise _call_error("pass a directory on the selected SSH host as workdir.")
+        try:
+            ssh_workdir = context.ssh_directory.resolve(raw or ".")
+        except ValueError as error:
+            raise ToolContractError(str(error)) from error
+        context.record_worked_paths(PurePosixPath(ssh_workdir))
+        workdir = Path(ssh_workdir)
 
     granted = frozenset(bash_allowed_env_keys(context.tool_settings)) | frozenset(
         context.skill_env_keys
@@ -854,6 +869,7 @@ def _parse_call(
         secret_keys=tuple(secret_keys),
         secret_variables=tuple(secret_references.items()),
         inherited_variables=inherited_variables,
+        ssh_workdir=ssh_workdir,
     )
 
 
@@ -875,6 +891,9 @@ def _workdir(context: ToolContext, arguments: JsonObject, projects: ProjectStore
 
 
 def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path) -> None:
+    if context.ssh_directory is not None:
+        # The remote launch enters this directory before running the command.
+        return
     raw = optional_string(arguments.get("workdir"), field_name="workdir")
     if raw and is_project_workdir(raw):
         try:

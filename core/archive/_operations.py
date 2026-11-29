@@ -455,7 +455,9 @@ def reroot_agents(
         ):
             changes["workspace"] = before
         try:
-            services.agents.update_with_metadata(agent_id, **changes)
+            with services.agents.lifecycle_guard(), services.projects.configuration_guard():
+                services.projects.get(project_id)
+                services.agents.update_with_metadata(agent_id, **changes)
         except (AgentError, ProjectError, OSError) as error:
             _LOGGER.warning(
                 "Could not root an Agent in its Project again (agent=%s project=%s): %s",

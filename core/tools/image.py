@@ -507,6 +507,7 @@ def make_generate_image_handler(image_service: Any):
 
 def _generate_image_output_dir(context: ToolContext, arguments: JsonObject) -> Path:
     """Resolve an explicit destination or choose the caller-owned default directory."""
+    context.require_local_filesystem()
 
     output_dir = optional_string(arguments.get("output_dir"), field_name="output_dir")
     if output_dir:

@@ -13,17 +13,24 @@ from core.skills.skills import format_skill_catalog_entries
 from core.tools.model_names import model_tool_name
 
 
-def _format_tool_list(tool_definitions: list[dict[str, Any]]) -> str:
+def _format_tool_list(
+    tool_definitions: list[dict[str, Any]], *, shell_name: str | None = None
+) -> str:
     return "\n".join(
-        f"- {model_tool_name(definition['name'])}: {definition['description']}"
+        f"- {model_tool_name(definition['name'], shell_name=shell_name)}: "
+        f"{definition['description']}"
         for definition in tool_definitions
     )
 
 
-def _format_on_demand_tool_list(entries: Sequence[tuple[str, str]]) -> str:
+def _format_on_demand_tool_list(
+    entries: Sequence[tuple[str, str]], *, shell_name: str | None = None
+) -> str:
     """List On-demand Tools as ``- name: summary``, in the given (sorted) order."""
     return "\n".join(
-        f"- {model_tool_name(name)}: {summary}" if summary else f"- {model_tool_name(name)}"
+        f"- {model_tool_name(name, shell_name=shell_name)}: {summary}"
+        if summary
+        else f"- {model_tool_name(name, shell_name=shell_name)}"
         for name, summary in entries
     )
 
