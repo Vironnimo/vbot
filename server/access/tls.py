@@ -39,7 +39,8 @@ ABORT_HTTP_CONNECTION = "vbot.abort_http_connection"
 TLS_HANDSHAKE_TIMEOUT_SECONDS = 30
 CERTIFICATE_CHECK_INTERVAL_SECONDS = 60.0
 
-_Stamp = tuple[tuple[int, int], tuple[int, int]]
+_FileStamp = tuple[int, int, int, int]
+_Stamp = tuple[_FileStamp, _FileStamp]
 
 
 class TlsContextHolder:
@@ -98,7 +99,10 @@ class TlsContextHolder:
             cert, key = os.stat(self._cert), os.stat(self._key)
         except OSError:
             return None
-        return (cert.st_mtime_ns, cert.st_size), (key.st_mtime_ns, key.st_size)
+        return (
+            (cert.st_dev, cert.st_ino, cert.st_mtime_ns, cert.st_size),
+            (key.st_dev, key.st_ino, key.st_mtime_ns, key.st_size),
+        )
 
 
 def http_protocol_class(holder: TlsContextHolder | None) -> type[asyncio.Protocol]:
