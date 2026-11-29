@@ -717,8 +717,7 @@ class ShellTool:
         async def progress(output: str) -> None:
             command_id = await started
             if self._secrets is not None:
-                output = await run_tool_worker(
-                    self._secrets.protect_output,
+                output = await self._secrets.protect_output_async(
                     SessionAddress(context.project_id, context.agent_id, context.session_id),
                     output,
                     passed_only=context.subagent_session,
@@ -750,7 +749,7 @@ class ShellTool:
 
             try:
                 await secrets.validate_prepared_values_async(secret_uses)
-                await run_tool_worker_guarded(authorize_launch, consume)
+                await secrets.run_guarded(authorize_launch, consume)
             except SecretUseError as error:
                 started.cancel()
                 raise _NotStartedError(

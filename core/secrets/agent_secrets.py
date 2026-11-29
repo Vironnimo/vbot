@@ -16,7 +16,7 @@ import asyncio
 import secrets as _random
 import string
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -737,6 +737,17 @@ class AgentSecrets:
     async def run_async[R](self, operation: Callable[..., R], /, *args: Any, **kwargs: Any) -> R:
         """Run local persistence on the worker of this serialized Secret Store."""
         return await self._store_workers.run(operation, *args, **kwargs)
+
+    async def run_guarded[R](
+        self,
+        guard: Callable[[], Awaitable[None]],
+        operation: Callable[..., R],
+        /,
+        *args: Any,
+        **kwargs: Any,
+    ) -> R:
+        """Recheck the caller's live authority after this Store admits the write."""
+        return await self._store_workers.run_guarded(guard, operation, *args, **kwargs)
 
     async def protect_output_async(
         self,
