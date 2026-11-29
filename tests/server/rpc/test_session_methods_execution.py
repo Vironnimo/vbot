@@ -174,6 +174,16 @@ async def test_creating_and_forking_a_session_preserve_its_operator_selection(
             assert (await rpc_error(state, "session.create", **ssh_params, **conflict))[
                 "code"
             ] == "invalid_request"
+        with monkeypatch.context() as forbid_probe:
+            forbid_probe.setattr(
+                SshDirectory, "checked", lambda _: pytest.fail("probed before lookup")
+            )
+            assert (
+                await rpc_error(state, "session.create", **{**ssh_params, "agent_id": "missing"})
+            )["code"] == "agent_not_found"
+            assert (await rpc_error(state, "session.create", **{**ssh_params, "session_id": "s1"}))[
+                "code"
+            ] == "domain_error"
         created = await rpc_result(state, "session.create", **ssh_params)
         assert created["ssh_directory"] == canonical.to_dict()
         assert created["execution"]["computer_id"] == canonical.computer_id
@@ -192,6 +202,16 @@ async def test_creating_and_forking_a_session_preserve_its_operator_selection(
                 state, "session.set_execution", agent_id="coder", session_id="ssh", execution=LAPTOP
             )
         )["code"] == "invalid_request"
+    with bound_principal(HOST, agent_cli=True):
+        denied = await rpc_error(
+            state,
+            "session.create_side_chat",
+            agent_id="coder",
+            session_id="ssh",
+            launch_id="side",
+            source_generation_id="generation",
+        )
+        assert denied["code"] == "access_denied"
     # The native SFTP and shell marker probes passed, but this Windows policy
     # rejects the one-shot runner. Do not create a broken Session.
     from core.computers import _ssh_process
@@ -202,7 +222,7 @@ async def test_creating_and_forking_a_session_preserve_its_operator_selection(
 
     def refuse_guards(argv: list[str], marker: bytes, *, request: bytes) -> bool:
         assert argv[-2] == windows.host
-        assert marker == b"vbot-ssh-guards"
+        assert marker.startswith(b"VBOT-SSH-") and marker.endswith(b"R\r\nvbot-ssh-guards")
         checked_guards.append(request)
         return False
 

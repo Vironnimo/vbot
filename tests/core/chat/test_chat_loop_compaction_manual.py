@@ -42,6 +42,33 @@ from tests.core.chat.chat_loop_support import (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("delegated", "local"), [(False, False), (True, False), (False, True)])
+async def test_manual_compaction_checks_input_and_delegated_ssh_authority_before_admission(
+    tmp_path: Path,
+    delegated: bool,
+    local: bool,
+) -> None:
+    from core.computers.ssh import SshDirectory
+    from core.utils.ssh_authority import ssh_work_scope
+
+    runtime = compaction_runtime(tmp_path)
+    target = SshDirectory("host", "/repo")
+    session = runtime.chat_sessions.create(
+        "coder",
+        ssh_directory=None if local else target,
+        metadata={"subagent_parent": {"agent_id": "parent"}} if delegated else None,
+    )
+    service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+    with (
+        ssh_work_scope(target if local else delegated),
+        pytest.raises(PermissionError, match="cannot run locally|SSH working directory"),
+    ):
+        await loop.start_compaction_run("coder", session.id)
+    assert not service.compact_calls
+
+
+@pytest.mark.asyncio
 async def test_compact_session_reports_unavailable_without_compaction_service(
     tmp_path: Path,
 ) -> None:

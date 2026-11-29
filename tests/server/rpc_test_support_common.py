@@ -563,6 +563,9 @@ class StubAgentResolver:
     ) -> str | None:
         return await self._overrides.resolve_working_project_async(project_id, agent, **options)
 
+    def run_target_ssh_directory(self, *args: Any, **options: Any) -> SshDirectory | None:
+        return self._overrides.run_target_ssh_directory(*args, **options)
+
     def session_ssh_directory(self, address: SessionAddress) -> SshDirectory | None:
         return self._overrides.session_ssh_directory(address)
 

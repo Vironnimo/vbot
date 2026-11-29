@@ -47,6 +47,7 @@ from core.sessions import (
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.utils.errors import VBotError
 from core.utils.ids import new_id
+from core.utils.ssh_authority import ssh_work_authority
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -483,6 +484,7 @@ async def _execute_agent(
             target_selection,
             parsed.task,
             context.reply_surface.kind,
+            ssh_work_authority(),
         )
         paused_goal = False
 

@@ -433,6 +433,20 @@ async def _validate_target_agent(
                 )
         if is_builtin_agent(target):
             raise ResolutionAgentNotFoundError(f"Agent not found: {target_agent_id}")
+        if caller is not None and caller.ssh_directory is not None:
+            from core.chat._run_permissions import require_ssh_prompt_access
+            from core.chat.errors import ChatError
+
+            try:
+                require_ssh_prompt_access(target, None)
+            except ChatError as error:
+                return tool_failure(
+                    "agent_unavailable",
+                    SUBAGENT_TARGET_UNAVAILABLE_MESSAGE_TEMPLATE.format(
+                        target=format_agent_address(target_agent_id, project_id), reason=error
+                    ),
+                    retryable=False,
+                )
         if model is not None:
             await runtime.agent_resolver.require_model_configured_async(model)
         if overrides is not None:

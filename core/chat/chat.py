@@ -15,7 +15,11 @@ from core.chat._external_run import ExternalRun, start_external_run
 from core.chat._queued_input import QueuedChatInput as _QueuedRunExecutor
 from core.chat._request_builder import RequestBuilder
 from core.chat._run_execution import RunExecution
-from core.chat._run_state import _RunRequest
+from core.chat._run_state import (
+    _RunRequest,
+    joined_input_authority,
+    require_session_working_directory,
+)
 from core.chat._secret_capture import masked_context_note, prepare_run_input
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.block_resolver import ContentBlockResolver
@@ -42,6 +46,7 @@ from core.chat.model_resolution import (
 from core.chat.request_runner import WireRequestRunner
 from core.compaction.run_coordination import CompactionRunCoordinator
 from core.computers import normalize_execution
+from core.computers.policy import delegated_ssh_authority
 from core.computers.ssh import SshDirectory
 from core.permissions import PermissionCeiling
 from core.projects import AgentOverrides
@@ -70,6 +75,7 @@ from core.sessions import (
 )
 from core.sessions.errors import SessionNotFoundError
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 
 if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, ReflectionNotifier, SessionTitleNotifier
@@ -686,6 +692,7 @@ class ChatLoop:
         executor = queued_item.executor
         if not isinstance(executor, _QueuedRunExecutor) or executor.loop is not self:
             raise ChatError("queued item is not an editable chat request")
+        await executor.check_target(SessionAddress(project_id, agent_id, session_id), "edit")
         resolver = self._dependencies.agent_resolver
         if executor.request.extension_app_chat:
             address = SessionAddress(project_id, agent_id, session_id)
@@ -744,38 +751,49 @@ class ChatLoop:
             )
             resolver = self._dependencies.agent_resolver
             sessions = self._dependencies.sessions
-            binding = await _CHAT_TRANSFORM_WORKERS.run(sessions.temporary_binding, session.address)
-            if binding is None:
+            metadata = await sessions.get_metadata_async(session.address)
+            with ssh_work_scope(
+                joined_input_authority(ssh_work_authority(), delegated_ssh_authority(metadata))
+            ):
+                await require_session_working_directory(self._dependencies, session.address)
                 binding = await _CHAT_TRANSFORM_WORKERS.run(
-                    sessions.temporary_agent_binding, project_id, agent_id
+                    sessions.temporary_binding, session.address
                 )
-            agent = (
-                await resolver.resolve_temporary_agent_async(
-                    binding.address, generation_id=binding.generation_id, session=session.address
+                if binding is None:
+                    binding = await _CHAT_TRANSFORM_WORKERS.run(
+                        sessions.temporary_agent_binding, project_id, agent_id
+                    )
+                agent = (
+                    await resolver.resolve_temporary_agent_async(
+                        binding.address,
+                        generation_id=binding.generation_id,
+                        session=session.address,
+                    )
+                    if binding is not None
+                    else await resolver.resolve_agent_async(
+                        project_id, agent_id, session_id=session_id
+                    )
                 )
-                if binding is not None
-                else await resolver.resolve_agent_async(project_id, agent_id, session_id=session_id)
-            )
-            working_project_id = await resolver.resolve_working_project_async(
-                project_id, agent, session_id=session_id
-            )
-            await preparation.bind_working_project(working_project_id)
-            return await self._dependencies.run_manager.start(
-                SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session.id),
-                lambda run: self._compaction_runs.execute_manual_run(
-                    run,
-                    agent,
-                    session,
-                    compaction_service,
-                    instruction=instruction,
-                    temporary_binding=binding,
-                ),
-                admission=RunAdmission(
-                    working_project_id=working_project_id,
-                    contributes_to_agent_activity=binding is None,
-                    expected_session_generation_id=session.generation_id,
-                ),
-            )
+                working_project_id = await resolver.resolve_working_project_async(
+                    project_id, agent, session_id=session_id
+                )
+                await preparation.bind_working_project(working_project_id)
+                return await self._dependencies.run_manager.start(
+                    SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session.id),
+                    lambda run: self._compaction_runs.execute_manual_run(
+                        run,
+                        agent,
+                        session,
+                        compaction_service,
+                        instruction=instruction,
+                        temporary_binding=binding,
+                    ),
+                    admission=RunAdmission(
+                        working_project_id=working_project_id,
+                        contributes_to_agent_activity=binding is None,
+                        expected_session_generation_id=session.generation_id,
+                    ),
+                )
 
     async def compact_session(
         self,

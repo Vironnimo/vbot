@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.agents import skill_subject_id
@@ -147,15 +146,6 @@ class RequestBuilder:
         from core.chat._run_state import owned_skill_registry
 
         context.skill_registry = owned_skill_registry(registry, context.owner_binding)
-
-    def resolve_project_cwd(self, project_id: str | None) -> Path | None:
-        """Resolve a working Project cwd, failing closed when unavailable."""
-        if project_id is None:
-            return None
-        cwd = self._dependencies.projects.get(project_id).local_cwd
-        if cwd is not None and not cwd.is_dir():
-            raise ChatError(f"Project repository is unavailable: {cwd}")
-        return cwd
 
     @staticmethod
     def available_skill_names(agent: Any, skill_registry: SkillRegistry) -> list[str]:
@@ -535,7 +525,12 @@ class RequestBuilder:
         if pin is None:
             assert catalog is not None
             pin = await _CHAT_TRANSFORM_WORKERS.run(
-                partial(ToolEpochPin.start, catalog, keep=inputs.keep_listed_tools)
+                partial(
+                    ToolEpochPin.start,
+                    catalog,
+                    keep=inputs.keep_listed_tools,
+                    shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
+                )
             )
             if not inputs.fresh_prompt_epoch:
                 pin = await self.tool_catalog._ensure_tool_epoch_pin(session, pin)
@@ -591,6 +586,7 @@ class RequestBuilder:
             tool_epoch,
             live_tool_grants,
             list_all=inputs.list_all_tools,
+            ssh_work=inputs.ssh_directory is not None,
             tool_loads=tool_loads,
         )
         if session_capability is not None and inputs.temporary_binding is not None:
@@ -644,6 +640,7 @@ class RequestBuilder:
             session_messages=session_messages,
             replay_policy=inputs.replay_policy,
             reasoning_scope_model=inputs.reasoning_scope_model or agent.model,
+            server_files=inputs.ssh_directory is None,
         )
         effective_messages = prepared_messages.effective_messages
         request_messages = prepared_messages.messages

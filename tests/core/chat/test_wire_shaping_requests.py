@@ -238,6 +238,18 @@ def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
             "content": (f"<system-reminder>\n{webui.reminder_text()}\n</system-reminder>"),
         }
     ]
+    ssh_reminders = _embed_notes_into_request(
+        [notes[webui], notes[tui], ChatMessage.note("Your Scratch folder is /vbot/local.")],
+        server_files=False,
+    )
+    assert (
+        "WebUI/Desktop" in ssh_reminders[0]["content"]
+        and "terminal TUI" in ssh_reminders[0]["content"]
+    )
+    assert (
+        "file:" not in ssh_reminders[0]["content"]
+        and "/vbot/local" not in ssh_reminders[0]["content"]
+    )
     channel_text = _embed_notes_into_request([notes[telegram]])[0]["content"]
     assert channel_text.startswith("<system-reminder>\n")
     assert channel_text.endswith("\n</system-reminder>")

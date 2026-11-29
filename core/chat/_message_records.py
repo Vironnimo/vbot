@@ -535,12 +535,16 @@ class ReplySurface:
             payload, ensure_ascii=False, separators=(",", ":")
         )
 
-    def reminder_text(self) -> str:
-        """Render the exact model-facing reminder for this destination."""
+    def reminder_text(self, *, server_files: bool = True) -> str:
+        """Render the Model-facing reminder for this destination and working directory."""
         if self.kind == "webui":
-            return WEBUI_REPLY_SURFACE_REMINDER
+            return WEBUI_REPLY_SURFACE_REMINDER if server_files else "Reply surface: WebUI/Desktop."
         if self.kind == "tui":
-            return TUI_REPLY_SURFACE_REMINDER
+            return (
+                TUI_REPLY_SURFACE_REMINDER
+                if server_files
+                else "Reply surface: terminal TUI. Markdown and code render in the terminal."
+            )
         conversation_kind = cast(ConversationKind, self.conversation_kind)
         conversation = "group chat" if conversation_kind == "group" else "direct message"
         return (

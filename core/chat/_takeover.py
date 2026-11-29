@@ -14,6 +14,7 @@ from core.sessions import TAKEOVER_TASK_INPUT_PREFIX, PendingSessionTakeover, Se
 from core.tools.terminal_manager import TerminalOwner
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import admitted_ssh_scope
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -130,7 +131,8 @@ class TakeoverFollowUps:
         accepted = takeover.task is None
         if takeover.task is not None:
             try:
-                submission = await self._submit_task(takeover, generation_id)
+                with admitted_ssh_scope(takeover.ssh_authority):
+                    submission = await self._submit_task(takeover, generation_id)
                 accepted = True
                 run = submission.run
                 self._failures.ended((takeover.operation_id, "task"))

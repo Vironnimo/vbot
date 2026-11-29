@@ -133,7 +133,13 @@ class FakeAgents:
             return SimpleNamespace(id=agent_id, builtin=agent_id.replace("-", "_"))
         if agent_id not in self._agent_ids:
             raise AgentNotFoundError(f"Agent not found: {agent_id}")
-        return SimpleNamespace(id=agent_id, model="fixture/model", thinking_effort=None)
+        return SimpleNamespace(
+            id=agent_id,
+            model="fixture/model",
+            thinking_effort=None,
+            permission_rules=None,
+            permission_ceiling=None,
+        )
 
     def list(self) -> list[SimpleNamespace]:
         return [SimpleNamespace(id=agent_id, name=agent_id) for agent_id in sorted(self._agent_ids)]

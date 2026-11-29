@@ -174,7 +174,7 @@ def context_commands_note(
     )
     directory = planned.workdir
     shown = (
-        f"{directory.host}:{directory.path}"
+        f"{directory.host}:{directory.display_path}"
         if isinstance(directory, SshDirectory)
         else directory.as_posix()
     )

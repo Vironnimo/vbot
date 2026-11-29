@@ -144,7 +144,7 @@ after resolving effective callable Tools, Chat calls `folder_for` for Run kinds
 `user`, `session_message`, `channel`, `cron`, `calendar`, `subagent` and `system` with at least one of
 `bash`, `terminal`, `write`, `edit` or `apply_patch`. Background learning kinds and
 `live` are excluded. The live Tool catalog, Run restriction and live denial apply,
-including a Tool enabled since the prompt epoch was pinned. Manual Compaction does
+including a Tool enabled since the prompt epoch was pinned. SSH Sessions skip local Scratch creation and its reminder. Request projection also drops a stored local Scratch reminder when the Session moves to SSH. Manual Compaction does
 not enter the Agentic executor.
 
 Open Session metadata `scratch_announced` records the own path, incarnation and

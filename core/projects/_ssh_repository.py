@@ -45,12 +45,16 @@ def with_source_access[R, **P](
         return function(*args, **kwargs)
 
 
-def require_source_access(directory: SshDirectory) -> None:
+def require_source_access(directory: SshDirectory | None) -> None:
     try:
         require_ssh_work(directory)
     except PermissionError as error:
         from core.projects.projects import SshProjectAccessError
 
+        if directory is None:
+            raise SshProjectAccessError(
+                "This input is bound to an SSH directory and cannot use a local Project."
+            ) from error
         raise SshProjectAccessError("This request cannot use an SSH Project.") from error
 
 

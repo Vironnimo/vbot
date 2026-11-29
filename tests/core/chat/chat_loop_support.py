@@ -428,6 +428,9 @@ class StubAgentResolver:
             project_id, agent, **options
         )
 
+    def run_target_ssh_directory(self, *args: Any, **options: Any):
+        return self._working_projects().run_target_ssh_directory(*args, **options)
+
     def session_ssh_directory(self, address: SessionAddress):
         return self._working_projects().session_ssh_directory(address)
 

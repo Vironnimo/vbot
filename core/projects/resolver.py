@@ -74,7 +74,7 @@ from core.projects._session_resolution import (
     TEAM_WORKING_PROJECT_MESSAGE,
     SessionResolution,
 )
-from core.projects._ssh_repository import with_source_access
+from core.projects._ssh_repository import require_source_access, with_source_access
 from core.projects._team_resolution import TeamResolution, _profile_skill_allowed
 from core.projects._temporary_resolution import TemporaryResolution
 from core.projects.projects import ProjectError, ProjectNotFoundError
@@ -529,6 +529,31 @@ class AgentResolver:
         if binding.archived:
             raise WorkingProjectMissingError(binding.project_id)
         return self._projects.get(binding.project_id).ssh_directory
+
+    def run_target_ssh_directory(
+        self,
+        project_id: str | None,
+        agent_id: str,
+        *,
+        session_id: str | None = None,
+        working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+    ) -> SshDirectory | None:
+        """Check the Session or new Run's concrete directory without loading its repository."""
+        if session_id is not None:
+            directory = self.session_ssh_directory(
+                _session_address(project_id, agent_id, session_id)
+            )
+        else:
+            if project_id is None:
+                project_id = (
+                    self._agents.get_raw(agent_id).root_project_id
+                    if working_project_id is AGENT_DEFAULT_PROJECT
+                    else working_project_id
+                )
+            directory = self._projects.get(project_id).ssh_directory if project_id else None
+        if directory is not None:
+            require_source_access(directory)
+        return directory
 
     async def session_overrides_async(self, address: SessionAddress) -> AgentOverrides:
         """Event-Loop-safe :meth:`session_overrides`."""

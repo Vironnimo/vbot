@@ -460,6 +460,17 @@ def _carried_working_project(state: sqlite3.Row, target: SessionAddress) -> str 
     return _store_values._working_project_from_state(state)
 
 
+def _ssh_execution(metadata: JsonObject) -> bool:
+    """Only delegated SSH policies carry a directory or a synthetic SSH Computer id."""
+    execution = metadata.get("execution")
+    if not isinstance(execution, dict):
+        return False
+    computer = execution.get("computer_id")
+    return "ssh_directory" in execution or (
+        isinstance(computer, str) and computer.startswith("ssh_")
+    )
+
+
 def move(
     connection: sqlite3.Connection,
     source: SessionAddress,
@@ -532,6 +543,20 @@ def move(
             state["generation_id"],
         ),
     )
+    if (
+        target.project_id is not None
+        and target.project_id != _store_values._working_project_from_state(state)
+    ):
+
+        def clear_old_ssh(metadata: JsonObject) -> None:
+            if _ssh_execution(metadata):
+                if metadata.get(SUBAGENT_PARENT_META_KEY) is not None:
+                    raise ChatSessionError(
+                        "A linked Sub-Agent cannot move its SSH grant into another Project."
+                    )
+                del metadata["execution"]
+
+        mutate_metadata(connection, target, clear_old_ssh)
     if takeover is not None:
         _takeovers.record(connection, session_key, takeover, sealed_task)
     extra = None
@@ -640,6 +665,9 @@ def fork(
     point = int(state["next_seq"]) if side_chat else settled
     now = utc_now_timestamp()
     metadata = _store_values._session_metadata_from_state(state)
+    if _ssh_execution(metadata):
+        # The fork is independent of its source's Parent and uses its own selected directory.
+        del metadata["execution"]
     for key in (
         *SESSION_FORK_ALWAYS_STRIP_META_KEYS,
         _store_values._FORK_SOURCE_KEY,

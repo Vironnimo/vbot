@@ -65,5 +65,7 @@ Archive order (`_operations.py`): `ledger.begin` records the entry `archiving` w
 
 ## Restore order
 
+A restore from a restricted SSH scope checks every standalone SSH directory and live Working Project its member Sessions would regain. The Project configuration guard holds these checks through commit.
+
 Restore order (`_restore.py`): check (a `session`-kind entry takes the admission guard over all its members), `begin_restore` (`restoring` with `restore_plan`), the store moves the payload to the target and rewrites its `agent.json`/`project.json` to the target id (unknown fields kept), `commit_restore` makes the members live (`restored`). The same transaction retargets live and archived children's links by exact Parent generation for every changed address (Agent, Project or Session restore), and a Project restore retargets only its captured Working Project associations (`sessions/ownership.md`), never inherited history timestamps. Replacements at old public addresses keep their own links and associations. A failure before the commit writes the archived document bytes back before the files return, so a failed restore leaves the payload unchanged; then the idempotent follow-up places the roster position, re-adds grants only to their original holder incarnations, moves the Agent Secret grants to the new id of an Agent restored under one (`move_agent_secrets`, when the grants are this entry's), gives the unrooted Agents their default Project again, prunes empty payload directories and deletes the entry.
 

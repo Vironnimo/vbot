@@ -16,7 +16,7 @@ from __future__ import annotations
 import builtins
 import os
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,7 +43,7 @@ from core.archive.errors import (
     ArchiveNotRestorableError,
     ArchiveRestoreConflictError,
 )
-from core.projects import Project, ProjectError
+from core.projects import Project, ProjectError, ProjectNotFoundError
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_PROJECT,
@@ -69,6 +69,7 @@ from core.sessions import (
 from core.utils.file_status import exists_strict, is_dir_strict
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import require_ssh_work, ssh_work_authority
 from core.utils.tree_move import move_tree
 
 if TYPE_CHECKING:
@@ -181,11 +182,21 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
         }
         if plan.root_project_id is not None:
             roots.add(plan.root_project_id)
+        scoped_ssh = ssh_work_authority() is not True
         if roots:
             projects.enter_context(services.agents.lifecycle_guard())
+        if roots or scoped_ssh:
             projects.enter_context(services.projects.configuration_guard())
-            for root in roots:
-                services.projects.get(root)
+        for root in roots:
+            services.projects.get(root)
+        if scoped_ssh:
+            for binding in ledger.member_working_locations(entry.entry_key):
+                if binding.ssh_directory is not None:
+                    require_ssh_work(binding.ssh_directory)
+                if binding.project_id is not None:
+                    # A removed Project still prevents this Session from running.
+                    with suppress(ProjectNotFoundError):
+                        services.projects.get(binding.project_id)
         try:
             cleanup_session_secrets(services, entry)
         except ArchivedSessionSecretsPendingError as error:

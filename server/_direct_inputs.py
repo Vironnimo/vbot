@@ -43,13 +43,19 @@ def register_input_routes(app: FastAPIType, access: AccessService) -> None:
         values = request.headers.getlist("authorization")
         submitting = request_id is None
         try:
-            if len(values) != 1 or not await inputs.authenticate(
-                input_id, values[0], submitting=submitting
-            ):
+            key = (
+                await inputs.authenticate(input_id, values[0], submitting=submitting)
+                if len(values) == 1
+                else None
+            )
+            if not key:
                 access.refused_webhook(WEBHOOK_REFUSED, facts, path)
                 return _error(404, "not_found", "Not found")
             if not submitting:
-                return _response(200, {"ok": True, **await inputs.result(input_id, request_id)})
+                return _response(
+                    200,
+                    {"ok": True, **await inputs.result(input_id, request_id, credential_key=key)},
+                )
             body = await _read_json_payload_with_limit(request)
             if not isinstance(body, dict):
                 raise DirectInputError("Request body must be a JSON object")
@@ -73,12 +79,15 @@ def register_input_routes(app: FastAPIType, access: AccessService) -> None:
                 "key_" + hashlib.sha256(keys[0].encode()).hexdigest() if keys else new_id("req")
             )
             async with request.app.state.agent_delete_lock:
-                if not await inputs.authenticate(input_id, values[0], submitting=True):
+                key = await inputs.authenticate(input_id, values[0], submitting=True)
+                if not key:
                     access.refused_webhook(WEBHOOK_REFUSED, facts, path)
                     return _error(404, "not_found", "Not found")
                 result = await inputs.submit(input_id, body, request_id=request_id)
             if wait:
-                result = await until_disconnect(request, inputs.wait(input_id, request_id, timeout))
+                result = await until_disconnect(
+                    request, inputs.wait(input_id, request_id, timeout, credential_key=key)
+                )
             status = (
                 200
                 if result["status"]

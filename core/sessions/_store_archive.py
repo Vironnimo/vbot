@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from core.chat.errors import ChatSessionError
+from core.computers.ssh import SshDirectory
 from core.sessions import _store_mutations, _store_values
 from core.sessions._archive_types import (
     ARCHIVE_KIND_AGENT,
@@ -38,7 +39,7 @@ from core.sessions._archive_types import (
     ArchiveScope,
     ArchiveTree,
 )
-from core.sessions._types import SessionAddress
+from core.sessions._types import SessionAddress, SessionWorkingProject
 from core.sessions.errors import (
     ArchiveAddressTakenError,
     ArchiveEntryBusyError,
@@ -917,6 +918,25 @@ def members(
             review_fork=bool(row["review_fork"]),
         )
         for row in rows
+    )
+
+
+def member_working_locations(
+    connection: sqlite3.Connection, entry_key: int
+) -> tuple[SessionWorkingProject, ...]:
+    rows = connection.execute(
+        "SELECT DISTINCT COALESCE(NULLIF(s.project_id, ''), s.working_project_id), s.ssh_directory_json "
+        "FROM archive_entry_sessions AS m JOIN sessions AS s USING (session_key) "
+        "WHERE m.entry_key = ? AND NOT EXISTS (SELECT 1 FROM session_working_project_archives a "
+        "WHERE a.session_key = s.session_key)",
+        (entry_key,),
+    )
+    return tuple(
+        SessionWorkingProject(
+            project_id,
+            ssh_directory=SshDirectory.from_dict(json.loads(raw)) if raw is not None else None,
+        )
+        for project_id, raw in rows
     )
 
 

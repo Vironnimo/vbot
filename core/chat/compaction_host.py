@@ -64,6 +64,7 @@ from core.providers.accounts import ConnectionRef
 from core.sessions import ChatSession, PromptEpoch
 from core.tools.file_state import FileRead
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import require_ssh_work
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -181,9 +182,9 @@ class ChatCompactionHost:
         temporary_binding: TemporarySessionBinding | None,
     ) -> ManualCompactionRequest:
         """Build the exact manual Compaction request and acquire its adapters."""
-        project_cwd = await self.run_transform(
-            self._requests.resolve_project_cwd, run.working_project_id
-        )
+        from core.chat._run_state import require_session_working_directory
+
+        await require_session_working_directory(self._dependencies, session.address)
         provider_id, connection_id = await self.run_transform(
             _resolve_agent_connection, self._dependencies, agent
         )
@@ -217,6 +218,7 @@ class ChatCompactionHost:
 
             selection = await self._dependencies.sessions.working_project_async(session.address)
             if selection.ssh_directory:
+                require_ssh_work(selection.ssh_directory)
                 await self.run_transform(check_ssh)
             prompt_project = await self.run_transform(
                 resolve_prompt_project,
@@ -227,6 +229,8 @@ class ChatCompactionHost:
             ssh_directory = selection.ssh_directory or (
                 prompt_project.ssh_directory if prompt_project else None
             )
+            require_ssh_work(ssh_directory)
+            project_cwd = prompt_project.local_cwd if prompt_project else None
             await self.run_transform(
                 self._dependencies.sessions.bind_prompt_directory,
                 session.address,

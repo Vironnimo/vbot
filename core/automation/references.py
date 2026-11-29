@@ -178,10 +178,7 @@ class AutomationReferences:
                 job.id, rename_skill_triggers(job.prompt, name, new_name), actor=_MERGE_ACTOR
             )
             return
-        cron_job = self._cron.get_job(reference.id)
-        prompt = rename_skill_triggers(cron_job.prompt, name, new_name)
-        if prompt != cron_job.prompt:
-            await self._cron.update_job(cron_job.id, actor=_MERGE_ACTOR, prompt=prompt)
+        await self._cron.rename_prompt_skill(reference.id, agent_id, name, new_name)
 
     def _live(self, selects: _Selector) -> tuple[AutomationReference, ...]:
         """Return the live automations whose target ``selects`` accepts, sorted by label."""

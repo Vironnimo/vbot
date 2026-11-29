@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.agents import app_chat_profile
 from core.chat._queued_input import QueuedChatInput
-from core.chat._run_state import _RunRequest
+from core.chat._run_state import _RunRequest, ssh_scope_fields
 from core.chat._secret_capture import capture_user_input
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.app_view import app_view_note
@@ -26,6 +26,7 @@ from core.chat.messages import (
     queue_content_is_editable,
 )
 from core.chat.model_resolution import validate_run_model
+from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides
 from core.runs import QueuedRunItem, Run, RunAdmission, RunKind, RunNotFoundError
 from core.sessions import (
@@ -36,12 +37,10 @@ from core.sessions import (
 )
 from core.sessions.errors import SessionNotFoundError
 from core.utils.ids import new_id
-from core.utils.ssh_authority import ssh_work_allowed
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat.chat import ChatLoop
-    from core.computers.ssh import SshDirectory
 
 
 @dataclass(frozen=True)
@@ -400,7 +399,14 @@ class AccessorInputs:
         # Decode every payload before starting any task: malformed durable data
         # fails recovery without dropping accepted work or partially admitting it.
         prepared = [
-            (record, _request(record.payload, fallback_notes=record.fallback_notes))
+            (
+                record,
+                _request(
+                    record.payload,
+                    fallback_notes=record.fallback_notes,
+                    task_input=record.task_input,
+                ),
+            )
             for record in records
         ]
         prepared.sort(key=lambda pair: not bool(pair[0].payload.get("steering")))
@@ -468,11 +474,19 @@ class AccessorInputs:
                     raise RunNotFoundError(f"queued item not found: {item_id}")
                 if not item.steerable or item.internal or item.admission.owner is not None:
                     raise ChatError("this queued input cannot steer a Run")
-                patch = {"steering": True}
+                if item.steering_in_flight:
+                    raise QueueItemSteeringError("queued input is already being delivered")
+                patch: dict[str, Any] = {"steering": True}
                 executor = item.executor
-                if isinstance(executor, QueuedChatInput) and not ssh_work_allowed():
-                    patch["allow_ssh"] = False
-                    executor = replace(executor, request=replace(executor.request, allow_ssh=False))
+                if isinstance(executor, QueuedChatInput):
+                    authority = await executor.check_target(address, "steer")
+                    if authority != executor.request.ssh_authority:
+                        request = replace(executor.request, **ssh_scope_fields(authority))
+                        executor = replace(executor, request=request)
+                        patch.update(
+                            allow_ssh=request.allow_ssh,
+                            ssh_target=request.ssh_target.to_dict() if request.ssh_target else None,
+                        )
                 if item.admission.accessor_input_id is not None:
                     await self.loop._dependencies.sessions.update_accessor_input_async(
                         address, item.admission.accessor_input_id, payload_patch=patch
@@ -576,6 +590,7 @@ def _payload(request: _RunRequest, working_project_id: str | None) -> dict[str, 
     return {
         "format_version": 1,
         "allow_ssh": request.allow_ssh,
+        "ssh_target": request.ssh_target.to_dict() if request.ssh_target else None,
         "message": ChatMessage.user(
             request.content, input_origin=request.input_origin, sender=request.sender
         ).to_dict(),
@@ -593,7 +608,9 @@ def _payload(request: _RunRequest, working_project_id: str | None) -> dict[str, 
     }
 
 
-def _request(payload: dict[str, Any], *, fallback_notes: Sequence[ChatMessage] = ()) -> _RunRequest:
+def _request(
+    payload: dict[str, Any], *, fallback_notes: Sequence[ChatMessage] = (), task_input: bool = False
+) -> _RunRequest:
     if payload.get("format_version") != 1:
         raise ChatError("unsupported accepted-input payload version")
     message = ChatMessage.from_dict(payload["message"])
@@ -609,7 +626,13 @@ def _request(payload: dict[str, Any], *, fallback_notes: Sequence[ChatMessage] =
         note = next((saved for saved in fallback_notes if saved.content == note), note)
     return _RunRequest(
         content=message.content,
-        allow_ssh=payload.get("allow_ssh") is True,
+        # Older Task input receipts could record an unrestricted caller. A program
+        # may resume remote work only with an explicitly captured directory.
+        allow_ssh=payload.get("allow_ssh") is True
+        and (not task_input or payload.get("ssh_target") is not None),
+        ssh_target=SshDirectory.from_dict(payload["ssh_target"])
+        if payload.get("ssh_target") is not None
+        else None,
         extension_app_chat=payload.get("extension_app_chat") is True,
         run_overrides=AgentOverrides.from_stored(payload["run_overrides"])
         if "run_overrides" in payload

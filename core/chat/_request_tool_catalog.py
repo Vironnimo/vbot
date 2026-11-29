@@ -44,6 +44,7 @@ from core.tools import (
 )
 from core.tools._shell_definition import project_ssh_process_definitions
 from core.tools.availability import TOOL_ACCESS_MODE_NONE
+from core.tools.image import SSH_ANALYSIS_IMAGES_DESCRIPTION
 from core.tools.on_demand import (
     CALL_TOOL_NAME,
     LOAD_TOOLS_TOOL_NAME,
@@ -143,6 +144,7 @@ class RequestToolCatalog:
             tool_epoch,
             catalog.session_tool_grants,
             list_all=list_all,
+            ssh_work=state.model_shell_name is not None,
             tool_loads=tool_loads,
         )
         return replace(
@@ -174,6 +176,7 @@ class RequestToolCatalog:
             tool_epoch,
             state.session_tool_grants,
             list_all=list_all,
+            ssh_work=state.model_shell_name is not None,
             tool_loads=state.tool_loads,
         )
         return replace(
@@ -191,6 +194,7 @@ class RequestToolCatalog:
         live_tool_grants: Sequence[str],
         *,
         list_all: bool = False,
+        ssh_work: bool = False,
         tool_loads: Mapping[str, ToolChange] | None = None,
     ) -> tuple[list[JsonObject], tuple[str, ...], tuple[str, ...], Mapping[str, ToolContract]]:
         """Return request Tools, allowlist, grants and contracts of *tool_epoch*.
@@ -219,10 +223,17 @@ class RequestToolCatalog:
         ]
         # Older ordinary Sessions could pin the App Agent's private CLI Tool.
         # Withdraw that definition even from an existing prompt epoch.
-        if "vbot" in tool_epoch.known_names and "vbot" not in live_tool_grants:
-            request_tools = [tool for tool in request_tools if tool["name"] != "vbot"]
-            allowed_tool_names = tuple(name for name in allowed_tool_names if name != "vbot")
-            definitions = [tool for tool in definitions if tool["name"] != "vbot"]
+        withheld = (
+            {"vbot"}
+            if "vbot" in tool_epoch.known_names and "vbot" not in live_tool_grants
+            else set()
+        )
+        if ssh_work:
+            withheld.update(name for name in tool_epoch.known_names if not self.supports_ssh(name))
+        if withheld:
+            request_tools = [tool for tool in request_tools if tool["name"] not in withheld]
+            allowed_tool_names = tuple(name for name in allowed_tool_names if name not in withheld)
+            definitions = [tool for tool in definitions if tool["name"] not in withheld]
         allowed = set(allowed_tool_names)
         tool_contracts = await _CHAT_TRANSFORM_WORKERS.run(
             self._dependencies.tools.contracts_for_provider_definitions, definitions
@@ -260,6 +271,8 @@ class RequestToolCatalog:
             session_tool_grants=session_tool_grants,
             ready_only=False,
         )
+        if ssh_directory is not None:
+            definitions = [tool for tool in definitions if self.supports_ssh(str(tool["name"]))]
         if withheld_tools:
             definitions = [
                 definition
@@ -276,6 +289,7 @@ class RequestToolCatalog:
             wire_media_types=wire_media_types,
             # A prompt epoch keeps the file edit dialect its Model was told about.
             edit_dialect=known_edit_dialect(told) or edit_dialect(model_family),
+            ssh_work=ssh_directory is not None,
         )
         if ssh_directory is not None:
             names = {tool["name"] for tool in offered}
@@ -360,6 +374,10 @@ class RequestToolCatalog:
                 announce_changes[name] = tool.announce_changes
         return ready, sources, announce_changes
 
+    def supports_ssh(self, name: str) -> bool:
+        tool = self._registered_tool(name)
+        return tool is None or tool.supports_ssh_working_directory
+
     def _registered_tool(self, name: str) -> Tool | None:
         try:
             return self._dependencies.tools.get(name)
@@ -395,6 +413,7 @@ class RequestToolCatalog:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         edit_dialect: EditDialect,
+        ssh_work: bool,
     ) -> list[JsonObject]:
         """Apply effective Model-route gates to route-dependent Tools.
 
@@ -403,7 +422,15 @@ class RequestToolCatalog:
 
         tools = offer_edit_dialect(tools, edit_dialect)
         tools = project_terminal_tool_definitions(tools)
-        if not any(definition.get("name") == ANALYZE_IMAGE_TOOL_NAME for definition in tools):
+        analysis = next(
+            (
+                definition
+                for definition in tools
+                if definition.get("name") == ANALYZE_IMAGE_TOOL_NAME
+            ),
+            None,
+        )
+        if analysis is None:
             return tools
         route_can_view_images = "image" in input_modalities and any(
             media_type.startswith("image/") for media_type in wire_media_types
@@ -414,6 +441,8 @@ class RequestToolCatalog:
             else await self._dependencies.image_understanding_available()
         )
         if image_task_available:
+            if ssh_work and (images := analysis["parameters"].get("properties", {}).get("images")):
+                images["description"] = SSH_ANALYSIS_IMAGES_DESCRIPTION
             return tools
         return [
             definition for definition in tools if definition.get("name") != ANALYZE_IMAGE_TOOL_NAME

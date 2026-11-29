@@ -119,6 +119,19 @@ def test_attachment_goes_native_on_model_and_wire_support(
     # A native block always rides with its path note, so the Agent keeps a file handle.
     expected = [*([native_block] if native else []), path_note(record, note)]
     assert [message["content"] for message in resolved] == [expected]
+    [remote] = asyncio.run(
+        ContentBlockResolver(store).resolve_messages(
+            messages,
+            generation_id=GENERATION,
+            input_modalities=modalities,
+            wire_media_types=frozenset(wire),
+            server_files=False,
+        )
+    )
+    remote_blocks = remote["content"]
+    assert remote_blocks[:-1] == expected[:-1]
+    assert filename in remote_blocks[-1]["text"] and "Path:" not in remote_blocks[-1]["text"]
+    assert "stored file path" not in remote_blocks[-1]["text"]
     assert messages == persisted
 
 

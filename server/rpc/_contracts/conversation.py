@@ -7,6 +7,7 @@ handlers retain state-dependent checks and value normalization.
 
 from __future__ import annotations
 
+from core.chat.content_blocks import FILE_MENTION_STATUSES
 from core.memory import MEMORY_PROMPT_MODES
 from core.settings import ALLOWED_THINKING_EFFORTS
 from core.settings.agent_defaults import MAX_TEMPERATURE, MAX_TOP_P, MIN_TEMPERATURE, MIN_TOP_P
@@ -300,7 +301,7 @@ _CONTENT_BLOCK = {
                 {
                     "type": enum("file_mention"),
                     "path": string(),
-                    "status": enum("inlined", "too_large", "not_text", "missing"),
+                    "status": enum(*FILE_MENTION_STATUSES),
                     "text": nullable(string()),
                     "size_bytes": nullable(integer()),
                 },

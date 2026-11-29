@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 
 from core.chat import ChatMessage, ChatSessionError
+from core.computers.ssh import SshDirectory
 from core.prompts.pinned_context import (
     PINNED_MEMORY_FILES_SLOT,
     PINNED_SKILL_CATALOG_SLOT,
@@ -55,7 +56,10 @@ def test_committed_message_survives_a_fresh_runtime_open(tmp_path) -> None:
 async def test_takeover_journal_and_divider_commit_with_the_current_generation(tmp_path) -> None:
     address = _address("coder", "takeover")
     target = _address("writer", "takeover")
-    takeover = SessionTakeover("tko", address, target, None, (None, None, ""), "task", "webui")
+    authority = SshDirectory("build", "/srv/app")
+    takeover = SessionTakeover(
+        "tko", address, target, None, (None, None, ""), "task", "webui", authority
+    )
     sessions = ChatSessionManager(tmp_path)
     source = sessions.create(address.agent_id, session_id=address.session_id)
     generation = source.generation_id
@@ -87,6 +91,7 @@ async def test_takeover_journal_and_divider_commit_with_the_current_generation(t
         assert pending.takeover.target == renamed
         assert pending.sealed_task is not None
         assert pending.takeover.task is None
+        assert pending.takeover.ssh_authority == authority
         assert await reopened.read_takeover_task(pending) == "task"
         assert (await reopened.get_async(renamed)).load() == [divider]
         archive = await reopened.archive(renamed)
@@ -177,8 +182,6 @@ def _working_project(manager: ChatSessionManager, address: SessionAddress) -> st
 
 
 def test_a_session_works_in_the_project_it_was_created_with(manager) -> None:
-    from core.computers.ssh import SshDirectory
-
     defaults = {"coder": "alpha"}
     manager.set_agent_default_project(defaults.get)
 
@@ -229,7 +232,31 @@ def test_a_session_works_in_the_project_it_was_created_with(manager) -> None:
     with pytest.raises(ChatSessionError):
         manager.create("coder", working_project_id="alpha", ssh_directory=remote)
     target = _address("builder", standalone.session_id, "team")
+    grant = {
+        "computer_id": remote.computer_id,
+        "allowed_computer_ids": [remote.computer_id],
+        "ssh_directory": remote.to_dict(),
+    }
+    parent = {
+        "id": "sub_bound",
+        "agent_id": "coder",
+        "session_id": created[0].id,
+        "project_id": None,
+    }
+    manager.mutate_metadata(
+        standalone, lambda value: value.update(execution=grant, subagent_parent=parent)
+    )
+    fork = asyncio.run(
+        manager.fork(standalone, target_agent_id="builder", target_project_id="team")
+    )
+    assert manager.working_project(fork.address).project_id == "team"
+    assert manager.metadata_value(fork.address, "execution") is None
+    with pytest.raises(ChatSessionError, match="linked Sub-Agent"):
+        asyncio.run(manager.move(standalone, target))
+    assert manager.metadata_value(standalone, "execution") == grant
+    manager.mutate_metadata(standalone, lambda value: value.pop("subagent_parent"))
     asyncio.run(manager.move(standalone, target))
+    assert manager.metadata_value(target, "execution") is None
     assert manager.working_project(target).ssh_directory is None
 
 

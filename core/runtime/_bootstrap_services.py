@@ -16,7 +16,7 @@ from core.performance import PerformanceService
 from core.permissions import run_permission_decision
 from core.projects import ProjectNotFoundError
 from core.runs import ChatRunManager
-from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress
+from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.sessions.video_jobs import VideoJob
 from core.statistics import StatisticsService
@@ -363,16 +363,12 @@ async def authorize_recovered_video(runtime: Runtime, job: VideoJob, path: Path)
 def _cron_ssh_target(runtime: Runtime, job: CronJob) -> SshDirectory | None:
     """Look up the target before resolving Team configuration or starting any remote work."""
     try:
-        if job.session_id is not None:
-            address = SessionAddress(job.project_id, job.agent_id, job.session_id)
-            return runtime.agent_resolver.session_ssh_directory(address)
-        project_id = job.project_id
-        if project_id is None:
-            if job.working_project_id is AGENT_DEFAULT_PROJECT:
-                project_id = runtime.agents.get_raw(job.agent_id).root_project_id
-            else:
-                project_id = job.working_project_id
-        return runtime.projects.get(project_id).ssh_directory if project_id is not None else None
+        return runtime.agent_resolver.run_target_ssh_directory(
+            job.project_id,
+            job.agent_id,
+            session_id=job.session_id,
+            working_project_id=job.working_project_id,
+        )
     except AgentNotFoundError, SessionNotFoundError, ProjectNotFoundError:
         # The subsequent reference check reports the missing Agent, Project or Session.
         return None

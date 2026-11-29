@@ -37,7 +37,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from core.archive import ArchiveSubjectInUseError
-from core.computers.ssh import SshDirectory
+from core.computers.ssh import SshDirectory, SshError
 from core.permissions import normalize_permission_rules, permission_rules_to_dict
 from core.projects import (
     Project,
@@ -46,7 +46,11 @@ from core.projects import (
     normalize_cwd,
     slugify_project_id,
 )
-from core.projects.projects import OVERRIDE_FIELDS, validate_ssh_project_inputs
+from core.projects.projects import (
+    OVERRIDE_FIELDS,
+    SshProjectAccessError,
+    validate_ssh_project_inputs,
+)
 from core.projects.scan_report import ScanFinding, ScanReport
 from core.projects.sources import (
     AgentProfile,
@@ -269,11 +273,15 @@ def _ordered_projects_payload(
     """The Projects in the user's order plus the revision a reorder must name."""
     projects = []
     for project in listing.projects:
-        if project.ssh_directory is not None and not show_ssh:
-            continue
+        if project.ssh_directory is not None:
+            if not show_ssh:
+                continue
+            # Hold the snapshot through both response and Team rendering. Eviction
+            # of the latest revision must never turn a listing into an SSH fetch.
+            project = replace(project, source_snapshot=project.cached_repository_root)
         row = _project_response(project)
         if include_scan:
-            can_scan = project.ssh_directory is None or project.cached_repository_root is not None
+            can_scan = project.ssh_directory is None or project.source_snapshot is not None
             row["scan"] = _cached_scan_preview(state, project) if can_scan else None
         projects.append(row)
     return {"projects": projects, "order_revision": listing.order_revision}
@@ -400,11 +408,9 @@ def _update_project_record(
     _reject_unsupported(params, rpc_request_fields("project.set"), "project.set")
 
     changes = _set_changes(params)
-    if "ssh_directory" in params:
-        changes["ssh_directory"] = _checked_ssh_directory(params)
     if "model_mappings" in changes:
         changes["model_mappings"] = _validated_model_mappings(state, changes["model_mappings"])
-    if not changes:
+    if not changes and "ssh_directory" not in params:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "project.set requires at least one field to change"
         )
@@ -417,6 +423,8 @@ def _update_project_record(
 
     try:
         current_project = _projects(state).get(project_id)
+        if "ssh_directory" in params:
+            changes["ssh_directory"] = _checked_ssh_directory(params)
         remote = changes.get(
             "ssh_directory", None if "cwd" in changes else current_project.ssh_directory
         )
@@ -1145,7 +1153,10 @@ def _guard_project_access(handler: MutationHandler) -> MutationHandler:
         # A serialized mutation admits its work in a child task. Carry only the
         # source grant, bound at operator ingress, to the actual Project worker.
         with ssh_work_scope(ssh_work_allowed() and is_ssh_operator()):
-            return await handler(state, params)
+            try:
+                return await handler(state, params)
+            except (SshError, SshProjectAccessError, PermissionError) as exc:
+                raise _map_expected_error(exc) from exc
 
     return run
 

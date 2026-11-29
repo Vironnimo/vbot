@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.projects.projects import SshProjectAccessError
 from core.subagents.catalog import build_subagent_prompt_targets
 
 
@@ -54,7 +55,9 @@ def _runtime(
     )
 
 
-def test_project_catalog_lists_only_additional_allowed_team_members() -> None:
+def test_project_catalog_lists_only_additional_allowed_team_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runtime = _runtime(
         teams={
             "vbot": [
@@ -74,6 +77,12 @@ def test_project_catalog_lists_only_additional_allowed_team_members() -> None:
     assert [(target.agent_id, target.name, target.description) for target in targets] == [
         ("reviewer", "Reviewer", "Reviews completed work.")
     ]
+
+    def outside_scope(_project_id):
+        raise SshProjectAccessError("The parent no longer grants this location.")
+
+    monkeypatch.setattr(runtime.projects, "get", outside_scope)
+    assert build_subagent_prompt_targets(runtime, agent, "vbot") == []
 
 
 def test_identity_wildcard_catalog_qualifies_project_agents_and_excludes_self() -> None:

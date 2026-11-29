@@ -850,6 +850,7 @@ export default Object.freeze({
     'Included in the message as it was when sent ({size})',
   'chat.fileMention.tooLarge': 'too large to attach — referenced by path',
   'chat.fileMention.notText': 'not a text file — referenced by path',
+  'chat.fileMention.unreadable': 'file could not be read at send time',
   'chat.fileMention.missing': 'file was not found at send time',
   'queue.steer': 'Steer',
   'queue.steering': 'Steering…',

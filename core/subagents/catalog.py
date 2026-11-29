@@ -15,6 +15,7 @@ from core.projects import (
     format_agent_address,
     parse_agent_address,
 )
+from core.projects.projects import SshProjectAccessError
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -80,10 +81,13 @@ def subagent_targets(
 
     allowed = subagent_allowed_agents(tool_settings)
     if project_id is not None:
-        project = runtime.projects.get(project_id)
-        if project.ssh_directory != ssh_directory:
-            return []
-        return _project_targets(runtime, caller_agent_id, project, allowed)
+        try:
+            project = runtime.projects.get(project_id)
+            if project.ssh_directory == ssh_directory:
+                return _project_targets(runtime, caller_agent_id, project, allowed)
+        except SshProjectAccessError:
+            pass
+        return []
     return _identity_targets(
         runtime, caller_agent_id, allowed, delegation_bindings or {}, ssh_directory
     )
@@ -170,7 +174,7 @@ def _identity_targets(
             if project.ssh_directory != ssh_directory:
                 continue
             team = runtime.agent_resolver.team_for_project(project)
-        except ProjectNotFoundError, ResolutionProjectNotFoundError:
+        except ProjectNotFoundError, ResolutionProjectNotFoundError, SshProjectAccessError:
             continue
         except (AgentResolutionError, OSError, ValueError) as error:
             _LOGGER.warning(

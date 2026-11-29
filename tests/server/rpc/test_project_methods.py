@@ -234,6 +234,44 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
         (repo / "AGENTS.md").unlink()
         refreshed = await rpc_result(state, "project.show", project_id="app")
         assert refreshed["project"]["instruction_status"]["main_file"] is None
+        with monkeypatch.context() as offline:
+            from unittest.mock import Mock
+
+            from core.computers.ssh import SshError
+
+            state.runtime.chat_run_manager = state.chat_runs
+            state.runtime.storage = SimpleNamespace(load_compaction_settings=lambda: {})
+            state.runtime.sessions.create("builder", session_id="team-chat", project_id="app")
+            state.runtime.projects.set_override(
+                "app",
+                "builder",
+                "compaction_policy",
+                {
+                    "enabled": False,
+                    "trigger": {"type": "input_tokens", "tokens": 100_000},
+                    "strategy": {"type": "continuation"},
+                },
+            )
+            transport = Mock(side_effect=SshError("SSH host offline."))
+            offline.setattr(SshDirectory, "sftp", transport)
+            sessions = await rpc_result(state, "session.list", agent_id="builder@app")
+            assert sessions["sessions"][0]["compaction_policy_effective"]["enabled"] is False
+            groups = (await rpc_result(state, "session.project_groups"))["groups"]
+            assert [(g["project_id"], g["total_count"]) for g in groups] == [("app", 1), (None, 0)]
+            with bound_principal(HOST, agent_cli=True):
+                hidden = (await rpc_result(state, "session.project_groups"))["groups"]
+                assert [(g["project_id"], g["total_count"]) for g in hidden] == [(None, 0)]
+                unknown = await rpc_error(state, "session.list", working_project_id="app")
+                assert unknown["code"] == "invalid_request"
+            transport.assert_not_called()
+            error = await rpc_error(state, "project.show", project_id="app")
+            assert (error["code"], error["message"]) == ("domain_error", "SSH host offline.")
+            offline.setattr(
+                SshDirectory, "checked", lambda _: pytest.fail("probed missing Project")
+            )
+            assert (
+                await rpc_error(state, "project.set", project_id="missing", ssh_directory=target)
+            )["code"] == "project_not_found"
     assert (await rpc_error(state, "project.show", project_id="app"))["code"] == "access_denied"
     assert not (await rpc_result(state, "project.list", include_scan=True))["projects"]
     with bound_principal(HOST):

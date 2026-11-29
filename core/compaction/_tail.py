@@ -54,6 +54,7 @@ def _plan_working_tail(
     *,
     request_messages: tuple[JsonObject, ...] | None = None,
     estimate_tail_tokens: RequestTokenEstimator | None = None,
+    server_files: bool = True,
 ) -> _TailPlan:
     """Choose a chronological suffix of whole steps that reaches ``tail_tokens``.
 
@@ -81,7 +82,11 @@ def _plan_working_tail(
     candidates: list[_TailCandidate] = []
     for boundary_index in reversed(safe_boundaries):
         start_index, request_start = _tail_step_start(
-            messages, boundary_index, request_messages, request_indices.get(boundary_index)
+            messages,
+            boundary_index,
+            request_messages,
+            request_indices.get(boundary_index),
+            server_files=server_files,
         )
         if request_messages is None or request_start is None:
             candidate = [message.to_dict() for message in messages[start_index:]]
@@ -134,6 +139,8 @@ def _tail_step_start(
     boundary_index: int,
     request_messages: tuple[JsonObject, ...] | None,
     request_index: int | None,
+    *,
+    server_files: bool,
 ) -> tuple[int, int | None]:
     """Return the canonical and request start of the step at ``boundary_index``.
 
@@ -153,7 +160,9 @@ def _tail_step_start(
         raise CompactionError("Tail boundary was not found in the active request Context")
     if lead_in_start == boundary_index:
         return boundary_index, request_index
-    rendered = note_request_messages(list(messages[lead_in_start:boundary_index]))
+    rendered = note_request_messages(
+        list(messages[lead_in_start:boundary_index]), server_files=server_files
+    )
     lead_in_request_start = request_index - len(rendered)
     if lead_in_request_start >= 0 and (
         list(request_messages[lead_in_request_start:request_index]) == rendered

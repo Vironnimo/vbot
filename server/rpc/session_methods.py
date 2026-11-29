@@ -18,6 +18,7 @@ from core.agents import APP_CHAT_PROFILES, BUILTIN_AGENT_IDS
 from core.archive import ArchiveSubjectInUseError
 from core.channels import ChannelConfigError
 from core.chat.commands import create_side_chat
+from core.chat.errors import ChatSessionError
 from core.chat.messages import ChatMessage
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
 from core.computers.policy import working_directory_execution
@@ -26,9 +27,11 @@ from core.projects import (
     AgentOverrides,
     AgentResolutionError,
     InvalidAgentAddressError,
+    ProjectNotFoundError,
     format_agent_address,
     parse_agent_address,
 )
+from core.projects.projects import SshProjectAccessError
 from core.runs import RunAdmissionBlockedError
 from core.runtime._setup import setup_agent
 from core.sessions import (
@@ -45,6 +48,7 @@ from core.sessions.errors import SessionNotFoundError
 from core.subagents.links import descendants
 from core.utils.errors import StorageError
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
 from core.utils.timestamps import canonical_timestamp, format_canonical_timestamp
 from server.events import (
     RESOURCE_KIND_AGENTS,
@@ -66,6 +70,7 @@ from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
     RPC_ERROR_AGENT_NOT_FOUND,
+    RPC_ERROR_DOMAIN,
     RPC_ERROR_INPUT_CONFLICT,
     RPC_ERROR_INVALID_REQUEST,
     RPC_ERROR_SESSION_BUSY,
@@ -196,8 +201,6 @@ async def _create_session(
     overrides = _optional_agent_overrides(params, allow_clear=False)
     execution = optional_execution(state, params)
     directory = optional_ssh_directory(params, project_id)
-    if directory is not None:
-        directory = await checked_ssh_directory(directory)
     requested_project = (
         None if directory is not None else _optional_working_project(params, project_id)
     )
@@ -252,6 +255,12 @@ async def _create_session(
             project_directory = await check_project_ssh_selection(
                 state, working_project_id, execution=execution
             )
+            if directory is not None:
+                if session_id is not None and await chat_sessions.run_async(
+                    chat_sessions.exists, SessionAddress(project_id, agent_id, session_id)
+                ):
+                    raise ChatSessionError(f"session already exists: {session_id}")
+                directory = await checked_ssh_directory(directory)
             await preparation.bind_working_project(working_project_id)
             session = await chat_sessions.run_async(create_session)
     except Exception as exc:
@@ -526,8 +535,16 @@ def _listed_agent_policies(state: Any) -> Callable[[str | None, str], Any]:
         key = (project_id, agent_id)
         if key not in policies:
             try:
-                agent = resolver.resolve_agent(project_id, agent_id, require_model=False)
-            except AgentResolutionError:
+                if project_id is not None:
+                    project = state.runtime.projects.get(project_id)
+                    if project.ssh_directory is not None:
+                        policies[key] = project.overrides.get(agent_id, {}).get("compaction_policy")
+                        return policies[key]
+                # Repointing a local Project while rows are being rendered must
+                # never open an SSH connection on the Session database worker.
+                with ssh_work_scope(False):
+                    agent = resolver.resolve_agent(project_id, agent_id, require_model=False)
+            except AgentResolutionError, ProjectNotFoundError, SshProjectAccessError:
                 policies[key] = None
             else:
                 policies[key] = getattr(agent, "compaction_policy", None)
@@ -536,16 +553,25 @@ def _listed_agent_policies(state: Any) -> Callable[[str | None, str], Any]:
     return policy
 
 
-def _session_project_grouping(state: Any) -> SessionProjectGrouping:
+def _session_project_grouping(state: Any) -> tuple[SessionProjectGrouping, tuple[str, ...]]:
     """Group by the registered Projects; the built-in Agents' Sessions stay out."""
-    return SessionProjectGrouping(
-        project_ids=tuple(project.project_id for project in state.runtime.projects.list()),
+    projects = state.runtime.projects.list()
+    # All registered ids belong in the database grouping, so a hidden Project's
+    # Sessions cannot turn up in the no-Project group or its count.
+    visible = tuple(
+        project.project_id
+        for project in projects
+        if project.ssh_directory is None or ssh_work_allowed()
+    )
+    grouping = SessionProjectGrouping(
+        project_ids=tuple(project.project_id for project in projects),
         excluded_agent_ids=tuple(
             agent_id
             for kind, agent_id in BUILTIN_AGENT_IDS.items()
             if state.runtime.agents.builtin_problem(kind) is None
         ),
     )
+    return grouping, visible
 
 
 def _session_list_page_payload(
@@ -677,8 +703,8 @@ async def _list_project_sessions(
         )
 
     def load_sessions() -> JsonObject:
-        grouping = _session_project_grouping(state)
-        if project_id is not None and project_id not in grouping.project_ids:
+        grouping, visible = _session_project_grouping(state)
+        if project_id is not None and project_id not in visible:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
                 f"params.working_project_id names no registered Project: {project_id}",
@@ -716,7 +742,7 @@ async def _list_session_project_groups(state: Any, params: JsonObject) -> JsonOb
     filters = _session_list_filters(params)
 
     def load_groups() -> JsonObject:
-        grouping = _session_project_grouping(state)
+        grouping, visible = _session_project_grouping(state)
         pages = state.runtime.chat_sessions.list_project_groups(
             grouping, limit=limit, filters=filters
         )
@@ -727,7 +753,7 @@ async def _list_session_project_groups(state: Any, params: JsonObject) -> JsonOb
                     "project_id": project_id,
                     **_session_list_page_payload(state, pages[project_id], agent_policy),
                 }
-                for project_id in (*grouping.project_ids, None)
+                for project_id in (*visible, None)
             ]
         }
 
@@ -989,6 +1015,9 @@ async def _create_side_chat(state: Any, params: JsonObject) -> JsonObject:
     agent_address = format_agent_address(source.agent_id, source.project_id)
     source_key = f"{agent_address}/{source.session_id}/{generation}"
     try:
+        checked_generation = await check_existing_ssh_selection(state, source)
+        if checked_generation is not None and checked_generation != generation:
+            raise RpcError(RPC_ERROR_DOMAIN, "The source Session has been replaced.")
         await state.runtime.agent_resolver.resolve_agent_async(
             source.project_id, source.agent_id, require_model=False
         )

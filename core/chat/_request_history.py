@@ -89,6 +89,7 @@ def _prepare_request_messages(
     session_messages: list[ChatMessage],
     replay_policy: ReasoningReplayPolicy,
     reasoning_scope_model: str,
+    server_files: bool = True,
 ) -> _PreparedRequestMessages:
     """Project canonical history without consuming Event-Loop time on large Sessions."""
     system_messages = (
@@ -99,6 +100,7 @@ def _prepare_request_messages(
         effective_messages,
         replay_policy=replay_policy,
         agent_model=reasoning_scope_model,
+        server_files=server_files,
     )
     return _PreparedRequestMessages(
         messages=[

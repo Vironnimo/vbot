@@ -92,7 +92,14 @@ from core.tools import ToolContract
 from core.tools.file_state import FileRead
 from core.usage import classify_chat_origin
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import ssh_work_allowed
+from core.utils.ssh_authority import (
+    captured_ssh_target,
+    intersect_ssh_authority,
+    require_ssh_work,
+    ssh_work_allowed,
+    ssh_work_authority,
+    ssh_work_scope,
+)
 
 if TYPE_CHECKING:
     from core.chat._context_commands import ContextCommandRunner
@@ -316,12 +323,29 @@ def report_subagent_user_input(
             )
 
 
+def joined_input_authority(
+    left: bool | SshDirectory, right: bool | SshDirectory
+) -> bool | SshDirectory:
+    """Two incompatible execution targets cannot be combined into a local input."""
+    if left is not True and right is not True and left != right:
+        raise ChatError("These inputs require different SSH working directories.")
+    return intersect_ssh_authority(left, right)
+
+
+def ssh_scope_fields(scope: bool | SshDirectory) -> dict[str, Any]:
+    return {
+        "allow_ssh": scope is not False,
+        "ssh_target": None if isinstance(scope, bool) else scope,
+    }
+
+
 @dataclass(frozen=True)
 class _RunRequest:
     """Immutable input captured by one admitted Run executor."""
 
     content: str | list[ContentBlock] | None
     allow_ssh: bool = field(default_factory=ssh_work_allowed)
+    ssh_target: SshDirectory | None = field(default_factory=captured_ssh_target, kw_only=True)
     run_overrides: AgentOverrides | None = None
     internal: bool = False
     input_origin: InputOrigin | None = None
@@ -346,6 +370,12 @@ class _RunRequest:
     cron_approval_scope: str | None = None
     # Resolve this operator input's immutable Extension profile again as it leaves the Queue.
     extension_app_chat: bool = False
+
+    @property
+    def ssh_authority(self) -> bool | SshDirectory:
+        if not self.allow_ssh:
+            return False
+        return self.ssh_target or True
 
     @property
     def session_message(self) -> bool:
@@ -638,6 +668,7 @@ class _SessionSnapshot:
         *,
         replay_policy: ReasoningReplayPolicy,
         agent_model: str | None,
+        server_files: bool = True,
         delivering: Sequence[ChatMessage] = (),
     ) -> tuple[list[ChatMessage], bool]:
         """Check the arrived notes against the live *request_messages*.
@@ -662,6 +693,7 @@ class _SessionSnapshot:
                 frozenset(self._arrived_note_ids),
                 replay_policy,
                 agent_model,
+                server_files,
             )
             self._arrived_note_ids = {note.id for note in missing}
             return missing, misplaced
@@ -699,13 +731,18 @@ def _missing_arrived_notes(
     arrived: frozenset[str],
     replay_policy: ReasoningReplayPolicy,
     agent_model: str | None,
+    server_files: bool = True,
 ) -> tuple[list[ChatMessage], bool]:
     """Find the *arrived* notes a live request lacks, and whether one precedes its tail."""
     effective = effective_compaction_messages(history)
     missing = [
         note
         for note in notes_missing_from_request(
-            effective, request_messages, replay_policy=replay_policy, agent_model=agent_model
+            effective,
+            request_messages,
+            replay_policy=replay_policy,
+            agent_model=agent_model,
+            server_files=server_files,
         )
         if note.id in arrived
     ]
@@ -930,36 +967,47 @@ async def refresh_run_permissions(
     Calls; whether it rebuilt, so the request boundary can tell the Model
     (``RequestBuilder.plan_permissions_change``). A rebuild that fails ends the Run.
     """
-    # A Parent's send can narrow a Sub-Agent's grants while its Run is active.
-    # The operator setter excludes active/queued Runs, so it cannot retarget a
-    # running conversation underneath an admitted Tool batch.
-    if metadata is None:
-        metadata = await dependencies.sessions.get_metadata_async(context.session.address)
+    # Project configuration and inherited Computer grants can change during a
+    # Model stream or during the permission rebuild itself.
     current = context.permission_sources
-    if context.ssh_directory is not None or (
-        context.run.working_project_id and (force or current.documents != documents_written())
-    ):
+    remote = context.ssh_directory
+    check_target = remote is not None or (
+        context.run.working_project_id is not None
+        and (force or current.documents != documents_written())
+    )
+
+    async def check_directory() -> None:
         live_directory = await dependencies.sessions.run_async(
             dependencies.agent_resolver.session_ssh_directory, context.session.address
         )
-        if live_directory != context.ssh_directory:
+        if live_directory != remote:
             raise ChatError("The SSH working directory changed during this Run. Start a new Run.")
-    context.execution = working_directory_execution(
-        metadata.get("execution"), context.ssh_directory
-    )
+
+    if check_target:
+        await check_directory()
+    if metadata is None:
+        metadata = await dependencies.sessions.get_metadata_async(context.session.address)
+    context.execution = working_directory_execution(metadata.get("execution"), remote)
     if not (force or await current.changed(dependencies)):
         return False
-    rebuilt = await live_run_permission_boundary(
-        dependencies,
-        context.run,
-        partial(resolve_run_agent, dependencies, context.run, context.request),
-        generation_id=context.session_snapshot.cursor.generation_id,
-        address=current.address,
-        project_root=current.project_root,
-        skill_registry=context.skill_registry,
-        sources=current.inputs.sources,
-        ssh_work=context.ssh_directory is not None,
-    )
+    with ssh_work_scope(remote if remote is not None else False):
+        rebuilt = await live_run_permission_boundary(
+            dependencies,
+            context.run,
+            partial(resolve_run_agent, dependencies, context.run, context.request),
+            generation_id=context.session_snapshot.cursor.generation_id,
+            address=current.address,
+            project_root=current.project_root,
+            skill_registry=context.skill_registry,
+            sources=current.inputs.sources,
+            ssh_work=remote is not None,
+        )
+    if check_target:
+        await check_directory()
+        latest = await dependencies.sessions.metadata_value_async(
+            context.session.address, "execution"
+        )
+        context.execution = working_directory_execution(latest, remote)
     context.permission_sources = rebuilt
     context.permissions = rebuilt.boundary
     return True
@@ -1036,6 +1084,17 @@ def owned_skill_registry(
     if not isinstance(selected, list) or not all(isinstance(name, str) for name in selected):
         raise ChatError("Owned Session Skill selection is invalid")
     return registry.restricted_to(selected)
+
+
+async def require_session_working_directory(
+    dependencies: ChatLoopDependencies, address: SessionAddress
+) -> None:
+    """Check the caller's captured target before loading the selected Agent or its Project."""
+    if ssh_work_authority() is not True:
+        actual = await dependencies.sessions.run_async(
+            dependencies.agent_resolver.session_ssh_directory, address
+        )
+        require_ssh_work(actual)
 
 
 async def create_run_execution_context(
@@ -1120,6 +1179,7 @@ async def create_run_execution_context(
             check_ssh()
         if ssh_directory is not None and not request.allow_ssh:
             raise ChatError("This input cannot use an SSH working directory.")
+        require_ssh_work(ssh_directory)
         if temporary_cwd is not None:
             if ssh_directory is not None:
                 raise ChatError("Temporary execution requires a server working directory.")

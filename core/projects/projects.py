@@ -486,10 +486,9 @@ class Project:
 
     @property
     def cached_repository_root(self) -> Path | None:
-        if self.ssh_directory is not None:
-            from core.projects._ssh_repository import require_source_access
+        from core.projects._ssh_repository import require_source_access
 
-            require_source_access(self.ssh_directory)
+        require_source_access(self.ssh_directory)
         if self.source_snapshot is not None:
             return self.source_snapshot
         if self.ssh_directory is None:
@@ -500,10 +499,9 @@ class Project:
 
     def repository_root(self, *, refresh: bool = False) -> Path:
         """Server-readable Project configuration; SSH repositories supply a bounded snapshot."""
-        if self.ssh_directory is not None:
-            from core.projects._ssh_repository import require_source_access
+        from core.projects._ssh_repository import require_source_access
 
-            require_source_access(self.ssh_directory)
+        require_source_access(self.ssh_directory)
         if self.source_snapshot is not None and not refresh:
             return self.source_snapshot
         if self.ssh_directory is None:

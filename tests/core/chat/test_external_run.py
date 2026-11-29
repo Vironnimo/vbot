@@ -481,6 +481,16 @@ async def test_external_run_failure_and_discard(
     runtime = _runtime(tmp_path, _tools())
     loop = build_chat_loop(runtime)
 
+    from core.computers.ssh import SshDirectory
+    from core.utils.ssh_authority import ssh_work_scope
+
+    with (
+        ssh_work_scope(SshDirectory("host", "/repo")),
+        pytest.raises(PermissionError, match="cannot run locally"),
+    ):
+        await loop.start_external_run("coder", model="voice-model", title="Live call")
+    assert runtime.chat_sessions.list("coder") == []
+
     failed = await loop.start_external_run("coder", model="voice-model", title="Live call")
     await failed.finish(failure="The voice connection dropped.")
     run = failed.run

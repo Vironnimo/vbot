@@ -31,6 +31,7 @@ _COLUMNS = (
     "i.created_at, i.run_key, p.payload_json, s.session_key, s.project_id, "
     "s.agent_id, s.session_id, s.generation_id, s.state AS session_state, "
     "r.run_id, r.status AS run_status, c.notes_json AS fallback_notes_json, "
+    "json_extract(s.metadata_json, '$.input_source_id') AS input_source_id, "
     "(SELECT json_group_array(a.attachment_id) FROM session_accessor_input_attachments AS a "
     "WHERE a.input_key = i.input_key) AS attachment_ids_json "
 )
@@ -92,6 +93,8 @@ def decode(row: sqlite3.Row) -> AccessorInputRecord:
         run_status=None if row["run_status"] is None else str(row["run_status"]),
         attachment_ids=tuple(sorted(json.loads(str(row["attachment_ids_json"])))),
         fallback_notes=_decode_notes(row["fallback_notes_json"]),
+        task_input=isinstance(row["input_source_id"], str)
+        and str(row["input_id"]).startswith(row["input_source_id"] + ":"),
     )
 
 

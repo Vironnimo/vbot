@@ -5,16 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, override
 
 import pytest
 
 from core.automation.inputs import DirectInputError, DirectInputNotFoundError, DirectInputService
+from core.computers.ssh import SshDirectory
+from core.projects.projects import SshProjectAccessError
 from core.runs import ChatRunManager
 from core.secrets import SecretStoreError
 from core.sessions import ChatSession
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
+from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 from tests.core.automation.cron_test_support import secret_store
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
@@ -225,6 +229,86 @@ async def test_receipts_are_scoped_retryable_and_survive_a_service_restart(tmp_p
                 {"prompt": "Continue", "session_id": receipt["session_id"]},
                 request_id="other",
             )
+
+
+@pytest.mark.asyncio
+async def test_task_input_credentials_and_requests_follow_only_the_authorized_directory(
+    tmp_path, monkeypatch
+):
+    remote = SshDirectory("builder", "/project")
+    async with harness(tmp_path) as (runtime, inputs, store, loop):
+        project = SimpleNamespace(ssh_directory=remote)
+        runtime.projects._projects["remote"] = project
+        runtime.agents._agent = replace(runtime.agents._agent, root_project_id="remote")
+        fields = {"name": "Tasks", "agent_id": "coder"}
+        with ssh_work_scope(False):
+            with pytest.raises(SshProjectAccessError):
+                await inputs.configure(None, {**fields, "working_project_id": "remote"})
+            local = await inputs.configure(None, fields)
+            assert local["working_project_id"] is None
+            identity = local["id"]
+            local_secret = await inputs.secret(identity)
+            with pytest.raises(SshProjectAccessError):
+                await inputs.configure(identity, {"working_project_id": "remote"})
+            session = runtime.chat_sessions.create(
+                "coder", working_project_id="remote", metadata={"input_source_id": identity}
+            )
+        with pytest.raises(SshProjectAccessError):
+            await inputs.submit(
+                identity,
+                {"prompt": "Continue", "session_id": session.id},
+                request_id="continuation",
+            )
+        # A remote selection from an older configuration requires a fresh credential.
+        path = tmp_path / "automation" / "inputs.json"
+        legacy = json.loads(path.read_text(encoding="utf-8"))
+        legacy["inputs"][0].pop("ssh_target")
+        legacy["inputs"][0]["working_project_id"] = "remote"
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        inputs = DirectInputService(
+            tmp_path,
+            chat=loop,
+            sessions=runtime.chat_sessions,
+            resolver=runtime.agent_resolver,
+            secret_store=store,
+        )
+        assert not await inputs.authenticate(identity, f"Bearer {local_secret}", submitting=False)
+        with pytest.raises(DirectInputError, match="Update the Task input"):
+            await inputs.rotate_secret(identity)
+        await inputs.configure(identity, {"working_project_id": "remote"})
+        inputs = DirectInputService(
+            tmp_path,
+            chat=loop,
+            sessions=runtime.chat_sessions,
+            resolver=runtime.agent_resolver,
+            secret_store=store,
+        )
+        with ssh_work_scope(False):
+            for call in (inputs.secret, inputs.rotate_secret):
+                with pytest.raises(SshProjectAccessError):
+                    await call(identity)
+            with pytest.raises(SshProjectAccessError):
+                await inputs.configure(identity, {"working_project_id": None})
+        assert not await inputs.authenticate(identity, f"Bearer {local_secret}", submitting=True)
+        secret = await inputs.secret(identity)
+        key = await inputs.authenticate(identity, f"Bearer {secret}", submitting=True)
+        assert key and key != identity
+        accepted = []
+
+        async def accept(*_args, **options):
+            accepted.append((options["input_source_id"], ssh_work_authority()))
+
+        async def result(*_args, **_options):
+            return {}
+
+        monkeypatch.setattr(loop, "submit_accessor_input", accept)
+        monkeypatch.setattr(inputs, "result", result)
+        await inputs.submit(identity, {"prompt": "first"}, request_id="first")
+        assert accepted == [(key, remote)]
+        project.ssh_directory = SshDirectory("builder", "/different")
+        with pytest.raises(SshProjectAccessError):
+            await inputs.submit(identity, {"prompt": "second"}, request_id="second")
+        assert accepted == [(key, remote)]
 
 
 @pytest.mark.asyncio

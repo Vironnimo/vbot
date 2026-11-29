@@ -216,6 +216,7 @@ def test_the_store_refuses_a_database_of_a_newer_generation(tmp_path: Path) -> N
         "sessions.0017_bootstrap_run_receipts",
         "sessions.0018_session_secret_generations",
         "sessions.0019_ssh_working_directory",
+        "sessions.0020_takeover_ssh_authority",
     ],
 )
 def test_session_ownership_migrations_refuse_older_writers_without_changing_data(

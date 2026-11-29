@@ -30,7 +30,9 @@ async def input_http():
     completed = {**receipt, "status": "completed", "content": "answer"}
     service = SimpleNamespace(
         authenticate=AsyncMock(
-            side_effect=lambda _identity, token, **_kwargs: token == "Bearer test-secret"
+            side_effect=lambda identity, token, **_kwargs: (
+                identity if token == "Bearer test-secret" else None
+            )
         ),
         submit=AsyncMock(return_value=receipt),
         result=AsyncMock(return_value=completed),
@@ -58,7 +60,7 @@ async def test_submit_poll_and_optional_wait_share_one_request(input_http):
     waited = await client.post("/api/inputs/input", json={**body, "wait": True}, headers=headers)
     assert waited.status_code == 200 and waited.json()["content"] == "answer"
     assert service.submit.call_args.kwargs["request_id"] == request_id
-    service.wait.assert_awaited_once_with("input", request_id, 30)
+    service.wait.assert_awaited_once_with("input", request_id, 30, credential_key="input")
     polled = await client.get(first.headers["location"], headers=headers)
     assert polled.status_code == 200 and polled.json()["status"] == "completed"
 
@@ -96,7 +98,7 @@ async def test_disconnect_ends_only_the_task_inputs_http_wait(input_http):
     waiting = asyncio.Event()
     queued = asyncio.get_running_loop().create_future()
 
-    async def wait_for_accepted_run(*_args):
+    async def wait_for_accepted_run(*_args, **_kwargs):
         waiting.set()
         await asyncio.wait((queued,))
 

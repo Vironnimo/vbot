@@ -888,6 +888,14 @@ async def test_preview_rejects_restricted_ssh_before_reading_project_content(
     with pytest.raises(RpcError, match="requires Full access"):
         await _preview_prompt(state, {"agent_id": "coder"})
 
+    from core.utils.ssh_authority import ssh_work_scope
+
+    state.runtime.agent_resolver.resolve_working_project = lambda *a, **kw: None
+    state.runtime.agent_resolver.session_ssh_directory = lambda _address: project.ssh_directory
+    with ssh_work_scope(False), pytest.raises(RpcError) as refusal:
+        await _preview_prompt(state, {"agent_id": "coder", "session_id": "direct-ssh"})
+    assert refusal.value.code == "access_denied" and "srv/repo" not in str(refusal.value)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

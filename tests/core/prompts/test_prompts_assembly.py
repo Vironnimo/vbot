@@ -453,13 +453,13 @@ def test_ssh_directory_names_the_working_host_and_remote_project_instructions(
 
     manager = _manager(tmp_path)
     agent = _agent(tmp_path / "identity", memory_prompt_mode=MEMORY_PROMPT_MODE_OFF)
-    ssh = SshDirectory("test-host", "/srv/repository", "linux")
+    ssh = SshDirectory("test-host", "/srv/repository", "linux", "macOS")
     snapshot = tmp_path / "instruction-cache"
     snapshot.mkdir()
     (snapshot / "AGENTS.md").write_text("remote instruction sentinel", encoding="utf-8")
 
     standalone = manager.build_system_prompt(agent, ssh_directory=ssh)
-    assert ssh.path in standalone and ssh.host in standalone and "Linux" in standalone
+    assert ssh.path in standalone and ssh.host in standalone and "macOS" in standalone
     assert "test-os" not in standalone
     context = ProjectPromptContext.from_project(
         "sample", "Sample", snapshot, ["AGENTS.md"], ssh_directory=ssh

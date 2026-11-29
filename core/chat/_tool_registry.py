@@ -29,7 +29,6 @@ from core.tools import (
     ToolContract,
     ToolNotFoundError,
     ToolRegistry,
-    model_tool_name,
     tool_failure,
     tool_failure_for_exception,
 )
@@ -247,7 +246,7 @@ class _EmittingToolRegistry(ToolRegistry):
                     started_perf=started_perf,
                 )
             if context.tool_name in self._removed_tool_names:
-                name = model_tool_name(context.tool_name)
+                name = context.model_tool_name()
                 removed_result = tool_failure(
                     TOOL_REMOVED_ERROR_CODE,
                     _TOOL_REMOVED_MESSAGE.format(name=name),
@@ -550,7 +549,9 @@ class _EmittingToolRegistry(ToolRegistry):
         started_perf: float,
     ) -> JsonObject:
         """Finish the lifecycle of a call whose hooks or bookkeeping raised."""
-        result = tool_failure_for_exception(context.tool_name, error)
+        result = tool_failure_for_exception(
+            context.tool_name, error, model_name=context.model_tool_name()
+        )
         try:
             display = _tool_display_payload(
                 self._registry,
@@ -691,7 +692,9 @@ class _EmittingToolRegistry(ToolRegistry):
             # The failure envelope replaces whatever the handler staged.
             if self._result_payloads is not None:
                 self._result_payloads.discard_result_payloads(context.tool_call_id)
-            return tool_failure_for_exception(context.tool_name, error)
+            return tool_failure_for_exception(
+                context.tool_name, error, model_name=context.model_tool_name()
+            )
 
     async def _dispatch_with_current_registry_signature(
         self,
