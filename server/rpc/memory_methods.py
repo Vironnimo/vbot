@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+from core.agents import AgentNotFoundError
 from core.external_history import ExternalHistory, ExternalHistoryError
 from core.external_history.history import memory_entries
 from core.memory import (
@@ -19,14 +21,19 @@ from core.memory import (
     MemoryWriter,
 )
 from core.memory._file_backend import memory_source_path
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server.events import RESOURCE_KIND_MEMORIES
 from server.extension_services import is_extension_service_call
 from server.rpc._mutations import MutationHandler, serialized_mutation
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
-from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
+from server.rpc.errors import (
+    RPC_ERROR_AGENT_NOT_FOUND,
+    RPC_ERROR_INVALID_REQUEST,
+    RPC_ERROR_PROJECT_NOT_FOUND,
+    RpcError,
+)
 from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
 
@@ -34,6 +41,7 @@ JsonObject = dict[str, Any]
 _MEMORY_SCOPES: tuple[MemoryScope, ...] = ("agent", "user")
 # Memory files are read and rewritten here, never on the Event Loop.
 _MEMORY_RPC_WORKERS = BoundedWorkerPool(name="memory-rpc", max_workers=2)
+_MEMORY_READS = OwnerWorkerPools[Path](name="memory-read", max_workers=1)
 
 
 @dataclass(frozen=True)
@@ -42,6 +50,7 @@ class _MemoryOwner:
     agent_id: str | None = None
     project_id: str | None = None
     actor: str = "rpc"
+    identity: str | tuple[int, int] | None = None
     expected_incarnation: str | None = None
 
     @property
@@ -75,11 +84,8 @@ def _guard_memory_mutation(handler: MutationHandler) -> MutationHandler:
 
 async def _list_memories(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.list"), "memory.list")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
-        return await _MEMORY_RPC_WORKERS.run(
-            _operate, state, owner, partial(_memory_response, state, owner)
-        )
+    async with _read_owner(state, params) as owner:
+        return await _MEMORY_READS.for_owner(owner.workspace).run(_memory_response, state, owner)
 
 
 @_guard_memory_mutation
@@ -214,13 +220,9 @@ async def _remove_memory(state: Any, params: JsonObject) -> JsonObject:
 async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.history"), "memory.history")
     limit = _optional_positive_int(params, "limit")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
+    async with _read_owner(state, params) as owner:
         scope = _memory_scope(params, owner) if params.get("scope") is not None else None
-        revisions = await _MEMORY_RPC_WORKERS.run(
-            _operate,
-            state,
-            owner,
+        revisions = await _MEMORY_READS.for_owner(owner.workspace).run(
             partial(state.runtime.memory.history, owner.workspace, **owner.fields),
         )
     if scope is not None:
@@ -236,12 +238,8 @@ async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
 async def _memory_show(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.show"), "memory.show")
     revision = _optional_positive_int(params, "revision")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
-        scopes = await _MEMORY_RPC_WORKERS.run(
-            _operate,
-            state,
-            owner,
+    async with _read_owner(state, params) as owner:
+        scopes = await _MEMORY_READS.for_owner(owner.workspace).run(
             partial(
                 state.runtime.memory.entries_at,
                 owner.workspace,
@@ -258,12 +256,8 @@ async def _memory_diff(state: Any, params: JsonObject) -> JsonObject:
     if from_id is None:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.from must be a positive integer")
     to_id = _optional_positive_int(params, "to")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
-        changes = await _MEMORY_RPC_WORKERS.run(
-            _operate,
-            state,
-            owner,
+    async with _read_owner(state, params) as owner:
+        changes = await _MEMORY_READS.for_owner(owner.workspace).run(
             partial(
                 state.runtime.memory.compare,
                 owner.workspace,
@@ -359,7 +353,24 @@ def _revision_response(revision: MemoryRevision) -> JsonObject:
     return data
 
 
-async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
+@asynccontextmanager
+async def _read_owner(state: Any, params: JsonObject) -> AsyncIterator[_MemoryOwner]:
+    """Publish a read only if the same owner still occupies the same Workspace."""
+    try:
+        owner = await _memory_owner(state, params, reading=True)
+        yield owner
+        if owner != await _memory_owner(state, params, reading=True):
+            code = RPC_ERROR_PROJECT_NOT_FOUND if owner.project_id else RPC_ERROR_AGENT_NOT_FOUND
+            raise RpcError(
+                code, "The original Memory owner or its Workspace changed during this read."
+            )
+    except RpcError:
+        raise
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+
+
+async def _memory_owner(state: Any, params: JsonObject, *, reading: bool = False) -> _MemoryOwner:
     actor = "extension" if is_extension_service_call() else "rpc"
     if ("agent_id" in params) == ("project_id" in params):
         raise RpcError(
@@ -371,7 +382,13 @@ async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
             raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_incarnation requires an agent_id")
         project_id = _required_string(params, "project_id")
         workspace = await _MEMORY_RPC_WORKERS.run(_project_workspace, state, project_id)
-        return _MemoryOwner(workspace=workspace, project_id=project_id, actor=actor)
+        identity = None
+        if reading:
+            status = await _MEMORY_READS.for_owner(workspace).run(workspace.stat)
+            identity = (status.st_dev, status.st_ino)
+        return _MemoryOwner(
+            workspace=workspace, identity=identity, project_id=project_id, actor=actor
+        )
     agent_id = _required_string(params, "agent_id")
     expected_incarnation = (
         _required_string(params, "expected_incarnation")
@@ -382,8 +399,14 @@ async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
         agent = await state.runtime.agents.get_async(agent_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+    incarnation = agent.created_at if getattr(agent, "creation_time_persisted", True) else None
+    if reading and expected_incarnation is not None and expected_incarnation != incarnation:
+        raise _map_expected_error(
+            AgentNotFoundError(f"The original Agent at {agent_id} no longer exists")
+        )
     return _MemoryOwner(
         workspace=Path(agent.workspace),
+        identity=incarnation,
         agent_id=agent_id,
         actor=actor,
         expected_incarnation=expected_incarnation,
@@ -392,8 +415,7 @@ async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
 
 def _project_workspace(state: Any, project_id: str) -> Path:
     try:
-        with state.runtime.projects.configuration_guard():
-            return cast(Path, state.runtime.projects.memory_workspace(project_id))
+        return cast(Path, state.runtime.projects.memory_workspace(project_id))
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 

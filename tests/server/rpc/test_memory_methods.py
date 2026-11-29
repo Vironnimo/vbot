@@ -7,7 +7,9 @@ import errno
 import threading
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, override
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -114,6 +116,51 @@ async def test_memory_history_lists_compares_and_reverts_changes(
     assert 'no entry reads "New fact."' in conflict["message"]
     # Four mutations announced; the refused revert changed nothing.
     assert resource_changes(state) == [_CODER_MEMORIES] * 4
+
+
+@pytest.mark.asyncio
+async def test_stalled_project_memory_read_leaves_other_owners_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    projects = ProjectStore(tmp_path, sessions=state.runtime.chat_sessions)
+    state.runtime.projects = projects
+    state.runtime.direct_inputs = SimpleNamespace(secret=AsyncMock(return_value="test"))
+    for name in ("slow", "healthy"):
+        repo = tmp_path / "repos" / name
+        repo.mkdir(parents=True)
+        projects.create(name, name, repo)
+    slow_workspace = projects.memory_workspace("slow")
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    list_entries = state.runtime.memory.list_entries
+
+    def delayed_read(workspace: Path, *args: Any, **kwargs: Any) -> Any:
+        if workspace == slow_workspace:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+        return list_entries(workspace, *args, **kwargs)
+
+    monkeypatch.setattr(state.runtime.memory, "list_entries", delayed_read)
+    reading = asyncio.create_task(call(state, "memory.list", project_id="slow"))
+    try:
+        async with asyncio.timeout(4):
+            await entered.wait()
+            assert (await rpc_result(state, "input.secret", id="independent")) == {"secret": "test"}
+            assert (await rpc_result(state, "memory.list", project_id="healthy"))["scopes"] == {
+                "project": []
+            }
+            # Reusing a public Project id must not publish the new owner's entries
+            # through the in-flight read of the original Project.
+            slow_workspace.rename(tmp_path / "archived-project")
+            projects.create("slow", "Replacement", tmp_path / "replacement")
+            (slow_workspace / "MEMORY.md").write_text("- replacement facts\n", encoding="utf-8")
+    finally:
+        release.set()
+        result = await reading
+        projects.close()
+    assert result["error"]["code"] == "project_not_found"
 
 
 @pytest.mark.asyncio

@@ -29,7 +29,9 @@ from core.projects._project_context import resolve_prompt_project as resolve_pro
 from core.projects._project_context import resolve_skill_scope as resolve_skill_scope
 from core.projects._project_context import runtime_agent_body as runtime_agent_body
 from core.projects._resolution_context import (
+    _LOCAL_REPOSITORY_WORKERS,
     _RESOLUTION_WORKERS,
+    _SSH_REPOSITORY_WORKERS,
     _require_one_override_source,
     _session_address,
     _skill_binding_key,
@@ -305,7 +307,10 @@ class AgentResolver:
             agent: RuntimeAgent = self._resolve_identity_agent(agent_id)
         else:
             agent = self._resolve_config_agent(
-                project_id, agent_id, model_override=overrides.model, require_model=require_model
+                self._load_project(project_id),
+                agent_id,
+                model_override=overrides.model,
+                require_model=require_model,
             )
         agent = self._session_resolution._apply_overrides(
             agent,
@@ -351,7 +356,8 @@ class AgentResolver:
     ) -> RuntimeAgent:
         """Event-Loop-safe :meth:`resolve_agent`.
 
-        A Project Agent resolves on the ``agent-resolution`` pool. An Identity
+        A Project Agent reads its anchor on the configuration pool and its
+        repository on the worker of its local checkout or SSH host. An Identity
         Agent read verifies, and may repair, its current-Session pointer, so it
         runs as one unit on the Session database's pool
         (:meth:`AgentStore.get_async`). The Session's overrides are read on the
@@ -379,12 +385,10 @@ class AgentResolver:
                 )
         overrides = _with_run_settings(overrides, run_overrides)
         if project_id is not None:
-            agent: RuntimeAgent = await _RESOLUTION_WORKERS.run(
-                with_source_access,
-                allow_ssh if ssh_work_allowed() else False,
-                self._resolve_config_agent,
+            agent: RuntimeAgent = await self._resolve_config_agent_async(
                 project_id,
                 agent_id,
+                allow_ssh=allow_ssh,
                 model_override=overrides.model,
                 require_model=require_model,
             )
@@ -430,13 +434,38 @@ class AgentResolver:
         """Resolve `inherit` before requiring a default Model, for delegation only."""
         if project_id is None:
             return await self.resolve_agent_async(None, agent_id)
-        return await _RESOLUTION_WORKERS.run(
+        return await self._resolve_config_agent_async(
+            project_id, agent_id, inherit_model=caller_model, allow_ssh=allow_ssh
+        )
+
+    async def _resolve_config_agent_async(
+        self,
+        project_id: str,
+        agent_id: str,
+        *,
+        allow_ssh: bool | SshDirectory,
+        inherit_model: str | None = None,
+        model_override: str | None = None,
+        require_model: bool = True,
+    ) -> ConfigAgent:
+        authority = allow_ssh if ssh_work_allowed() else False
+        project = await _RESOLUTION_WORKERS.run(
+            with_source_access, authority, self._load_project, project_id
+        )
+        workers = (
+            _SSH_REPOSITORY_WORKERS.for_owner(project.ssh_directory.host)
+            if project.ssh_directory is not None
+            else _LOCAL_REPOSITORY_WORKERS.for_owner(project.cwd)
+        )
+        return await workers.run(
             with_source_access,
-            allow_ssh if ssh_work_allowed() else False,
+            authority,
             self._resolve_config_agent,
-            project_id,
+            project,
             agent_id,
-            caller_model,
+            inherit_model,
+            model_override=model_override,
+            require_model=require_model,
         )
 
     async def resolve_temporary_agent_async(
@@ -769,14 +798,14 @@ class AgentResolver:
 
     def _resolve_config_agent(
         self,
-        project_id: str,
+        project: Project,
         agent_id: str,
         inherit_model: str | None = None,
         *,
         model_override: str | None = None,
         require_model: bool = True,
     ) -> ConfigAgent:
-        project = self._load_project(project_id)
+        project_id = project.project_id
         team = self._team_resolution._project_team(project)
         if agent_id not in {member.agent_id for member in team}:
             raise ResolutionAgentNotFoundError(

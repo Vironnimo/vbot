@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from core.agents.temporary import TemporaryAgent, TemporaryAgentConfig, TemporaryAgentRegistry
+from core.computers.ssh import SshDirectory
 from core.database import DatabaseUnavailableError
 from core.permissions import (
     BoundaryContext,
@@ -22,6 +24,7 @@ from core.projects.resolver import AgentResolver
 from core.sessions import ChatSessionManager, SessionAddress
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
 from core.tools.availability import ToolAccess, resolve_tool_access
+from tests.core.projects.ssh_repository_support import Files
 
 from .resolver_test_support import (
     AgentStore,
@@ -38,6 +41,66 @@ from .resolver_test_support import data_dir as data_dir
 from .resolver_test_support import projects as projects
 from .resolver_test_support import repo as repo
 from .resolver_test_support import template_dir as template_dir
+
+
+@pytest.mark.asyncio
+async def test_stalled_repositories_leave_unrelated_agent_resolution_available(
+    agents: AgentStore, projects: ProjectStore, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = _write_agent(repo, "builder.md", model="openai/gpt-5.2")
+    local = _project(projects, repo)
+    selection = [source.to_dict() for source in local.sources]
+    healthy_repo = repo.parent / "healthy"
+    _write_agent(healthy_repo, "builder.md", model="openai/gpt-5.2")
+    projects.create("healthy", "Healthy", healthy_repo)
+    agents.create("operator", model="openai/gpt-5.2")
+    resolver = _resolver(agents, projects, _openai_configured())
+    assert (await resolver.resolve_agent_async("vbot", "builder")).id == "builder"
+    files = Files()
+    files.files[".opencode/agents/builder.md"] = profile.read_bytes()
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    slow_hosts = ("offline-a", "offline-b", "offline-c", "offline-d")
+    entered = {name: asyncio.Event() for name in (*slow_hosts, "vbot")}
+    for name in (*slow_hosts, "online"):
+        projects.create(
+            name, name, "/repo", ssh_directory=SshDirectory(name, "/repo"), sources=selection
+        )
+
+    def connect(directory: SshDirectory) -> Any:
+        if directory.host in entered:
+            loop.call_soon_threadsafe(entered[directory.host].set)
+            assert release.wait(10)
+        return nullcontext(files)
+
+    open_file = Path.open
+
+    def open_profile(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == profile:
+            loop.call_soon_threadsafe(entered["vbot"].set)
+            assert release.wait(10)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(SshDirectory, "sftp", connect)
+    monkeypatch.setattr(Path, "open", open_profile)
+    blocked = [
+        asyncio.create_task(resolver.resolve_agent_async(name, "builder"))
+        for name in (*slow_hosts, "vbot")
+    ]
+    try:
+        async with asyncio.timeout(4):
+            await asyncio.gather(*(event.wait() for event in entered.values()))
+            healthy = await asyncio.gather(
+                resolver.resolve_agent_async("healthy", "builder"),
+                resolver.resolve_delegated_agent_async(
+                    "online", "builder", caller_model="openai/gpt-5.2"
+                ),
+                resolver.resolve_agent_async(None, "operator"),
+            )
+        assert [agent.id for agent in healthy] == ["builder", "builder", "operator"]
+    finally:
+        release.set()
+        await asyncio.gather(*blocked)
 
 
 def test_config_agent_resolves_to_runnable_runtime_agent(

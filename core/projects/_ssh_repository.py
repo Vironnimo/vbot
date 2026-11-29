@@ -85,7 +85,7 @@ def relative_reference(config: str, reference: str, *, windows_target: bool) -> 
 
 async def ssh_rule_sources_changed(paths: Sequence[Path]) -> bool:
     """Check each SSH repository supplying the Agent's rules once at the decision boundary."""
-    from core.projects._resolution_context import _RESOLUTION_WORKERS
+    from core.projects._resolution_context import _SSH_REPOSITORY_WORKERS
 
     selections: dict[Snapshot, set[str]] = {}
     for path in paths:
@@ -93,7 +93,9 @@ async def ssh_rule_sources_changed(paths: Sequence[Path]) -> bool:
             relative = path.relative_to(snapshot.path()).as_posix()
             selections.setdefault(snapshot, set()).add(relative)
     for snapshot, names in selections.items():
-        if await _RESOLUTION_WORKERS.run(snapshot.rule_sources_changed, names):
+        if await _SSH_REPOSITORY_WORKERS.for_owner(snapshot.ssh_host).run(
+            snapshot.rule_sources_changed, names
+        ):
             return True
     return False
 
@@ -211,6 +213,7 @@ class SshProjectSources:
                         snapshot = Snapshot(
                             workspace,
                             temporary,
+                            ssh_host=directory.host,
                             windows_target=directory.platform == "windows",
                             rule_sources_changed=rule_sources_changed,
                         )
