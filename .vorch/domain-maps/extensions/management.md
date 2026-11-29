@@ -22,6 +22,7 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v44: Tool batches have independent capacity. Extension code that constructs SDK `Tool` objects must omit the removed `execution_slot_required` argument and pass later optional fields by keyword.
 - v43: Extensions can declare Tools that require a local working directory (`extensions/capabilities.md`).
 - v42: the Tool access and Skills Agents inherit from the shared defaults in the host catalog (`extensions/host.md`).
 - v41: owner-bound protected Extension data (see `extensions/databases.md`), registration-checked Computer routing (see `extensions/host.md`), and `write_profile_assignment` for Extension-owned Permission Profile assignments.

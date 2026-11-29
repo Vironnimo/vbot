@@ -341,7 +341,6 @@ def register_execute_code_tool(
         activation=TOOL_ACTIVATION_FOLLOWS,
         activation_source="bash",
         parallel_safe=False,
-        execution_slot_required=False,
         open_input_schema=True,
         argument_normalizer=_arguments,
         result_schema={"type": "object"},

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -963,7 +964,7 @@ async def test_unknown_tool_does_not_split_parallel_safe_siblings() -> None:
         handler,
         parallel_safe=True,
     )
-    executor = ToolExecutor(registry, per_run_limit=3, global_limit=3)
+    executor = ToolExecutor(registry, per_run_limit=3)
 
     results = await executor.execute_many(
         [
@@ -995,7 +996,7 @@ async def test_semaphore_queues_overflow_with_lowered_limits() -> None:
         return tool_success({"id": context.tool_call_id})
 
     registry.register("queued", "Queued tool for testing.", {"type": "object"}, queued_handler)
-    executor = ToolExecutor(registry, per_run_limit=1, global_limit=1)
+    executor = ToolExecutor(registry, per_run_limit=1)
 
     results = await executor.execute_many(
         [
@@ -1015,56 +1016,63 @@ async def test_semaphore_queues_overflow_with_lowered_limits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_global_limit_is_shared_across_executor_instances() -> None:
+async def test_500_calls_to_a_blocked_extension_leave_another_chat_free() -> None:
     registry = ToolRegistry()
-    active_count = 0
-    max_active_count = 0
-    first_started = asyncio.Event()
-    release = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    all_dispatched = asyncio.Event()
+    first_four_started = asyncio.Event()
+    release = threading.Event()
+    started = 0
+    dispatched = 0
 
-    async def globally_limited_handler(
-        context: ToolContext,
-        arguments: JsonObject,
-    ) -> JsonObject:
-        nonlocal active_count, max_active_count
-        active_count += 1
-        max_active_count = max(max_active_count, active_count)
-        if context.tool_call_id == "call-1":
-            first_started.set()
-        await release.wait()
-        active_count -= 1
-        return tool_success({"id": context.tool_call_id})
+    def observe_dispatch(arguments: JsonObject) -> JsonObject:
+        nonlocal dispatched
+        dispatched += 1
+        if dispatched == 500:
+            all_dispatched.set()
+        return arguments
+
+    def entered() -> None:
+        nonlocal started
+        started += 1
+        if started == 4:
+            first_four_started.set()
+
+    def blocked(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        loop.call_soon_threadsafe(entered)
+        release.wait()
+        return tool_success({})
 
     registry.register(
-        "global_limit",
-        "Globally limited tool for testing.",
+        "blocked",
+        "Wait.",
         {"type": "object"},
-        globally_limited_handler,
+        blocked,
+        extension="waiting",
+        argument_normalizer=observe_dispatch,
     )
-    first_executor = ToolExecutor(registry, per_run_limit=1, global_limit=1)
-    second_executor = ToolExecutor(registry, per_run_limit=1, global_limit=1)
-
-    first_task = asyncio.create_task(
-        first_executor.execute_many(
-            [ToolCall(id="call-1", name="global_limit", arguments={})],
-            make_execution_config(allowed_tools=["*"]),
-        )
+    register_read_file(registry)
+    busy = ToolExecutor(registry).start_batch(
+        make_execution_config(allowed_tools=["*"], session_id="busy", run_id="busy-run")
     )
-    await first_started.wait()
-    second_task = asyncio.create_task(
-        second_executor.execute_many(
-            [ToolCall(id="call-2", name="global_limit", arguments={})],
-            make_execution_config(allowed_tools=["*"]),
-        )
-    )
-    await asyncio.sleep(0.01)
-
-    assert max_active_count == 1
-
-    release.set()
-    assert await first_task == [tool_success({"id": "call-1"})]
-    assert await second_task == [tool_success({"id": "call-2"})]
-    assert max_active_count == 1
+    for i in range(500):
+        busy.add(ToolCall(id=str(i), name="blocked", arguments={}))
+    try:
+        async with asyncio.timeout(5):
+            await all_dispatched.wait()
+            await first_four_started.wait()
+            [result] = await ToolExecutor(registry).execute_many(
+                [ToolCall(id="independent", name="read_file", arguments={"path": "notes.txt"})],
+                make_execution_config(allowed_tools=["*"], session_id="other", run_id="other-run"),
+            )
+            assert result == tool_success(
+                {"content": "read notes.txt", "tool_call_id": "independent"}
+            )
+            assert started == 4
+    finally:
+        release.set()
+        results = await busy.results()
+    assert started == 500 and all(result["ok"] for result in results)
 
 
 @pytest.mark.asyncio
@@ -1072,7 +1080,7 @@ async def test_coordinator_wait_does_not_hold_child_execution_capacity() -> None
     registry = ToolRegistry()
     children: list[str] = []
     config = make_execution_config(allowed_tools=["*"])
-    executor = ToolExecutor(registry, global_limit=1)
+    executor = ToolExecutor(registry, per_run_limit=1)
 
     async def coordinator(context: ToolContext, _arguments: JsonObject) -> JsonObject:
         return (
@@ -1088,7 +1096,6 @@ async def test_coordinator_wait_does_not_hold_child_execution_capacity() -> None
         "Wait for child",
         {"type": "object"},
         coordinator,
-        execution_slot_required=False,
     )
     registry.register("leaf", "Child work", {"type": "object"}, leaf)
     results = await asyncio.wait_for(

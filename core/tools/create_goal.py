@@ -88,7 +88,6 @@ def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
         CREATE_GOAL_TOOL_PARAMETERS,
         create_goal,
         summary="Start a goal for a long-running user request.",
-        execution_slot_required=False,
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=lambda _arguments: "Start goal"),
     )

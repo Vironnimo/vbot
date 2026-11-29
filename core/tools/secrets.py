@@ -198,7 +198,6 @@ def register_secrets_tool(
         summary=SECRETS_TOOL_SUMMARY,
         open_input_schema=True,
         handler_validates_arguments=True,
-        execution_slot_required=False,
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary),
     )

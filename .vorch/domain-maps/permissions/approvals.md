@@ -39,7 +39,7 @@ A grant is a per-call exact-access overlay. The original Permission Boundary rem
 
 URL rejections use the host's normalized DNS/IDNA forms and share the host-access suppression key across Tools, URL paths, queries, schemes and ports on the same Computer. Positive URL grants remain exact-URL; another host or Computer does not inherit a rejection.
 
-After waiting, execution rechecks current rules and preparation freshness. Changed hard rules, links, Computer authority or operation identity cannot be bypassed by an old positive decision. Execution slots are released while waiting and reacquired before execution. Call-local cancellation is checked again after reacquisition and remains local to that Tool; Run cancellation still propagates.
+After waiting, execution rechecks current rules and preparation freshness. Changed hard rules, links, Computer authority or operation identity cannot be bypassed by an old positive decision. The call releases its batch slot while waiting and reacquires it before execution. Call-local cancellation is checked again after reacquisition and remains local to that Tool; Run cancellation still propagates.
 
 Unrestricted path, URL and command preflights return without preparing access identities, entering permission workers or registering rechecks. Ordinary restricted-call revalidation refreshes only changed rule sources. A user approval or an active Shell Review forces a fresh Boundary even for a previously unrestricted call; inactive reviewers do not. Shell execution also refuses a workdir whose resolved target changed during review.
 

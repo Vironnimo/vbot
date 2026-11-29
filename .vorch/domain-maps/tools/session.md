@@ -32,7 +32,7 @@ existing Run Queue. There is no second scheduler or mailbox database.
   existing destination; replying to a peer is a separate `send` call.
 - `wait` observes changes after its baseline, not an already-seen completion. It
   also returns for input to its caller so a Tool wait cannot hold up that input.
-  It waits for at most 60 seconds and holds no shared Tool execution slot.
+  It waits for at most 60 seconds.
 - Restricted readers follow Session Recall's own-Agent and inherited-tree limits
   in addition to the Project boundary (`session_search.md`). A sender with
   Permission Rules or an execution-time Tool ceiling cannot use an independent

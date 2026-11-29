@@ -189,7 +189,6 @@ def register_subagent_tools(
         SUBAGENT_TOOL_PARAMETERS,
         run_subagent_call,
         summary="Delegate tasks to Sub-Agents.",
-        execution_slot_required=False,
         open_input_schema=True,
         argument_normalizer=_normalize_subagent_arguments,
         unadvertised_parameters=UNADVERTISED_PARAMETERS,
@@ -210,7 +209,6 @@ def register_subagent_tools(
         catalog_visible=False,
         session_scoped=True,
         activation=TOOL_ACTIVATION_SESSION_GRANT,
-        execution_slot_required=False,
         result_schema={"type": "object"},
         display=ToolDisplay(detail_builder=_message_parent_detail_blocks),
     )

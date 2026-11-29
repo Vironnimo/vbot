@@ -31,7 +31,7 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 - The parent schedules like its target (`scheduling_target`,
   `ToolRegistry.is_parallel_safe`): calls to parallel-safe targets overlap, a
   serial target stays a barrier, and a call naming no known target stays serial.
-  The parent occupies no global execution slot, so its target gets normal slots.
+  Chat dispatches the target in a separate child batch with its own capacity.
   Repetition advice observes the target, skipping the wrapper.
 - `parent_tool_name` is a host-authored child execution fact. Python may start
   through the proxy, but Python cannot recursively execute Python; a nested

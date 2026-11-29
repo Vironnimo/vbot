@@ -102,7 +102,6 @@ def register_update_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
         catalog_visible=False,
         session_scoped=True,
         activation=TOOL_ACTIVATION_SESSION_GRANT,
-        execution_slot_required=False,
         announce_changes=("description", "parameters"),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary),
