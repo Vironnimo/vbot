@@ -63,6 +63,15 @@ def test_extension_database_follows_startup_reload_and_stop(config: Config, tmp_
     data_dir = config.data_dir
     marker = tmp_path / "lifecycle.txt"
     write_extension(data_dir, "notes_ext", _notes_extension(marker))
+    write_extension(
+        data_dir,
+        "a_blocked",
+        "def register(api):\n"
+        "    api.operations.startup.append(lambda host: (host.state_dir / 'started').touch())\n",
+    )
+    blocked = data_dir / "extension-data" / "a_blocked"
+    blocked.parent.mkdir(exist_ok=True)
+    blocked.write_text("file in place of the owner directory", encoding="utf-8")
 
     runtime = Runtime(config)
     runtime.start()
@@ -84,7 +93,10 @@ def test_extension_database_follows_startup_reload_and_stop(config: Config, tmp_
         manifest = read_verified_manifest(data_dir, snapshot)
         assert manifest is not None and DATABASE_NAME in manifest.members
 
+        assert blocked.is_file()
+        blocked.rename(blocked.with_suffix(".old"))
         asyncio.run(runtime.reload_extensions())
+        assert (blocked / "started").is_file()
 
         assert first.is_closed()
         second = _extension_database(runtime)

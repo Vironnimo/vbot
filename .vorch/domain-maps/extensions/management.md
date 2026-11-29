@@ -130,6 +130,8 @@ Reload, disable and shutdown release integrations before owner shutdown. Provide
 
 ## Startup and shutdown
 
+An owner whose state directory cannot be opened logs a managed startup failure. The other owners continue starting, and a reload rebuilds the affected host after the directory becomes available. A failed Recall, Prompt, Secret Source or Skill refresh during reload lets the remaining projections finish. The published replacement still starts its Extensions and resumes its Channels before reporting the error. Live disable likewise completes Recall recovery.
+
 The registry treats `SystemExit` from Extension callbacks as a callback failure, including async handlers on the server Event Loop. The same rule applies to Extension management operations.
 
 For packaged installs, the application owner resolves one explicit local requirements recipe into a data-dir managed site. It constrains every distribution to the immutable runtime inventory, removes same-version runtime duplicates from the target, and records the complete recipe with its compatibility-scoped site. Runtime appends that site only during normal startup, never through `.pth` execution; its full inventory plus Python ABI fingerprint must match. A changed recipe is effective after restart, not an Extension Reload. Invalid optional dependencies leave unrelated Extensions loadable. A development checkout has neither the release manifest nor the runtime inventory and loads Extensions without that site (`core/extensions/dependencies.py::activate`).

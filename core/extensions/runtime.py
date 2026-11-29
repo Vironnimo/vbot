@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -141,17 +141,13 @@ class ExtensionRuntime:
         new_registry.apply_tools(self._tools)
         if dispatcher is not None:
             new_registry.apply_commands(dispatcher)
-        self._reload_recall(settings)
-        self._refresh_prompts()
-        self._refresh_secret_sources()
-        await self._reload_skills()
-        await self._release_uninstalled_owners(new_registry)
-        if self._make_host is not None:
-            new_registry.bind_host(self._make_host())
-        await new_registry.fire_startup()
-        if channels is not None:
-            new_registry.resume_channels(channels, start=self._resume_integrations())
-        self._integrations_changed()
+        try:
+            await self._refresh_contributions(settings)
+        finally:
+            # The replacement has already been published. Each independent
+            # contribution can fail without stranding all Channels and callbacks.
+            await self._start(new_registry)
+            self._integrations_changed()
 
         records = new_registry.records()
         self._logger.info(
@@ -187,11 +183,20 @@ class ExtensionRuntime:
             )
             await registry.deactivate(name, self._tools, dispatcher)
         self._integrations_changed()
-        self._refresh_prompts()
-        self._refresh_secret_sources()
-        await self._reload_skills()
-        settings = await _SETTINGS_WORKERS.run(self._storage.load_settings)
-        self._recover_recall(removed_backends, settings)
+        try:
+            await self._refresh_contributions()
+        finally:
+            settings = await _SETTINGS_WORKERS.run(self._storage.load_settings)
+            self._recover_recall(removed_backends, settings)
+
+    async def _refresh_contributions(self, settings: dict[str, Any] | None = None) -> None:
+        """Refresh every independent projection even if an earlier one fails."""
+        async with AsyncExitStack() as refresh:
+            refresh.push_async_callback(self._reload_skills)
+            refresh.callback(self._refresh_secret_sources)
+            refresh.callback(self._refresh_prompts)
+            if settings is not None:
+                self._reload_recall(settings)
 
     async def startup(self) -> None:
         """Keep initial startup ordered with reload, disable, and shutdown."""

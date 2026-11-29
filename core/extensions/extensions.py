@@ -1012,11 +1012,19 @@ class ExtensionRegistry:
                 if self._host is None:
                     raise RuntimeError("Managed Extension requires a bound host")
                 identity = self.registration_identity(record.name)
-                owner_host = self.host_for(identity)
-                for start in operations.startup:
-                    await invoke_lifecycle_fail_open(
-                        "startup", record.name, partial(start, owner_host)
+                try:
+                    owner_host = self.host_for(identity)
+                except Exception:
+                    _LOGGER.error(
+                        "Extension %r could not prepare its startup host",
+                        record.name,
+                        exc_info=True,
                     )
+                else:
+                    for start in operations.startup:
+                        await invoke_lifecycle_fail_open(
+                            "startup", record.name, partial(start, owner_host)
+                        )
             for handler in record.declarations.startup:
                 await invoke_lifecycle_fail_open("startup", record.name, handler)
 
