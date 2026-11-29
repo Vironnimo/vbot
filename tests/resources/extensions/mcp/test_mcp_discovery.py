@@ -34,8 +34,10 @@ _PROFILE = ToolDefinitionProfileContext(agent_id="alice")
 _USAGE = "Describe tools for their arguments schemas, then call them."
 
 
-def _definitions(registry):
-    return registry.provider_definitions(profile_context=_PROFILE, allowed_tools=["mcp_example"])
+async def _definitions(registry):
+    return await registry.provider_definitions_async(
+        profile_context=_PROFILE, allowed_tools=["mcp_example"]
+    )
 
 
 def _target(definition) -> str:
@@ -57,7 +59,7 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
     context_service,
 ):
     service, registry, runner, calls = context_service
-    before = _definitions(registry)
+    before = await _definitions(registry)
     assert before[0]["description"] == f"MCP connection example. {_USAGE}"
     assert _target(before[0]).endswith("Required for call. Tools: inspect")
     assert registry.get("mcp_example").summary == "MCP connection example."
@@ -74,7 +76,7 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
         for index in range(500)
     )
     service._publish(runner, runner.catalog)
-    after = _definitions(registry)
+    after = await _definitions(registry)
 
     # The description names the server; target lists the Tools in server order, cut
     # to about 3000 characters with the count of the rest.
@@ -94,14 +96,14 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
         "mcp_example"
     ]
     assert service.api.operations.catalog_visible_tool_names == ("mcp_example",)
-    assert registry.prompt_definitions(profile_context=_PROFILE, allowed_tools=["mcp_example"]) == [
-        {"name": after[0]["name"], "description": after[0]["description"]}
-    ]
+    assert await registry.prompt_definitions_async(
+        profile_context=_PROFILE, allowed_tools=["mcp_example"]
+    ) == [{"name": after[0]["name"], "description": after[0]["description"]}]
 
     # A disconnect keeps the names; only a new catalog changes them.
     await service.management.manage("disconnect", {"id": "example"})
 
-    assert _definitions(registry) == after
+    assert await _definitions(registry) == after
 
 
 def test_guidance_block_renders_while_a_connection_tool_is_listed(tmp_path):
@@ -633,7 +635,7 @@ async def test_fixed_entry_point_uses_real_tools_resources_and_prompts(host, ser
         listed = {"tools", "resources", "resourceTemplates", "prompts"}
         assert all(listed.isdisjoint(page) for pages in catalog["pages"].values() for page in pages)
         assert "test-owned-server-instructions" in first["data"]["content"]
-        before = _definitions(registry)
+        before = await _definitions(registry)
         expected = {
             "tool": '"value": "sentinel"',
             "resource": "test-owned-scene",
@@ -655,7 +657,7 @@ async def test_fixed_entry_point_uses_real_tools_resources_and_prompts(host, ser
             # server information it stamps on every result is protocol metadata.
             assert "structuredContent" not in result["data"]
             assert "_meta" not in result["data"]
-        assert _definitions(registry) == before
+        assert await _definitions(registry) == before
     finally:
         await service.close()
 

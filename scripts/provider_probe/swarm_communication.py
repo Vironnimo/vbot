@@ -73,7 +73,7 @@ async def communication_trial(
     prepares every automatic delivery and canonical Session receipts acknowledge it.
     """
     names = ("swarm_board", "swarm_inbox", "swarm_state", "swarm_wiki")
-    definitions = registry.provider_definitions(names, session_grants=names)
+    definitions = await registry.provider_definitions_async(names, session_grants=names)
     store = service.store
     sid, pid = binding.group_id, binding.participant_id
     swarm = await store.get_swarm(sid)

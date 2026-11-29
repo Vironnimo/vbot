@@ -345,7 +345,7 @@ async def export_text_pack(directory: Path) -> Path:
 
     worker = EvalWorker(agent_model=None, pack=None)
     try:
-        worker.start()
+        await worker.start()
         assert worker.applied is not None
         texts = worker.applied.texts
     finally:

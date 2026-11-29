@@ -100,7 +100,12 @@ from core.tools._tool_execution import (
 from core.tools._tool_execution import ToolBatch as ToolBatch
 from core.tools._tool_execution import ToolExecutor as ToolExecutor
 from core.tools._tool_prompt_blocks import ToolPromptBlockRegistry as ToolPromptBlockRegistry
-from core.tools._tool_readiness import current_sync_readiness, ready_tools, tool_is_ready_async
+from core.tools._tool_readiness import (
+    current_ready_tools,
+    current_sync_readiness,
+    ready_tools,
+    tool_is_ready_async,
+)
 from core.tools._tool_results import (
     READ_MEDIA_ARTIFACT_KIND,
     TOOL_EXECUTION_ERROR_CODE,
@@ -129,8 +134,10 @@ from core.tools.contracts import (
 )
 from core.tools.model_names import called_tool_name, model_tool_name, reserved_model_name
 from core.utils.logging import get_logger
+from core.utils.workers import OwnerWorkerPools
 
 _LOGGER = get_logger("tools")
+_PROFILE_WORKERS = OwnerWorkerPools[int](name="tool-definition-profile", max_workers=1)
 BUILTIN_TOOL_FAMILY_LABELS = {
     "files": "Files",
     "execution": "Execution",
@@ -350,9 +357,6 @@ class ToolRegistry:
             family_id: ToolFamily(id=family_id, label=label)
             for family_id, label in BUILTIN_TOOL_FAMILY_LABELS.items()
         }
-        # Compiled definition profiles by Tool name, then profile key, so
-        # removing a Tool drops its entries without iterating the cache.
-        self._definition_profiles: dict[str, dict[str, tuple[str, ToolContract]]] = {}
         # Resolves ``{{secret:NAME}}`` references in declared sink arguments.
         self._secrets: AgentSecrets | None = None
         self._generation_scope: Callable[[str], tuple[SessionAddress, bool] | None] | None = None
@@ -626,7 +630,6 @@ class ToolRegistry:
         if name in self._tools:
             self._tools = {key: tool for key, tool in self._tools.items() if key != name}
             self.revision += 1
-        self._definition_profiles.pop(name, None)
 
     def is_parallel_safe(self, name: str, arguments: Any = None) -> bool:
         """Return whether a requested Tool Call may overlap a sibling call.
@@ -721,6 +724,75 @@ class ToolRegistry:
             tools = ready_tools(tools)
 
         return sorted(tools, key=lambda tool: tool.name)
+
+    async def list_ready_tools(
+        self,
+        allowed_tools: Sequence[str] | None = None,
+        *,
+        include_internal: bool = False,
+        include_session_scoped: bool = True,
+        include_catalog_hidden: bool = True,
+    ) -> list[Tool]:
+        """List allowed registrations whose current readiness has been observed."""
+        tools = self.list_tools(
+            allowed_tools,
+            include_internal=include_internal,
+            include_session_scoped=include_session_scoped,
+            include_catalog_hidden=include_catalog_hidden,
+        )
+        return [
+            tool for tool in await current_ready_tools(tools) if self._tools.get(tool.name) is tool
+        ]
+
+    async def provider_definitions_async(
+        self,
+        allowed_tools: Sequence[str] | None = None,
+        *,
+        include_internal: bool = False,
+        session_grants: Sequence[str] = (),
+        profile_context: ToolDefinitionProfileContext | None = None,
+    ) -> list[JsonObject]:
+        """Build a current Provider offer, waiting off the Event Loop for readiness and profiles."""
+        candidates = self._model_facing_tools(
+            allowed_tools,
+            include_internal=include_internal,
+            session_grants=session_grants,
+            ready_only=False,
+        )
+        tools = await current_ready_tools([tool for tool in candidates if not tool.deferred])
+
+        async def definition(tool: Tool) -> JsonObject | None:
+            if profile_context is not None and tool.definition_profile_resolver is not None:
+                return await _PROFILE_WORKERS.for_owner(id(tool)).run(
+                    self._to_provider_definition, tool, profile_context
+                )
+            return self._to_provider_definition(tool, profile_context)
+
+        definitions = await asyncio.gather(*(definition(tool) for tool in tools))
+        return [
+            entry
+            for tool, entry in zip(tools, definitions, strict=True)
+            if entry is not None and self._tools.get(tool.name) is tool
+        ]
+
+    async def prompt_definitions_async(
+        self,
+        allowed_tools: Sequence[str] | None = None,
+        *,
+        include_internal: bool = False,
+        session_grants: Sequence[str] = (),
+        profile_context: ToolDefinitionProfileContext | None = None,
+    ) -> list[JsonObject]:
+        """Return the current names and descriptions from the same offer as the Provider."""
+        definitions = await self.provider_definitions_async(
+            allowed_tools,
+            include_internal=include_internal,
+            session_grants=session_grants,
+            profile_context=profile_context,
+        )
+        return [
+            {"name": entry["name"], "description": entry["description"]} for entry in definitions
+        ]
 
     def provider_definitions(
         self,
@@ -1270,7 +1342,10 @@ class ToolRegistry:
         if profile is None:
             return None
 
-        profiles = self._definition_profiles.setdefault(tool.name, {})
+        # A resolver may finish after this registration has been replaced.
+        profiles: dict[str, tuple[str, ToolContract]] = vars(tool).setdefault(
+            "_definition_profiles", {}
+        )
         cached = profiles.get(profile.key)
         if cached is not None:
             return cached

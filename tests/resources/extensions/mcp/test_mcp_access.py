@@ -44,7 +44,7 @@ async def test_connection_policy_controls_definitions_and_real_dispatch(
     host.resolve_agent(None, "alice").tool_access = policy
     ctx = context(host, agent_id, project_id)
     allowed = resolve_tool_access(policy, registry.list_tools(), "off").allowed_tools
-    assert bool(registry.provider_definitions(allowed)) is enabled
+    assert bool(await registry.provider_definitions_async(allowed)) is enabled
     remote = remote_tool_name("example", "inspect")
     assert (remote in allowed) is enabled
     if not enabled:

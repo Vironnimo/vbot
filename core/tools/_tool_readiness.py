@@ -177,8 +177,14 @@ async def tool_is_ready_async(tool: Tool, *, fresh: bool = False) -> bool:
     """Read readiness without blocking the loop or cancelling another observer."""
     read = _start(tool)
     ready = await _async_result(read)
-    if fresh and ready and isinstance(read, _Read) and read.joined:
-        # A shared probe could have read state before this authority check.
-        # A follow-up starts after admission even when other callers join it.
+    if fresh and isinstance(read, _Read) and read.joined and read.future.done():
+        # A shared check may have observed the previous configuration. Measure again
+        # once it settles. A timed-out check still running keeps this Tool unavailable.
         return await _async_result(_start(tool))
     return ready
+
+
+async def current_ready_tools(tools: Sequence[Tool]) -> list[Tool]:
+    """Wait concurrently for an up-to-date view of the selected registrations."""
+    readiness = await asyncio.gather(*(tool_is_ready_async(tool, fresh=True) for tool in tools))
+    return [tool for tool, ready in zip(tools, readiness, strict=True) if ready]

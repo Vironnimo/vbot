@@ -492,7 +492,7 @@ async def _probe_swarm_tool(adapter: Any, args: argparse.Namespace) -> dict[str,
                 return await _probe_swarm_workflow(
                     adapter, args, extensions, registry, service, sessions, context, binding, peer
                 )
-            definitions = registry.provider_definitions(
+            definitions = await registry.provider_definitions_async(
                 [tool_name], session_grants=context.session_tool_grants
             )
             rendered = render_tool_definitions(definitions, profile=_expected_profile(args))
@@ -640,7 +640,7 @@ async def _probe_swarm_workflow(
     from resources.extensions.swarm.agent_text import INITIAL_MESSAGE, RESUME_REMINDER
 
     names = ("swarm_board", "swarm_inbox", "swarm_state", "swarm_wiki")
-    definitions = registry.provider_definitions(names, session_grants=names)
+    definitions = await registry.provider_definitions_async(names, session_grants=names)
     if {tool["name"] for tool in definitions} != set(names):
         raise RuntimeError("Fresh-participant evaluation requires the complete production Tool set")
     store = service.store

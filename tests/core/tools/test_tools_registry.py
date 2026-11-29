@@ -319,6 +319,59 @@ def test_configuration_profile_is_stable_and_shared_by_provider_and_prompt() -> 
     assert registry.prompt_definitions(["read_file"], profile_context=hidden) == []
 
 
+@pytest.mark.asyncio
+async def test_retired_profile_lookup_cannot_publish_a_definition_for_its_replacement() -> None:
+    registry = ToolRegistry()
+    profile_context = ToolDefinitionProfileContext(agent_id="default")
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def old_profile(_context: ToolDefinitionProfileContext) -> ToolDefinitionProfile:
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(2):
+            raise TimeoutError("retired profile lookup was not released")
+        return ToolDefinitionProfile(
+            key="default", description="Previous description", parameters=READ_FILE_SCHEMA
+        )
+
+    def new_profile(context: ToolDefinitionProfileContext) -> ToolDefinitionProfile:
+        return ToolDefinitionProfile(
+            key=context.agent_id, description="New description", parameters=READ_FILE_SCHEMA
+        )
+
+    registry.register(
+        "read_file",
+        "Read",
+        READ_FILE_SCHEMA,
+        read_file_handler,
+        definition_profile_resolver=old_profile,
+    )
+    old = asyncio.create_task(registry.provider_definitions_async(profile_context=profile_context))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        registry.unregister("read_file")
+        registry.register(
+            "read_file",
+            "Read",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            definition_profile_resolver=new_profile,
+        )
+        current = await asyncio.wait_for(
+            registry.prompt_definitions_async(
+                profile_context=ToolDefinitionProfileContext(agent_id="other")
+            ),
+            timeout=1,
+        )
+        assert current == [{"name": "read_file", "description": "New description"}]
+    finally:
+        release.set()
+        retired = await old
+    assert retired == []
+    assert await registry.prompt_definitions_async(profile_context=profile_context) == current
+
+
 def test_session_scoped_tool_is_offered_only_with_its_grant() -> None:
     registry = ToolRegistry()
     register_read_file(registry)
@@ -375,6 +428,50 @@ def test_readiness_is_evaluated_live_for_offered_tools_only() -> None:
     assert [definition["name"] for definition in registry.provider_definitions(["gated"])] == [
         "gated"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [False, True])
+async def test_current_catalog_observes_a_change_during_a_previous_read(initial: bool) -> None:
+    registry = ToolRegistry()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    ready = initial
+
+    def predicate() -> bool:
+        observed = ready
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(2):
+            raise TimeoutError("old readiness check was not released")
+        return observed
+
+    registry.register("a_gate", "Gated Tool", READ_FILE_SCHEMA, read_file_handler, ready=predicate)
+    try:
+        # The loop's synchronous catalog read starts a probe and must return immediately.
+        assert registry.list_tools(ready_only=True) == []
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        ready = not initial
+
+        def release_previous() -> bool:
+            release.set()
+            return True
+
+        # All catalog reads start together. By the time z_gate runs, a_gate's
+        # current catalog read has joined the pending check from before the change.
+        registry.register(
+            "z_gate",
+            "Independent Tool",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            ready=release_previous,
+        )
+        offered = await registry.provider_definitions_async()
+        assert [entry["name"] for entry in offered] == (
+            ["a_gate", "z_gate"] if ready else ["z_gate"]
+        )
+    finally:
+        release.set()
 
 
 def test_registry_changes_during_a_listing_leave_that_listing_intact() -> None:

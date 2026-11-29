@@ -48,8 +48,12 @@ _CATALOG = {
 }
 
 
-def _tool_names(registry, *, ready_only: bool = False) -> list[str]:
-    return [tool.name for tool in registry.list_tools(ready_only=ready_only)]
+def _tool_names(registry) -> list[str]:
+    return [tool.name for tool in registry.list_tools()]
+
+
+async def _ready_tool_names(registry) -> list[str]:
+    return [tool.name for tool in await registry.list_ready_tools()]
 
 
 def _description(registry) -> str:
@@ -92,10 +96,10 @@ async def test_stopping_a_connection_that_ignores_cancellation_still_retires_its
     runner.catalog = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
     service._publish(runner, runner.catalog)
     names = ["mcp_example", remote_tool_name("example", "echo")]
-    assert set(names) <= set(_tool_names(registry, ready_only=True))
+    assert set(names) <= set(await _ready_tool_names(registry))
     # While the connection is down, its remote Tools are hidden and say how to reconnect.
     runner.state = "failed"
-    assert names[1] not in _tool_names(registry, ready_only=True)
+    assert names[1] not in await _ready_tool_names(registry)
     result = await registry.dispatch(
         replace(context(host), tool_name=names[1]), {}, allowed_tools=names
     )
@@ -119,7 +123,7 @@ async def test_stopping_a_connection_that_ignores_cancellation_still_retires_its
         if operation == "remove":
             # Removal has committed, but the Tools stay registered until close ends.
             assert "example" not in service.connections
-            assert not set(names) & set(_tool_names(registry, ready_only=True))
+            assert not set(names) & set(await _ready_tool_names(registry))
             for name in names:
                 result = await registry.dispatch(
                     replace(context(host), tool_name=name), {}, allowed_tools=names
@@ -137,7 +141,7 @@ async def test_stopping_a_connection_that_ignores_cancellation_still_retires_its
             await stopping
 
         # The Agent no longer sees the connection's Tools; naming one says why.
-        assert not set(names) & set(_tool_names(registry, ready_only=True))
+        assert not set(names) & set(await _ready_tool_names(registry))
         if operation == "disable":
             for name in names:
                 result = await registry.dispatch(
@@ -488,7 +492,7 @@ async def test_admitted_connection_changes_settle_before_cancellation_and_shutdo
         else:
             assert service.runners["example"] is not original_runner
             if operation == "disable":
-                assert not _tool_names(registry, ready_only=True)
+                assert not await _ready_tool_names(registry)
     finally:
         release.set()
         await asyncio.gather(changing, *([waiting] if waiting else []), return_exceptions=True)
@@ -650,7 +654,7 @@ async def test_reconnect_restarts_an_enabled_connection_and_refuses_a_disabled_o
         assert "MCP connection restarted (connection=example)" in caplog.text
         # Its Tools stay registered meanwhile, not ready until it is connected again.
         assert registry.get(remote) is not None
-        assert remote not in _tool_names(registry, ready_only=True)
+        assert remote not in await _ready_tool_names(registry)
         await service.management.manage("save", {"connection": {**_CONNECTION, "enabled": False}})
         with pytest.raises(ValueError, match="disabled"):
             await service.management.manage("reconnect", {"id": "example"})

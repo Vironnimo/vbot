@@ -124,8 +124,9 @@ def work_directory(path: Path) -> Path:
 class Dispatcher:
     """Run one call on given files in a fresh scratch directory, through the Tool path."""
 
-    def __init__(self, runtime: Runtime, root: Path) -> None:
-        _offered, definitions = tool_definitions(runtime, DEFAULT_AGENT_ID, include_all=True)
+    def __init__(
+        self, runtime: Runtime, root: Path, definitions: dict[str, dict[str, Any]]
+    ) -> None:
         self._names = tuple(name for name in REPLAY_TOOLS if name in definitions)
         self._contracts = runtime.tools.contracts_for_provider_definitions(
             list(definitions.values())
@@ -291,7 +292,10 @@ async def replay_dispatcher() -> AsyncIterator[Dispatcher]:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             async with lab_runtime(extensions=False) as (runtime, root):
-                yield Dispatcher(runtime, root)
+                _offered, definitions = await tool_definitions(
+                    runtime, DEFAULT_AGENT_ID, include_all=True
+                )
+                yield Dispatcher(runtime, root, definitions)
     finally:
         os.fsync = real_fsync
 
