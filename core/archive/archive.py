@@ -192,6 +192,7 @@ class ArchiveService:
         self._purge_confirmations: dict[str, _PurgeConfirmation] = {}
         # Set by stop(): purges end before their next Session or tree.
         self._stopping = threading.Event()
+        self._ephemeral_offset = 0
         self._retention = RetentionSweeper(
             services, self._stopping, self._notify, self.expire_ephemeral_sessions
         )
@@ -229,9 +230,16 @@ class ArchiveService:
         services = self._services
         sessions = services.sessions
         before = format_canonical_timestamp(services.clock() - EPHEMERAL_SESSION_LIFETIME)
+        offset = self._ephemeral_offset
         addresses = await sessions.run_async(
-            sessions.expired_ephemeral_addresses, before, limit=_EPHEMERAL_PAGE
+            sessions.expired_ephemeral_addresses, before, limit=_EPHEMERAL_PAGE, offset=offset
         )
+        if offset and not addresses:
+            offset = 0
+            addresses = await sessions.run_async(
+                sessions.expired_ephemeral_addresses, before, limit=_EPHEMERAL_PAGE
+            )
+        archived = 0
         deleted = 0
         for address in addresses:
             if self._stopping.is_set():
@@ -268,6 +276,7 @@ class ArchiveService:
                 continue
             # The archive transaction records expiry before any interruptible cleanup.
             # A later sweep retries it even if the purge never started.
+            archived += 1
             try:
                 purge = await self.purge(
                     [outcome.entry_id], reason=_EPHEMERAL_ACTOR, actor=_EPHEMERAL_ACTOR
@@ -295,6 +304,11 @@ class ArchiveService:
                     outcome.entry_id,
                     purge.skipped[0].reason,
                 )
+        # A full page of pinned or busy Sessions must not occupy every later
+        # sweep. Successful archives already left the live candidate list.
+        self._ephemeral_offset = (
+            offset + len(addresses) - archived if len(addresses) == _EPHEMERAL_PAGE else 0
+        )
         return deleted
 
     def add_changed_callback(self, callback: Callable[[], None]) -> Callable[[], None]:

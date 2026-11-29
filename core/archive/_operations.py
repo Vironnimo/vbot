@@ -171,6 +171,26 @@ def private_agent_ids(entry: ArchiveEntry) -> tuple[str, ...]:
     )
 
 
+def private_agent_facts(entry: ArchiveEntry) -> list[dict[str, Any]] | None:
+    """Read private member metadata only when it names the recorded member trees."""
+    if entry.kind != ARCHIVE_KIND_AGENT:
+        return []
+    members = entry.facts.get("private_agents", [])
+    if not isinstance(members, list):
+        return None
+    ids = private_agent_ids(entry)
+    if (
+        len(members) != len(ids)
+        or not all(
+            isinstance(member, dict) and isinstance(member.get("agent_id"), str)
+            for member in members
+        )
+        or {member["agent_id"] for member in members} != set(ids)
+    ):
+        return None
+    return members
+
+
 def _repair_review_currents(
     services: ArchiveServices, entry_key: int, scope: ArchiveScope | None
 ) -> dict[str, str]:

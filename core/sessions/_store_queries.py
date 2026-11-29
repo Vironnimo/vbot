@@ -267,15 +267,15 @@ def list_addresses(
 
 
 def expired_ephemeral_addresses(
-    connection: sqlite3.Connection, before: str, limit: int
+    connection: sqlite3.Connection, before: str, limit: int, offset: int = 0
 ) -> list[SessionAddress]:
     """Live Ephemeral Sessions last active before *before*, least recently active first."""
     rows = connection.execute(
         "SELECT s.project_id, s.agent_id, s.session_id FROM sessions AS s "
         "WHERE s.state = 'live' "
         f"AND (s.list_visibility_mask & {_store_values._LIST_VISIBILITY_EPHEMERAL}) != 0 "
-        "AND s.last_activity_at < ? ORDER BY s.last_activity_at LIMIT ?",
-        (before, limit),
+        "AND s.last_activity_at < ? ORDER BY s.last_activity_at, s.session_key LIMIT ? OFFSET ?",
+        (before, limit, offset),
     ).fetchall()
     return [_store_values._address(row) for row in rows]
 

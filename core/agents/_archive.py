@@ -163,7 +163,7 @@ def inspect_archived(store: AgentStore, source: Path) -> ArchivedAgentPayload:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return ArchivedAgentPayload(None, "payload_missing")
-    except OSError, ValueError:
+    except OSError, ValueError, RecursionError:
         return ArchivedAgentPayload(None, "payload_invalid")
     version = document_version_state(raw, AGENT_FORMAT_VERSION)
     if version != "current":

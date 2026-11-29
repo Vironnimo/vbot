@@ -969,6 +969,20 @@ async def test_orphan_entry_payloads_are_adopted_and_nothing_else_under_archive(
     # An unreadable payload never stops the start; it is adopted once it can be read.
     deny_access(archive / "entries" / "arc_locked")
     (archive / "entries" / "arc_empty").mkdir()
+    broken_configs = set()
+    for role in ("agent", "project"):
+        config = archive / "entries" / f"arc_broken_{role}" / role / f"{role}.json"
+        config.parent.mkdir(parents=True)
+        config.write_text("{}", encoding="utf-8")
+        broken_configs.add(config)
+    read_text = Path.read_text
+
+    def read_config(path, *args, **kwargs):
+        if path in broken_configs:
+            raise RecursionError("configuration exceeds parser depth")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_config)
     user_files = [archive / "entries" / "notes" / "keep.txt", archive / "mine" / "keep.txt"]
     for path in user_files:
         path.parent.mkdir(parents=True)
@@ -999,7 +1013,15 @@ async def test_orphan_entry_payloads_are_adopted_and_nothing_else_under_archive(
         listing.entry.entry_id: listing
         for listing in (await world.service.list(ArchiveEntryFilter())).entries
     }
-    assert set(listings) == {"arc_orphan", "arc_agent_link", "arc_project_link"}
+    assert set(listings) == {
+        "arc_orphan",
+        "arc_agent_link",
+        "arc_project_link",
+        "arc_broken_agent",
+        "arc_broken_project",
+    }
+    for role in ("agent", "project"):
+        assert listings[f"arc_broken_{role}"].not_restorable_reason == "payload_invalid"
     for entry_id in ("arc_agent_link", "arc_project_link"):
         assert listings[entry_id].entry.kind == ARCHIVE_KIND_FILES
         assert not listings[entry_id].restorable

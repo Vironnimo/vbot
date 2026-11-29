@@ -39,6 +39,8 @@ Confirmations expire after five minutes or when the Archive service restarts. Th
 
 ## Sweep
 
+An out-of-range retention deadline leaves the entry without a scheduled purge. A malformed user-folder marker or one naming a missing tree protects the whole entry from retention and bulk deletion. When an expiry page fills with Ephemeral Sessions that remain live, the next sweep advances beyond them. Reaching the end starts the walk again. Each Session's expiry is rechecked under its admission guard.
+
 Expiry candidates are rechecked after the Run admission guard is acquired and before any commands, Terminals or Scratch Areas are closed. A Session used since the candidate read, or no longer marked Ephemeral, stays live; an earlier selection never authorizes deleting its newly active history.
 
 - `_retention.py::RetentionSweeper`, inside the service: the Runtime starts it after startup through `_start_archive_retention`, never in a safe startup mode and never outside a serving Event Loop. The first sweep runs 60 s after start, then hourly (`FIRST_SWEEP_DELAY_SECONDS`, `SWEEP_INTERVAL_SECONDS`); `retention_changed()` and a manual purge that left an entry pending wake it at once. A sweep first continues `purging` entries (also with a `null` period), then walks `ledger.due` oldest retention start first (index `archive_entries_due`, pages of 100 behind an `after` entry). Each entry is one `archive` worker call that re-reads it and purges only when it is still `purging` (reason `resumed`) or still due under the current period and clock (reason `retention`), actor `retention`. Manual purges and permanent deletes therefore interleave between entries, and a restore or a raised period in between wins. Nothing runs on the Event Loop.

@@ -101,9 +101,9 @@ def purge_at(entry: ArchiveEntry, retention_days: int | None) -> str | None:
         return None
     try:
         start = parse_canonical_timestamp(entry.retention_start)
-    except ValueError:
+        return format_canonical_timestamp(start + timedelta(days=retention_days))
+    except ValueError, OverflowError:
         return None
-    return format_canonical_timestamp(start + timedelta(days=retention_days))
 
 
 async def _wait(wake: asyncio.Event, seconds: float) -> None:
