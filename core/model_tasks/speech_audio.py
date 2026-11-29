@@ -17,11 +17,11 @@ from threading import Condition, Lock
 from typing import Any
 
 from core.model_tasks.speech_types import SpeechAudioCallback, SpeechAudioChunk
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
 
 MAX_SPEECH_BYTES = 64 * 1024 * 1024
 _PIPE_BYTES = 256 * 1024
-_DECODERS = BoundedWorkerPool(name="speech-decode", max_workers=2)
+_DECODERS = OwnerWorkerPools[object](name="speech-decode", max_workers=1)
 
 
 def _validate_pcm_format(sample_rate_hz: int | None, channels: int) -> None:
@@ -213,7 +213,9 @@ async def decode_speech_audio(
 
     producer = asyncio.create_task(feed())
     decoder = asyncio.create_task(
-        _DECODERS.run(_decode, pipe, callback, audio_format, pcm_sample_rate, pcm_channels)
+        _DECODERS.for_owner(pipe).run(
+            _decode, pipe, callback, audio_format, pcm_sample_rate, pcm_channels
+        )
     )
     try:
         pending = {producer, decoder}
@@ -226,7 +228,7 @@ async def decode_speech_audio(
         pipe.finish(abort=True)
         callback.close()
         producer.cancel()
-        # Drop a queued decoder immediately. The pool joins admitted native work.
+        # The worker joins admitted native work after the input and consumer close.
         decoder.cancel()
         await settle_before_cancelling(asyncio.gather(producer, decoder, return_exceptions=True))
     return bytes(original)

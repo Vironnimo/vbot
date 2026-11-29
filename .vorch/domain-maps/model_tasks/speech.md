@@ -36,7 +36,7 @@ files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
 `SpeechSynthesisResult` contains raw audio bytes, media type, response format, and optional generation id.
 
-Artifact writes use the shared bounded `task-artifacts` pool; admitted writes settle before cancellation.
+Artifact writes settle before cancellation. Independent destinations have their own `task-artifacts` capacity and checks for a concrete path run after its admission.
 
 Speech execution writes durable Model Usage through the Runtime-injected recorder before returning or writing an artifact. Provider requests record each actual POST attempt; local calls record their execution boundary. Existing STT telemetry is retained, while absent counters (including ordinary binary TTS responses) remain unknown rather than measured zero. TTS Tool calls pass internal `TaskUsageContext` for the initiating Run and Extension scope; standalone upload/preview calls have no invented Session. Artifact deletion or write failure does not erase consumption. Coverage: `tests/core/model_tasks/test_task_usage.py`, `tests/core/tools/test_speech_tool.py`.
 
@@ -233,8 +233,9 @@ Targets of one engine share its environment under `DataDirectoryLayout.speech_en
 (`stt/` for managed STT, `qwen3-tts/` for both Qwen3-TTS sizes, `chatterbox/`), while each
 target's Model lives in `models/<local id>/<revision>/` there. Install sets up the
 environment only when it is missing or unusable, then fetches the Model unless its
-receipt exists; `ready` means the target runs offline. All target jobs share one
-install lock (`queued` while another runs). In a packaged release,
+receipt exists; `ready` means the target runs offline. Targets sharing an environment
+queue only during its setup. Independent engines and different pinned Models can
+make progress while another Model downloads. In a packaged release,
 STT and TTS use managed data-directory environments and child processes; the immutable release
 runtime is not changed. Managed verification and execution workers use `-I -B`:
 isolated mode alone ignores `PYTHONDONTWRITEBYTECODE` and would allow STT imports
@@ -460,10 +461,10 @@ With `on_audio`, the same speech POST is consumed as an HTTP byte stream (Mistra
 decoded SSE audio chunks) through
 `ProviderTaskClient.post_and_parse(consume=...)`; endpoint payloads, authentication, Usage and retry
 policy stay shared. `speech_audio.py` demuxes the selected format with PyAV on a
-dedicated two-worker pool, feeds the callback mono PCM16 at the source sample rate, and retains the
+worker scoped to that playback, feeds the callback mono PCM16 at the source sample rate, and retains the
 original encoded bytes for the final artifact. Its input pipe is bounded to
 256 KiB; encoded and decoded audio are each bounded to 64 MiB. Cancellation
-closes the pipe/callback, drops a queued decoder and joins an admitted decoder. A transport or decoding failure
+closes the pipe/callback and joins that decoder. Spool reads, writes and cleanup also share a worker only within their playback. A transport or decoding failure
 never creates an artifact or automatically repeats a billed synthesis.
 
 Raw `audio/pcm` responses are wrapped in WAV for both streaming and ordinary
@@ -515,7 +516,7 @@ PCM artifacts retain all samples, and failed/cancelled streams release workers.
 - `POST /api/speech/synthesize` accepts JSON `{ "text": "..." }`, rejects malformed JSON or blank text before calling `SpeechService`, and returns raw audio bytes with the synthesized media type.
 - `GET /api/speech/playback/{playback_id}` streams transient framed PCM, independently of progress and Run event transports; an expired resource returns HTTP 410.
 - `server/_speech_routes.py` owns these routes. Transcription and synthesis progress streams and ordinary non-streaming speech requests cancel and drain inference when their accessor disconnects. Streaming responses, playback included, send `Cache-Control: no-store` and explicitly close their generators even when a socket send fails, releasing inference and spool readers without waiting for garbage collection (`tests/server/test_speech_endpoints.py`, `test_speech_disconnect.py`).
-- `GET /api/speech/artifacts/{artifact_id}` resolves metadata and validates the persisted speech artifact on the bounded artifact pool, then streams it through `FileResponse`.
+- `GET /api/speech/artifacts/{artifact_id}` resolves metadata and validates the persisted speech artifact on that artifact's worker, then streams it through `FileResponse`.
 - The built-in `generate_speech` Tool accepts only `text`; it returns a tool artifact payload from `SpeechArtifact.to_dict()` and intentionally exposes no model, provider, voice, format, or speed arguments.
 
 ## Artifacts

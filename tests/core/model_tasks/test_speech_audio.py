@@ -242,16 +242,14 @@ def test_parallel_streams_leave_shared_workers_available():
         # Isolate the limited executor from the suite's shared Event Loop.
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=2))
         remainder = asyncio.Event()
-        heard = [asyncio.Event(), asyncio.Event()]
-        queued = asyncio.Event()
+        heard = [asyncio.Event() for _ in range(3)]
         audio = b"\x00\x01" * 24_000
 
         async def request(index: int) -> bytes:
             async def chunks() -> AsyncIterator[bytes]:
-                if index == 2:
-                    queued.set()
                 yield audio
-                await remainder.wait()
+                if index < 2:
+                    await remainder.wait()
                 yield audio
 
             async def on_audio(_chunk: SpeechAudioChunk) -> None:
@@ -263,14 +261,11 @@ def test_parallel_streams_leave_shared_workers_available():
 
         requests = [asyncio.create_task(request(index)) for index in range(2)]
         try:
-            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in heard)), 1)
+            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in heard[:2])), 1)
             assert all(not task.done() for task in requests)
             assert await asyncio.wait_for(asyncio.to_thread(bytes, 1), 1) == b"\x00"
-            waiting = asyncio.create_task(request(2))
-            await asyncio.wait_for(queued.wait(), 1)
-            waiting.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(waiting, 1)
+            assert await asyncio.wait_for(request(2), 1) == audio + audio
+            assert heard[2].is_set()
             remainder.set()
             assert await asyncio.gather(*requests) == [audio + audio] * 2
         finally:
