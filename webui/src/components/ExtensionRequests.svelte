@@ -91,7 +91,7 @@
           const result = await listExtensionRequests();
           if (stopped) return;
           requests = result.requests;
-          if (selected && !requests.some((item) => item.id === selected.id))
+          if (selected && !requests.some((item) => sameRequest(item, selected)))
             selected = null;
         } catch (failure) {
           if (!stopped && selected) error = failure.message;
@@ -110,6 +110,14 @@
       stopped = true;
     };
   });
+
+  function sameRequest(current, request) {
+    return (
+      current != null &&
+      current.extension === request.extension &&
+      current.id === request.id
+    );
+  }
 
   function review(request) {
     selected = request;
@@ -172,13 +180,13 @@
         response,
       });
       if (stopped) return;
-      requests = requests.filter((item) => item.id !== request.id);
-      if (selected?.id === request.id) {
+      requests = requests.filter((item) => !sameRequest(item, request));
+      if (sameRequest(selected, request)) {
         selected = null;
         drafts = {};
       }
     } catch (failure) {
-      if (!stopped) error = failure.message;
+      if (!stopped && sameRequest(selected, request)) error = failure.message;
     } finally {
       busy = false;
     }
