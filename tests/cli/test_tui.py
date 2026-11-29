@@ -19,6 +19,7 @@ from websockets.frames import Close
 import cli.tui.conversation as conversation_module
 import cli.tui.transport as transport_module
 from cli._server_target import resolve_instance
+from cli.tui import _timers
 from cli.tui.app import ConversationApp
 from cli.tui.dialogs import Picker, TextDialog
 from cli.tui.drafts import draft_record
@@ -99,7 +100,7 @@ async def test_agent_roster_reconnect_retires_an_in_flight_catalog_read() -> Non
     app = SimpleNamespace(
         client=SimpleNamespace(rpc=rpc, events=events),
         suggestions=SimpleNamespace(invalidate=lambda: None),
-        set_timer=lambda *_: None,
+        run_worker=lambda *_, **__: None,
         _header=lambda: None,
         _start=lambda *_, **__: None,
         _load_requests=lambda: None,
@@ -287,18 +288,17 @@ def snapshot() -> JsonObject:
 
 
 @pytest.mark.asyncio
-async def test_chat_remains_available_when_optional_reads_fail() -> None:
+async def test_chat_remains_available_when_optional_reads_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class PartialServer(Server):
         failed = {"setup.get", "agent.list", "project.list", "chat.queue_list"}
         invalid_summary = True
-        reading_timeline = asyncio.Event()
 
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             if method in self.failed:
                 raise ClientError("Temporarily unavailable")
-            if method == "chat.timeline":
-                self.reading_timeline.set()
             if method == "session.get" and self.invalid_summary:
                 return {"session": ["outdated"]}
             return await super().rpc(method, params)
@@ -306,14 +306,36 @@ async def test_chat_remains_available_when_optional_reads_fail() -> None:
     server = PartialServer()
     server.items = [{"id": "msg-test", "type": "user", "content": "Existing message"}]
     app = ConversationApp(server, setup_state={})
-    async with app.run_test(size=(100, 35)) as pilot:
-        await pilot.pause()
+    bootstrap = app.navigation.bootstrap
+    attempts: asyncio.Queue[None] = asyncio.Queue()
+
+    async def observe_bootstrap() -> None:
+        try:
+            await bootstrap()
+        finally:
+            attempts.put_nowait(None)
+
+    refresh_due = asyncio.Event()
+    resume_ui = asyncio.Event()
+
+    async def advance_refresh(delay: float) -> None:
+        if delay == 0.2:
+            refresh_due.set()
+            await resume_ui.wait()
+        else:
+            await asyncio.sleep(delay)
+
+    monkeypatch.setattr(_timers, "sleep", advance_refresh)
+    monkeypatch.setattr(app.navigation, "bootstrap", observe_bootstrap)
+    async with app.run_test(size=(100, 35)), asyncio.timeout(5):
+        await attempts.get()
         assert app.conversation is None
+        assert app.navigation.retry_bootstrap
         server.failed.remove("agent.list")
         await server.bus.put({"type": "connection_ready"})
-        async with asyncio.timeout(5):
-            await server.reading_timeline.wait()
-        await pilot.pause()
+        await refresh_due.wait()
+        resume_ui.set()
+        await attempts.get()
         view = app.conversation
         assert view is not None and view.session == "session-one"
         assert [item["id"] for item in view.items] == ["msg-test"]

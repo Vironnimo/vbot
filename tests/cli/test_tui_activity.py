@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, override
 
@@ -66,6 +67,22 @@ async def test_status_row_follows_the_server_reported_session_activity(
         await server.bus.put({"type": "session_activity_changed", "payload": working})
         await server.bus.put({"type": "connection_ready", "session_activity": []})
         await pilot.pause()
+        assert app._status_message(view) == ("", "info")
+
+        now = 0.0
+        redraws: list[Callable[[], None]] = []
+        monkeypatch.setattr("cli.tui.app.monotonic", lambda: now)
+        monkeypatch.setattr(
+            "cli.tui.app.call_after", lambda owner, delay, callback: redraws.append(callback)
+        )
+        app._notice("First notice")
+        now = 3.0
+        app._notice("Second notice")
+        now = 6.0
+        redraws[0]()
+        assert app._status_message(view) == ("Second notice", "info")
+        now = 9.0
+        redraws[1]()
         assert app._status_message(view) == ("", "info")
 
 

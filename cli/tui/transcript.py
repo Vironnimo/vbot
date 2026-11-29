@@ -30,6 +30,7 @@ from textual.scroll_view import ScrollView
 from textual.selection import Selection
 from textual.strip import Strip
 
+from cli.tui._timers import call_after
 from cli.tui.rendering import (
     item_text,
     tool_detail,
@@ -502,7 +503,7 @@ class Transcript(ScrollView, can_focus=True):
     def _schedule_measure(self) -> None:
         if not self._measure_scheduled and any(not row.exact for row in self._rows):
             self._measure_scheduled = True
-            self.set_timer(0.05, self._measure_some)
+            call_after(self, 0.05, self._measure_some)
 
     def _measure_some(self) -> None:
         """Turn estimates into exact heights near the viewport first, off-screen."""
