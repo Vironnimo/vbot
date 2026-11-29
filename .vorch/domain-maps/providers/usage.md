@@ -35,7 +35,7 @@ All store I/O runs on the database's worker pool, off the Event Loop; the sample
 
 ## Concurrency, cache, and failures
 
-Fetchers fan out concurrently. Each has a bounded timeout and fails open into its own snapshot: timeout, HTTP status, unsupported/invalid shape, or generic unavailable. One Provider cannot fail siblings. An unrepresentable optional duration, reset time or numeric projection is omitted while other valid measurements remain available.
+Account selection, credential setup and OAuth metadata reads run on the local Provider access workers. Fetchers fan out concurrently on the Event Loop. Each has a bounded timeout and fails open into its own snapshot: timeout, HTTP status, unsupported/invalid shape, or generic unavailable. One Provider cannot fail siblings. An unrepresentable optional duration, reset time or numeric projection is omitted while other valid measurements remain available.
 
 Successful snapshots cache per exact Connection+Account target for 10 seconds, or longer where a Provider sets a polling floor (`_MIN_CACHE_TTL_SECONDS`: Ollama Cloud 60 seconds); error snapshots for 60 seconds. A per-target async lock coalesces concurrent cache misses so multiple browser windows and the automatic collector do not multiply outbound requests. Each report owns its windows list. The service caches normalized snapshots, never raw OAuth tokens.
 

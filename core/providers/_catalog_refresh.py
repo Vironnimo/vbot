@@ -30,6 +30,7 @@ from core.models.models_dev import (
 )
 from core.providers.account_catalogs import WORKSPACE_CATALOG_PROVIDERS
 from core.providers.accounts import Account, ConnectionRef, split_connection_id
+from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import NetworkError, ProviderError
 from core.providers.providers import ConnectionConfig
 from core.providers.token_getter import (
@@ -41,14 +42,13 @@ from core.utils.errors import ConfigError, VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.providers.runtime import ProviderRuntime
 
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("providers.catalog_refresh")
-_CATALOG_READ_WORKERS = BoundedWorkerPool(name="catalog-access", max_workers=4)
 # Automatic sweeps make one attempt per Connection, then throttle from completion.
 LOCAL_CATALOG_REFRESH_TTL_SECONDS = 30.0
 EXTERNAL_CATALOG_REFRESH_TTL_SECONDS = 3600.0
@@ -178,7 +178,7 @@ async def refresh_account_catalogs(
     async with runtime._account_catalog_lock:
         if runtime._catalog_refresh_closed:
             return []
-        targets = await _CATALOG_READ_WORKERS.run(_account_catalog_targets, runtime, provider_id)
+        targets = await PROVIDER_ACCESS_WORKERS.run(_account_catalog_targets, runtime, provider_id)
         errors: list[JsonObject] = []
         changed = False
         limit = asyncio.Semaphore(4)
@@ -206,12 +206,12 @@ async def refresh_account_catalogs(
                         token, ids = await discovery.fetch_account_model_ids(
                             provider, connection, credential
                         )
-                observed = await _CATALOG_READ_WORKERS.run(
+                observed = await PROVIDER_ACCESS_WORKERS.run(
                     runtime._credentials.account_catalog_fingerprint, account, used_token=token
                 )
                 if observed is None or observed != fingerprint:
                     return
-                updated = await _CATALOG_READ_WORKERS.run(
+                updated = await PROVIDER_ACCESS_WORKERS.run(
                     catalogs.replace, account, fingerprint, ids
                 )
                 changed |= updated
@@ -256,7 +256,7 @@ async def maybe_refresh_local_catalogs(runtime: ProviderRuntime, *, force: bool 
             return
         targets = [
             target
-            for target in await _CATALOG_READ_WORKERS.run(runtime._auto_refresh_targets)
+            for target in await PROVIDER_ACCESS_WORKERS.run(runtime._auto_refresh_targets)
             if target[2].type != "external"
         ]
         if not targets:
@@ -267,7 +267,7 @@ async def maybe_refresh_local_catalogs(runtime: ProviderRuntime, *, force: bool 
             for provider_id, provider, connection in targets:
                 connection_id = f"{provider_id}:{connection.id}"
                 try:
-                    credential_value = await _CATALOG_READ_WORKERS.run(
+                    credential_value = await PROVIDER_ACCESS_WORKERS.run(
                         runtime._credentials.get_credentials,
                         provider_id,
                         connection_id,
@@ -357,7 +357,7 @@ async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
         try:
             targets = [
                 target
-                for target in await _CATALOG_READ_WORKERS.run(runtime._auto_refresh_targets)
+                for target in await PROVIDER_ACCESS_WORKERS.run(runtime._auto_refresh_targets)
                 if target[2].type == "external"
             ]
         except Exception as error:
@@ -413,12 +413,20 @@ async def refresh_external_connection(
     connection, _account = runtime._connection_config(provider, connection_id)
     if connection.type != "external":
         raise ConfigError("Connection does not use an external login")
-    if not runtime._credentials.is_usable(provider_id, connection_id):
-        return {"connected": False, "status": "disabled"}
     key = f"{provider_id}:{connection.id}"
     async with runtime._external_refresh_lock:
         if runtime._catalog_refresh_closed:
             raise ConfigError("Provider catalog refresh is shutting down")
+        sessions = runtime._claude_sessions
+        if not await PROVIDER_ACCESS_WORKERS.run(
+            runtime._credentials.is_usable, provider_id, connection_id
+        ):
+            return {"connected": False, "status": "disabled"}
+        if (
+            sessions is not runtime._claude_sessions
+            or runtime._providers.get(provider_id) is not provider
+        ):
+            raise ConfigError("External Connection changed during login check; retry the check")
         previous_check = runtime._external_refresh_at.get(key)
         if (
             not force
@@ -426,7 +434,6 @@ async def refresh_external_connection(
             and _external_now() - previous_check < EXTERNAL_CATALOG_REFRESH_TTL_SECONDS
         ):
             return runtime.external_connection_status(provider_id, connection_id)
-        sessions = runtime._claude_sessions
         checked = False
         try:
             # Starting native code and querying every Model can take tens of
@@ -843,7 +850,7 @@ async def _refresh_provider_model_db(
         if errors:
             raise ConfigError(str(errors[0]["error"]))
         raise ConfigError(
-            await _CATALOG_READ_WORKERS.run(
+            await PROVIDER_ACCESS_WORKERS.run(
                 _no_refreshable_connection_message, runtime, provider_id, provider
             ),
         )
@@ -936,7 +943,7 @@ async def _refresh_provider_connections(
             continue
         connection_id = f"{provider_id}:{connection.id}"
         requires_credentials = getattr(connection, "catalog_requires_credentials", True)
-        if requires_credentials and not await _CATALOG_READ_WORKERS.run(
+        if requires_credentials and not await PROVIDER_ACCESS_WORKERS.run(
             runtime._credentials.is_usable, provider_id, connection_id
         ):
             continue
@@ -1033,7 +1040,7 @@ async def _reload_runtime_model_registry(
     return await runtime._models.reload_async(
         system_resources_dir,
         runtime_models_dir=runtime._storage.layout.models,
-        custom_providers=await _CATALOG_READ_WORKERS.run(
+        custom_providers=await PROVIDER_ACCESS_WORKERS.run(
             runtime._storage.load_custom_providers_settings
         ),
     )
@@ -1078,7 +1085,7 @@ async def _runtime_provider_credential(
 ) -> AsyncIterator[str | TokenGetter]:
     if connection.type != "oauth" or connection.oauth is None:
         yield str(
-            await _CATALOG_READ_WORKERS.run(
+            await PROVIDER_ACCESS_WORKERS.run(
                 runtime._credentials.get_credentials, provider_id, connection_id
             )
         )
@@ -1086,7 +1093,7 @@ async def _runtime_provider_credential(
 
     token_store = runtime._token_store
     _local_connection_id, requested_account_id = split_connection_id(provider_id, connection_id)
-    account_id = await _CATALOG_READ_WORKERS.run(
+    account_id = await PROVIDER_ACCESS_WORKERS.run(
         runtime._credentials.resolve_account_id,
         provider_id,
         connection.id,
@@ -1131,7 +1138,7 @@ async def discovery_credential(
     )
     async with credential_context as credential_value:
         yield (
-            await _CATALOG_READ_WORKERS.run(
+            await PROVIDER_ACCESS_WORKERS.run(
                 _copilot_discovery_connection, runtime, provider_id, connection_id, connection
             ),
             credential_value,

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import UTC, datetime
+from functools import wraps
 from typing import Any
 
 import pytest
@@ -791,13 +793,36 @@ async def test_report_coalesces_concurrent_fetches_per_connection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_report_fans_out_across_providers_failing_open() -> None:
+async def test_report_fans_out_across_providers_failing_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # OpenAI succeeds, Copilot returns 401, MiniMax succeeds.
     transport = FakeTransport(
         {**USAGE_RESPONSES, "copilot_internal/user": FakeResponse(status_code=401)}
     )
 
-    report = await _report(transport, "openai", "github-copilot", "minimax")
+    runtime = usage_runtime("openai", "github-copilot", "minimax")
+    loop_thread = threading.get_ident()
+
+    def require_worker(call: Any) -> Any:
+        @wraps(call)
+        def checked(*args: Any) -> Any:
+            assert threading.get_ident() != loop_thread
+            return call(*args)
+
+        return checked
+
+    for owner, methods in (
+        (runtime.provider_credentials, ("is_usable", "resolve_account_id")),
+        (runtime, ("get_connection_token_getter", "get_connection_token_extra")),
+    ):
+        for method in methods:
+            monkeypatch.setattr(owner, method, require_worker(getattr(owner, method)))
+    service = ProviderUsageService(runtime, transport=transport)
+    try:
+        report = await service.report()
+    finally:
+        await service.aclose()
 
     by_connection = {snapshot.connection: snapshot for snapshot in report.providers}
     assert set(by_connection) == {

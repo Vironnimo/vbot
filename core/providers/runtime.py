@@ -31,7 +31,7 @@ from core.providers.adapter import ModelLookup, ProviderAdapter, is_local_provid
 from core.providers.adapter_types import ADAPTER_TYPES as ADAPTER_TYPES
 from core.providers.adapter_types import adapter_type_for_config
 from core.providers.claude_agent import ClaudeAgentAdapter, ClaudeAgentSessions
-from core.providers.credentials import ProviderCredentialResolver
+from core.providers.credentials import PROVIDER_ACCESS_WORKERS, ProviderCredentialResolver
 from core.providers.github_copilot import GitHubCopilotAdapter
 from core.providers.http import ProviderHTTPTransports, ProviderHTTPTransportScope
 from core.providers.lmstudio import LMStudioAdapter
@@ -619,9 +619,10 @@ class ProviderRuntime:
             raise ConfigError("Provider does not support an external login")
         sessions = self._claude_sessions
         result = await sessions.probe()
-        if sessions is not self._claude_sessions or not self._credentials.is_usable(
-            provider_id, f"{provider_id}:{connection.id}"
-        ):
+        usable = await PROVIDER_ACCESS_WORKERS.run(
+            self._credentials.is_usable, provider_id, f"{provider_id}:{connection.id}"
+        )
+        if sessions is not self._claude_sessions or not usable:
             raise ConfigError("External Connection changed during login check; retry the check")
         if result.get("status") == "busy":
             previous = self._external_status.get(f"{provider_id}:{connection.id}", {})
