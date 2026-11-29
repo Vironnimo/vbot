@@ -14,6 +14,7 @@ import pytest
 from core.providers import _claude_agent_sessions as sessions_module
 from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import ClaudeAgentSessions, NativeSession
+from core.providers._native_agent_wire import Conversation
 from core.providers.errors import ProviderError
 from core.storage import TemporaryFileManager
 from tests.core.providers.claude_agent_test_support import (
@@ -26,6 +27,73 @@ from tests.core.providers.claude_agent_test_support import (
 from tests.core.providers.claude_agent_test_support import (
     native_registry as native_registry,
 )
+
+
+@pytest.mark.asyncio
+async def test_same_conversation_waiter_keeps_its_process_after_a_cancelled_turn(
+    native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    monkeypatch.setattr(sessions_module, "MAX_SESSIONS", 1)
+
+    class HoldingNative(FakeNative):
+        @override
+        async def send(self, blocks: list[dict], *, priority: bool = False) -> None:
+            if self is FakeNative.instances[0]:
+                entered.set()
+                await asyncio.Event().wait()
+            await super().send(blocks, priority=priority)
+
+    sessions = ClaudeAgentSessions(native_factory=HoldingNative)  # type: ignore[arg-type]
+
+    async def turn(session_id: str) -> list[dict]:
+        conversation = Conversation(None, "a", session_id, None, "subscription")
+        return [
+            chunk
+            async for chunk in sessions.stream(
+                conversation=conversation,
+                messages=MESSAGES,
+                system="",
+                model="opus",
+                tools=[],
+                controls={},
+            )
+        ]
+
+    first = asyncio.create_task(turn("s"))
+    try:
+        await entered.wait()
+        # Run to the first await: the existing conversation's admission lock.
+        following = asyncio.create_task(turn("s"), eager_start=True)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert (await following)[-1]["type"] == "finish"
+        assert (await turn("another"))[-1]["type"] == "finish"
+        assert len(FakeNative.instances) == 3 and FakeNative.instances[1].closed
+    finally:
+        await sessions.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["catalog", "usage"])
+async def test_probe_cleanup_failure_releases_its_process_slot(
+    native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch, probe: str
+) -> None:
+    monkeypatch.setattr(sessions_module, "MAX_SESSIONS", 1)
+    stop = FakeNative.stop
+
+    async def failed_cleanup(native: FakeNative) -> None:
+        await stop(native)
+        raise OSError("Native cleanup failed")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(FakeNative, "stop", failed_cleanup)
+        if probe == "catalog":
+            assert (await native_registry.probe())["status"] == "unavailable"
+        else:
+            await native_registry.probe_usage()
+    assert (await native_registry.probe())["connected"]
 
 
 @pytest.mark.asyncio

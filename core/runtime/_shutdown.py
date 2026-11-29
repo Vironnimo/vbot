@@ -4,8 +4,8 @@ Every step runs even when an earlier one fails: a failed step is logged with
 its name and traceback while logging is still open, and shutdown continues.
 Service references are cleared and logging is closed in every case. Only then
 is a single failure re-raised unchanged, or several as one ``ExceptionGroup``.
-Cancellation and other ``BaseException``s are not collected: they end the
-remaining steps and propagate once references are cleared and logging closed.
+A child operation's cancellation is a local step failure. Cancellation of the
+shutdown task itself and other control-flow exceptions propagate after release.
 A failed start runs the same synchronous steps for whatever it had built, but
 only logs their failures: the startup error is the one its caller re-raises.
 """
@@ -64,7 +64,7 @@ def _run_synchronous_steps(runtime: Runtime) -> list[tuple[str, Exception]]:
                 continue
             try:
                 step.stop()
-            except Exception as error:
+            except (Exception, asyncio.CancelledError) as error:
                 _record_failure(failures, step.name, error)
     finally:
         _release(runtime, failures)
@@ -74,6 +74,7 @@ def _run_synchronous_steps(runtime: Runtime) -> list[tuple[str, Exception]]:
 async def run_shutdown_async(runtime: Runtime) -> None:
     """Run every asynchronous shutdown step, release the Runtime, then report failures."""
     runtime._log_shutdown()
+    closing = asyncio.current_task()
     failures: list[tuple[str, Exception]] = []
     try:
         for step in _steps(runtime):
@@ -83,6 +84,10 @@ async def run_shutdown_async(runtime: Runtime) -> None:
                 result = step.aclose()
                 if inspect.isawaitable(result):
                     await result
+            except asyncio.CancelledError as error:
+                if closing is not None and closing.cancelling():
+                    raise
+                _record_failure(failures, step.name, error)
             except Exception as error:
                 _record_failure(failures, step.name, error)
     finally:
@@ -247,9 +252,16 @@ def _withdraw_readiness(runtime: Runtime) -> None:
     runtime._started = False
 
 
-def _record_failure(failures: list[tuple[str, Exception]], step: str, error: Exception) -> None:
+def _record_failure(
+    failures: list[tuple[str, Exception]], step: str, error: Exception | asyncio.CancelledError
+) -> None:
     _LOGGER.error("Runtime shutdown step failed (step=%s)", step, exc_info=error)
-    failures.append((step, error))
+    if isinstance(error, asyncio.CancelledError):
+        failure = RuntimeError(f"Runtime shutdown step was cancelled: {step}")
+        failure.__cause__ = error
+        failures.append((step, failure))
+    else:
+        failures.append((step, error))
 
 
 def _release(runtime: Runtime, failures: list[tuple[str, Exception]]) -> None:

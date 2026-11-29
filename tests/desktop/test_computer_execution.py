@@ -118,12 +118,22 @@ async def test_disconnect_interrupts_native_input_and_fences_queued_operations()
     assert target.closed
 
 
-async def test_cancelled_native_close_finishes_resource_cleanup() -> None:
+@pytest.mark.parametrize("close_fails_once", [False, True])
+async def test_cancelled_native_close_finishes_resource_cleanup(close_fails_once: bool) -> None:
     entered = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
 
     class DelayedTarget(FakeTarget):
+        close_attempts = 0
+
+        @override
+        def close(self) -> None:
+            self.close_attempts += 1
+            if close_fails_once and self.close_attempts == 1:
+                raise OSError("native resource unavailable")
+            super().close()
+
         @override
         def release_all(self) -> None:
             loop.call_soon_threadsafe(entered.set)
@@ -154,6 +164,8 @@ async def test_cancelled_native_close_finishes_resource_cleanup() -> None:
     with pytest.raises(asyncio.CancelledError):
         await closing
     await computer.close()
+    await computer.close()
+    assert target.close_attempts == 1 + int(close_fails_once)
     assert target.closed and hotkeys[0].closed
     assert target.released > 0 and target.activity[-1] is False
 

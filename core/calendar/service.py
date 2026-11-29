@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import datetime, time, timedelta, tzinfo
 from pathlib import Path
+from time import monotonic
 from typing import Any, override
 
 from core.calendar._events import (
@@ -132,6 +133,7 @@ class CalendarService(CalendarProjection):
         self._invalid_event_entries: list[Any] = []
         self._storage_load_error: str | None = None
         self._events_loaded = False
+        self._retry_load_after = 0.0
         # The file holds the events of an earlier vBot version: the next save replaces it.
         self._replace_legacy_document = False
         self._changed_callbacks: set[Callable[[], None]] = set()
@@ -250,12 +252,11 @@ class CalendarService(CalendarProjection):
         return event
 
     async def load(self, *, allow_degraded: bool = False) -> None:
-        """Load once off the Event Loop before live reads or edits."""
+        """Load off the Event Loop, retrying an unavailable catalog at a bounded rate."""
         async with self._load_lock:
-            if not self._events_loaded:
-                await _CALENDAR_WORKERS.run(
-                    self._ensure_events_loaded, allow_degraded=allow_degraded
-                )
+            retry = self._storage_load_error is not None and monotonic() >= self._retry_load_after
+            if not self._events_loaded or retry:
+                await _CALENDAR_WORKERS.run(self._load_catalog, allow_degraded=allow_degraded)
             else:
                 self._ensure_events_loaded(allow_degraded=allow_degraded)
 
@@ -791,6 +792,9 @@ class CalendarService(CalendarProjection):
         if self._events_loaded:
             super()._ensure_events_loaded(allow_degraded=allow_degraded)
             return
+        self._load_catalog(allow_degraded=allow_degraded)
+
+    def _load_catalog(self, *, allow_degraded: bool) -> None:
         try:
             self._events = self._load_events()
             self._storage_load_error = None
@@ -804,9 +808,11 @@ class CalendarService(CalendarProjection):
         """Keep the runtime available while preventing writes over unreadable data."""
         self._events = {}
         self._invalid_event_entries = []
+        if self._storage_load_error != str(error):
+            _LOGGER.error("Calendar storage is invalid; mutations are disabled: %s", error)
         self._storage_load_error = str(error)
         self._events_loaded = True
-        _LOGGER.error("Calendar storage is invalid; mutations are disabled: %s", error)
+        self._retry_load_after = monotonic() + 30
 
     def _ensure_storage_exists(self) -> None:
         try:

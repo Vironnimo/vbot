@@ -185,9 +185,10 @@ def render_memory_files(
             memory_tool=memory_tool,
             on_read=on_read,
         )
-        sections.append(
-            f"# Project: {quote_external_value(project_context.project_id)}\n\n{project_memory}"
-        )
+        if project_memory:
+            sections.append(
+                f"# Project: {quote_external_value(project_context.project_id)}\n\n{project_memory}"
+            )
     return "\n\n".join(section for section in sections if section)
 
 

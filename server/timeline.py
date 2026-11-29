@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 from collections.abc import AsyncGenerator, Sequence
 from time import monotonic
 from typing import Any, cast, override
 
 from core.chat.messages import ChatMessage
 from core.chat.timeline import history_timeline, history_tool_call
-from core.runs import Run, RunTimeline
+from core.runs import Run, RunStatus, RunTimeline
 from core.sessions import SessionAddress
 from core.utils.workers import finish_despite_cancel
 from server._http_dependencies import StreamingResponse
@@ -33,6 +34,7 @@ JsonObject = dict[str, Any]
 TIMELINE_VERSION = 1
 TIMELINE_BATCH_INTERVAL_SECONDS = 0.05
 _sleep = asyncio.sleep
+_LOGGER = logging.getLogger("vbot.server.timeline")
 
 
 def window_timeline_items(items: list[JsonObject], limit: int) -> list[JsonObject]:
@@ -131,9 +133,14 @@ def capture_run_timeline(run: Run, projection: RunTimeline | None = None) -> Jso
     projection = projection or run.timeline
     if projection is None:
         return None
+    terminal = run.status != RunStatus.RUNNING
+    if terminal:
+        # An attached reader can still hold the last good projection when
+        # applying the terminal event failed. Settle its visible children too.
+        projection.finish_history(run.status.value)
     return {
         "run_id": run.id,
-        "sequence": projection.sequence,
+        "sequence": run.last_sequence if terminal else projection.sequence,
         "items": _with_tool_call_counts(projection.snapshot(), {run.id: run.tool_call_count}),
         "state": {
             **copy.deepcopy(projection.state),
@@ -144,7 +151,7 @@ def capture_run_timeline(run: Run, projection: RunTimeline | None = None) -> Jso
             "iteration_count": projection.run["iterationCount"],
             "started_at": projection.run["startTimestamp"],
         },
-        "terminal": projection.run["status"] != "running",
+        "terminal": terminal,
     }
 
 
@@ -276,7 +283,13 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
                     "run_cancelled",
                     "run_interrupted",
                 }:
-                    fallback.apply(event.to_dict())
+                    try:
+                        fallback.apply(event.to_dict())
+                    except Exception:
+                        _LOGGER.exception(
+                            "Could not project retained terminal event for Run %s", run.id
+                        )
+            fallback.finish_history(run.status.value)
             items.extend(fallback.snapshot())
         snapshot = {
             "run_id": run.id,
@@ -498,7 +511,9 @@ async def _public_frame(
         JsonObject,
         await remove_opaque_provider_metadata_async(data, file_delivery=state.file_delivery),
     )
-    _synchronize_public_text(result)
+    for field in ("items", "children", "child_updates"):
+        if field in result:
+            _synchronize_public_text(result[field])
     if include_file_urls:
         candidates = file_url_candidates(result)
         result["file_urls"] = (
@@ -516,22 +531,19 @@ async def _public_frame(
     )
 
 
-def _synchronize_public_text(value: Any) -> None:
-    """A text node displays the same signed content as its canonical Message."""
-    if isinstance(value, list):
-        for item in value:
-            _synchronize_public_text(item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            _synchronize_public_text(item)
-        if value.get("type") != "assistant_output":
-            return
-        target = value.get("set", value)
+def _synchronize_public_text(items: list[JsonObject]) -> None:
+    """Copy signed text only into Timeline nodes and their patches."""
+    for item in items:
+        if item.get("type") == "assistant_run":
+            _synchronize_public_text(item["items"])
+        if item.get("type") != "assistant_output":
+            continue
+        target = item.get("set", item)
         messages = target.get("messages") or []
         if messages and isinstance(messages[-1].get("content"), str):
             target["content"] = messages[-1]["content"]
-            if isinstance(value.get("append"), dict):
-                value["append"].pop("content", None)
+            if isinstance(item.get("append"), dict):
+                item["append"].pop("content", None)
 
 
 def _frame(kind: str, data: JsonObject) -> str:

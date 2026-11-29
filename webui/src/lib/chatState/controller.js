@@ -156,7 +156,9 @@ export function createChatController({
         reread.add(sessionState);
     }
     for (const session of reread)
-      void loadHistoryForSession(session.agentId, session.sessionId);
+      void loadHistoryForSession(session.agentId, session.sessionId, {
+        background: true,
+      });
   }
 
   function errorMessage(error) {
@@ -653,6 +655,7 @@ export function createChatController({
         void loadHistoryForSession(
           sessionState.agentId,
           sessionState.sessionId,
+          { background: true },
         );
         if (readsInFull) {
           continue;

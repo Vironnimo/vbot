@@ -393,8 +393,26 @@ async def test_codex_websocket_requires_final_output_evidence_for_continuation(
 
 
 @pytest.mark.asyncio
-async def test_closing_a_partial_codex_stream_releases_the_socket_for_the_next_request() -> None:
+@pytest.mark.parametrize("close_outcome", ["closed", "cancelled", "failed"])
+async def test_closing_a_partial_codex_stream_releases_the_socket_for_the_next_request(
+    close_outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     partial = FakeCodexWebSocket([[{"type": "response.output_text.delta", "delta": "partial"}]])
+    closing = asyncio.Event()
+    if close_outcome != "closed":
+
+        class Transport:
+            def abort(self) -> None:
+                partial.closed = True
+
+        async def stalled_close() -> None:
+            closing.set()
+            if close_outcome == "failed":
+                raise OSError("close handshake failed")
+            await asyncio.Future[None]()
+
+        monkeypatch.setattr(partial, "transport", Transport(), raising=False)
+        monkeypatch.setattr(partial, "close", stalled_close)
     replacement = FakeCodexWebSocket([_final_turn("resp_2")])
     connector = FakeCodexWebSocketConnector([partial, replacement])
     adapter = codex_adapter(responses_websocket_connect=connector)
@@ -404,7 +422,14 @@ async def test_closing_a_partial_codex_stream_releases_the_socket_for_the_next_r
     )
     try:
         assert await anext(stream) == {"type": "content_delta", "text": "partial"}
-        await stream.aclose()
+        if close_outcome == "cancelled":
+            close_task = asyncio.ensure_future(stream.aclose())
+            await closing.wait()
+            close_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await close_task
+        else:
+            await stream.aclose()
         assert partial.closed is True
 
         # A socket lock left held by the abandoned stream would block this request.

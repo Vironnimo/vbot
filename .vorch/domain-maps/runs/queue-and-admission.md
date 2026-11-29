@@ -51,6 +51,8 @@ At most `DEFAULT_WAITING_WORK_LIMIT` (32) tasks may wait system-wide, across que
 
 ## Durable ordinary Accessor input
 
+Chat serializes submissions sharing an input id or an existing Session. Independent Sessions can submit while another waits for its Run admission. A queued-item preparer, validator or withdrawal callback that reports cancellation settles that item and lets the Queue advance. Once a steering append commits, a failed live notification cannot leave the input queued to execute again.
+
 Sessions owns accepted input identities and state (`sessions/owned-execution.md` -> Ordinary Accessor inputs). Chat owns their serializable execution context (`core/chat/_accessor_inputs.py`); the Run manager remains the only Queue and admission owner. `enqueue(..., persist_input=...)` checks capacity/guards and commits acceptance before installing its live projection. Cancellation after admission settles persistence plus projection; losing the RPC response permits the same input id to be retried.
 
 Chat's async Queue mutations serialize the receipt write and RAM change through `queued_input_mutation`; acquiring that boundary remains cancellable. Use `clear_queued_async` when withdrawing work that can contain accepted inputs. Shutdown only discards live projections. Receipt claims commit with native Run admission, and selected input claims commit with their User-message append, so neither restart boundary can execute one input twice. Already-started Runs retain normal interruption recovery.

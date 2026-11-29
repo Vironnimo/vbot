@@ -496,9 +496,11 @@ def _capture_config_backup_locked(
     for path, (content, _mode) in sorted(contents.items()):
         _store_object(root, files[path].sha256, content)
     backups, unreadable = _scan(data_dir)
-    if backups and backups[0].files == files:
-        return None
     moment = datetime.now(UTC) if now is None else now
+    if backups and backups[0].files == files:
+        # A previous capture may have published its manifest before retention failed.
+        _prune(root, backups, unreadable=unreadable, now=moment, keep=keep)
+        return None
     backup = ConfigBackup(
         backup_id=f"{moment.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}",
         created_at=format_canonical_timestamp(moment),

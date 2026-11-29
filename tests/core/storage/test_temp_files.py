@@ -363,7 +363,9 @@ def test_start_sweeps_expired_crash_leftovers(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_periodic_sweep_and_async_close(tmp_path: Path) -> None:
+async def test_periodic_sweep_and_async_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     manager = TemporaryFileManager(
         tmp_path,
         retention={"subagents": timedelta(milliseconds=1)},
@@ -373,12 +375,24 @@ async def test_periodic_sweep_and_async_close(tmp_path: Path) -> None:
     lease.finish()
     _age(lease.path, seconds=1)
 
+    sweep = temp_files_module._SWEEP_WORKERS.run
+    completed = asyncio.Event()
+    attempts = 0
+
+    async def fail_first_sweep(*args: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("can't start new thread")
+        await sweep(*args)
+        completed.set()
+
+    monkeypatch.setattr(temp_files_module._SWEEP_WORKERS, "run", fail_first_sweep)
     manager.start()
-    for _ in range(20):
-        if not lease.path.exists():
-            break
-        await asyncio.sleep(0.01)
-    await manager.aclose()
+    try:
+        await asyncio.wait_for(completed.wait(), timeout=5)
+    finally:
+        await manager.aclose()
 
     assert not lease.path.exists()
 

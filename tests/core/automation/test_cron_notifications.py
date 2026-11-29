@@ -21,6 +21,7 @@ from core.automation.cron import (
     CronStorageError,
 )
 from core.channels import ChannelError
+from core.database import DatabaseUnavailableError
 from core.runs import RunStatus
 from tests.core.automation.cron_test_support import FakeChats, make_service, scripted_runs
 
@@ -116,9 +117,11 @@ async def test_notifications_survive_restart_without_repeating_a_completed_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [CronStorageError("disk"), DatabaseUnavailableError("busy")])
 async def test_failure_alerts_retry_after_stop_and_a_failed_claim_never_sends(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
 ) -> None:
     service, trigger = make_service(tmp_path)
     chats = FakeChats()
@@ -140,7 +143,7 @@ async def test_failure_alerts_retry_after_stop_and_a_failed_claim_never_sends(
     await service.retry_delivery(job.id)
     save = service._save_jobs_async
     with monkeypatch.context() as patch:
-        patch.setattr(service, "_save_jobs_async", AsyncMock(side_effect=CronStorageError("disk")))
+        patch.setattr(service, "_save_jobs_async", AsyncMock(side_effect=error))
         await service._notifications.flush()
     assert chats.sent == []
     # Once the disk recovers, both alerts remain; no extra Model call is needed.
@@ -439,8 +442,9 @@ async def test_slow_delivery_never_holds_a_cron_run_slot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["stopped-channel", "preparation-failure"])
 async def test_a_waiting_notification_holds_back_only_its_own_chat(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     service, trigger = make_service(tmp_path)
     chats = FakeChats(owners={"tg-main": "agent-one", "tg-other": "agent-one"})
@@ -451,7 +455,7 @@ async def test_a_waiting_notification_holds_back_only_its_own_chat(
     async def send(
         channel_id: str, message: str, platform_target: str, **kwargs: str | None
     ) -> None:
-        if channel_id in stopped:
+        if fault == "stopped-channel" and channel_id in stopped:
             raise ChannelError("Channel is stopped", possibly_delivered=False)
         await original_send(channel_id, message, platform_target, **kwargs)
 
@@ -475,9 +479,18 @@ async def test_a_waiting_notification_holds_back_only_its_own_chat(
     await service.update_job(job.id, delivery=other)
     await service._execution._trigger_job_run(service.get_job(job.id))
 
+    if fault == "preparation-failure":
+        masker = service._secret_masker()
+
+        def mask(text: str) -> str:
+            if "First." in text and stopped:
+                raise OSError("masker unavailable")
+            return masker.mask(text)
+
+        monkeypatch.setattr(service, "_secret_masker", lambda: SimpleNamespace(mask=mask))
     await service._notifications.flush()
 
-    # The stopped chat keeps its messages in order; another chat is not held back.
+    # A failed preparation or a stopped chat holds back only its own messages.
     assert chats.sent == [("tg-other", "Elsewhere.", "chat-9", None)]
     assert service.get_job(job.id).delivery_progress()["waiting"] == 2
     stopped.clear()

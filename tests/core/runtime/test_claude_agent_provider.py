@@ -206,7 +206,9 @@ async def test_busy_native_discovery_preserves_readiness_catalog_and_reachabilit
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "busy_path", [None, "background", "manual"], ids=["ready", "background-busy", "manual-busy"]
+    "busy_path",
+    [None, "background", "manual", "enumeration"],
+    ids=["ready", "background-busy", "manual-busy", "unavailable-registry"],
 )
 async def test_native_background_checks_are_hourly_and_never_part_of_listing_sweeps(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
@@ -231,14 +233,26 @@ async def test_native_background_checks_are_hourly_and_never_part_of_listing_swe
     assert native.probes == 0
 
     ready = native.result
-    busy_probes = int(busy_path is not None)
-    if busy_path is not None:
+    busy_probes = int(busy_path in {"background", "manual"})
+    if busy_probes:
         native.result = {"connected": False, "status": "busy", "message": "Synthetic busy"}
     if busy_path == "manual":
         with pytest.raises(ConfigError, match="Synthetic busy"):
             await runtime.refresh_model_database(provider_id=PROVIDER)
         assert native.probes == 1
         native.result = ready
+    operations = runtime._provider_operations()
+    if busy_path == "enumeration":
+        with monkeypatch.context() as retry:
+
+            def unavailable() -> list[Any]:
+                raise OSError("Catalog unavailable")
+
+            retry.setattr(operations, "_auto_refresh_targets", unavailable)
+            task = runtime.start_external_catalog_refresh()
+            assert await sleeps.get() == _catalog_refresh.EXTERNAL_CATALOG_RETRY_SECONDS
+            assert native.probes == 0
+        wake.put_nowait(None)
     task = runtime.start_external_catalog_refresh()
     assert task is not None
     if busy_path == "background":

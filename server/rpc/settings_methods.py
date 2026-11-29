@@ -180,7 +180,14 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
         )
         if changed_paths:
             _LOGGER.info("Settings paths updated (paths=%s)", ",".join(changed_paths))
-        await apply_saved_settings(state, previous, saved)
+        await apply_saved_settings(
+            state,
+            previous,
+            saved,
+            refresh_sections={
+                ".".join(operation.resolved.path.values[:2]) for operation in operations
+            },
+        )
         changes = [
             await SETTINGS_RPC_WORKERS.run(
                 _runtime_setting_details, state, saved, operation.resolved.canonical_path, True
@@ -244,8 +251,14 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
     try:
         await SETTINGS_RPC_WORKERS.run(storage.update_settings_sections, settings_update, base=base)
         saved_settings = await SETTINGS_RPC_WORKERS.run(storage.load_settings)
+        requested = {
+            f"{section}.{field}" for section, fields in settings_update.items() for field in fields
+        }
+        requested.update(section for section, fields in settings_update.items() if not fields)
+        # Saving a whole Skills or Recall section explicitly refreshes its catalog.
+        requested.update(settings_update.keys() & {"skills", "recall"})
         await apply_saved_settings(
-            state, previous_settings, saved_settings, refresh_sections=settings_update
+            state, previous_settings, saved_settings, refresh_sections=requested
         )
         response = await _settings_response(state)
     except Exception as exc:

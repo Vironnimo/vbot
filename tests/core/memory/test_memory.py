@@ -275,9 +275,15 @@ def test_an_unreadable_memory_file_fails_as_memory_error_and_is_kept(
     else:
         memory_file.mkdir()
 
+    (workspace / "USER.md").write_text("- Healthy preference\n", encoding="utf-8")
+    reads: list[FileRead] = []
+    prompt = service.read_prompt_files(
+        workspace, MEMORY_PROMPT_MODE_AGENT_USER, memory_tool="memory", on_read=reads.append
+    )
+    assert "Healthy preference" in prompt and "# Agent Memory" not in prompt
+    assert [path for path, _ in reads] == [(workspace / "USER.md").resolve()]
+    assert service.read_prompt_scopes(workspace, ["project"], memory_tool=None) == ""
     with pytest.raises(MemoryError) as failure:
-        service.read_prompt_files(workspace, MEMORY_PROMPT_MODE_AGENT, memory_tool="memory")
-    with pytest.raises(MemoryError):
         service.add_entry(workspace, "agent", "New fact.")
     with pytest.raises(MemoryError):
         service.render_scopes(workspace, ["agent"])
@@ -289,6 +295,9 @@ def test_an_unreadable_memory_file_fails_as_memory_error_and_is_kept(
         assert memory_file.read_bytes() == original
     else:
         assert memory_file.is_dir()
+        memory_file.rmdir()
+    memory_file.write_text("- Repaired fact\n", encoding="utf-8")
+    assert "Repaired fact" in service.read_prompt_scopes(workspace, ["project"], memory_tool=None)
 
 
 def test_prompt_renders_selected_scopes_in_mode_order(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from server.file_delivery import FILE_PREVIEW_WORKERS
 
 JsonObject = dict[str, Any]
 _FILE_URL_PATTERN = re.compile(r"/api/files/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_LOGGER = logging.getLogger("vbot.server.rpc.payloads")
 
 
 def projected_file_urls(value: Any, delivery: Any) -> list[str]:
@@ -607,7 +609,16 @@ def remove_opaque_provider_metadata(value: Any, *, file_delivery: Any | None = N
     removed. Shared by RPC, SSE, and the event bridge so transports cannot drift.
     """
     if isinstance(value, dict):
-        source = file_delivery.project_message(value) if file_delivery is not None else value
+        source = value
+        if file_delivery is not None:
+            try:
+                source = file_delivery.project_message(value)
+            except (OSError, RuntimeError, TypeError, ValueError) as error:
+                # Keep filtering the original object below. A failed preview
+                # cannot expose its private metadata or end the Run's bridge.
+                _LOGGER.warning(
+                    "Skipped unavailable file or widget preview (%s)", type(error).__name__
+                )
         return {
             key: remove_opaque_provider_metadata(item, file_delivery=file_delivery)
             for key, item in source.items()

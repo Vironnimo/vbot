@@ -842,7 +842,9 @@ class RunTimeline:
     def _finish(self, status: str, event: JsonObject) -> None:
         self._snapshot = None
         payload = event.get("payload") or {}
-        timing = payload.get("timing") or {}
+        timing = payload.get("timing")
+        if not isinstance(timing, dict):
+            timing = {}
         self.run.update(
             status=status,
             endTimestamp=timing.get("completed_at") or event.get("timestamp"),

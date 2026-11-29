@@ -196,6 +196,8 @@ class ComputerRegistry:
         except (TypeError, ValueError) as error:
             raise ComputerError("computer_protocol", "Invalid computer registration.") from error
         async with self._registration_lock:
+            if self._closed:
+                raise ComputerError("computers_closed", "The server is shutting down.")
             if self._store is None:
                 raise ComputerError(
                     "computer_store_unavailable", "Computer registrations are unavailable."
@@ -267,6 +269,8 @@ class ComputerRegistry:
     async def forget(self, computer_id: str) -> None:
         """Remove an offline Desktop registration; Sessions keep its id, which stops resolving."""
         async with self._registration_lock:
+            if self._closed:
+                raise ComputerError("computers_closed", "The server is shutting down.")
             info = self.get(computer_id)
             if info.id == "server":
                 raise ComputerError(
@@ -496,6 +500,9 @@ class ComputerRegistry:
 
     async def aclose(self) -> None:
         self.close()
+        # Let any admitted durable mutation finish before releasing the Runtime.
+        async with self._registration_lock:
+            pass
 
 
 class ExtensionComputers:

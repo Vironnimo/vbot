@@ -46,6 +46,8 @@ and recovery storage, so an old save cannot land after the replacement service l
 During that drain the retiring service accepts no new Tool call or catalog publication.
 Coverage: `test_admitted_connection_changes_settle_before_cancellation_and_shutdown`.
 
+An EOF or broken read also interrupts admission while it waits for a concurrency slot or for asynchronous authorization. The next call can open a fresh connection. A protocol request that cancels independently settles its own caller using the transport's delivery evidence. Teardown attempts each remaining cleanup even when an earlier cleanup fails.
+
 An invocation retains its known remote input schema before connection and queue
 waits. Immediately before sending `tools/call`, after any roots notification, the
 protocol compares it with the current catalog; a changed or removed schema returns
@@ -213,6 +215,8 @@ Protocol extensions that the selected SDK cannot interpret must fail explicitly;
 Management operation descriptions state each action and its continuation or revision requirements. The CLI lists compact descriptions first and exposes the complete unchanged argument schema through per-operation help. Source: `_management.register_management` and `cli/extensions_management.py`; tests: `tests/resources/extensions/test_bundled_management.py` and `tests/cli/test_extensions_operations.py`.
 
 ### Calls that outlive the foreground wait
+
+A saved native Task result can be delivered after restart even when its original handle or Tool name is unavailable. If a handle or its saved arguments cannot be decoded and there is no saved result, the call settles with an unknown outcome. The host must acknowledge delivery before recovery marks it delivered. Temporary failures preparing, saving or delivering a received reply retry the affected step without another remote call. A transient failure pruning an already delivered receipt leaves it for a later scan while other receipts resume.
 
 `_background.py` owns deferred MCP calls, using API v26's `host.defer_tool_call` and the existing host outcome-delivery path. `timeout` remains the connection/request deadline outside canonical Session Tool calls; for a Session `tools/call` with durable receipts it becomes the foreground wait. After that wait, the Tool returns `state: running`, an `etr_...` result id, and `read`/`cancel` continuations. The original request stays alive without an SDK or HTTP response-read deadline. Programmatic calls keep waiting for their complete payload without a request deadline; their Run retains cancellation ownership and they never return a background receipt. Real transport loss still settles an ordinary mutation as unknown and never replays it. Legacy SSE's shared response stream has no idle read deadline; connection establishment and non-retained requests retain their deadlines.
 

@@ -436,6 +436,19 @@ async def test_idle_completion_relays_through_latest_channel_surface(
         channel_id="tg-main",
     )
     session.add_note(surface.to_note_content())
+    latest_note = ChatSession.latest_note_async
+    attempts = 0
+
+    async def read_surface(session: ChatSession, prefix: str) -> ChatMessage | None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("Session storage is temporarily busy")
+        return await latest_note(session, prefix)
+
+    backoff = AsyncMock()
+    monkeypatch.setattr(automation_module, "_sleep", backoff)
+    monkeypatch.setattr(ChatSession, "latest_note_async", read_surface)
     monkeypatch.setattr(
         ChatSession,
         "load",
@@ -468,6 +481,8 @@ async def test_idle_completion_relays_through_latest_channel_surface(
             break
         await asyncio.sleep(0)
 
+    assert attempts == 2
+    backoff.assert_awaited_once()
     assert completion_loop.reply_surfaces == [surface]
     relay_mock.assert_awaited_once()
     await trigger_service.aclose()

@@ -11,10 +11,16 @@ from typing import TYPE_CHECKING, Any
 
 from core.database import DatabaseUnavailableError
 from core.secrets.store import SecretStoreError
-from core.tools.tools import ToolContext, tool_failure, tool_success
+from core.tools.tools import ToolContext, tool_success
 
 from ._invocation import CANONICAL_CONTEXT, RETAIN_CALL
-from ._recovery import TaskRecovery, _decode, configuration_hash
+from ._recovery import (
+    TaskRecovery,
+    configuration_hash,
+    recovery_arguments,
+    retry_storage,
+    unknown_outcome,
+)
 from .content import outcome_preview
 
 if TYPE_CHECKING:
@@ -26,14 +32,6 @@ Finish = Callable[
 ]
 _wait = asyncio.wait
 _sleep = asyncio.sleep
-
-
-def _unknown(reason: str) -> dict[str, Any]:
-    return tool_failure(
-        "mcp_call_unconfirmed",
-        f"The call's outcome is unknown: {reason}. It was not repeated. "
-        "Check the target's state before deciding whether to call it again.",
-    )
 
 
 @dataclass
@@ -177,7 +175,9 @@ class BackgroundCalls:
         except asyncio.CancelledError:
             if self._closed:
                 raise
-            outcome = _unknown("cancellation was requested; remote effects may already exist")
+            outcome = unknown_outcome(
+                "cancellation was requested; remote effects may already exist"
+            )
         outcome = await self._save(receipt, outcome, context)
         await pending.persisted.wait()
         await self._deliver(receipt, pending.runner.id, outcome)
@@ -223,7 +223,7 @@ class BackgroundCalls:
                 await _sleep(30)
                 continue
             if original is None:
-                await self._forget(receipt)
+                await retry_storage(self._forget, receipt)
                 return
             data = {
                 "tool": original.tool_name,
@@ -274,11 +274,7 @@ class BackgroundCalls:
             if receipt in self._workers:
                 continue
             if row["delivered"]:
-                if (
-                    self.host.restore_tool_call is not None
-                    and await self.host.restore_tool_call(receipt) is None
-                ):
-                    await self._forget(receipt)
+                await self.recovery.prune_delivered(receipt, self._forget)
                 continue
             self._start(
                 receipt, row["connection_id"], self._recover(row, runners.get(row["connection_id"]))
@@ -288,76 +284,70 @@ class BackgroundCalls:
         assert self.recovery.database is not None
         assert self.host.restore_tool_call is not None
         receipt = row["receipt_id"]
-        context = await self.host.restore_tool_call(receipt)
+        arguments = recovery_arguments(row["arguments_json"])
+        context = await retry_storage(self.host.restore_tool_call, receipt)
         if context is None:
-            await self._forget(receipt)
+            await retry_storage(self._forget, receipt)
             return
-        context = await self.recovery.restore_context(
-            receipt, "protected_calls", context, row["sealed_literals"]
+        context = await retry_storage(
+            self.recovery.restore_context,
+            receipt,
+            "protected_calls",
+            context,
+            row["sealed_literals"],
         )
         if row["sealed_outcome"] is not None:
-            outcome = await self.recovery.unseal(
-                receipt, "protected_calls.outcome", row["sealed_outcome"]
+            outcome = await retry_storage(
+                self.recovery.unseal, receipt, "protected_calls.outcome", row["sealed_outcome"]
             )
         elif row["sealed_received"] is not None:
-
-            async def received() -> dict[str, Any]:
-                return await self.recovery.unseal(
-                    receipt, "protected_calls.received", row["sealed_received"]
-                )
-
-            outcome = await self.finish(
-                row["connection_id"], context, json.loads(row["arguments_json"]), received()
+            outcome = await retry_storage(
+                self._present_received,
+                row,
+                context,
+                arguments,
+                "protected_calls.received",
+                row["sealed_received"],
             )
             outcome = await self._save(receipt, outcome, context)
         else:
-            native = await self.recovery.database.read_async(
+            native = await retry_storage(
+                self.recovery.database.read_async,
                 lambda db: db.execute(
                     "SELECT sealed_task, sealed_outcome FROM protected_tasks WHERE receipt_id=?",
                     (receipt,),
-                ).fetchone()
+                ).fetchone(),
             )
             if native is not None and native["sealed_outcome"] is not None:
-
-                async def stored() -> dict[str, Any]:
-                    return await self.recovery.unseal(
-                        receipt, "protected_tasks.outcome", native["sealed_outcome"]
-                    )
-
-                outcome = await self.finish(
-                    row["connection_id"], context, json.loads(row["arguments_json"]), stored()
+                outcome = await retry_storage(
+                    self._present_received,
+                    row,
+                    context,
+                    arguments,
+                    "protected_tasks.outcome",
+                    native["sealed_outcome"],
                 )
-            elif receipt in self._cancellations:
-                if (
-                    native is not None
-                    and runner is not None
-                    and runner.config["enabled"]
-                    and configuration_hash(runner.config) == row["configuration_hash"]
-                ):
-                    run = _decode(
-                        await self.recovery.unseal(
-                            receipt, "protected_tasks.task", native["sealed_task"]
-                        ),
-                        receipt,
-                    )
-                    with suppress(ValueError, OSError):
-                        await runner.invoke("tasks/cancel", {"taskId": run.state.task_id}, context)
-                outcome = _unknown("cancellation was requested; remote effects may already exist")
             elif (
                 native is not None
                 and runner is not None
+                and arguments is not None
                 and runner.config["enabled"]
                 and configuration_hash(runner.config) == row["configuration_hash"]
-            ):
-                run = _decode(
-                    await self.recovery.unseal(
-                        receipt, "protected_tasks.task", native["sealed_task"]
-                    ),
-                    receipt,
+                and (
+                    run := await retry_storage(
+                        self.recovery.restore_task, receipt, native["sealed_task"]
+                    )
                 )
-                arguments = json.loads(row["arguments_json"])
+                is not None
+            ):
 
                 async def recover() -> dict[str, Any]:
+                    if receipt in self._cancellations:
+                        with suppress(ValueError, OSError):
+                            await runner.invoke(
+                                "tasks/cancel", {"taskId": run.state.task_id}, context
+                            )
+                        raise asyncio.CancelledError
                     while True:
                         try:
                             return await runner.recover_task(run, context, arguments)
@@ -373,9 +363,29 @@ class BackgroundCalls:
                 await self._complete(receipt, pending, arguments)
                 return
             else:
-                outcome = _unknown("the MCP wait was interrupted before a result was saved")
+                outcome = (
+                    unknown_outcome("cancellation was requested; remote effects may already exist")
+                    if receipt in self._cancellations
+                    else unknown_outcome()
+                )
             outcome = await self._save(receipt, outcome, context)
         await self._deliver(receipt, row["connection_id"], outcome)
+
+    async def _present_received(
+        self,
+        row: dict[str, Any],
+        context: ToolContext,
+        arguments: dict[str, Any] | None,
+        field: str,
+        sealed: str,
+    ) -> dict[str, Any]:
+        # A known reply can be rendered without knowing its original Tool name.
+        return await self.finish(
+            row["connection_id"],
+            context,
+            arguments or {},
+            self.recovery.unseal(row["receipt_id"], field, sealed),
+        )
 
     async def load_result(
         self, receipt: str, context: ToolContext, connection: str
@@ -400,7 +410,7 @@ class BackgroundCalls:
             return None
         return {
             "connection": connection,
-            "source": json.loads(row["arguments_json"]).get("name"),
+            "source": (recovery_arguments(row["arguments_json"]) or {}).get("name"),
             "payload": await self.recovery.unseal(
                 receipt, "protected_calls.outcome", row["sealed_outcome"]
             )
@@ -480,7 +490,7 @@ class BackgroundCalls:
                 assert self.recovery.database is not None
                 try:
                     await self._save_received(receipt, pending.invocation.result())
-                except (DatabaseUnavailableError, SecretStoreError, OSError) as error:
+                except Exception as error:
                     # Storage failure must not prevent stopping the live request.
                     self.recovery.logger.warning(
                         "MCP received reply could not be saved during shutdown (error_type=%s)",

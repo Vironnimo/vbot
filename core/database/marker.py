@@ -628,12 +628,16 @@ def acquire_operation_lock(
             with contextlib.suppress(OSError):
                 os.ftruncate(descriptor, 0)
                 os.write(descriptor, f"pid={os.getpid()}".encode())
-            return OperationLock(lock_path, descriptor)
+            lock = OperationLock(lock_path, descriptor)
+            descriptor = None  # The returned lock owns the descriptor.
+            return lock
         except ImportError, OSError:
+            pass
+        finally:
             if descriptor is not None:
                 with contextlib.suppress(OSError):
                     os.close(descriptor)
-            time.sleep(0.05)
+        time.sleep(0.05)
     return None
 
 

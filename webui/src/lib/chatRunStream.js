@@ -19,6 +19,8 @@ import {
   applyRunContextUsage,
   updateSessionOutputMeasurements,
   applyRunTokenUsage,
+  CHAT_STATUS_IDLE,
+  CHAT_STATUS_RUNNING,
 } from './chatState/sessionState.js';
 
 const HEARTBEAT_TIMEOUT_MS = 25_000;
@@ -174,7 +176,9 @@ export function createChatRunStream({
     const state = data.state ?? {};
     const current = session.currentRun;
     if (current?.runId !== data.run_id) return;
-    current.status = state.status ?? current.status;
+    // A WebSocket completion may precede an earlier batch of timeline output.
+    if (data.terminal || current.status === CHAT_STATUS_RUNNING)
+      current.status = state.status ?? current.status;
     if (state.model_reference) current.modelReference = state.model_reference;
     current.startedAt = state.started_at ?? current.startedAt;
     current.iterationCount = state.iteration_count ?? current.iterationCount;
@@ -291,12 +295,22 @@ export function createChatRunStream({
     );
     const activeIds = new Set(runs.map((run) => run.run_id));
     for (const session of Object.values(chatState.sessions)) {
-      if (!isRunActive(session) || activeIds.has(session.currentRun?.runId))
+      const current = session.currentRun;
+      if (
+        !current ||
+        activeIds.has(current.runId) ||
+        (!isRunActive(session) && current.status !== CHAT_STATUS_IDLE)
+      )
         continue;
       closeSubscriptionFor(session.key);
       if (isDisplayedSession(session.agentId, session.sessionId)) {
+        // The snapshot settles activity even when the final History read is
+        // unavailable. Retain the projection and Run id until History arrives.
+        current.status = CHAT_STATUS_IDLE;
+        session.status = CHAT_STATUS_IDLE;
+        session.streamStatus = CHAT_STATUS_IDLE;
         session.streamError = t('errors.streamClosed');
-        void reconcile(session, session.currentRun.runId);
+        void reconcile(session, current.runId);
       } else resetStaleRun(session);
     }
     activity.applySnapshot(runs);
@@ -304,6 +318,11 @@ export function createChatRunStream({
       if (!run.agent_id || !run.session_id) continue;
       const address = formatAgentAddress(run.agent_id, run.project_id);
       const session = ensureSessionState(chatState, address, run.session_id);
+      if (
+        session.currentRun?.runId === run.run_id &&
+        session.currentRun.status === CHAT_STATUS_IDLE
+      )
+        resetStaleRun(session);
       if (session.currentRun?.runId !== run.run_id) startRun(session, run);
       applyRunControls(session, run);
       if (isDisplayedSession(address, run.session_id))

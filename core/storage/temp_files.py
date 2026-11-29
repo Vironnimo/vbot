@@ -29,6 +29,7 @@ from core.utils.atomic import atomic_write_bytes
 from core.utils.file_lock import acquire_file_lock
 from core.utils.file_status import is_link_status
 from core.utils.ids import new_id, write_id_file
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.tree_move import remove_tree
 from core.utils.workers import BoundedWorkerPool
@@ -504,9 +505,17 @@ class TemporaryFileManager:
     async def _sweep_loop(self) -> None:
         # A cancelled pool call returns only after the started sweep settles, so
         # ``aclose`` never leaves a sweep deleting files behind it.
+        conditions = LoggedConditions()
         try:
             while True:
-                await _SWEEP_WORKERS.run(self._sweep, self._stopping)
+                try:
+                    await _SWEEP_WORKERS.run(self._sweep, self._stopping)
+                except Exception as error:
+                    if conditions.started("sweep", type(error).__name__):
+                        _LOGGER.exception("Temporary-file cleanup failed and will retry")
+                else:
+                    if conditions.ended("sweep"):
+                        _LOGGER.info("Temporary-file cleanup recovered")
                 await asyncio.sleep(self._sweep_interval_seconds)
         except asyncio.CancelledError:
             return

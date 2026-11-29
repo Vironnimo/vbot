@@ -27,7 +27,13 @@ from core.recall import IndexStatus, PassageIndex, SemanticIndexer
 from core.recall.passage_index import VectorHeader
 from core.recall.semantic_indexer import _index_scopes
 from core.runs import RunKind
-from core.sessions import ChatSession, ChatSessionManager, SessionAddress, SessionReadCursor
+from core.sessions import (
+    ChatSession,
+    ChatSessionManager,
+    SessionAddress,
+    SessionReadCursor,
+    SessionStoreCorruptError,
+)
 from core.utils.errors import ProviderError
 from core.utils.timestamps import format_canonical_timestamp
 from tests.core.recall.recall_test_support import (
@@ -195,6 +201,29 @@ async def test_canonical_read_failure_preserves_the_embedding_projection(
     await indexer.run_pass()
     assert (await indexer.status()).state == "idle"
     assert embeddings.embed_calls == [["banana fruit"]]
+
+    # Failure to decode one changed Session is local to it. Its old stamp
+    # stays available for repair, while siblings and other Agents catch up.
+    stored_version = (await index.list_indexed_sessions("coder"))["stored"]
+    stored = sessions.get(SessionAddress(None, "coder", "stored"))
+    stored.append(ChatMessage.user("apple fruit", timestamp=timestamp(2)))
+    _conversation(sessions, "sibling", "healthy fruit", 2)
+    sessions.create("writer", session_id="draft").append(ChatMessage.user("draft fruit"))
+    load_since = ChatSession.load_since
+
+    def unreadable(session: ChatSession, cursor: SessionReadCursor | None = None) -> Any:
+        if session.address == stored.address:
+            raise SessionStoreCorruptError("invalid stored Session entry")
+        return load_since(session, cursor)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ChatSession, "load_since", unreadable)
+        await indexer.run_pass()
+        assert (await index.counts()).indexed == 3
+        assert (await index.list_indexed_sessions("coder"))["stored"] == stored_version
+        assert set(await index.list_indexed_sessions("writer")) == {"draft"}
+    await indexer.run_pass()
+    assert (await index.counts()).indexed == 4
 
 
 @pytest.mark.parametrize(
@@ -793,11 +822,20 @@ async def test_started_indexer_runs_on_its_triggers_and_stops_cleanly(
     index: PassageIndex, sessions: ChatSessionManager
 ) -> None:
     _conversation(sessions, "one", "fruit a", 1)
+    first_read = True
+
+    def configured() -> bool:
+        nonlocal first_read
+        if first_read:
+            first_read = False
+            raise OSError("Settings read unavailable during the initial status publication")
+        return True
+
     indexer = SemanticIndexer(
         index=index,
         sessions=sessions,
         embeddings=_Embeddings(),
-        binding_configured=lambda: True,
+        binding_configured=configured,
         start_delay_s=0.0,
         run_debounce_s=0.0,
     )

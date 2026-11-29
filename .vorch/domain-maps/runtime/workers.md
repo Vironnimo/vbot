@@ -8,6 +8,8 @@ Blocking in-process work crosses named `BoundedWorkerPool` boundaries from `core
 
 `BoundedWorkerPool.run_guarded(guard, operation, ...)` awaits an async guard after pool admission and immediately before submitting the blocking operation. Cancellation or failure in the guard releases admission without starting a worker; once submitted, the operation settles as in `run`. A guard must never submit work to the same pool, or it can deadlock. Generated media uses it for the final output authorization (`model_tasks/image.md`).
 
+Both worker types wait for successful submission before executing the callable. A transient OS refusal to start a thread leaves a rejected mutation unapplied when the next submission succeeds.
+
 An `OrderedWorker` from the same module is the single-thread variant for owners whose writes must land in submission order (full-document snapshots written by a scheduler and by operator edits, trace publication before cleanup): `call` blocks a synchronous caller, `call_async` awaits without blocking the loop, `hand_off` queues without waiting up to a caller-given limit, and `drain` waits for everything submitted; a submitted operation always runs, and a cancelled `call_async` caller waits until it has settled. It records only `worker_pool.<name>.run`.
 
 ## Settling on cancellation

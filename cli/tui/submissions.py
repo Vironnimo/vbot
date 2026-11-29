@@ -16,6 +16,7 @@ from textual.widgets import TextArea
 
 from cli.formatting import ssh_location
 from cli.tui import agent_secrets
+from cli.tui._timers import call_after
 from cli.tui.dialogs import Picker, TextDialog
 from cli.tui.drafts import (
     DraftStore,
@@ -89,7 +90,7 @@ class SubmissionController:
         """Schedule a local draft checkpoint; neither this nor restore sends input."""
         if self.draft_store is not None and not self._draft_save_scheduled:
             self._draft_save_scheduled = True
-            self.app.set_timer(0.75, self.save_later)
+            call_after(self.app, 0.75, self.save_later)
 
     def save_later(self) -> None:
         self._draft_save_scheduled = False

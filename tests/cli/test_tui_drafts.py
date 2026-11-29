@@ -11,7 +11,7 @@ from typing import override
 import pytest
 from textual.widgets import TextArea
 
-from cli.tui import run_tui
+from cli.tui import _timers, run_tui
 from cli.tui.app import ConversationApp
 from cli.tui.drafts import DraftStore, draft_record, restore_draft, saved_input_record
 from cli.tui.state import Conversation, JsonObject
@@ -342,6 +342,41 @@ async def test_invalid_local_draft_store_allows_the_tui_to_open(
     monkeypatch.setattr(ConversationApp, "run_async", inspect)
     assert await run_tui(target=instance) == 0
     assert opened and store.path.read_text() == "{"
+
+
+@pytest.mark.asyncio
+async def test_edits_checkpoint_before_detach_after_a_delayed_wakeup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Server()
+    store = DraftStore(server.url, directory=tmp_path)
+    app = ConversationApp(server, agent_id="main", draft_store=store)
+    resume: asyncio.Queue[None] = asyncio.Queue()
+    saved: asyncio.Queue[None] = asyncio.Queue()
+    persist = app.submissions.persist
+
+    async def delayed_wakeup(delay: float) -> None:
+        if delay == 0.75:
+            await resume.get()
+        else:
+            await asyncio.sleep(delay)
+
+    async def observe_save() -> None:
+        await persist()
+        saved.put_nowait(None)
+
+    monkeypatch.setattr(_timers, "sleep", delayed_wakeup)
+    monkeypatch.setattr(app.submissions, "persist", observe_save)
+    async with app.run_test(size=(100, 35)) as pilot, asyncio.timeout(5):
+        await pilot.pause()
+        editor = app.query_one("#composer", TextArea)
+        for text in ("First edit", "Newer edit"):
+            editor.load_text(text)
+            await pilot.pause()
+            resume.put_nowait(None)
+            await saved.get()
+            [draft] = DraftStore(server.url, directory=tmp_path).load().values()
+            assert draft["draft"] == text
 
 
 @pytest.mark.asyncio

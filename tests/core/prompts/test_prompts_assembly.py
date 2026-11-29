@@ -254,6 +254,11 @@ def test_workspace_less_agents_get_project_memory_with_both_gates_even_without_t
     if visible:
         assert "{include:USER.md}" in prompt
         assert '"shared-project"' in prompt
+        (memory_root / "MEMORY.md").write_bytes(b"\xff")
+        read_paths: list[FileRead] = []
+        prompt = manager.build_system_prompt(agent, project_context=context, read_paths=read_paths)
+        assert prompt and "# Project Memory" not in prompt
+        assert (memory_root / "MEMORY.md").resolve() not in {path for path, _ in read_paths}
 
 
 def test_memory_block_renders_with_empty_memory_files(tmp_path: Path) -> None:

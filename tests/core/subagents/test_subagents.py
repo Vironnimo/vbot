@@ -1971,8 +1971,9 @@ async def test_message_parent_reaches_the_parent_while_the_subagent_works(
     assert len(harness.triggers.to(harness.parent)) == 1
 
 
+@pytest.mark.parametrize("resume_parent", [False, True])
 async def test_user_reply_notice_stops_if_parent_replies_resumed(
-    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, resume_parent: bool
 ) -> None:
     harness.loop.hold("review")
     data = await harness.spawn("review")
@@ -1983,15 +1984,27 @@ async def test_user_reply_notice_stops_if_parent_replies_resumed(
     release = asyncio.Event()
     run_async = harness.sessions.run_async
 
-    async def hold_parent_check(check, *args, **kwargs):
-        if check == harness.sessions.exists and not entered.done():
+    failed_parent = failed_target = False
+
+    async def fail_each_read_once(check, *args, **kwargs):
+        nonlocal failed_parent, failed_target
+        if check == harness.sessions.exists and not failed_parent:
+            failed_parent = True
+            raise PermissionError("Parent unavailable")
+        if check is forwarding_module.read_link and failed_parent and not failed_target:
+            failed_target = True
+            raise PermissionError("Reply target unavailable")
+        return await run_async(check, *args, **kwargs)
+
+    async def pause_retry(_attempt: int) -> None:
+        if failed_target:
             entered.set_result(None)
             await release.wait()
-        return await run_async(check, *args, **kwargs)
 
     async with harness.sessions.write_lock(child):
         await session.append_many_async([], subagent_reply_target="user")
-    monkeypatch.setattr(harness.sessions, "run_async", hold_parent_check)
+    monkeypatch.setattr(harness.sessions, "run_async", fail_each_read_once)
+    monkeypatch.setattr(forwarding_module, "sleep_for_retry", pause_retry)
     notice = asyncio.create_task(
         harness.coordinator._forwarding._notify_user_reply(  # noqa: SLF001
             child, "user-input", session.generation_id
@@ -1999,17 +2012,21 @@ async def test_user_reply_notice_stops_if_parent_replies_resumed(
     )
     try:
         await asyncio.wait((entered, notice), return_when=asyncio.FIRST_COMPLETED)
-        assert entered.done(), "notice returned before checking the Parent Session"
-        result = await harness.message_parent("Resolved the issue", child)
-        assert result["ok"]
+        assert entered.done(), "notice stopped before retrying the reply target"
+        assert not harness.sessions.write_lock(child).locked()
+        if resume_parent:
+            result = await harness.message_parent("Resolved the issue", child)
+            assert result["ok"]
     finally:
         release.set()
         await notice
 
-    assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "parent"
-    assert [notice.notice_id for notice in harness.triggers.notices] == [
-        result["data"]["delivery_id"]
-    ]
+    notices = [notice.notice_id for notice in harness.triggers.notices]
+    if resume_parent:
+        assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "parent"
+        assert notices == [result["data"]["delivery_id"]]
+    else:
+        assert notices == ["subagent-user-reply:user-input"]
 
 
 async def test_activity_file_follows_every_turn_of_a_subagent(

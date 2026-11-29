@@ -292,15 +292,25 @@ async def test_interrupted_registration_keeps_the_saved_identity_offline(
 
     monkeypatch.setattr(registry._store, "claim", delayed_claim)
     task = asyncio.create_task(registry.connect(hello(name="Renamed"), actor="host"))
+    shutdown: asyncio.Task[None] | None = None
+    queued = None
     try:
         await asyncio.wait_for(started, 2)
         if case == "shutdown":
-            registry.close()
+            queued = asyncio.create_task(registry.connect(hello(name="Too late"), actor="host"))
+            shutdown = asyncio.create_task(registry.aclose())
+            await asyncio.sleep(0)
+            assert not shutdown.done()
         else:
             task.cancel("connection closed")
     finally:
         release.set()
     if case == "shutdown":
+        assert shutdown is not None and queued is not None
+        await shutdown
+        with pytest.raises(ComputerError) as late:
+            await queued
+        assert late.value.code == "computers_closed"
         with pytest.raises(ComputerError) as closed:
             await task
         assert closed.value.code == "computers_closed"

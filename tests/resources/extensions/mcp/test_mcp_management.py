@@ -155,6 +155,34 @@ async def test_stopping_a_connection_that_ignores_cancellation_still_retires_its
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["remove", "shutdown"])
+async def test_cleanup_failure_still_retires_the_connection(host, monkeypatch, operation):
+    service, registry = await start_service(host)
+    config = service.connections["example"] = validate_connection(_CONNECTION)
+    runner = service._runner(config)
+    runner.state = "connected"
+    assert service.background is not None
+
+    async def unavailable(*args):
+        raise OSError("background storage unavailable")
+
+    if operation == "remove":
+        monkeypatch.setattr(service.background, "stop_connection", unavailable)
+        with pytest.raises(OSError, match="background storage unavailable"):
+            await service.management.manage("remove", {"id": "example"})
+        assert not service._runner_locks
+        assert "mcp_example" not in _tool_names(registry)
+        await service.close()
+    else:
+        monkeypatch.setattr(service.background, "close", unavailable)
+        with pytest.raises(OSError, match="background storage unavailable"):
+            await service.close()
+        assert service.recovery is not None and service.recovery._closed
+    assert not service.runners
+    assert runner.state == "disconnected"
+
+
+@pytest.mark.asyncio
 async def test_recreating_after_a_failed_recovery_purge_cannot_restore_old_work(host, monkeypatch):
     service, registry = await start_service(host)
     service.connections["example"] = validate_connection(_CONNECTION)

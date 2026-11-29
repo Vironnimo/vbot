@@ -93,7 +93,7 @@ observer on every Run. After the Run's terminal commit, a spawned decision runs:
    `ChatLoop.start_run` with the Session's latest reply surface, the input
    `goal_continuation_text`: the quoted objective, automatic turn/count limit
    and work/evidence instructions, plus `GOAL_LAST_TURN_TEXT` at the limit,
-   and the `turn` row as its context note. A Channel surface relays the Run through `set_run_relay`. A start that
+   and the `turn` row as its context note. A Channel surface relays the Run through `set_run_relay`. An unreadable surface defers admission and the turn count until the Session can be read again. A start that
    loses the Session to another Run or is cancelled during preparation uncounts
    the turn. A failed start pauses `run_failed`. Shutdown drains fallback
    decisions even after they wake and begin preparing a Run.

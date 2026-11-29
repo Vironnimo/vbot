@@ -284,6 +284,14 @@ def oversized_instructions(kilobytes: int, lines: int) -> str:
             id="tab-after-value",
         ),
         pytest.param(
+            "text",
+            '---\nname: text\ndescription: "A\\ud800B"\n---\n',
+            "text",
+            "A\ufffdB",
+            [],
+            id="invalid-unicode-escape-in-catalog",
+        ),
+        pytest.param(
             "noted",
             "---\nname: noted\ndescription: |# note\n  Use it.\n---\n",
             "noted",
@@ -344,6 +352,7 @@ def test_imperfect_metadata_loads_with_fallbacks_and_warnings(
             "metadata.vbot.requirements.all[0] has unknown key(s): 42, unknown",
         ),
         ("{provider: openai}", "metadata.vbot.requirements has unknown key(s): provider"),
+        (r'{binary: "bad\0name"}', "metadata.vbot.requirements.binary contains a null character"),
         (
             "&required {all: [*required]}",
             "metadata.vbot.requirements contains recursive or excessively nested groups",

@@ -135,6 +135,7 @@ class ConnectionRunner:
         # Each connection task gets its own queue, shut down when that connection ends.
         self._queue: asyncio.Queue[_Call] = asyncio.Queue(CONNECTION_QUEUE_LIMIT)
         self._task: asyncio.Task[None] | None = None
+        self._admission: anyio.CancelScope | None = None
         self._calls: set[_Call] = set()
         self._preserved_calls: set[tuple[str, str]] = set()
         self._ready = asyncio.Event()
@@ -589,8 +590,11 @@ class ConnectionRunner:
                 for uri in self._protocol._resource_subscriptions:
                     self._protocol._watch(uri)
                 try:
-                    await self._serve()
+                    with anyio.CancelScope() as admission:
+                        self._admission = admission
+                        await self._serve()
                 finally:
+                    self._admission = None
                     await self._stop_work()
         except asyncio.CancelledError:
             raise
@@ -677,6 +681,10 @@ class ConnectionRunner:
         self._log_failed(expected=True)
         self._reject_queued()
         self._interrupt_calls()
+        # Closing the queue cannot wake a dequeued authorization or a wait
+        # for a concurrency slot. Exit admission so the SDK owner can reconnect.
+        if self._admission is not None:
+            self._admission.cancel()
 
     def _schedule_reconnect(self) -> None:
         if self._reconnects >= MAX_RECONNECTS:
@@ -831,9 +839,24 @@ class ConnectionRunner:
                 value = await self._protocol._resume_task(call)
             else:
                 value = await self._protocol._perform(call.operation, call.arguments, call.context)
-        except asyncio.CancelledError:
-            # By its caller (its result is cancelled), or by its connection's end.
-            self._settle_interrupted(call)
+        except asyncio.CancelledError as error:
+            if (
+                not call.result.done()
+                and self._admission is not None
+                and self._serving(call)
+                and call.owner is not None
+                and not call.owner.cancelling()
+            ):
+                # The request itself ended while its caller and connection are
+                # still live. Neither will settle this future on its behalf.
+                detail = self.safe_error(error)
+                self._events.record(
+                    "request_failed", {"operation": call.operation, "error": detail}
+                )
+                failure = ValueError if call.delivered else InvocationNotSentError
+                call.result.set_exception(failure(detail))
+            else:
+                self._settle_interrupted(call)
             raise
         except Exception as error:
             self._fail(call, error)

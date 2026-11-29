@@ -17,6 +17,7 @@ from core.access.devices import Device
 from core.secrets._agent_secret_model import SecretRecordError
 from core.secrets.agent_secrets import AgentSecrets, Lifetime
 from core.secrets.requests import SecretRequests
+from core.secrets.sources import SourceStatus, UnlockField
 from core.sessions import SessionAddress
 from server.access import Principal, bound_principal
 from server.app import _publish_secret_changes
@@ -502,7 +503,9 @@ async def test_giving_a_subagent_a_passed_name_changes_only_its_own_branch(
 
 
 @pytest.mark.asyncio
-async def test_sources_are_unlocked_locked_and_reported_by_state(tmp_path: Path) -> None:
+async def test_sources_are_unlocked_locked_and_reported_by_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     state = _state(tmp_path)
     source = FakeSource({"password": PASSWORD})
     state.runtime.agent_secrets.replace_sources([source])
@@ -528,3 +531,61 @@ async def test_sources_are_unlocked_locked_and_reported_by_state(tmp_path: Path)
     }
     assert missing["message"] == "keepass is not an available Secret Source"
     assert resource_changes(state, "agent_secrets") == [{"kind": "agent_secrets"}] * 2
+
+    def exit_with_password(*_args: object) -> None:
+        raise SystemExit(PASSWORD)
+
+    for operation in ("lock", "unlock", "entries"):
+        monkeypatch.setattr(source, operation, exit_with_password)
+        error = await rpc_error(state, f"agent_secrets.source_{operation}", source="vault")
+        assert "unavailable" in error["message"]
+        assert PASSWORD not in str(error)
+    monkeypatch.setattr(FakeSource, "unlock_fields", property(exit_with_password))
+    [broken] = (await rpc_result(state, "agent_secrets.list"))["sources"]
+    assert broken["state"] == "unavailable"
+    assert broken["unlock_fields"] == []
+    assert PASSWORD not in str(broken)
+    assert PASSWORD not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_invalid_source_metadata_keeps_other_sources_in_the_json_overview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _state(tmp_path)
+    healthy, broken = FakeSource({}), FakeSource({})
+    broken.name = "bad"
+    state.runtime.agent_secrets.replace_sources([healthy, broken])
+    await rpc_result(
+        state,
+        "agent_secrets.create",
+        name="example",
+        kind="token",
+        source="bad",
+        source_reference="entry",
+        source_fields={"value": "password"},
+    )
+    baseline = await rpc_result(state, "agent_secrets.list")
+    invalid: Any = {PASSWORD}
+    for status, fields, capabilities in (
+        (SourceStatus(invalid), (), frozenset()),
+        (SourceStatus("available", invalid), (), frozenset()),
+        (SourceStatus("available"), (UnlockField("password", invalid),), frozenset()),
+        (
+            SourceStatus("available"),
+            (UnlockField("password", "Password", required=invalid),),
+            frozenset(),
+        ),
+        (SourceStatus("available"), (), frozenset({bytes(PASSWORD, "utf-8")})),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(broken, "status", lambda status=status: status)
+            patched.setattr(broken, "unlock_fields", fields)
+            patched.setattr(broken, "capabilities", capabilities)
+            response = await rpc_result(state, "agent_secrets.list")
+        assert PASSWORD not in json.dumps(response, allow_nan=False)
+        good, bad = response["sources"]
+        assert good == baseline["sources"][0]
+        assert bad["name"] == "bad" and bad["state"] == "unavailable" and bad["reason"]
+        assert bad["capabilities"] == [] and bad["unlock_fields"] == []
+    assert await rpc_result(state, "agent_secrets.list") == baseline

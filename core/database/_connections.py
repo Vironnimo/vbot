@@ -486,12 +486,20 @@ def apply_wal_with_fallback(conn: sqlite3.Connection, *, db_label: str) -> str:
 
 
 def is_busy_error(exc: BaseException) -> bool:
-    message = str(exc).lower()
-    return "busy" in message or "locked" in message
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return code & _SQLITE_PRIMARY_CODE_MASK in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    message = str(exc).lower().partition(":")[0]
+    return message in (
+        "database is busy",
+        "database is locked",
+        "database table is locked",
+        "database schema is locked",
+    )
 
 
 def _is_transient_cursor_error(exc: BaseException) -> bool:
-    return "no more rows available" in str(exc).lower()
+    return str(exc).lower() == "no more rows available"
 
 
 def classify_unavailable(exc: BaseException) -> bool:

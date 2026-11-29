@@ -285,6 +285,14 @@ def test_the_operation_lock_is_exclusive_and_never_broken_by_age(
     finally:
         owner.release()
 
+    def interrupt_metadata(*_args: object) -> int:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "lseek", interrupt_metadata)
+        with pytest.raises(KeyboardInterrupt):
+            acquire_operation_lock(data_dir, timeout=0.05)
+
     again = acquire_operation_lock(data_dir, timeout=0.05)
     assert again is not None
     again.release()

@@ -203,7 +203,21 @@ def test_retention_keeps_the_newest_backups_and_the_newest_of_each_hour_day_and_
     manifest.write_text(json.dumps(payload), encoding="utf-8")
     write_document(config_backup_root(data_dir), f"objects/{future[:2]}/{future}", "future")
     _write(data_dir, "settings.json", _settings("latest"))
-    ids["latest"] = _backup(data_dir, now=NOW)
+    orphan = write_document(config_backup_root(data_dir), "objects/ab/abandoned", "orphan")
+    unlink = Path.unlink
+
+    def busy_object(path: Path, missing_ok: bool = False) -> None:
+        if path == orphan:
+            raise PermissionError("object in use")
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", busy_object)
+        with pytest.raises(PermissionError, match="object in use"):
+            capture_config_backup(data_dir, reason="test", now=NOW)
+    ids["latest"] = list_config_backups(data_dir)[0].backup_id
+    assert orphan.exists()
+    assert capture_config_backup(data_dir, reason="retry", now=NOW) is None
 
     kept = {backup.backup_id for backup in list_config_backups(data_dir)}
 

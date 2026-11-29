@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -21,6 +21,7 @@ from core.automation._cron_jobs import (
     ScheduleType,
     _parse_iso_datetime,
 )
+from core.calendar import CalendarStorageError
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 class CronScheduler:
     def __init__(self, owner: CronService) -> None:
         self._owner = owner
+        self._catalog_retry: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         """Load jobs and start per-job scheduling tasks. Idempotent."""
@@ -38,14 +40,33 @@ class CronScheduler:
             return
 
         try:
-            self._owner._jobs = self._owner._load_jobs()
-            self._owner._storage_load_error = None
+            self._owner._jobs, self._owner._invalid_job_entries = self._owner._load_jobs()
         except CronStorageError as error:
             self._owner._degrade_invalid_storage(error)
             self._owner._started = True
+            self._catalog_retry = asyncio.create_task(self._recover_catalog(), name="cron-catalog")
             return
-        self._owner._jobs_loaded = True
         self._owner._started = True
+        self._start_loaded_jobs()
+
+    async def _recover_catalog(self) -> None:
+        while self._owner._started:
+            await _timing._sleep(30)
+            try:
+                jobs, invalid = await self._owner._writer.call_async(self._owner._load_jobs)
+            except CronStorageError as error:
+                if str(error) != str(self._owner._storage_load_error):
+                    self._owner._degrade_invalid_storage(error)
+                continue
+            self._owner._jobs, self._owner._invalid_job_entries = jobs, invalid
+            self._start_loaded_jobs()
+            self._owner._notify_changed()
+            _LOGGER.info("Cron catalog readable again; scheduling resumed")
+            return
+
+    def _start_loaded_jobs(self) -> None:
+        self._owner._storage_load_error = None
+        self._owner._jobs_loaded = True
         needs_save = False
         once_claims_to_remove: list[str] = []
         held_job_ids: set[str] = set()
@@ -123,6 +144,9 @@ class CronScheduler:
         if not self._owner._started and not self._owner._job_tasks:
             return
 
+        if self._catalog_retry is not None:
+            self._catalog_retry.cancel()
+            self._catalog_retry = None
         self._owner._notifications.stop()
         for job_id in list(self._owner._job_tasks):
             self._cancel_job_task(job_id, force=True)
@@ -132,6 +156,8 @@ class CronScheduler:
     async def aclose(self) -> None:
         """Stop cron scheduling and await canceled job tasks and pending saves."""
         tasks = list(self._owner._job_tasks.values())
+        if self._catalog_retry is not None:
+            tasks.append(self._catalog_retry)
         self.stop()
 
         pending_tasks = [task for task in tasks if not task.done()]
@@ -258,20 +284,34 @@ class CronScheduler:
         # catch-up windows only close as time passes.
         settled: datetime | None = None
         failed_admissions = 0
+        calendar_unavailable = False
         while True:
             current = self._owner._jobs.get(job.id)
             if current is None or current.status != "active" or current.schedule_type != "event":
                 return
             wake = self._owner._calendar_changed
             now = _timing._utc_now()
-            event = self._owner._event_binding._bound_event(current)
-            owed = (
-                None
-                if event is None or self._owner._calendar is None
-                else _events.owed_occurrence(
-                    self._owner._calendar, event, current, now, after=settled
-                )
-            )
+            calendar = self._owner._calendar
+            try:
+                if calendar_unavailable and calendar is not None:
+                    await calendar.load()
+                event = self._owner._event_binding._event_of(current)
+                owed = None
+                upcoming = None
+                if calendar is not None and event is not None:
+                    owed = _events.owed_occurrence(calendar, event, current, now, after=settled)
+                    if owed is None:
+                        upcoming = _events.next_due(calendar, event, current, now)
+            except CalendarStorageError:
+                if not calendar_unavailable:
+                    _LOGGER.warning(
+                        "Calendar unavailable for Cron event job; retrying (job=%s)", job.id
+                    )
+                calendar_unavailable = True
+                settled = None
+                await _timing._sleep_until_utc(now + timedelta(minutes=1), wake_event=wake)
+                continue
+            calendar_unavailable = False
             if owed is not None:
                 outcome = await self._owner._execution._trigger_job_run(
                     current,
@@ -289,11 +329,6 @@ class CronScheduler:
                     failed_admissions = 0
                 continue
             settled = now
-            upcoming = (
-                None
-                if event is None or self._owner._calendar is None
-                else _events.next_due(self._owner._calendar, event, current, now)
-            )
             reached = await _timing._sleep_until_utc(
                 _NO_DUE if upcoming is None else upcoming.due_at, wake_event=wake
             )

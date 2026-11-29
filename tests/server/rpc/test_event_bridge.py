@@ -423,9 +423,21 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
     run = Run(run_id="run-one", agent_id="agent-1", session_id="session-1", **run_fields)
     run.emit(RUN_STARTED_EVENT, {"status": "running"})
     run.emit(TOOL_CALL_OUTPUT_EVENT, {"tool_call_id": "call-1", "text": "streamed"})
+    # A recorded widget id cannot be encoded, but the message and its Run
+    # must reach accessors. The internal reference never becomes a fallback.
+    run.emit(
+        ASSISTANT_OUTPUT_EVENT,
+        {
+            "message": {
+                "content": "Still here",
+                "widget_reference": {"id": "\ud800", "title": "Old widget"},
+                "reasoning_meta": {"private": True},
+            }
+        },
+    )
     run.emit(terminal_type, {"status": terminal_type.removeprefix("run_")})
 
-    await _publish_run_events(event_bus, run)
+    await _publish_run_events(event_bus, run, file_delivery=FileDelivery())
 
     lifecycle = [
         event["payload"] for event in event_bus.events if event["type"] != "resource_changed"
@@ -433,8 +445,10 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
     # Process output deltas stream over SSE only.
     assert [payload["run_event_type"] for payload in lifecycle] == [
         RUN_STARTED_EVENT,
+        ASSISTANT_OUTPUT_EVENT,
         terminal_type,
     ]
+    assert lifecycle[1]["output"] == {"message": {"content": "Still here"}}
     assert all(payload.items() >= lifecycle_fields.items() for payload in lifecycle)
     assert [event["payload"] for event in event_bus.events[-2:]] == [
         {"kind": "debug_traces"},

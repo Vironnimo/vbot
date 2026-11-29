@@ -21,6 +21,7 @@ from textual.worker import Worker
 
 from cli.formatting import ssh_location
 from cli.tui import agent_secrets, composer
+from cli.tui._timers import call_after
 from cli.tui.commands import ConversationCommands
 from cli.tui.completion import (
     CompletionBar,
@@ -489,11 +490,8 @@ class ConversationApp(App[int]):
         if error:
             self.notify(escape(message), severity="error", timeout=delay)
         self._header()
-        self.set_timer(delay, self._expire_notice)
-
-    def _expire_notice(self) -> None:
-        self.notice_expires = 0.0
-        self._header()
+        # _status_message checks the current notice's deadline when it redraws.
+        call_after(self, delay, self._header)
 
     def _require_conversation(self, action: str) -> Conversation | None:
         """Explain a key that cannot act yet instead of returning silently."""

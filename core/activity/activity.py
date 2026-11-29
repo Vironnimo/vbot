@@ -15,7 +15,7 @@ either it is ``waiting`` while something pending will wake it by itself:
 Otherwise it is ``idle``. This module aggregates those owners; none of them
 knows the others' part.
 
-The state is recomputed on events, never polled: a Run starts or finishes, a
+The state is recomputed on events: a Run starts or finishes, a
 background command changes, completion delivery's held results change, a
 Sub-Agent Run is done forwarding, and a Sub-Agent's own state changes, which
 recomputes its Parent. A move into ``working`` or ``waiting`` is published at
@@ -43,10 +43,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 
+from core.database import DatabaseUnavailableError
 from core.sessions import SessionAddress
 from core.tools.command_manager import CommandNotFoundError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+from core.utils.retry import sleep_for_retry
 
 if TYPE_CHECKING:
     from core.runs import QueuedRunItem, Run
@@ -190,6 +192,8 @@ class _Entry:
     # Tell the Parent after the next recompute, also without a change.
     tell_parent: bool = False
     worker: asyncio.Task[None] | None = None
+    read_retry: asyncio.Task[None] | None = None
+    retry_attempt: int = 0
     # Start of the current span: wall clock and monotonic; None while idle.
     span: tuple[datetime, float] | None = None
     # A Run can finish before the first asynchronous recompute sees it.
@@ -233,7 +237,7 @@ class SessionActivity:
         self._parents: dict[SessionAddress, SessionAddress | None] = {}
         self._command_owners: dict[str, SessionAddress] = {}
         self._callbacks: list[SessionActivityCallback] = []
-        self._links_failing = False
+        self._link_read_errors = LoggedConditions()
         self._answer_read_errors = LoggedConditions()
         self._closed = False
         self._unsubscribers = [
@@ -305,7 +309,7 @@ class SessionActivity:
         tasks = [
             task
             for entry in self._entries.values()
-            for task in (entry.worker, entry.settle)
+            for task in (entry.worker, entry.settle, entry.read_retry)
             if task is not None and not task.done()
         ]
         for task in tasks:
@@ -396,12 +400,15 @@ class SessionActivity:
                 if changed or entry.tell_parent:
                     entry.tell_parent = False
                     await self._tell_parent(address)
+                if entry.read_retry is None:
+                    entry.retry_attempt = 0
         finally:
             entry.worker = None
             if (
                 not entry.dirty
                 and entry.span is None
                 and entry.settle is None
+                and entry.read_retry is None
                 and self._entries.get(address) is entry
             ):
                 del self._entries[address]
@@ -463,7 +470,7 @@ class SessionActivity:
         """
         if revisions is None:
             candidates = [
-                (child, await self._read_link(child))
+                (child, await self._read_link(child, retry_for=address))
                 for child, parent in tuple(self._parents.items())
                 if parent == address
                 and child not in seen
@@ -489,7 +496,9 @@ class SessionActivity:
             if link is None or link.parent != address:
                 continue
             if link.reply_target != "parent":
-                if await self._parent_answer_pending(child, strict=revisions is not None):
+                if await self._parent_answer_pending(
+                    child, parent=address, strict=revisions is not None
+                ):
                     count += 1
                 continue
             if (
@@ -501,12 +510,16 @@ class SessionActivity:
                 count += 1
         return count
 
-    async def _parent_answer_pending(self, child: SessionAddress, *, strict: bool) -> bool:
+    async def _parent_answer_pending(
+        self, child: SessionAddress, *, parent: SessionAddress, strict: bool
+    ) -> bool:
         try:
             pending = await self._subagents.parent_answer_pending(child)
-        except Exception:
+        except Exception as error:
             if strict:
                 raise
+            if isinstance(error, (OSError, DatabaseUnavailableError)):
+                self._retry_read(parent)
             if self._answer_read_errors.started(child):
                 _LOGGER.warning(
                     "Session activity cannot read a Sub-Agent answer (agent=%s session=%s)",
@@ -617,7 +630,7 @@ class SessionActivity:
         if address in self._parents:
             parent = self._parents[address]
         else:
-            link = await self._read_link(address)
+            link = await self._read_link(address, retry_for=address)
             if isinstance(link, _Unreadable):
                 return
             parent = None if link is None else link.parent
@@ -628,12 +641,29 @@ class SessionActivity:
             # Nothing of it is pending for the Parent any more.
             self._parents.pop(address, None)
 
-    async def _read_link(self, address: SessionAddress) -> SubAgentLink | None | _Unreadable:
+    def _retry_read(self, address: SessionAddress) -> None:
+        """Recheck publication even if no source changes after a storage outage."""
+        entry = self._entries[address]
+        if self._closed or entry.read_retry is not None:
+            return
+
+        async def retry() -> None:
+            await sleep_for_retry(entry.retry_attempt)
+            entry.retry_attempt = min(entry.retry_attempt + 1, 6)
+            entry.read_retry = None
+            self._mark(address, tell_parent=True)
+
+        entry.read_retry = asyncio.create_task(retry(), name="session-activity-read-retry")
+
+    async def _read_link(
+        self, address: SessionAddress, *, retry_for: SessionAddress
+    ) -> SubAgentLink | None | _Unreadable:
         try:
             link = await self._subagents.parent_link(address)
-        except Exception:
-            if not self._links_failing:
-                self._links_failing = True
+        except Exception as error:
+            if isinstance(error, (OSError, DatabaseUnavailableError)):
+                self._retry_read(retry_for)
+            if self._link_read_errors.started(address):
                 _LOGGER.warning(
                     "Session activity cannot read a Sub-Agent link (agent=%s session=%s)",
                     address.agent_id,
@@ -641,9 +671,8 @@ class SessionActivity:
                     exc_info=True,
                 )
             return _UNREADABLE
-        if self._links_failing:
-            self._links_failing = False
-            _LOGGER.info("Session activity reads Sub-Agent links again")
+        if self._link_read_errors.ended(address):
+            _LOGGER.info("Session activity reads Sub-Agent link again (session=%s)", address)
         return link
 
 

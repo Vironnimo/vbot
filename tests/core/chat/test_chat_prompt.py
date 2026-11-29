@@ -363,7 +363,9 @@ async def test_session_scope_selects_body_working_project_skills_and_pins(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["project", "identity-in-a-project", "identity"])
+@pytest.mark.parametrize(
+    "scope", ["project", "identity-in-a-project", "identity", "damaged-project-memory"]
+)
 async def test_working_project_memory_reaches_models_for_each_agent_kind(
     tmp_path: Path, scope: str
 ) -> None:
@@ -377,18 +379,25 @@ async def test_working_project_memory_reaches_models_for_each_agent_kind(
         runtime, adapter = _identity_runtime(
             tmp_path,
             repo,
-            working_project_id=PROJECT_ID if scope == "identity-in-a-project" else None,
+            working_project_id=None if scope == "identity" else PROJECT_ID,
         )
         runtime.agents._agent = _agent(repo, agent_id=AGENT_ID, project_memory_enabled=True)
     memory_workspace = runtime.projects.memory_workspace(PROJECT_ID)
     memory_workspace.mkdir(parents=True)
-    (memory_workspace / "MEMORY.md").write_text("- SHARED_PROJECT_SENTINEL", encoding="utf-8")
+    if scope == "damaged-project-memory":
+        (memory_workspace / "MEMORY.md").write_bytes(b"\xff")
+        (repo / "USER.md").write_text("- PERSONAL_SENTINEL", encoding="utf-8")
+    else:
+        (memory_workspace / "MEMORY.md").write_text("- SHARED_PROJECT_SENTINEL", encoding="utf-8")
     runtime.system_prompts = _facade_manager(tmp_path)
 
     await build_chat_loop(runtime).send(AGENT_ID, "Hi", session_id="s1", project_id=project_id)
 
     system = _system_message(adapter)
-    assert ("SHARED_PROJECT_SENTINEL" in system) is (scope != "identity")
+    assert ("SHARED_PROJECT_SENTINEL" in system) is (scope in {"project", "identity-in-a-project"})
+    if scope == "damaged-project-memory":
+        assert "PERSONAL_SENTINEL" in system
+        assert "# Project Memory" not in system
     assert system.count("<memory>") == 1
 
 

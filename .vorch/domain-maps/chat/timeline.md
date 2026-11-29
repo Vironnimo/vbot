@@ -8,9 +8,9 @@ Read this when changing conversation ordering, History/live overlap, semantic Ru
 
 Folding is linear in a Run's events, which matters for durable Runs of ~1,500 entries: lookups skip the row scan through index sets in `RunTimeline.__init__` that hold every value a row ever had. Code that adds rows or changes a row's message id or Tool key records the value there. A History fold is discarded after projection and takes `snapshot(isolated=False)`, which skips the isolating copies.
 
-The active Run owns the projection and a change signal. Snapshot copies are cached by sequence so multiple readers share the captured version. Settlement releases the Run's reference; an attached stream retains its projection through terminal delivery, while a later subscriber loads that exact Run's durable records. Raw event streams and their retention contracts remain available to one-shot CLI and other consumers.
+The active Run owns the projection and a change signal. Snapshot copies are cached by sequence so multiple readers share the captured version. Settlement releases the Run's reference; an attached stream retains its projection through terminal delivery, while a later subscriber loads that exact Run's durable records. If a terminal projection fails, attached streams and reconnects with no recorded messages still report the settled Run's status and final sequence, then end. Raw event streams and their retention contracts remain available to one-shot CLI and other consumers.
 
-`server/timeline.py` owns public snapshot/patch transport and file projection. `server/rpc/chat_methods.py` exposes `chat.timeline` through the existing Chat History read boundary, preserving address, generation, paging, Queue/activity and Usage ownership. Extension page adapters reuse this owner behind their page capability.
+`server/timeline.py` owns public snapshot/patch transport and file projection. Signed Assistant text is synchronized only in timeline nodes and their patches. Nested Tool arguments and results retain their own data shape. `server/rpc/chat_methods.py` exposes `chat.timeline` through the existing Chat History read boundary, preserving address, generation, paging, Queue/activity and Usage ownership. Extension page adapters reuse this owner behind their page capability.
 
 ## Semantic contract
 

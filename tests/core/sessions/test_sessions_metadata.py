@@ -262,14 +262,15 @@ def test_ensure_metadata_writes_only_a_real_change(manager, monkeypatch) -> None
     assert manager.get_metadata(address)["title"] == "Concurrent title"
 
 
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 def test_callback_failure_does_not_turn_a_committed_title_into_an_error(
-    manager, caplog: pytest.LogCaptureFixture
+    manager, caplog: pytest.LogCaptureFixture, failure
 ) -> None:
     address = _address("coder", "session-one")
     manager.create("coder", session_id=address.session_id)
 
     def fail(_address: SessionAddress) -> None:
-        raise RuntimeError("observer failed")
+        raise failure("observer failed")
 
     manager.add_title_changed_callback(fail)
     caplog.set_level(logging.ERROR)

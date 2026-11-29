@@ -88,6 +88,7 @@ class ComputerExecution:
         self._hotkey: _Hotkey | None = None
         self._worker: ThreadPoolExecutor | None = None
         self._lock = asyncio.Lock()
+        self._close_lock = asyncio.Lock()
         self._state_lock = threading.RLock()
         self._stop = threading.Event()
         self._generation = 0
@@ -395,10 +396,10 @@ class ComputerExecution:
                 await self._work(self._target.release_all)
 
     async def close(self) -> None:
-        if self._closed:
-            return
         self._closed = True
-        await settle_before_cancelling(self._close_resources())
+        async with self._close_lock:
+            if self._worker is not None:
+                await settle_before_cancelling(self._close_resources())
 
     async def _close_resources(self) -> None:
         await self.disconnected()
@@ -407,8 +408,10 @@ class ComputerExecution:
         async with self._lock:
             if self._target is not None:
                 await self._work(self._target.close)
+                self._target = None
         if self._worker is not None:
             self._worker.shutdown(wait=False, cancel_futures=True)
+            self._worker = None
 
 
 def _integer(

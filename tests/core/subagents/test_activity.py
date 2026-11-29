@@ -31,6 +31,8 @@ from core.storage import TemporaryFileManager
 from core.subagents import activity as activity_module
 from core.subagents.activity import SubAgentActivity
 from core.subagents.forwarding import SubAgentActivities
+from tests.core.subagents.subagents_test_support import SubAgentHarness
+from tests.core.subagents.subagents_test_support import harness as harness
 
 # The note that marks activity which never reached the file.
 MISSING_NOTE = activity_module._MISSING_ACTIVITY_NOTE.strip()
@@ -343,6 +345,30 @@ async def test_activity_allocation_retries_after_a_temporary_failure(
     finally:
         activity.release()
         await activities.drain()
+
+
+@pytest.mark.asyncio
+async def test_delayed_activity_allocation_leaves_other_starts_and_answers_available(
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("core.subagents.forwarding._ACTIVITY_CREATE_TIMEOUT_SECONDS", 0)
+    abandoned = asyncio.get_running_loop().create_future()
+    release = SubAgentActivity.release
+
+    def record_release(activity: SubAgentActivity) -> None:
+        release(activity)
+        abandoned.set_result(activity.path)
+
+    monkeypatch.setattr(SubAgentActivity, "release", record_release)
+    with _busy_writer():
+        first = await harness.spawn("first")
+        second = await harness.spawn("second")
+        await harness.until(lambda: len(harness.triggers.to(harness.parent)) == 2)
+        assert all("activity_note" not in child for child in (first, second))
+        assert {notice.target for notice in harness.triggers.notices} == {harness.parent}
+    path = await asyncio.wait_for(abandoned, 3)
+    await activity_module._WRITER.drain()  # noqa: SLF001
+    assert path not in harness.storage.temporary_files._active  # noqa: SLF001
 
 
 @pytest.mark.asyncio

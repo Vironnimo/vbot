@@ -10,6 +10,7 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import TextArea
 
+from cli.tui import _timers
 from cli.tui.app import ConversationApp
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError
@@ -21,6 +22,17 @@ async def test_long_run_viewport_keeps_disclosures_and_reading_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ready = asyncio.Event()
+    measurement_ticks: asyncio.Queue[asyncio.Future[None]] = asyncio.Queue()
+
+    async def delay(seconds: float) -> None:
+        if seconds == 0.05:
+            wakeup = asyncio.get_running_loop().create_future()
+            measurement_ticks.put_nowait(wakeup)
+            await wakeup
+        else:
+            await asyncio.sleep(seconds)
+
+    monkeypatch.setattr(_timers, "sleep", delay)
 
     server = Server()
     server.items = [
@@ -115,6 +127,13 @@ async def test_long_run_viewport_keeps_disclosures_and_reading_position(
         transcript.toggle("tool-999")
         assert "tool-999" not in view.expanded_rows
         assert len(row.lines) == 1
+
+        # A delayed off-screen measurement runs and schedules the next batch.
+        before = len(view.row_heights)
+        async with asyncio.timeout(5):
+            (await measurement_ticks.get()).set_result(None)
+            await measurement_ticks.get()
+        assert len(view.row_heights) > before
 
 
 @pytest.mark.asyncio

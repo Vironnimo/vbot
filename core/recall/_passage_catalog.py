@@ -49,10 +49,14 @@ from core.sessions import (
     SessionNotFoundError,
     SessionReadBatch,
     SessionReadCursor,
+    SessionStoreCorruptError,
 )
+from core.utils.log_conditions import LoggedConditions
+from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 
 SessionVersion = tuple[str, int]
+_LOGGER = get_logger("recall")
 
 # Stored for the identity/global scope (``project_id is None``): an empty string
 # keeps the UNIQUE constraints reliable, because SQLite treats NULLs as distinct.
@@ -345,6 +349,7 @@ def plan_refresh(
     scope: RecallScope,
     stamps: Mapping[str, SessionStamp],
     *,
+    unreadable: LoggedConditions,
     recheck_live: bool = False,
 ) -> CatalogPlan:
     """Reread the candidates whose stamp changed and build their Passages.
@@ -374,6 +379,20 @@ def plan_refresh(
             if previous is not None:
                 pruned.add(session_id)
             continue
+        except SessionStoreCorruptError:
+            # This Session's stored rows failed to decode. Keep its old stamp
+            # for a later repair; queries require stamps matching the source.
+            if unreadable.started(address):
+                _LOGGER.warning(
+                    "Skipped unreadable Session during Recall indexing (agent=%s session=%s)",
+                    agent_id,
+                    session_id,
+                )
+            continue
+        if unreadable.ended(address):
+            _LOGGER.info(
+                "Restored Session reads for Recall (agent=%s session=%s)", agent_id, session_id
+            )
         if batch is None:  # Only a stale cursor yields no batch; a full read has none.
             continue
         if (batch.cursor.generation_id, batch.cursor.history_revision) != version:
@@ -762,6 +781,7 @@ class PassageCatalog:
 
     def __init__(self, spec: DatabaseSpec) -> None:
         self._database = DisposableDatabase(spec)
+        self._unreadable_sessions = LoggedConditions()
 
     @property
     def path(self) -> Path:
@@ -883,6 +903,7 @@ class PassageCatalog:
                 project_id,
                 scope,
                 stamps,
+                unreadable=self._unreadable_sessions,
                 recheck_live=recheck_live,
             )
         except Exception as error:

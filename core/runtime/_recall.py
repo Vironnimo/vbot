@@ -276,6 +276,11 @@ class RecallIntegration:
     async def _aclose_quietly(self, backend: SupportsClose) -> None:
         try:
             await backend.aclose()
+        except asyncio.CancelledError as error:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+            self._warn_close_failure(error)
         except (Exception, SystemExit) as error:
             self._warn_close_failure(error)
 
@@ -285,7 +290,7 @@ class RecallIntegration:
         except (Exception, SystemExit) as error:
             self._warn_close_failure(error)
 
-    def _warn_close_failure(self, error: Exception | SystemExit) -> None:
+    def _warn_close_failure(self, error: BaseException) -> None:
         if self.logger is not None:
             self.logger.warning("Recall backend could not close cleanly: %s", error)
 

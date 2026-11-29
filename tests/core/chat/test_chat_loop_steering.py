@@ -348,7 +348,9 @@ async def test_live_input_steers_with_its_conversation_snapshot(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_steering_reaches_an_internal_system_run(tmp_path: Path) -> None:
+async def test_steering_reaches_an_internal_system_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     adapter = PausedAdapter(
         [{"content": "Reviewed", "tool_calls": None}, {"content": "Adjusted", "tool_calls": None}]
     )
@@ -369,6 +371,14 @@ async def test_steering_reaches_an_internal_system_run(tmp_path: Path) -> None:
     await asyncio.wait_for(adapter.entered.wait(), 5)
     item = await loop.queue_run("coder", "Also check the tests", session_id="one")
     runtime.chat_run_manager.steer_queued("coder", "one", item.item_id, project_id=None)
+    emit_event = run.emit
+
+    def failing_notification(kind, payload=None, **kwargs):
+        if payload and payload.get("queue_item_id") == item.item_id:
+            raise ValueError("notification unavailable")
+        return emit_event(kind, payload, **kwargs)
+
+    monkeypatch.setattr(run, "emit", failing_notification)
     adapter.release.set()
     result = await asyncio.wait_for(run.wait(), 10)
     assert result.content == "Adjusted"

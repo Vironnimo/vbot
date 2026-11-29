@@ -1539,11 +1539,11 @@ class CronService:
                 "Repair the duplicate before deleting the job."
             )
 
-    def _load_jobs(self) -> dict[str, CronJob]:
+    def _load_jobs(self) -> tuple[dict[str, CronJob], list[Any]]:
         """Load valid jobs while preserving invalid sibling entries verbatim."""
         self._ensure_storage_exists()
         raw_payload = _load_cron_jobs_payload(self._jobs_path)
-        self._invalid_job_entries = []
+        invalid: list[Any] = []
         jobs: dict[str, CronJob] = {}
         for index, item in enumerate(raw_payload):
             diagnostics: list[JsonDiagnostic] = []
@@ -1554,21 +1554,21 @@ class CronService:
                     f"{diagnostic.path}: {diagnostic.message}" for diagnostic in errors
                 )
                 _LOGGER.warning("Skipping invalid Cron job: %s", details)
-                self._invalid_job_entries.append(item)
+                invalid.append(item)
                 continue
             try:
                 job = CronJob.from_dict(cast("dict[str, Any]", item))
                 self._validate_job(job, validate_references=False)
             except (CronJobValidationError, TypeError, ValueError) as error:
                 _LOGGER.warning("Skipping invalid Cron job at $.jobs[%d]: %s", index, error)
-                self._invalid_job_entries.append(item)
+                invalid.append(item)
                 continue
             if job.id in jobs:
                 _LOGGER.warning("Skipping duplicate Cron job id at $.jobs[%d]: %s", index, job.id)
-                self._invalid_job_entries.append(item)
+                invalid.append(item)
                 continue
             jobs[job.id] = job
-        return jobs
+        return jobs, invalid
 
     def _save_jobs(self) -> None:
         """Persist the jobs, blocking until this and every earlier write landed.
@@ -1638,7 +1638,7 @@ class CronService:
                 raise CronStorageError(str(self._storage_load_error))
             return
         try:
-            self._jobs = self._load_jobs()
+            self._jobs, self._invalid_job_entries = self._load_jobs()
             if self._sessions is not None and any(job.last_run_id for job in self._jobs.values()):
                 self._sessions.notifications.adopt_schedule_runs(
                     [

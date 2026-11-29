@@ -18,6 +18,7 @@ from textual.worker import Worker
 
 from cli.formatting import ssh_location
 from cli.tui import agent_secrets
+from cli.tui._timers import call_after
 from cli.tui.activity import SessionActivity, session_mark
 from cli.tui.dialogs import Picker
 from cli.tui.drafts import draft_record, kept_draft, readdress_saved_inputs
@@ -542,7 +543,7 @@ class ConversationController:
     def schedule_refresh(self) -> None:
         if not self.refresh_pending:
             self.refresh_pending = True
-            self.app.set_timer(0.2, self.refresh_scheduled)
+            call_after(self.app, 0.2, self.refresh_scheduled)
 
     async def refresh_scheduled(self) -> None:
         self.refresh_pending = False

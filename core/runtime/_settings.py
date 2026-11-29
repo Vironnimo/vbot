@@ -73,8 +73,22 @@ async def apply_settings_change(
     def still_current() -> bool:
         return runtime._started and runtime._startup_id == startup_id
 
-    async def apply_effect(name: str, needed: bool, action: Callable[[], object]) -> bool:
-        if not still_current() or not (needed or name in pending):
+    def retrying(name: str, setting: str | None = None) -> bool:
+        path = setting or name
+        return name in pending and (
+            not refresh_sections
+            or any(
+                path == requested
+                or path.startswith(requested + ".")
+                or requested.startswith(path + ".")
+                for requested in refresh_sections
+            )
+        )
+
+    async def apply_effect(
+        name: str, needed: bool, action: Callable[[], object], *, setting: str | None = None
+    ) -> bool:
+        if not still_current() or not (needed or retrying(name, setting)):
             return False
         try:
             result = action()
@@ -94,7 +108,8 @@ async def apply_settings_change(
     # An interrupted Extension transition is repaired from the persisted set.
     # A full rebuild also refreshes Recall, Prompts and Skills.
     rebuild_extensions = (
-        "extensions" in pending
+        retrying("extensions", "extensions.disabled")
+        or retrying("extensions", "extensions.directories")
         or bool(newly_enabled)
         or previous.get("extension_directories") != current.get("extension_directories")
     )
@@ -107,6 +122,7 @@ async def apply_settings_change(
             if rebuild_extensions
             else runtime.apply_extension_disabled_change(newly_disabled)
         ),
+        setting="extensions.disabled",
     )
     if extension_layer_changed:
         pending.discard("skills")
@@ -122,13 +138,13 @@ async def apply_settings_change(
     old_path = old_claude.get("executable_path", "")
     new_path = new_claude.get("executable_path", "")
     await apply_effect(
-        "claude_executable",
+        "providers.claude_agent",
         old_path != new_path,
         lambda: runtime._provider_operations().apply_claude_configuration(new_path),
     )
 
     skills_changed = False
-    if not refresh_extension_layer:
+    if not extension_layer_changed:
         skills_changed = await apply_effect(
             "skills",
             "skills" in refresh_sections
@@ -156,14 +172,14 @@ async def apply_settings_change(
             if not still_current():
                 return SettingsChangeEffects()
 
-    if not rebuild_extensions:
+    if not (rebuild_extensions and extension_layer_changed):
         await apply_effect(
             "recall",
             "recall" in refresh_sections or previous.get("recall") != current.get("recall"),
             lambda: runtime.reload_recall_backend(current),
         )
     await apply_effect(
-        "embedding_binding",
+        "model_tasks.text_embedding",
         not settings_values_equal(
             text_embedding_binding(previous), text_embedding_binding(current)
         ),
@@ -175,12 +191,12 @@ async def apply_settings_change(
         lambda: runtime.archive.retention_changed(),
     )
     await apply_effect(
-        "keep_awake",
+        "server.keep_awake",
         previous.get("keep_awake") != current.get("keep_awake"),
         lambda: runtime.reload_keep_awake(current),
     )
     await apply_effect(
-        "timezone",
+        "server.timezone",
         previous.get("timezone") != current.get("timezone"),
         lambda: runtime.reload_timezone(current),
     )
@@ -193,11 +209,12 @@ async def apply_settings_change(
         "speech_transcription",
         TASK_SPEECH_TO_TEXT in changed_speech,
         lambda: runtime.speech.transcription_binding_changed(),
+        setting=f"model_tasks.{TASK_SPEECH_TO_TEXT}",
     )
     speech_to_preload = [
         task_type
         for task_type in _SPEECH_TASKS
-        if task_type in changed_speech or task_type in pending
+        if task_type in changed_speech or retrying(task_type, f"model_tasks.{task_type}")
     ]
     if speech_to_preload:
         if await apply_effect(
@@ -209,7 +226,7 @@ async def apply_settings_change(
 
     debug_enabled = _debug_enabled(current)
     await apply_effect(
-        "debug_prune",
+        "debug.speech_recording_limit",
         normalize_debug_settings(previous.get("debug"))["speech_recording_limit"]
         != normalize_debug_settings(current.get("debug"))["speech_recording_limit"],
         lambda: SpeechDebugStore(
@@ -223,7 +240,7 @@ async def apply_settings_change(
         _LOGGER.info("Debug Mode %s", "enabled" if debug_enabled else "disabled")
 
     agents_changed = await apply_effect(
-        "agent_defaults",
+        "defaults.agent",
         _agent_defaults(previous) != _agent_defaults(current),
         lambda: runtime.chat_sessions.run_async(observe_setup, runtime, actor="settings"),
     )

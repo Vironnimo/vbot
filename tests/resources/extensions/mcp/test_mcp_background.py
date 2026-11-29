@@ -241,8 +241,9 @@ async def test_programmatic_call_waits_for_the_complete_result_without_detaching
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("handle", ["valid", "unreadable", "invalid_arguments"])
 async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
-    deferred, monkeypatch
+    deferred, monkeypatch, handle
 ):
     d = deferred
     server = _TaskServer(
@@ -287,6 +288,12 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
     monkeypatch.setattr(_background, "_sleep", proceed)
     recovery = TaskRecovery(d.host, logging.getLogger("test"))
     await recovery.open()
+    if handle == "unreadable":
+        d.database.execute("UPDATE protected_tasks SET sealed_task=?", ("invalid handle",))
+        d.database.commit()
+    if handle == "invalid_arguments":
+        d.database.execute("UPDATE protected_calls SET arguments_json='[]'")
+        d.database.commit()
     restarted = d.service.background = BackgroundCalls(recovery, d.service._finish_background)
     replacement = runner_for(d.host, server.server, monkeypatch)
     replacement._recovery = recovery
@@ -308,12 +315,15 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
         await recovery.resume(d.service.runners)
         assert not recovery._workers
         await asyncio.gather(*tuple(restarted._workers.values()))
-        assert attempts == 2
+        assert attempts == (2 if handle == "valid" else 0)
         assert server.calls == 1 and not server.cancels
         assert len(d.delivered) == 1
         stored = await restarted.load_result("etr_background", d.current, "example")
-        assert stored["payload"]["ok"]
-        assert "native-result" in json.dumps(stored)
+        if handle == "valid":
+            assert stored["payload"]["ok"]
+            assert "native-result" in json.dumps(stored)
+        else:
+            assert stored["payload"]["error"]["code"] == "mcp_call_unconfirmed"
     finally:
         await restarted.close()
         await recovery.close()

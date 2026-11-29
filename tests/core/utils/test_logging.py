@@ -67,7 +67,10 @@ def _messages(log_path: Path) -> list[str]:
     return [line.split(" ", 2)[2] for line in log_path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_log_manager_writes_every_vbot_logger_to_the_daily_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_log_manager_writes_every_vbot_logger_to_the_daily_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flush_fails: bool
+) -> None:
     """A constructed manager is active at once; a nested one hands back on close."""
     vbot_logger = logging.getLogger("vbot")
     vbot_logger.handlers = []
@@ -87,6 +90,15 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(tmp_path: Path) 
         )
         assert inner.get_logger("core").level == logging.INFO
         inner.get_logger("core").warning("Structured warning")
+        if flush_fails:
+
+            def fail_flush() -> None:
+                raise OSError("log storage unavailable")
+
+            sink = next(
+                handler for handler in vbot_logger.handlers if isinstance(handler, DailyFileHandler)
+            )
+            monkeypatch.setattr(sink, "flush", fail_flush)
         inner.close()
         logging.getLogger("vbot.cli").info("Outer pipeline again")
     finally:
@@ -100,10 +112,12 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(tmp_path: Path) 
     first_line = outer_log.read_text(encoding="utf-8").splitlines()[0]
     assert first_line[:19].count(":") == 2
     assert first_line[4] == "-"
-    assert _messages(outer_log) == [
-        "[INFO] vbot.runtime.direct - Inherited handler path",
-        "[INFO] vbot.cli - Outer pipeline again",
-    ]
+    messages = _messages(outer_log)
+    assert messages[0] == "[INFO] vbot.runtime.direct - Inherited handler path"
+    assert messages[-1] == "[INFO] vbot.cli - Outer pipeline again"
+    assert len(messages) == 2 + int(flush_fails)
+    if flush_fails:
+        assert messages[1].startswith("[WARN] vbot.logging - ")
     assert _messages(tmp_path / "inner" / "logs" / "2026-05-10.log") == [
         "[WARN] vbot.core - Structured warning"
     ]

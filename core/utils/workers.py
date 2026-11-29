@@ -141,7 +141,6 @@ class BoundedWorkerPool:
         arguments: tuple[Any, ...],
         keyword_arguments: dict[str, Any],
     ) -> WorkerResult:
-        loop = asyncio.get_running_loop()
         name = _callable_name(function)
         call: Callable[[], WorkerResult] = partial(
             self._run_measured, name, function, arguments, keyword_arguments
@@ -151,7 +150,7 @@ class BoundedWorkerPool:
             call = partial(scoped_ssh_work, allowed, call)
         # Settling first keeps a cancelled caller from releasing the semaphore early.
         return await settle_before_cancelling(
-            loop.run_in_executor(self._executor, call),
+            asyncio.wrap_future(_submit_worker(self._executor, call)),
             on_late_failure=partial(_log_late_failure, name),
         )
 
@@ -263,7 +262,7 @@ class OrderedWorker:
     def _submit[OrderedResult](
         self, operation: Callable[[], OrderedResult]
     ) -> Future[OrderedResult]:
-        return self._executor.submit(self._run_measured, operation)
+        return _submit_worker(self._executor, partial(self._run_measured, operation))
 
     def _run_measured[OrderedResult](self, operation: Callable[[], OrderedResult]) -> OrderedResult:
         with measure(self._run_metric, track=self._track, name=_callable_name(operation)):
@@ -275,6 +274,25 @@ class OrderedWorker:
 
     def _mark_worker_thread(self) -> None:
         self._local.is_worker_thread = True
+
+
+def _submit_worker[T](executor: ThreadPoolExecutor, operation: Callable[[], T]) -> Future[T]:
+    # ThreadPoolExecutor queues work before starting a thread. If thread creation
+    # fails, even an existing worker may pick up the rejected item. Wait for
+    # successful submission before allowing any effects of the operation.
+    admitted = Future[None]()
+
+    def run() -> T:
+        admitted.result()
+        return operation()
+
+    try:
+        future = executor.submit(run)
+    except BaseException:
+        admitted.cancel()
+        raise
+    admitted.set_result(None)
+    return future
 
 
 async def settle_before_cancelling[SettledResult](

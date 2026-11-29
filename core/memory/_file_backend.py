@@ -66,6 +66,9 @@ from core.memory._history import (
 from core.tools.file_state import FileRead
 from core.utils.atomic import sync_directory
 from core.utils.ids import is_safe_id, new_id
+from core.utils.log_conditions import LoggedConditions
+
+_UNREADABLE_PROMPT_FILES = LoggedConditions()
 
 
 class FilePinnedMemoryBackend:
@@ -632,7 +635,7 @@ class FilePinnedMemoryBackend:
         empty-scope placeholder when it has none. The ``memory_files`` producer calls
         this so the file reading stays in the memory domain. ``off`` mode reads nothing
         (``""``); a not-yet-created or emptied file renders as its label plus the
-        placeholder, and an unreadable file raises :class:`MemoryError`.
+        placeholder. An unreadable file is omitted from the prompt.
 
         A scope above its budget (a hand edit) shows the entries that fit, in file
         order, and a notice counting the rest. *memory_tool* is the name under which
@@ -654,14 +657,16 @@ class FilePinnedMemoryBackend:
         *,
         memory_tool: str | None,
         on_read: Callable[[FileRead], None] | None = None,
+        strict: bool = False,
     ) -> str:
-        """Render the selected scopes with the same bounded prompt projection."""
-        return "\n\n".join(
+        """Render selected scopes, failing an explicit load if a file is unreadable."""
+        blocks = (
             self._render_prompt_scope(
-                Path(workspace), validate_memory_scope(scope), memory_tool, on_read
+                Path(workspace), validate_memory_scope(scope), memory_tool, on_read, strict=strict
             )
             for scope in scopes
         )
+        return "\n\n".join(block for block in blocks if block)
 
     def _render_scope_block(self, workspace: Path, scope: MemoryScope) -> str:
         """Render one scope's memory block: heading, character usage, and entries.
@@ -679,11 +684,26 @@ class FilePinnedMemoryBackend:
         scope: MemoryScope,
         memory_tool: str | None,
         on_read: Callable[[FileRead], None] | None,
+        *,
+        strict: bool,
     ) -> str:
         """Render one scope for the System Prompt, cut to the scope's budget."""
         path = self._path(workspace, scope)
         reads: list[FileRead] = []
-        entries = _decode_entries(path, _read_file(path, on_read=reads.append))
+        try:
+            entries = _decode_entries(path, _read_file(path, on_read=reads.append))
+        except (MemoryError, OSError) as error:
+            if strict:
+                raise MemoryError(str(error)) from error
+            if _UNREADABLE_PROMPT_FILES.started(path):
+                _LOGGER.warning(
+                    "Omitted unreadable Memory from the prompt (path=%s error=%s)",
+                    path,
+                    type(error.__cause__ or error).__name__,
+                )
+            return ""
+        if _UNREADABLE_PROMPT_FILES.ended(path):
+            _LOGGER.info("Restored Memory in the prompt (path=%s)", path)
         used = _total(entries)
         budget = _MAX_SCOPE_BUDGET[scope]
         shown, omitted = _fit_budget(entries, budget)

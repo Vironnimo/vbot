@@ -316,6 +316,8 @@ class ExtensionHostFactory:
         if self._extensions is None:
             raise RuntimeError("temporary execution is unavailable")
         self._ensure_started()
+        state_dir = self._host.data_dir / "extension-data" / identity.name
+        state_dir.mkdir(parents=True, exist_ok=True)
         groups = TemporaryExecutionGroups(
             self._temporary_agents,
             self.chat_loop,
@@ -336,8 +338,6 @@ class ExtensionHostFactory:
             scratch_areas=self._scratch_areas,
         )
         self._temporary_groups.append(groups)
-        state_dir = self._host.data_dir / "extension-data" / identity.name
-        state_dir.mkdir(parents=True, exist_ok=True)
         computers = self._computer_hosts.get(identity)
         if computers is None:
             computers = ExtensionComputers(

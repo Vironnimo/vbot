@@ -213,7 +213,12 @@ class OAuthTokenGetter:
         if token_exchange_url and github_oauth_token:
             return await self._refresh_token_exchange(token, token_exchange_url, github_oauth_token)
         if token.refresh_token:
-            return await self._refresh_oauth_token(token, token.refresh_token)
+            refresh = self._refresh_oauth_token(token, token.refresh_token)
+            if self._oauth_config.device_flow in ROTATING_REFRESH_DEVICE_FLOWS:
+                # The server may have spent the old grant before its response arrives.
+                # Keep the Account lock through the response and its publication.
+                return await settle_before_cancelling(refresh)
+            return await refresh
         _LOGGER.warning(
             "OAuth token expired with no refresh path (provider=%s connection=%s) — "
             "reconnect required",

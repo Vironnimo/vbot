@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -336,21 +336,36 @@ async def test_cancelled_mutation_reports_late_failure_once_after_settlement(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_projection", ["_refresh_prompts", "_refresh_secret_sources", "_reload_skills"]
+)
 async def test_uncancelled_mutation_failures_propagate_and_closed_runtime_refuses_mutations(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failed_projection: str,
 ) -> None:
     failure = RuntimeError("test-sentinel")
 
-    async def refresh() -> None:
-        raise failure
-
-    runtime = _stub_runtime(tmp_path, monkeypatch, refresh)
+    skills = AsyncMock(side_effect=failure if failed_projection == "_reload_skills" else None)
+    runtime = _stub_runtime(tmp_path, monkeypatch, skills)
+    if failed_projection != "_reload_skills":
+        monkeypatch.setattr(runtime, failed_projection, Mock(side_effect=failure))
     mutations = (runtime.reload, lambda: runtime.apply_disabled_change({"fixture"}))
+    registry = runtime._get_registry()
+    assert registry is not None
+    started = AsyncMock()
+    monkeypatch.setattr(registry, "fire_startup", started)
+    recovered = Mock()
+    monkeypatch.setattr(runtime, "_recover_recall", recovered)
 
     for mutation in mutations:
         with pytest.raises(RuntimeError) as caught:
             await mutation()
         assert caught.value is failure
+    started.assert_awaited_once()
+    recovered.assert_called_once()
+    assert skills.await_count == 2
     # The caller receives the failure; it is not logged a second time.
     assert not [entry for entry in caplog.records if entry.name == _LOGGER_NAME]
 

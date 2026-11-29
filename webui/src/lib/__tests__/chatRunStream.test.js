@@ -173,9 +173,16 @@ describe('server conversation projection transport', () => {
     expect(h.subscriptions).toHaveLength(2);
   });
 
-  it('retains its confirmed terminal status and output over a stale running History reply', () => {
+  it('retains its confirmed terminal status across delayed timeline output and a stale History reply', () => {
     const h = setup();
     h.stream.applyConnectionSnapshot({ active_runs: [activeRun('run-one')] });
+    send(h, 'run_completed', 20, 'run-one', { status: 'completed' });
+    h.sse(timelineSnapshot('run-one', 10, { content: 'In flight' }));
+    expect(h.displayedSession().currentRun.status).toBe('completed');
+    expect(h.displayedSession().status).toBe('completed');
+    expect(h.displayedSession().timelineItems[0].outputs[0].content).toBe(
+      'In flight',
+    );
     h.sse(
       timelineSnapshot('run-one', 20, {
         status: 'completed',

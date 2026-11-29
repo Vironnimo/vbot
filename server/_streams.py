@@ -51,10 +51,11 @@ class ServerReplayGapError(Exception):
     """The shared socket's first retained event no longer follows its cursor."""
 
 
-async def _contiguous_server_events(
-    event_bus: ServerEventBus, *, after_sequence: int
+async def _shared_socket_frames(
+    event_bus: ServerEventBus, hello: JsonObject, *, after_sequence: int
 ) -> AsyncGenerator[JsonObject]:
-    """Reject a missing replay head before sending any partial replay."""
+    """Send the hello, then reject a missing replay head before partial replay."""
+    yield hello
     if _server_replay_gap(event_bus, after_sequence):
         raise ServerReplayGapError
     async with aclosing(event_bus.subscribe(after_sequence=after_sequence)) as stream:

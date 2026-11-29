@@ -1055,9 +1055,8 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
         setattr(runtime, attribute, fake)
     monkeypatch.setattr(shutdown_module, "drain_debug_traces", service("debug_traces").aclose)
     errors = [failure for failure in failures.values() if isinstance(failure, Exception)]
-    cancelled = len(errors) < len(failures)
-    raised_type: type[BaseException] = (
-        asyncio.CancelledError if cancelled else ExceptionGroup if len(errors) > 1 else Exception
+    raised_type = (
+        ExceptionGroup if len(failures) > 1 else (type(errors[0]) if errors else RuntimeError)
     )
     failure_log = _ShutdownFailureLog(events)
     core_logger = logging.getLogger("vbot.core")
@@ -1071,21 +1070,20 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
     finally:
         core_logger.removeHandler(failure_log)
 
-    # Each failure is logged with its step while logging is open, and later steps
-    # still run; cancellation ends them. References and logging are always released.
+    # An already-cancelled child is a failed step too. Independent services still close.
     expected: list[object] = []
     for call in (_ASYNC_SHUTDOWN if async_close else _SYNC_SHUTDOWN)[:-1]:
         expected.append(call)
         failure = failures.get(label := call.partition(".")[0])
-        if isinstance(failure, Exception):
+        if failure is not None:
             expected.append((label, failure))
-        elif failure is not None:
-            break
     expected.append("logging.close")
     assert events == expected
-    if len(errors) == 1 and not cancelled:
+    if not errors:
+        assert raised.value.__cause__ is failures["speech"]
+    elif len(errors) == 1:
         assert raised.value is errors[0]
-    elif not cancelled:
+    else:
         assert isinstance(raised.value, ExceptionGroup)
         assert list(raised.value.exceptions) == errors
     _assert_not_started(runtime)
@@ -1096,7 +1094,7 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
         # A later close reports the same outcome without running any step again.
         with pytest.raises(type(raised.value)) as again:
             await runtime.aclose()
-        assert cancelled or again.value is raised.value
+        assert again.value is raised.value
     else:
         runtime.stop()
     assert events == []

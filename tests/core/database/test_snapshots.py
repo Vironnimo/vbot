@@ -44,7 +44,7 @@ from core.database import (
 )
 from core.database import config_backups as config_backups_module
 from core.database import snapshots as snapshots_module
-from core.database.marker import begin_maintenance
+from core.database.marker import begin_maintenance, operation_lock
 from core.database.snapshot_barrier import CAPTURE_ATTEMPTS, capture_members
 from core.database.snapshots import SNAPSHOT_HEALTH_FILE_NAME, SNAPSHOT_MANIFEST_NAME
 from core.json_documents import document_change
@@ -750,6 +750,17 @@ def test_a_failed_or_cancelled_snapshot_keeps_the_previous_verified_snapshot(
         # The degradation is a transition: a repeated failure does not log it again.
         assert [record.levelno for record in caplog.records] == [logging.WARNING]
         caplog.clear()
+
+        def interrupt_cleanup(*_args: Any, **_kwargs: Any) -> None:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patched:
+            patched.setattr(database, "backup", failing_backup)
+            patched.setattr(snapshots_module, "remove_tree", interrupt_cleanup)
+            with pytest.raises(KeyboardInterrupt):
+                create_data_snapshot(data_dir, reason="test", databases=(database,))
+        with operation_lock(data_dir, timeout=0.1):
+            assert list_data_snapshots(data_dir) == [first]
 
         with caplog.at_level(logging.INFO, logger="vbot.database"):
             recovered = create_data_snapshot(data_dir, reason="test", databases=(database,))

@@ -24,7 +24,13 @@ from core.secrets.agent_secrets import (
     SecretUseError,
     SourceBinding,
 )
-from core.secrets.sources import SecretSource
+from core.secrets.sources import (
+    SecretSource,
+    SecretSourceError,
+    SourceStatus,
+    UnlockField,
+    secret_source_call,
+)
 from core.sessions import SessionAddress
 from core.utils.workers import BoundedWorkerPool
 from server.access import current_principal
@@ -177,23 +183,34 @@ def _describe(secrets: AgentSecrets, secret: AgentSecret) -> JsonObject:
     return described
 
 
-def _source_payload(secrets: AgentSecrets, source: SecretSource) -> JsonObject:
-    status = secrets.source_status(source.name)
+def _unlock_field_payload(field: UnlockField) -> JsonObject:
+    name, label = field.name, field.label
+    concealed, required = field.concealed, field.required
+    if not isinstance(name, str) or not isinstance(label, str):
+        raise TypeError("invalid Secret Source unlock field text")
+    if not isinstance(concealed, bool) or not isinstance(required, bool):
+        raise TypeError("invalid Secret Source unlock field flags")
+    return {"name": name, "label": label, "concealed": concealed, "required": required}
+
+
+def _source_payload(secrets: AgentSecrets, name: str, source: SecretSource) -> JsonObject:
+    try:
+        with secret_source_call():
+            status = SourceStatus.from_source(source.status())
+            capabilities = sorted(source.capabilities)
+            if not all(isinstance(item, str) for item in capabilities):
+                raise TypeError("invalid Secret Source capability")
+            fields = [_unlock_field_payload(item) for item in source.unlock_fields]
+    except SecretSourceError as error:
+        status = SourceStatus("unavailable", str(error))
+        capabilities, fields = [], []
     return {
-        "name": source.name,
-        "label": source.label,
+        "name": name,
+        "label": secrets.source_label(name),
         "state": status.state,
         "reason": status.reason,
-        "capabilities": sorted(source.capabilities),
-        "unlock_fields": [
-            {
-                "name": item.name,
-                "label": item.label,
-                "concealed": item.concealed,
-                "required": item.required,
-            }
-            for item in source.unlock_fields
-        ],
+        "capabilities": capabilities,
+        "unlock_fields": fields,
     }
 
 
@@ -202,7 +219,9 @@ def _overview(state: Any) -> JsonObject:
     secrets.sweep()
     return {
         "secrets": [_describe(secrets, secret) for secret in secrets.all()],
-        "sources": [_source_payload(secrets, source) for source in secrets.sources()],
+        "sources": [
+            _source_payload(secrets, name, source) for name, source in secrets.source_items()
+        ],
         "requests": state.runtime.secret_requests.list(),
         "kinds": list(SECRET_KINDS),
         "lifetimes": list(LIFETIMES),
@@ -398,23 +417,24 @@ async def _decline(state: Any, params: JsonObject) -> JsonObject:
     return {"id": params["id"], "declined": True}
 
 
-def _source(state: Any, params: JsonObject) -> SecretSource:
+def _source(state: Any, params: JsonObject) -> tuple[str, SecretSource]:
     name = _text(params, "source")
     source = _secrets(state).source(name)
     if source is None:
         raise _invalid(f"{name} is not an available Secret Source")
-    return source
+    return name, source
 
 
 def _unlock_source(state: Any, params: JsonObject) -> JsonObject:
-    source = _source(state, params)
+    name, source = _source(state, params)
     inputs = _values(params, "inputs") or {}
     try:
-        status = source.unlock(inputs)
-    except Exception as error:  # a source's own failure is reported, not raised
-        raise _invalid(f"{source.label} did not unlock: {error}") from None
-    _LOGGER.info("Secret Source %s unlocked by the user (state=%s)", source.name, status.state)
-    return _source_payload(_secrets(state), source)
+        with secret_source_call():
+            status = SourceStatus.from_source(source.unlock(inputs)).state
+    except SecretSourceError as error:
+        raise _invalid(f"{_secrets(state).source_label(name)} did not unlock: {error}") from None
+    _LOGGER.info("Secret Source %s unlocked by the user (state=%s)", name, status)
+    return _source_payload(_secrets(state), name, source)
 
 
 async def _unlock(state: Any, params: JsonObject) -> JsonObject:
@@ -423,10 +443,11 @@ async def _unlock(state: Any, params: JsonObject) -> JsonObject:
 
 
 def _lock_source(state: Any, params: JsonObject) -> JsonObject:
-    source = _source(state, params)
-    source.lock()
-    _LOGGER.info("Secret Source %s locked by the user", source.name)
-    return _source_payload(_secrets(state), source)
+    name, source = _source(state, params)
+    with secret_source_call():
+        source.lock()
+    _LOGGER.info("Secret Source %s locked by the user", name)
+    return _source_payload(_secrets(state), name, source)
 
 
 async def _lock(state: Any, params: JsonObject) -> JsonObject:
@@ -435,35 +456,42 @@ async def _lock(state: Any, params: JsonObject) -> JsonObject:
 
 
 def _source_entries(state: Any, params: JsonObject) -> JsonObject:
-    source = _source(state, params)
+    name, source = _source(state, params)
     container = _optional_text(params, "container")
     try:
-        entries = source.entries(container)
-        containers = list(source.containers())
-    except Exception as error:  # a source's own failure is reported, not raised
-        raise _invalid(f"{source.label} could not list its entries: {error}") from None
-    return {
-        "source": source.name,
-        "containers": containers,
-        "entries": [
-            {
-                "reference": entry.reference,
-                "title": entry.title,
-                "kind": entry.kind,
-                "container": entry.container,
-                "fields": [
+        with secret_source_call():
+            entries = source.entries(container)
+            containers = list(source.containers())
+            return {
+                "source": name,
+                "containers": containers,
+                "entries": [
                     {
-                        "name": item.name,
-                        "concealed": item.concealed,
-                        "optional": item.optional,
-                        **({} if item.concealed or item.value is None else {"value": item.value}),
+                        "reference": entry.reference,
+                        "title": entry.title,
+                        "kind": entry.kind,
+                        "container": entry.container,
+                        "fields": [
+                            {
+                                "name": item.name,
+                                "concealed": item.concealed,
+                                "optional": item.optional,
+                                **(
+                                    {}
+                                    if item.concealed or item.value is None
+                                    else {"value": item.value}
+                                ),
+                            }
+                            for item in entry.fields
+                        ],
                     }
-                    for item in entry.fields
+                    for entry in entries
                 ],
             }
-            for entry in entries
-        ],
-    }
+    except SecretSourceError as error:
+        raise _invalid(
+            f"{_secrets(state).source_label(name)} could not list its entries: {error}"
+        ) from None
 
 
 async def _entries(state: Any, params: JsonObject) -> JsonObject:
@@ -474,7 +502,7 @@ async def _entries(state: Any, params: JsonObject) -> JsonObject:
 async def _run(function: Any, *arguments: Any) -> JsonObject:
     try:
         return await _WORKERS.run(function, *arguments)
-    except SecretRecordError as error:
+    except (SecretRecordError, SecretSourceError) as error:
         raise _invalid(str(error)) from None
     except Exception as exc:
         raise _map_expected_error(exc) from exc

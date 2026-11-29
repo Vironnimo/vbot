@@ -42,6 +42,7 @@ from core.subagents._constants import (
 from core.subagents.activity import SubAgentActivity
 from core.subagents.links import SubAgentLink, children, read_link
 from core.tools.terminal_manager import TerminalOwner
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.retry import sleep_for_retry
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
 
 
 _LOGGER = get_logger("subagents")
+_ACTIVITY_CREATE_TIMEOUT_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -67,15 +69,20 @@ class RunningEntry:
         return f"{self.kind} {self.id} ({self.label})" if self.label else f"{self.kind} {self.id}"
 
 
+@dataclass
+class _ActivityCreation:
+    task: asyncio.Task[SubAgentActivity | None]
+    waiters: int = 0
+
+
 class SubAgentActivities:
     """Own the activity file of each Sub-Agent Session in this process."""
 
     def __init__(self, runtime: RuntimeServices) -> None:
         self._runtime = runtime
         self._files: dict[tuple[SessionAddress, str | None], SubAgentActivity] = {}
-        self._creating: dict[
-            tuple[SessionAddress, str | None], asyncio.Task[SubAgentActivity | None]
-        ] = {}
+        self._creating: dict[tuple[SessionAddress, str | None], _ActivityCreation] = {}
+        self._slow_writer: asyncio.Task[SubAgentActivity | None] | None = None
 
     async def ensure(
         self, address: SessionAddress, generation_id: str | None, *, parent: SessionAddress
@@ -87,9 +94,11 @@ class SubAgentActivities:
         key = (address, generation_id)
         if key in self._files:
             return self._files[key]
-        task = self._creating.get(key)
-        if task is None:
-            task = asyncio.ensure_future(
+        if self._slow_writer is not None and not self._slow_writer.done():
+            return None
+        creation = self._creating.get(key)
+        if creation is None:
+            task = asyncio.create_task(
                 SubAgentActivity.create(
                     self._runtime.storage.temporary_files,
                     agent_id=address.agent_id,
@@ -97,15 +106,48 @@ class SubAgentActivities:
                     owner=artifact_owner(parent.project_id, parent.agent_id, parent.session_id),
                 )
             )
-            self._creating[key] = task
+            creation = self._creating[key] = _ActivityCreation(task)
+            task.add_done_callback(lambda _done: self._finish_creation(key, creation))
+        creation.waiters += 1
         try:
-            activity = await asyncio.shield(task)
+            async with asyncio.timeout(_ACTIVITY_CREATE_TIMEOUT_SECONDS):
+                activity = await asyncio.shield(creation.task)
+            if activity is not None:
+                self._files[key] = activity
+            return activity
+        except TimeoutError:
+            if self._slow_writer is None or self._slow_writer.done():
+                _LOGGER.warning("Sub-Agent activity writer delayed; continuing without a file")
+            self._slow_writer = creation.task
+            return None
+        except Exception:
+            # Report the shared allocation failure once when its waiters settle.
+            return None
         finally:
-            if task.done():
-                self._creating.pop(key, None)
-        if activity is not None:
-            self._files[key] = activity
-        return activity
+            creation.waiters -= 1
+            self._finish_creation(key, creation)
+
+    def _finish_creation(
+        self, key: tuple[SessionAddress, str | None], creation: _ActivityCreation
+    ) -> None:
+        task = creation.task
+        if self._slow_writer is task and task.done():
+            self._slow_writer = None
+            _LOGGER.info("Sub-Agent activity writer available again")
+        if creation.waiters or not task.done() or self._creating.get(key) is not creation:
+            return
+        del self._creating[key]
+        if task.cancelled():
+            return
+        if error := task.exception():
+            _LOGGER.warning(
+                "Sub-Agent activity file unavailable (session=%s)", key[0], exc_info=error
+            )
+        elif key not in self._files:
+            # Every caller timed out or was cancelled while the writer allocated.
+            activity = task.result()
+            if activity is not None:
+                activity.release()
 
     def path(self, address: SessionAddress, generation_id: str | None) -> str | None:
         """Return this Session generation's activity file path, if one exists."""
@@ -140,6 +182,7 @@ class SubAgentForwarding:
         self._awaiting_receipt: set[str] = set()
         self._notifications: set[asyncio.Task[None]] = set()
         self._forwarded_callbacks: list[Callable[[SessionAddress], None]] = []
+        self._fact_errors = LoggedConditions()
 
     def install(self, run_manager: ChatRunManager) -> None:
         """Start following Runs as *run_manager* starts them."""
@@ -232,16 +275,23 @@ class SubAgentForwarding:
         # worker read belong to this process, even if acknowledged before it returns.
         live = self._scanning_live = set(self._followed) | self._awaiting_receipt
         attempt = 0
-        while True:
-            try:
-                pending = await sessions.run_async(sessions.pending_subagent_answers)
-                break
-            except DatabaseUnavailableError, OSError:
-                await sleep_for_retry(min(attempt, 6))
-                attempt += 1
-        self._scanning_live = None
+        try:
+            while True:
+                try:
+                    pending = await sessions.run_async(sessions.pending_subagent_answers)
+                    break
+                except DatabaseUnavailableError, OSError:
+                    await sleep_for_retry(min(attempt, 6))
+                    attempt += 1
+        finally:
+            self._scanning_live = None
         for handoff in pending:
             if handoff.run_id in live:
+                continue
+            if handoff.run_kind not in FORWARDED_RUN_KINDS:
+                _LOGGER.warning(
+                    "Skipping unsupported Sub-Agent answer handoff (run=%s)", handoff.run_id
+                )
                 continue
             # Reuse the same recipient and history projection as a live completion.
             run = Run.from_completed_history(
@@ -339,24 +389,21 @@ class SubAgentForwarding:
                 run.id,
             )
             return
-        facts = facts_text(
-            await _read_for_forwarding(
-                address, "activity", lambda: running_entries(self._runtime, address)
-            )
+        entries = await self._optional_fact(
+            address, "activity", lambda: running_entries(self._runtime, address, strict=True)
         )
-        siblings = await _read_for_forwarding(
+        siblings = await self._optional_fact(
             address, "siblings", lambda: self._siblings_text(link, run.id)
         )
-        if siblings is not None:
-            facts = f"{facts}\n{siblings}"
+        facts = (facts_text(entries) if entries is not None else None, siblings)
         body = FORWARDED_SECTION_TEMPLATE.format(
             id=link.id,
             title=link.title or link.id,
             run_id=run.id,
             outcome=outcome,
             answer=answer,
-            facts=facts,
-        )
+            facts="\n".join(line for line in facts if line),
+        ).rstrip("\n")
         parent = link.parent
         # A tree stop decides whether to silence this answer after withdrawing
         # queued inputs. If withdrawal fails, the running child still owes it.
@@ -399,6 +446,26 @@ class SubAgentForwarding:
             lambda: sessions.run_async(read_link, sessions, address, strict=True),
         )
 
+    async def _optional_fact[T](
+        self, address: SessionAddress, source: str, read: Callable[[], Awaitable[T]]
+    ) -> T | None:
+        """An unavailable activity snapshot cannot hold up a verified answer."""
+        key = (address, source)
+        try:
+            result = await read()
+        except Exception:
+            if self._fact_errors.started(key):
+                _LOGGER.warning(
+                    "Sub-Agent answer omits unavailable %s (session=%s)",
+                    source,
+                    address,
+                    exc_info=True,
+                )
+            return None
+        if self._fact_errors.ended(key):
+            _LOGGER.info("Sub-Agent answer %s available again (session=%s)", source, address)
+        return result
+
     async def _siblings_text(self, link: SubAgentLink, run_id: str) -> str | None:
         """Name the Parent's other Sub-Agents whose answers are still to come, as of now.
 
@@ -407,7 +474,7 @@ class SubAgentForwarding:
         they already committed an answer for the Parent.
         """
         sessions = self._runtime.chat_sessions
-        links = await sessions.run_async(children, sessions, link.parent)
+        links = await sessions.run_async(children, sessions, link.parent, strict=True)
         forwarding = {
             _run_address(run)
             for followed_id, (run, task) in self._followed.items()
@@ -445,32 +512,46 @@ class SubAgentForwarding:
             link is None
             or generation_id not in (None, link.generation_id)
             or link.reply_target != "user"
-            or not await sessions.run_async(sessions.exists, link.parent)
         ):
             return
+        if not await _read_for_forwarding(
+            address, "Parent", lambda: sessions.run_async(sessions.exists, link.parent)
+        ):
+            return
+
         # Parent input and message_parent restore the reply target under this
         # lock. Submit only if their switch has not already committed.
-        async with sessions.write_lock(address):
-            current = await sessions.run_async(read_link, sessions, address, strict=True)
-            if (
-                current is None
-                or current.generation_id != link.generation_id
-                or current.id != link.id
-                or current.parent != link.parent
-                or current.reply_target != "user"
-            ):
-                return
-            delivery = self._trigger_service.submit_completion(
-                current.parent,
-                notice_id=f"subagent-user-reply:{message_id}",
-                origin_run_id=f"subagent-user-reply:{message_id}",
-                expected_session_generation_id=current.parent_generation_id,
-                body=REPLY_TO_USER_NOTICE_TEMPLATE.format(
-                    id=current.id, title=current.title or current.id
-                ),
-                wake=False,
-            )
-        delivery.add_done_callback(lambda done: _log_delivery(done, current, None))
+        async def check_and_notify() -> None:
+            async with sessions.write_lock(address):
+                current = await sessions.run_async(read_link, sessions, address, strict=True)
+                if (
+                    current is None
+                    or current.generation_id != link.generation_id
+                    or current.id != link.id
+                    or current.parent != link.parent
+                    or current.reply_target != "user"
+                ):
+                    return
+                try:
+                    delivery = self._trigger_service.submit_completion(
+                        current.parent,
+                        notice_id=f"subagent-user-reply:{message_id}",
+                        origin_run_id=f"subagent-user-reply:{message_id}",
+                        expected_session_generation_id=current.parent_generation_id,
+                        body=REPLY_TO_USER_NOTICE_TEMPLATE.format(
+                            id=current.id, title=current.title or current.id
+                        ),
+                        wake=False,
+                    )
+                except Exception:
+                    # Only repeat reads. Delivery owns a submitted notice.
+                    _LOGGER.warning(
+                        "Sub-Agent reply target notice failed (session=%s)", address, exc_info=True
+                    )
+                    return
+                delivery.add_done_callback(lambda done: _log_delivery(done, current, None))
+
+        await _read_for_forwarding(address, "reply target", check_and_notify)
 
 
 async def _read_for_forwarding[T](
@@ -511,7 +592,9 @@ async def _read_for_forwarding[T](
             return result
 
 
-async def running_entries(runtime: RuntimeServices, address: SessionAddress) -> list[RunningEntry]:
+async def running_entries(
+    runtime: RuntimeServices, address: SessionAddress, *, strict: bool = False
+) -> list[RunningEntry]:
     """Return what of the Sub-Agent at *address* is still running, as of now.
 
     Its unfinished background commands, attached terminals, and its own
@@ -535,7 +618,7 @@ async def running_entries(runtime: RuntimeServices, address: SessionAddress) -> 
             label = f"{info.call_name}, {command}" if info.call_name else command
             entries.append(RunningEntry("terminal", info.terminal_id, _single_line(label)))
     sessions = runtime.chat_sessions
-    for link in await sessions.run_async(children, sessions, address):
+    for link in await sessions.run_async(children, sessions, address, strict=strict):
         if is_working(runtime, link.session):
             entries.append(RunningEntry("Sub-Agent", link.id, _single_line(link.title)))
     return entries

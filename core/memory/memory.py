@@ -255,9 +255,10 @@ class MemoryService:
         *,
         memory_tool: str | None,
         on_read: Callable[[FileRead], None] | None = None,
+        strict: bool = False,
     ) -> str:
         return self._backend.read_prompt_scopes(
-            workspace, scopes, memory_tool=memory_tool, on_read=on_read
+            workspace, scopes, memory_tool=memory_tool, on_read=on_read, strict=strict
         )
 
 

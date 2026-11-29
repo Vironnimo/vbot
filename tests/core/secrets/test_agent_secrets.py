@@ -585,7 +585,9 @@ def test_source_environment_skips_only_absent_optional_fields(tmp_path: Path) ->
     assert locked.value.code == "source_failed"
 
 
-def test_source_bound_secrets_resolve_at_use_and_stay_masked(tmp_path: Path) -> None:
+def test_source_bound_secrets_resolve_at_use_and_stay_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     secrets = _secrets(tmp_path)
     source = FakeSource({"UserName": "admin", "Password": "from-the-vault-123"})
     secrets.replace_sources([source])
@@ -624,8 +626,40 @@ def test_source_bound_secrets_resolve_at_use_and_stay_masked(tmp_path: Path) -> 
         secrets.substitute(SessionAddress(None, "main", "s1"), "{{secret:DB.password}}", "terminal")
     assert raised.value.code == "source_failed"
     source.locked = False
-    secrets.replace_sources([])
-    assert source.lock_calls == 1
+    other = FakeSource({})
+    other.name = "other"
+    secrets.replace_sources([source, other])
+
+    def exit_with_value(*_args: object) -> None:
+        raise SystemExit(PASSWORD)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(source, "resolve", exit_with_value)
+        with pytest.raises(SecretUseError) as failed:
+            secrets.substitute(address, "{{secret:DB.password}}", "terminal")
+        assert failed.value.code == "source_failed"
+        assert PASSWORD not in str(failed.value)
+        patched.setattr(source, "status", exit_with_value)
+        assert secrets.source_status("vault").state == "unavailable"
+        assert PASSWORD not in str(secrets.source_status("vault").reason)
+
+        def expired_label(item: FakeSource) -> str:
+            if item is source:
+                raise SystemExit(PASSWORD)
+            return "Other"
+
+        def failed_lock() -> None:
+            source.lock_calls += 1
+            raise SystemExit(PASSWORD)
+
+        patched.setattr(FakeSource, "label", property(expired_label))
+        patched.setattr(source, "lock", failed_lock)
+        secrets.replace_sources([source, other])
+        assert secrets.source("vault") is None
+        assert secrets.source_status("other").state == "available"
+        assert source.lock_calls == 1
+        assert "did not lock" in caplog.text
+        assert PASSWORD not in caplog.text
     assert secrets.masker_for(address).catalog_source_label("db") == "vault"
     assert secrets.masker_for(address).project_prepared("456", "{{secret:DB}}") == "[redacted]"
     with pytest.raises(SecretUseError):

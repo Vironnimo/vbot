@@ -377,13 +377,13 @@ class ExtensionCapabilityInstaller:
         for record in self._records:
             if record.status != "loaded":
                 continue
-            for source in record.declarations.secret_sources:
-                if source.name in sources:
+            for name, source in record.declarations.secret_sources.items():
+                if name in sources:
                     _diagnose_capability(
-                        record, f"secret source {source.name!r} skipped: already declared"
+                        record, f"secret source {name!r} skipped: already declared"
                     )
                     continue
-                sources[source.name] = source
+                sources[name] = source
         return list(sources.values())
 
     def _unregister_extension_tools(

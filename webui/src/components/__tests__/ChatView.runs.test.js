@@ -51,7 +51,7 @@ const subAgentState = () => {
   return row.querySelector('.te-time')?.dataset.status ?? 'success';
 };
 
-async function reopenCurrentSessionFromDrawer() {
+async function openListedSession() {
   await openSessionList();
   await waitForCondition(() =>
     Boolean(document.querySelector('.session-row__select')),
@@ -533,7 +533,7 @@ describe('ChatView Runs', () => {
           outputItem('Recovered draft', { streaming: true }),
         ]),
       ];
-      await reopenCurrentSessionFromDrawer();
+      await openListedSession();
       await waitForText('Recovered draft');
       expect(subscribeRunEventsMock).toHaveBeenCalledTimes(1);
     });
@@ -565,8 +565,25 @@ describe('ChatView Runs', () => {
       );
     });
 
-    it('forwards each new connection snapshot to the run stream once', async () => {
-      rpcMock.mockImplementation(createChatRpcMock());
+    it('releases the composer on reconnect while final History is unavailable and sends in another Session', async () => {
+      const fallback = createChatRpcMock({
+        activeRuns: { 'session-1': runningRun('run-snapshot-1') },
+        sessionMessages: { 'session-2': [message('two', 'Second Session')] },
+        streamResponse: runningRun('run-two'),
+      });
+      const pending = Promise.withResolvers();
+      let delayHistory = false;
+      rpcMock.mockImplementation((method, params) =>
+        delayHistory &&
+        method === 'chat.timeline' &&
+        params.session_id === 'session-1'
+          ? pending.promise
+          : fallback(method, params),
+      );
+      listedSessions('session-2');
+      applyConnectionSnapshotMock.mockImplementation(function (snapshot) {
+        return this.applyConnectionSnapshot(snapshot);
+      });
       const parent = createChatViewParentHarness();
       const snapshot = {
         type: 'connection_ready',
@@ -590,16 +607,36 @@ describe('ChatView Runs', () => {
         () => applyConnectionSnapshotMock.mock.calls.length === 1,
       );
       expect(applyConnectionSnapshotMock).toHaveBeenLastCalledWith(snapshot);
+      await waitForText('Hello');
+      expect(findCancelRunButton()).toBeTruthy();
 
       parent.setConnectionSnapshot(snapshot);
       flushSync();
       expect(applyConnectionSnapshotMock).toHaveBeenCalledTimes(1);
 
-      const reconnect = { ...snapshot, last_sequence: 43, active_runs: [] };
+      delayHistory = true;
+      const reconnect = {
+        ...snapshot,
+        replay_status: 'gap',
+        last_sequence: 43,
+        active_runs: [],
+      };
       parent.setConnectionSnapshot(reconnect);
       flushSync();
       expect(applyConnectionSnapshotMock).toHaveBeenCalledTimes(2);
       expect(applyConnectionSnapshotMock).toHaveBeenLastCalledWith(reconnect);
+      expect(findCancelRunButton()).toBeUndefined();
+      expect(document.querySelector('.msg-input').disabled).toBe(false);
+      expect(findNewSessionButton().disabled).toBe(false);
+      await waitForText('Hello');
+
+      await openListedSession();
+      await waitForText('Second Session');
+      pending.reject(new Error('Final timeline unavailable'));
+      await settle();
+      sendComposerMessage('Continue here');
+      await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+      expect(rpcCalls('chat.stream')[0].session_id).toBe('session-2');
     });
   });
 
@@ -618,7 +655,7 @@ describe('ChatView Runs', () => {
       // The server lost the Run (missed terminal event, rolled bus buffer or
       // a restart) unless it is still active.
       if (!stillActive) delete activeRuns['session-1'];
-      await reopenCurrentSessionFromDrawer();
+      await openListedSession();
       await waitForCondition(
         () =>
           historyReads('session-1') >= 2 &&
@@ -663,7 +700,7 @@ describe('ChatView Runs', () => {
       await chat.mountChat(alphaProps(), { ready: null });
       await waitForCondition(() => Boolean(findCancelRunButton()));
 
-      await reopenCurrentSessionFromDrawer();
+      await openListedSession();
       await waitForCondition(() => historyReads('session-1') >= 2);
 
       // A new Run legitimately starts before the held response resolves.

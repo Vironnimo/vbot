@@ -194,5 +194,7 @@ def _parse_requirement_check(key: str, raw_name: Any, *, path: str) -> Requireme
         raise RequirementParseError(f"{path} has unsupported requirement check: {key}")
     if not isinstance(raw_name, str) or not raw_name.strip():
         raise RequirementParseError(f"{path} must be a non-empty string")
+    if "\x00" in raw_name:
+        raise RequirementParseError(f"{path} contains a null character")
     kind = cast("RequirementCheckKind", key)
     return RequirementCheck(kind=kind, name=raw_name.strip())

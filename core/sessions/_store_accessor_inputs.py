@@ -299,12 +299,20 @@ def remove(
         return False
     if row["input_state"] != "queued":
         return False
-    if admission_failed and _takeovers.owns_task(connection, int(state["session_key"]), input_id):
-        # The pending Takeover owns the request until queue acceptance. No Run
-        # claimed this receipt, so its stable input id can be tried again.
-        connection.execute(
-            "DELETE FROM session_accessor_inputs WHERE input_key = ?", (row["input_key"],)
-        )
+    if admission_failed:
+        if _takeovers.owns_task(connection, int(state["session_key"]), input_id):
+            # The pending Takeover owns the request until queue acceptance. No Run
+            # claimed this receipt, so its stable input id can be tried again.
+            connection.execute(
+                "DELETE FROM session_accessor_inputs WHERE input_key = ?", (row["input_key"],)
+            )
+        else:
+            # The user did not withdraw this input. Keep its body and attachment
+            # roots and make the refusal visible on an exact retry.
+            connection.execute(
+                "UPDATE session_accessor_inputs SET state = 'unavailable' WHERE input_key = ?",
+                (row["input_key"],),
+            )
         return True
     connection.execute(
         "UPDATE session_accessor_inputs SET state = 'removed' WHERE input_key = ?",

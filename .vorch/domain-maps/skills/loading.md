@@ -50,10 +50,14 @@ Bundled skills:
 
 ## SKILL.md metadata
 
+The catalog replaces lone UTF-16 surrogates introduced by YAML escapes in names and descriptions with U+FFFD, so its text can be persisted and sent as UTF-8.
+
 - Frontmatter prefers complete YAML (PyYAML) and degrades in staged fallbacks - BOM strip, re-quoting colon-space scalars, then top-level `key: value` extraction; without usable frontmatter the entire body is the Skill body. Missing name fills from the directory, missing description from the first body text line. Every fallback is a loadable warning, never a gate; name mismatches, overlong names, and trigger-unsafe characters also warn only - such a Skill loads but cannot be triggered via `/`/`$` (only explicit `skill` Tool argument). Two size warnings are likewise non-blocking and never cut anything (`skill_validator.py`, `test_skills.py::test_imperfect_metadata_loads_with_fallbacks_and_warnings`): a description over `MAX_SKILL_DESCRIPTION_LENGTH` (1024 characters, the Agent Skills specification limit; every catalog carries it in full), and stripped instructions over one page of `core/utils/text_pages.py` (50 KB or 2000 lines), which the `skill` Tool then returns in pages (`tools/skill.md`). The warnings reach the manager diagnostics and the `skill_manage` Result.
 - YAML is read by `skill_validator.py::_load_yaml`: libyaml's C scanner and parser with PyYAML's Python composer and constructor (equal values, `RecursionError` at the same depth). Front matter libyaml reads differently - tabs, a byte order mark after the start, tags, a comment right after a block scalar header, `?` in flow collections - and every document it fails on go to the pure-Python `yaml.safe_load`, which alone decides errors and therefore fallbacks and warnings (`tab-after-value` and `comment-after-block-scalar-header` cases of the test above). Without libyaml the pure loader reads everything.
 
 ## vBot requirements metadata
+
+Requirement names containing a null character invalidate only the containing package before any platform binary lookup.
 
 For a package owned by an SSH Project, `binary` and `env` conditions describe that host. An explicit Project Skill scan checks executable resolution and nonempty exported variables in batches on one Bash or PowerShell connection with a shared 15-second timeout. Each response contains presence bits only. Missing requirements and unverified checks (connection failure, malformed reply, unsupported name) remain distinct. Required checks gate activation, optional ones report diagnostics, and every `skill` dependency uses its own package's host. Server credentials and PATH do not participate in SSH Project checks. No-argument catalog reads and the global Skill manager reuse observations for the matching source snapshot without contacting other hosts.
 

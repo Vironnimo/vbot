@@ -754,12 +754,21 @@ class LogManager:
             handler in namespace.handlers for handler in self._handlers
         )
         root.removeHandler(self._router)
+        close_error: OSError | None = None
         for handler in self._handlers:
             namespace.removeHandler(handler)
-            handler.close()
+            try:
+                handler.close()
+            except OSError as error:
+                # A failed final flush must still hand logging back to its owner.
+                close_error = error
         self._router.close()
         if active:
             self._restore_replaced(namespace, root)
+        if close_error is not None:
+            get_logger("logging").warning(
+                "Log output could not be closed (%s)", type(close_error).__name__
+            )
 
     # ------------------------------------------------------------------
     # Internal helpers
