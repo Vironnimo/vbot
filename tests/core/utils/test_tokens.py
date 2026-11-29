@@ -692,20 +692,20 @@ def test_fixed_low_detail_does_not_open_images(monkeypatch):
     def unexpected(*args, **kwargs):
         raise AssertionError("Image inspection is unnecessary")
 
-    monkeypatch.setattr(token_utils.Image, "open", unexpected)
+    monkeypatch.setattr(Image, "open", unexpected)
     assert token_utils._image_tokens("unused", model_id="gpt-4o", detail="low") == 85
 
 
 def test_image_header_cache_is_shared_across_models_and_bounded(monkeypatch):
     payload = _image_payload(256, 128, "JPEG")
-    original_open = token_utils.Image.open
+    original_open = Image.open
     calls = []
 
     def inspect_header(stream):
         calls.append(len(stream.getvalue()))
         return original_open(stream)
 
-    monkeypatch.setattr(token_utils.Image, "open", inspect_header)
+    monkeypatch.setattr(Image, "open", inspect_header)
     for model in ["gpt-4o", "claude-opus-4-7", "deepseek-flash"]:
         token_utils._image_tokens(payload, model_id=model, detail="auto")
     assert len(calls) == 1
@@ -744,14 +744,14 @@ def test_generic_request_estimate_uses_model_for_image_and_tools():
 
 def test_image_header_inspection_has_a_hard_byte_limit(monkeypatch):
     raw = base64.b64decode(_image_payload(640, 480)) + bytes(1024 * 1024)
-    original_open = token_utils.Image.open
+    original_open = Image.open
     inspected = []
 
     def inspect_header(stream):
         inspected.append(len(stream.getvalue()))
         return original_open(stream)
 
-    monkeypatch.setattr(token_utils.Image, "open", inspect_header)
+    monkeypatch.setattr(Image, "open", inspect_header)
     assert token_utils._image_dimensions(base64.b64encode(raw).decode("ascii")) == (640, 480)
     assert inspected == [(token_utils._IMAGE_HEADER_BYTES // 3) * 3]
 
@@ -761,7 +761,7 @@ def test_oversized_image_header_falls_back(monkeypatch, failure):
     def reject_header(*args, **kwargs):
         raise failure("oversized image")
 
-    monkeypatch.setattr(token_utils.Image, "open", reject_header)
+    monkeypatch.setattr(Image, "open", reject_header)
     assert (
         token_utils._image_tokens("AAAA", model_id="gpt-4o", detail="high")
         == NATIVE_MEDIA_TOKEN_RESERVE

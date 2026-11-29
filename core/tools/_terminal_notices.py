@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import SecretMasker
 
-from core.tools.terminal_emulator import (
+from core.tools._terminal_vt_types import (
     ScreenObservation,
 )
 

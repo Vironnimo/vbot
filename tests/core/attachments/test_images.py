@@ -3,6 +3,7 @@
 import io
 import random
 import struct
+import sys
 import zlib
 from pathlib import Path
 from unittest.mock import patch
@@ -39,8 +40,14 @@ def test_image_target_rejects_nonpositive_limits(field, limit):
     "format,media_type",
     [("BMP", "image/bmp"), ("TIFF", "image/tiff"), ("AVIF", "image/avif"), ("HEIF", "image/heic")],
 )
-async def test_additional_formats_store_original_and_convert_to_png(tmp_path, format, media_type):
+async def test_additional_formats_store_original_and_convert_to_png(
+    tmp_path, format, media_type, monkeypatch
+):
     data = raster(format)
+    if format == "AVIF":
+        monkeypatch.setattr(
+            image_module, "_register_heif", lambda: pytest.fail("unexpected HEIF import")
+        )
     store = AttachmentStore(tmp_path)
     record = store.store("misleading.txt", data)
     assert record.media_type == media_type
@@ -304,6 +311,10 @@ async def test_conversion_failures_are_structured_and_do_not_discard_frames(monk
     with pytest.raises(ImageConversionError) as oversized:
         await converter.convert(raster("BMP"), "image/bmp", ImageTarget(frozenset({"image/png"})))
     assert oversized.value.reason == "image_too_large"
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    with pytest.raises(ImageConversionError) as unavailable:
+        await converter.convert(data, "image/tiff", ImageTarget(frozenset({"image/png"})))
+    assert unavailable.value.reason == "decoder_unavailable"
 
 
 @pytest.mark.asyncio

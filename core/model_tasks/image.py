@@ -11,15 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-from PIL import Image as PILImage
-
 from core.attachments import sniff_media_type
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
     ImageTarget,
     PreparedImage,
-    open_raster,
+    raster_dimensions,
 )
 from core.debug import DebugContext
 from core.model_tasks.artifacts import (
@@ -1017,7 +1015,7 @@ def _write_image_artifact(
         raise
     except OSError as exc:
         raise OutputWriteError(output_dir, os_error_reason(exc)) from exc
-    width, height = _pixel_size(payload)
+    width, height = raster_dimensions(payload) or (None, None)
     return ImageArtifact(
         id=file_path.stem,
         filename=file_path.name,
@@ -1029,17 +1027,6 @@ def _write_image_artifact(
         width=width,
         height=height,
     )
-
-
-def _pixel_size(payload: bytes) -> tuple[int | None, int | None]:
-    """Read pixel dimensions from the image header; vector images have none."""
-
-    try:
-        with open_raster(payload) as image:
-            width, height = image.size
-    except OSError, ValueError, PILImage.DecompressionBombError:
-        return None, None
-    return width, height
 
 
 def _extension_for_media_type(media_type: str) -> str:

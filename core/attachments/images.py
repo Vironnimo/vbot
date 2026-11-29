@@ -15,13 +15,14 @@ import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, override
-
-from PIL import Image, ImageCms, ImageFile, ImageMath, ImageOps
+from typing import TYPE_CHECKING, Any, override
 
 from core.attachments._png import recompress_png
-from core.attachments.attachments import AttachmentError
+from core.attachments.attachments import AttachmentError, sniff_media_type
 from core.utils.workers import BoundedWorkerPool
+
+if TYPE_CHECKING:
+    from PIL import Image, ImageFile
 
 _WORKERS = BoundedWorkerPool(name="image-conversion", max_workers=1)
 _CACHE_BYTES = 32 * 1024 * 1024
@@ -52,9 +53,35 @@ def _register_heif() -> None:
 
 def open_raster(data: bytes) -> ImageFile.ImageFile:
     """Open image bytes or a header, loading HEIF support for its container only."""
-    if data[4:8] == b"ftyp":
+    from PIL import Image
+
+    if data[4:8] == b"ftyp" and sniff_media_type(data, "") in {"image/heic", "image/heif"}:
         _register_heif()
     return Image.open(io.BytesIO(data))
+
+
+def raster_dimensions(data: bytes, *, reject_large_header: bool = False) -> tuple[int, int] | None:
+    """Inspect an image header when its decoder is available, without loading pixels."""
+    try:
+        from PIL import Image
+    except ImportError, OSError:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter(
+                "error" if reject_large_header else "ignore", Image.DecompressionBombWarning
+            )
+            with open_raster(data) as image:
+                if image.width > 0 and image.height > 0:
+                    return image.size
+    except (
+        ImportError,
+        *_DECODE_ERRORS,
+        Image.DecompressionBombWarning,
+        Image.DecompressionBombError,
+    ):
+        pass
+    return None
 
 
 class ImageConversionError(AttachmentError):
@@ -72,6 +99,9 @@ class ImageConversionError(AttachmentError):
         self.pixels = pixels
         self.max_pixels = _PIXEL_LIMIT
         messages = {
+            "decoder_unavailable": (
+                "The server could not load the library needed to process this image."
+            ),
             "invalid_image": (
                 "The image data is damaged or unreadable. Obtain a fresh copy or open and "
                 "export the original in an image editor before trying again."
@@ -228,7 +258,10 @@ class ImageConverter:
         in the final request. The lock also protects caches shared with convert().
         """
         with self._lock:
-            return self._prepare(data, media_type, target)
+            try:
+                return self._prepare(data, media_type, target)
+            except ImportError as exc:
+                raise ImageConversionError("decoder_unavailable") from exc
 
     def _prepare(
         self,
@@ -256,6 +289,8 @@ class ImageConverter:
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
+        from PIL import Image, ImageOps
+
         try:
             with open_raster(data) as original:
                 converted = ImageOps.exif_transpose(original)
@@ -267,17 +302,22 @@ class ImageConverter:
                     normalized.info.update(converted.info)
                     converted = normalized
                 if converted.mode == "CMYK" and profile:
-                    profiled = ImageCms.profileToProfile(
-                        converted,
-                        io.BytesIO(profile),
-                        ImageCms.createProfile("sRGB"),
-                        outputMode="RGB",
-                    )
+                    from PIL import ImageCms
+
+                    try:
+                        profiled = ImageCms.profileToProfile(
+                            converted,
+                            io.BytesIO(profile),
+                            ImageCms.createProfile("sRGB"),
+                            outputMode="RGB",
+                        )
+                    except ImageCms.PyCMSError as exc:
+                        raise ImageConversionError() from exc
                     assert profiled is not None
                     converted = profiled
                     profile = converted.info.get("icc_profile")
                 result = self._fit(converted, target, profile)
-        except (*_DECODE_ERRORS, ImageCms.PyCMSError) as exc:
+        except _DECODE_ERRORS as exc:
             raise ImageConversionError() from exc
         self._remember(key, result)
         return result
@@ -312,6 +352,8 @@ class ImageConverter:
             self._cache_bytes += len(result.data)
 
     def _validate(self, data: bytes, media_type: str, digest: bytes) -> _ImageInfo:
+        from PIL import Image
+
         key = (digest, media_type)
         if key in self._validated:
             self._validated.move_to_end(key)
@@ -359,6 +401,8 @@ class ImageConverter:
         target: ImageTarget,
         profile: bytes | None,
     ) -> PreparedImage:
+        from PIL import Image
+
         targets = target.output_types
         max_bytes, max_dimension = target.max_output_bytes, target.max_dimension
         grayscale_16 = original.mode == "I;16"
@@ -433,6 +477,8 @@ def _encode(
     if image.mode == "I;16" and media_type != "image/png":
         image = _reduce_grayscale_depth(image)
     if media_type == "image/jpeg":
+        from PIL import Image
+
         rgba = image.convert("RGBA")
         background = Image.new("RGB", rgba.size, "white")
         background.paste(rgba, mask=rgba.getchannel("A"))
@@ -457,6 +503,8 @@ def _reduce_grayscale_depth(image: Image.Image) -> Image.Image:
     if isinstance(transparent, int):
         # Build alpha from the original samples so quantization cannot make
         # opaque neighbors of the transparent value disappear too.
+        from PIL import ImageMath
+
         alpha = ImageMath.lambda_eval(
             lambda values: (values["samples"] != transparent) * 255, samples=samples
         ).convert("L")

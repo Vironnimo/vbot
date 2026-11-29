@@ -586,6 +586,8 @@ assert not any(name.startswith("core.tools.") for name in sys.modules)
 policy = tools.ToolAccess
 assert policy is importlib.import_module("core.tools.availability").ToolAccess
 assert "core.tools.image" not in sys.modules
+# Tool registration must work even when feature-specific image and Terminal libraries are missing.
+sys.modules.update(dict.fromkeys(("pyte", "PIL")))
 assert "core.tools.shell" not in sys.modules
 for name in tools.__all__:
     assert getattr(tools, name) is getattr(tools, name), name
