@@ -45,6 +45,7 @@ from tests.core.database.database_test_support import (
     projection_spec,
     raw_execute,
 )
+from tests.directory_links import link_directory
 
 
 def _open(data_dir: Path) -> Database:
@@ -169,7 +170,7 @@ def test_a_busy_write_retries_as_one_idempotent_unit_until_its_patience(data_dir
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise sqlite3.OperationalError("database is locked")
+            raise _sqlite_error(sqlite3.OperationalError, "opaque", sqlite3.SQLITE_BUSY_SNAPSHOT)
         connection.execute("INSERT INTO notes (body) VALUES ('once')")
 
     def always_busy(_connection: sqlite3.Connection) -> None:
@@ -179,6 +180,16 @@ def test_a_busy_write_retries_as_one_idempotent_unit_until_its_patience(data_dir
         database.write(busy_once, patience_s=1.0)
         assert attempts == 2
         assert note_bodies(database) == ["once"]
+
+        def publish(committed: bool) -> None:
+            assert committed
+            if attempts == 3:
+                raise sqlite3.OperationalError("database is locked")
+
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            database.write(busy_once, transaction_finished=publish, patience_s=1)
+        assert attempts == 3
+        assert note_bodies(database) == ["once", "once"]
 
         with pytest.raises(DatabaseUnavailableError, match="stayed busy"):
             database.write(always_busy, patience_s=0.0)
@@ -231,7 +242,14 @@ def test_a_busy_write_retries_as_one_idempotent_unit_until_its_patience(data_dir
             _sqlite_error(sqlite3.OperationalError, "opaque", sqlite3.SQLITE_IOERR | (3 << 8)),
             DatabaseUnavailableError,
         ),
-        (sqlite3.IntegrityError("UNIQUE constraint failed: notes.note_id"), None),
+        (
+            _sqlite_error(
+                sqlite3.IntegrityError,
+                "UNIQUE constraint failed: blocked.id",
+                sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+            ),
+            None,
+        ),
         (sqlite3.ProgrammingError("Cannot operate on a closed cursor"), None),
         (sqlite3.OperationalError("no such table: missing"), None),
         (ValueError("not a SQLite failure"), None),
@@ -270,6 +288,48 @@ def test_a_failed_write_rolls_back_and_escapes_as_its_kind_or_unchanged(
         assert note_bodies(database) == []
     finally:
         database.close()
+
+
+@pytest.mark.parametrize("cleanup", ["rollback", "restore_query_only"])
+def test_writer_recovers_after_interrupted_transaction_cleanup(
+    wal_database: Database, monkeypatch: pytest.MonkeyPatch, cleanup: str
+) -> None:
+    database = wal_database
+    add_note(database, "before")
+    writer = database.writer
+    monkeypatch.setattr(database._runtime, "_checkout_reader", lambda: None)
+
+    def deny_cleanup(action: int, name: str | None, value: str | None, *_: object) -> int:
+        if cleanup == "rollback" and (action, name) == (sqlite3.SQLITE_TRANSACTION, "ROLLBACK"):
+            return sqlite3.SQLITE_DENY
+        if cleanup == "restore_query_only" and (action, name, value) == (
+            sqlite3.SQLITE_PRAGMA,
+            "query_only",
+            "0",
+        ):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def interrupted(connection: sqlite3.Connection) -> None:
+        connection.execute("INSERT INTO notes (body) VALUES ('unfinished')")
+        raise RuntimeError("interrupted write")
+
+    writer.set_authorizer(deny_cleanup)
+    try:
+        if cleanup == "rollback":
+            with pytest.raises(RuntimeError, match="interrupted write"):
+                database.write(interrupted)
+        else:
+            with pytest.raises(sqlite3.DatabaseError, match="authorized"), database.read():
+                pass
+        with pytest.raises(sqlite3.DatabaseError, match="authorized"):
+            add_note(database, "cannot run yet")
+    finally:
+        writer.set_authorizer(None)
+
+    assert note_bodies(database) == ["before"]
+    add_note(database, "after")
+    assert note_bodies(database) == ["before", "after"]
 
 
 def test_kernel_errors_are_never_domain_errors() -> None:
@@ -534,9 +594,8 @@ def test_a_cancelled_backup_leaves_nothing_and_a_later_one_is_a_standalone_copy(
 
 def test_a_database_copy_never_writes_over_an_existing_file_or_its_sidecars(
     data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Every kernel caller copies to a fresh name, so this guard of the copy
-    # helper is unreachable through Database.backup or create_data_snapshot.
     source_path = notes_spec(data_dir).path
     _open(data_dir).close()
     destination = data_dir / "copy.db"
@@ -549,7 +608,31 @@ def test_a_database_copy_never_writes_over_an_existing_file_or_its_sidecars(
         copy_database(source, destination)
 
     assert Path(f"{destination}-journal").read_bytes() == b"evidence"
-    assert destination.exists() is False
+    with closing(_open(data_dir)) as database:
+        with pytest.raises(DatabaseUnavailableError, match="already exists"):
+            database.backup(destination)
+        assert not destination.exists()
+        assert Path(f"{destination}-journal").read_bytes() == b"evidence"
+        missing_target = data_dir / "removed"
+        missing_target.mkdir()
+        link = data_dir / "dangling"
+        link_directory(link, missing_target)
+        missing_target.rmdir()
+        with pytest.raises(DatabaseUnavailableError, match="already exists"):
+            database.backup(link)
+        assert not missing_target.exists()
+        destination = data_dir / "new-copy.db"
+
+        def concurrent_copy(source: sqlite3.Connection, temporary: Path, **kwargs: Any) -> bool:
+            copied = copy_database(source, temporary, **kwargs)
+            destination.write_bytes(b"earlier copy")
+            return copied
+
+        monkeypatch.setattr("core.database._runtime.copy_database", concurrent_copy)
+        with pytest.raises(DatabaseUnavailableError, match="already exists"):
+            database.backup(destination)
+        assert destination.read_bytes() == b"earlier copy"
+        assert list(data_dir.glob(".new-copy.db.*")) == []
 
 
 def test_without_wal_reads_use_independent_query_only_transactions(

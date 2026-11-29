@@ -22,6 +22,7 @@ from core.database._connections import (
     classify_unavailable,
     connect_tracked,
     copy_database,
+    database_files,
     readonly_sqlite_uri,
     remove_database_files,
     tracked_connection_count,
@@ -94,6 +95,8 @@ class ConnectionRuntime:
         self._read_metric = f"sqlite.{name}.read"
         self._lock = threading.RLock()
         self._writer: sqlite3.Connection | None = None
+        self._rollback_pending = False
+        self._restore_query_only: int | None = None
         self._closed = False
         self._wal_active = False
         self._write_count = 0
@@ -174,6 +177,25 @@ class ConnectionRuntime:
                 raise DatabaseUnavailableError(f"{self.label} is closed")
             return self._writer
 
+    def _ready_writer(self) -> sqlite3.Connection:
+        """Complete interrupted cleanup before lending the serialized writer again."""
+        writer = self.writer
+        if self._rollback_pending:
+            if writer.in_transaction:
+                writer.execute("ROLLBACK")
+            self._rollback_pending = False
+        if self._restore_query_only is not None:
+            writer.execute(f"PRAGMA query_only={self._restore_query_only}")
+            self._restore_query_only = None
+        return writer
+
+    def _rollback_writer(self, writer: sqlite3.Connection) -> None:
+        self._rollback_pending = True
+        with contextlib.suppress(sqlite3.Error):
+            if writer.in_transaction:
+                writer.execute("ROLLBACK")
+            self._rollback_pending = False
+
     def execute_write(
         self,
         operation: Callable[[sqlite3.Connection], Any],
@@ -189,6 +211,7 @@ class ConnectionRuntime:
         """
         deadline = time.monotonic() + patience_s
         while True:
+            committed = False
             try:
                 waiting = time.perf_counter()
                 with self._write_admission(deadline, patience_s):
@@ -199,20 +222,17 @@ class ConnectionRuntime:
                         name=f"{self.name} write wait",
                         min_span_ms=_LOCK_WAIT_SPAN_MIN_MS,
                     )
-                    connection = self.writer
+                    connection = self._ready_writer()
                     with measure(
                         self._write_metric, track=PERFORMANCE_TRACK, name=f"{self.name} write"
                     ):
                         connection.execute("BEGIN IMMEDIATE")
-                        committed = False
                         try:
                             result = operation(connection)
                             connection.execute("COMMIT")
                             committed = True
                         except BaseException:
-                            with contextlib.suppress(BaseException):
-                                if connection.in_transaction:
-                                    connection.execute("ROLLBACK")
+                            self._rollback_writer(connection)
                             raise
                         finally:
                             if transaction_finished is not None:
@@ -225,6 +245,8 @@ class ConnectionRuntime:
             except DatabaseError:
                 raise
             except BaseException as exc:
+                if committed:
+                    raise
                 if classify_unavailable(exc):
                     if self._sleep_before_retry(deadline, patience_s):
                         continue
@@ -302,7 +324,7 @@ class ConnectionRuntime:
                 with self._reader_lock:
                     if self._reader_access_closed:
                         raise DatabaseUnavailableError(f"{self.label} is closed")
-                writer = self.writer
+                writer = self._ready_writer()
                 previous_query_only = int(writer.execute("PRAGMA query_only").fetchone()[0])
                 writer.execute("PRAGMA query_only=ON")
                 try:
@@ -311,12 +333,12 @@ class ConnectionRuntime:
                         yield writer
                         writer.execute("COMMIT")
                     except BaseException:
-                        with contextlib.suppress(BaseException):
-                            if writer.in_transaction:
-                                writer.execute("ROLLBACK")
+                        self._rollback_writer(writer)
                         raise
                 finally:
+                    self._restore_query_only = previous_query_only
                     writer.execute(f"PRAGMA query_only={previous_query_only}")
+                    self._restore_query_only = None
             finally:
                 self._lock.release()
             return
@@ -476,9 +498,11 @@ class ConnectionRuntime:
         it needs to, outside any freeze it holds. Returns ``False`` when
         ``cancelled`` stopped the copy.
         """
-        destination = Path(destination).expanduser().resolve()
+        destination = Path(destination).expanduser().absolute()
         try:
-            occupied = exists_strict(destination)
+            occupied = any(
+                exists_strict(path, follow_symlinks=False) for path in database_files(destination)
+            )
         except OSError as exc:
             raise DatabaseUnavailableError(
                 f"backup destination cannot be checked: {destination}"
@@ -487,8 +511,9 @@ class ConnectionRuntime:
             raise DatabaseUnavailableError(f"backup destination already exists: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(
-            f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         )
+        copied = False
         try:
             # Admission shares reader lifecycle protection, not the writer's
             # transaction lock. Shutdown waits until the copy closes its source.
@@ -514,13 +539,22 @@ class ConnectionRuntime:
                     self._reader_io_pending -= 1
                     self._reader_condition.notify_all()
             if not copied or (cancelled is not None and cancelled()):
-                remove_database_files(temporary)
                 return False
-            os.replace(temporary, destination)
+            # A second caller can win this name during the copy.
+            if os.name == "nt":
+                os.rename(temporary, destination)
+            else:
+                os.link(temporary, destination)
             return True
+        except FileExistsError as exc:
+            raise DatabaseUnavailableError(
+                f"backup destination already exists: {destination}"
+            ) from exc
         except (sqlite3.Error, OSError) as exc:
-            remove_database_files(temporary)
             raise DatabaseUnavailableError(f"{self.label} backup failed: {destination}") from exc
+        finally:
+            if copied:
+                remove_database_files(temporary)
 
     def close(self) -> None:
         """Close idle connections; checked-out readers close when their callbacks return."""
