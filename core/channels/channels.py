@@ -38,7 +38,6 @@ from core.channels.platforms import (
     ChannelAdapterContext,
     ChannelAdapterFactory,
     ChannelPlatforms,
-    call_transport,
 )
 from core.channels.state import RUN_BUTTON_PRUNE_BATCH_SIZE, ChannelStateStore
 from core.channels.storage import ChannelStorage
@@ -436,12 +435,7 @@ class ChannelService:
         if not isinstance(platform_target, str) or not platform_target:
             raise ChannelConfigError("platform_target must be a non-empty string")
         adapter = self._connections.active_adapter(normalized_id)
-        return await call_transport(
-            self._connections.active_engine(normalized_id).config,
-            adapter.ensure_outbound_session,
-            platform_target,
-            thread_id=thread_id,
-        )
+        return await _delivery.outbound_route(adapter, platform_target, thread_id=thread_id)
 
     def list_channels(self) -> list[ChannelConfig]:
         """Return all persisted channels, enabled and disabled.

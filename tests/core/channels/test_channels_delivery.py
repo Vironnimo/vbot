@@ -405,11 +405,8 @@ async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboar
     bot = make_bot()
     monkeypatch.setattr(TelegramChannelAdapter, "_require_bot", lambda _self: bot)
 
-    async def hold_polling(_adapter: TelegramChannelAdapter) -> None:
-        await asyncio.Future()
-
-    monkeypatch.setattr(TelegramChannelAdapter, "start", hold_polling)
-    service.start()
+    adapter = service._create_adapter(config)
+    monkeypatch.setattr(service._connections, "active_adapter", lambda _id: adapter)
 
     async def send(**payload: Any) -> None:
         if payload["chat_id"] == -500:
@@ -454,6 +451,8 @@ async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboar
                 thread_id="07",
                 buttons=[[InteractionButton("Done", "run:done")]],
                 run_origin=_ORIGIN,
+                expected_agent_id=config.agent_id,
+                expected_platform=config.platform,
             )
         assert [c.kwargs["chat_id"] for c in bot.send_message.await_args_list] == [
             -500,

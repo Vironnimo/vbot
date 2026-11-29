@@ -31,7 +31,7 @@ _EXTENSION_IO_TIMEOUT_SECONDS = 60.0
 
 
 async def call_transport[T](
-    config: ChannelConfig,
+    config: ChannelConfig | None,
     callback: Callable[..., Awaitable[T]],
     /,
     *args: Any,
@@ -39,7 +39,7 @@ async def call_transport[T](
     **kwargs: Any,
 ) -> T:
     """Bound a contributed transport call, preserving caller cancellation and delivery certainty."""
-    if config.platform in ALLOWED_CHANNEL_PLATFORMS:
+    if config is None or config.platform in ALLOWED_CHANNEL_PLATFORMS:
         return await callback(*args, **kwargs)
     started = False
 
@@ -178,6 +178,7 @@ class ChannelPlatforms:
     def create(self, config: ChannelConfig, context: ChannelAdapterContext) -> ChannelAdapter:
         self.validate(config)
         item = self._platforms[config.platform]
+        transport_config = copy.copy(config)
         try:
             with extension_task_context(
                 None if config.platform in ALLOWED_CHANNEL_PLATFORMS else config.platform
@@ -190,4 +191,5 @@ class ChannelPlatforms:
             ) from error
         if not isinstance(adapter, ChannelAdapter):
             raise ChannelConfigError("Channel platform factory must return a ChannelAdapter")
+        adapter._transport_config = transport_config
         return adapter
