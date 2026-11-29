@@ -33,6 +33,8 @@ Shared image/video/music output preflight (`artifacts.py::ensure_output_dir`) ex
 
 ## Image Understanding
 
+Image analysis and its availability probe use the inactive Adapter close policy (`providers/request-policy.md`), so cleanup failures preserve the Model outcome and release the analysis slot.
+
 Execution revalidates the exact binding through `TaskBindingResolver.resolve` before reading source images or constructing an Adapter. A previous availability check cannot authorize a target whose Model, Connection, or Account became unusable; validation failures become `ImageUnderstandingUnavailableError`.
 
 `ImageService.analyze()` deliberately bypasses Agentic Loop state. It streams exactly two canonical messages through the `Runtime.get_adapter` Adapter (`stream_model_response` in `core/chat/streaming.py`, with its stall timeouts; a completed `send` only when the Provider declares it cannot stream): the fixed `IMAGE_UNDERSTANDING_SYSTEM_PROMPT`, then one user content list containing the caller's analysis prompt followed by ordered Base64 media blocks. It sends no sampling parameters (the Provider's own defaults apply) and `tools=[]`; Agent/System Prompt, Session history, Memory, Skills, and Tool access never enter the task request. Local file loading and Base64 construction run through `asyncio.to_thread` so bounded image preparation does not block the async kernel; the service semaphore covers preparation plus the Provider request so concurrent Runs cannot multiply that memory footprint inside one Runtime.

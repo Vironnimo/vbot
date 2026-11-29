@@ -264,9 +264,17 @@ async def test_real_manual_compaction_after_completed_run_does_not_continue_agen
 
 
 @pytest.mark.asyncio
-async def test_compact_session_keeps_configured_summary_model(tmp_path: Path) -> None:
+async def test_compact_session_keeps_configured_summary_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     active_adapter = ClosingStubAdapter([])
     summary_adapter = ClosingStubAdapter([])
+
+    async def fail_after_close() -> None:
+        active_adapter.closed = True
+        raise OSError("transport closed unexpectedly")
+
+    monkeypatch.setattr(active_adapter, "aclose", fail_after_close)
     runtime = compaction_runtime(
         tmp_path,
         adapter=active_adapter,
@@ -290,6 +298,7 @@ async def test_compact_session_keeps_configured_summary_model(tmp_path: Path) ->
     assert call["instruction"] is None
     assert active_adapter.closed is True
     assert summary_adapter.closed is True
+    assert persisted_roles(session.load()) == ["user", "assistant", "compaction_checkpoint"]
 
 
 @pytest.mark.asyncio
