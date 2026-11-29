@@ -363,7 +363,7 @@ class ExtensionDeclarations:
     providers: list[ProviderDeclaration] = field(default_factory=list)
     channel_platforms: list[ChannelPlatformDeclaration] = field(default_factory=list)
     # ``core.secrets.sources.SecretSource`` objects, kept loosely typed.
-    secret_sources: list[Any] = field(default_factory=list)
+    secret_sources: dict[str, Any] = field(default_factory=dict)
     prompt_blocks: list[PromptBlockDeclaration] = field(default_factory=list)
     session_prompt_blocks: list[SessionPromptBlockDeclaration] = field(default_factory=list)
     session_runtime: SessionRuntimeDeclaration | None = None

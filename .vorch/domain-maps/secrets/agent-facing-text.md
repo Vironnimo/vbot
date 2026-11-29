@@ -70,7 +70,7 @@ Every refusal starts with `<tool> was not run:` like the other dispatch refusals
 | `To write the reference as literal text, use {{!secret:NAME}}.` | An Agent writing documentation or tests needs the escaped form (user decision 2026-10-22). |
 | `<NAME> has no field <field>; use <references>.` | Lists the valid references (F5). |
 | `<NAME> may not be used in <place> (allowed: ...). Tell the user if this use is needed; they can allow it in Settings -> Secrets.` | The user restricts sinks; the Agent must not work around the restriction, only report it. |
-| `<source> did not deliver <NAME>.<field>: <error> Tell the user to unlock it ...` / `Tell the user what failed.` | A locked or failing password manager has a remedy only the user can apply. |
+| `<source> did not deliver <NAME>.<field>: <error> Tell the user to unlock it ...` / `Tell the user what failed.` | A locked or failing password manager has a remedy only the user can apply. An unexpected callback failure supplies `The Secret Source is unavailable.` as the reason because its exception may contain a password. |
 
 | `A Secret changed, expired or was used while this call was prepared.` / `A Secret changed while this call was waiting.` | Reports a stale prepared call without disclosing a name after revocation. Listing available Secrets avoids repeating a stale reference. |
 | `That Secret name is unavailable here. Choose another name.` | Creation refuses a colliding name without distinguishing another Agent's Secret from a reserved credential. |

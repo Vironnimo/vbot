@@ -66,7 +66,7 @@ from core.secrets._references import (
 )
 from core.secrets._references import substitute as substitute_references
 from core.secrets._totp import TotpSeedError, totp_code
-from core.secrets.sources import SecretSource, SecretSourceError, SourceStatus
+from core.secrets.sources import SecretSource, SecretSourceError, SourceStatus, secret_source_call
 from core.secrets.store import (
     AGENT_SECRETS,
     SecretStore,
@@ -282,44 +282,64 @@ class AgentSecrets:
     # -- sources ---------------------------------------------------------------
 
     def replace_sources(self, sources: Iterable[SecretSource]) -> None:
-        """Offer exactly ``sources``; a source that goes away is locked first."""
-        offered = {source.name: source for source in sources}
-        labels = {name: source.label for name, source in offered.items()}
+        """Publish the usable sources and attempt to lock each removed source."""
+        offered = {}
+        labels = {}
+        for source in sources:
+            try:
+                with secret_source_call():
+                    name, label = source.name, source.label
+                    if not isinstance(name, str) or not isinstance(label, str):
+                        raise TypeError
+                    offered[name] = source
+                    labels[name] = label
+            except SecretSourceError:
+                _LOGGER.warning("Skipped a Secret Source with unreadable metadata")
         with self._memory_lock:
-            removed = [
-                source for name, source in self._sources.items() if offered.get(name) is not source
-            ]
+            removed = {
+                name: source
+                for name, source in self._sources.items()
+                if offered.get(name) is not source
+            }
             self._sources = offered
             if self._source_labels != labels:
                 self._source_labels = labels
                 self._session_maskers.clear()
             if removed:
-                removed_names = {source.name for source in removed}
                 for secret in self._records.values():
-                    if secret.source is not None and secret.source.source in removed_names:
+                    if secret.source is not None and secret.source.source in removed:
                         for item in secret.fields:
                             self._source_values.pop((secret.id, item.name), None)
                 self._session_maskers.clear()
-        for source in removed:
+        for name, source in removed.items():
             try:
-                source.lock()
-            except Exception:
-                _LOGGER.warning("Secret Source %s did not lock", source.name, exc_info=True)
+                with secret_source_call():
+                    source.lock()
+            except SecretSourceError:
+                _LOGGER.warning("Secret Source %s did not lock", name)
 
     def sources(self) -> list[SecretSource]:
         return list(self._sources.values())
 
+    def source_items(self) -> list[tuple[str, SecretSource]]:
+        return list(self._sources.items())
+
     def source(self, name: str) -> SecretSource | None:
         return self._sources.get(name)
+
+    def source_label(self, name: str) -> str:
+        return self._source_labels.get(name, name)
 
     def source_status(self, name: str) -> SourceStatus:
         source = self.source(name)
         if source is None:
             return SourceStatus("unavailable", "its Extension is not enabled")
         try:
-            return source.status()
-        except Exception as error:  # a source's own failure is reported, not raised
-            return SourceStatus("unavailable", str(error) or type(error).__name__)
+            with secret_source_call():
+                status = source.status()
+                return SourceStatus(status.state, status.reason)
+        except SecretSourceError as error:
+            return SourceStatus("unavailable", str(error))
 
     # -- queries ---------------------------------------------------------------
 
@@ -1447,7 +1467,10 @@ class AgentSecrets:
                 "Tell the user to enable it in Settings -> Secrets.",
             )
         try:
-            value = source.resolve(secret.source.reference, target.source_field or target.name)
+            with secret_source_call():
+                value = source.resolve(secret.source.reference, target.source_field or target.name)
+                if not isinstance(value, str):
+                    raise TypeError
         except SecretSourceError as error:
             hint = (
                 "Tell the user to unlock it in Settings -> Secrets."
@@ -1458,7 +1481,8 @@ class AgentSecrets:
                 "optional_field_missing"
                 if error.code == "optional_field_missing"
                 else "source_failed",
-                f"{source.label} did not deliver {secret.name}.{target.name}: {error} {hint}",
+                f"{self.source_label(secret.source.source)} did not deliver "
+                f"{secret.name}.{target.name}: {error} {hint}",
             ) from None
         key = (secret.id, target.name)
         with self._memory_lock:

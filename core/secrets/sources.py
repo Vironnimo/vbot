@@ -9,7 +9,9 @@ stay with :class:`core.secrets.agent_secrets.AgentSecrets`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import asyncio
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol, runtime_checkable
 
@@ -30,6 +32,18 @@ class SecretSourceError(Exception):
     def __init__(self, code: SourceFailure, message: str) -> None:
         super().__init__(message)
         self.code: SourceFailure = code
+
+
+@contextmanager
+def secret_source_call() -> Iterator[None]:
+    """Only the source's declared, display-safe errors may leave a callback."""
+    try:
+        yield
+    except SecretSourceError:
+        raise
+    except Exception, SystemExit, asyncio.CancelledError:
+        # A library may exit with its inputs in the message.
+        raise SecretSourceError("unavailable", "The Secret Source is unavailable.") from None
 
 
 @dataclass(frozen=True)

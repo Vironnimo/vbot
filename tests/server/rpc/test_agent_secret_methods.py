@@ -502,7 +502,9 @@ async def test_giving_a_subagent_a_passed_name_changes_only_its_own_branch(
 
 
 @pytest.mark.asyncio
-async def test_sources_are_unlocked_locked_and_reported_by_state(tmp_path: Path) -> None:
+async def test_sources_are_unlocked_locked_and_reported_by_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     state = _state(tmp_path)
     source = FakeSource({"password": PASSWORD})
     state.runtime.agent_secrets.replace_sources([source])
@@ -528,3 +530,18 @@ async def test_sources_are_unlocked_locked_and_reported_by_state(tmp_path: Path)
     }
     assert missing["message"] == "keepass is not an available Secret Source"
     assert resource_changes(state, "agent_secrets") == [{"kind": "agent_secrets"}] * 2
+
+    def exit_with_password(*_args: object) -> None:
+        raise SystemExit(PASSWORD)
+
+    for operation in ("lock", "unlock", "entries"):
+        monkeypatch.setattr(source, operation, exit_with_password)
+        error = await rpc_error(state, f"agent_secrets.source_{operation}", source="vault")
+        assert "unavailable" in error["message"]
+        assert PASSWORD not in str(error)
+    monkeypatch.setattr(FakeSource, "unlock_fields", property(exit_with_password))
+    [broken] = (await rpc_result(state, "agent_secrets.list"))["sources"]
+    assert broken["state"] == "unavailable"
+    assert broken["unlock_fields"] == []
+    assert PASSWORD not in str(broken)
+    assert PASSWORD not in caplog.text

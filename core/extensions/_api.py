@@ -510,18 +510,25 @@ class ExtensionAPI:
         from worker threads. A ``name`` another loaded Extension already uses is
         skipped and diagnosed on this Extension's record.
         """
-        name = getattr(source, "name", None)
+        from core.secrets.sources import secret_source_call
+
+        with secret_source_call():
+            name = getattr(source, "name", None)
         if not isinstance(name, str) or not _SOURCE_NAME.fullmatch(name):
             raise ValueError("secret source name must be lowercase letters, digits or hyphens")
         for attribute in ("label", "unlock_fields", "capabilities"):
-            if not hasattr(source, attribute):
+            with secret_source_call():
+                present = hasattr(source, attribute)
+            if not present:
                 raise ValueError(f"secret source {name!r} has no {attribute}")
         for method in ("status", "containers", "entries", "resolve", "unlock", "lock", "store"):
-            if not callable(getattr(source, method, None)):
+            with secret_source_call():
+                present = callable(getattr(source, method, None))
+            if not present:
                 raise ValueError(f"secret source {name!r} has no {method}()")
-        if any(item.name == name for item in self._declarations.secret_sources):
+        if name in self._declarations.secret_sources:
             raise ValueError(f"secret source already declared: {name}")
-        self._declarations.secret_sources.append(source)
+        self._declarations.secret_sources[name] = source
 
     def register_interaction_handler(self, prefix: str, handler: Callable[..., Any]) -> None:
         """Declare a channel-interaction (button-tap) handler for *prefix*.
