@@ -17,8 +17,17 @@ import httpx
 import pytest
 import respx
 
-from core.models.database import begin_runtime_model_database_refresh, select_model_database_files
-from core.models.discovery import ModelDiscoveryError, build_discovery_request, refresh_models
+from core.models.database import (
+    MODEL_DB_WORKERS,
+    begin_runtime_model_database_refresh,
+    select_model_database_files,
+)
+from core.models.discovery import (
+    ModelDiscoveryError,
+    build_discovery_request,
+    fetch_model_catalog,
+    refresh_models,
+)
 from core.models.models import Capabilities, Model, ModelRegistry, ReasoningCapabilities
 from core.models.models_dev import ModelsDevCatalog
 from core.providers.adapter_types import ADAPTER_TYPES
@@ -407,6 +416,13 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     primary = api_key_connection("PRIMARY")
     secondary = replace(primary, id="secondary")
     config = simple_compatible_config(connections=[primary, secondary])
+    fetched = await fetch_model_catalog(
+        config,
+        API_KEY,
+        credential_connection=primary,
+        raw_models=[{"id": "shared", "context_window": 8_000}],
+    )
+    # A sibling publication lands after the primary Connection's fetch.
     catalog = tmp_path / "models" / "simple.json"
     catalog.parent.mkdir()
     catalog.write_text(
@@ -422,13 +438,8 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
         encoding="utf-8",
     )
 
-    await refresh_models(
-        config,
-        API_KEY,
-        tmp_path,
-        credential_connection=primary,
-        raw_models=[{"id": "shared", "context_window": 8_000}],
-    )
+    report = await MODEL_DB_WORKERS.run(fetched.write, tmp_path)
+    assert report["model_count"] == 2
 
     registry = ModelRegistry.load(tmp_path)
     shared = registry.get(config.id, "shared")

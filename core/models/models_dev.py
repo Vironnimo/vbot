@@ -41,7 +41,7 @@ from core.models.assembly import (
     CANONICAL_FILE_NAME,
     CANONICAL_OVERRIDES_FILE_NAME,
 )
-from core.models.database import provider_catalog_filename
+from core.models.database import MODEL_DB_WORKERS, provider_catalog_filename
 from core.models.models import (
     REASONING_CONTROL_BUDGET,
     REASONING_CONTROL_LEVELS,
@@ -578,13 +578,21 @@ async def refresh_canonical_layer(
     """
 
     resolved_catalog = catalog or await fetch_catalog(client=client)
+    return await MODEL_DB_WORKERS.run(
+        _write_canonical_layer, resources_dir, resolved_catalog, provider_catalog_ids or {}
+    )
+
+
+def _write_canonical_layer(
+    resources_dir: Path, catalog: ModelsDevCatalog, provider_catalog_ids: Mapping[str, str]
+) -> dict[str, Any]:
     models_dir = resources_dir / "models"
-    projected = project_canonical_models(resolved_catalog)
+    projected = project_canonical_models(catalog)
     write_canonical_models(projected, models_dir)
-    _refresh_provider_prices(models_dir, resolved_catalog, provider_catalog_ids or {})
+    _refresh_provider_prices(models_dir, catalog, provider_catalog_ids)
     seed_canonical_overrides_structure(models_dir)
 
-    lifted, hand_path_reasoning = _ladder_lift_counts(resolved_catalog)
+    lifted, hand_path_reasoning = _ladder_lift_counts(catalog)
     return {
         "model_count": len(projected),
         "lifted_ladders": lifted,
