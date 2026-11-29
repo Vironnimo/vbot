@@ -225,11 +225,16 @@ def load_validated_project_json(project_path: str | Path) -> JsonObject:
 
     Unknown fields are left out; the Project writer merges them back from disk.
     """
+    return project_config_fields(load_raw_project_json(project_path))
+
+
+def load_raw_project_json(project_path: str | Path) -> JsonObject:
+    """Read a validated Anchor without consulting its repository for a legacy Source backfill."""
     try:
         data = load_validated_json_file(project_path, validate_project_data, missing_ok=False)
+        return cast("JsonObject", data)
     except JsonConfigValidationError as error:
         raise ProjectError(str(error)) from error
-    return project_config_fields(data)
 
 
 def project_config_fields(data: JsonObject) -> JsonObject:

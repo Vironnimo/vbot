@@ -191,6 +191,103 @@ def test_concurrent_project_mutations_preserve_config_and_unique_cwd(
         assert persisted.overrides == {"coder": {"model": "other/model"}}
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_source_refresh_keeps_other_anchors_readable_and_preserves_concurrent_edits(
+    data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    from core.projects import source_migration, sources
+
+    store = ProjectStore(data_dir)
+    (repo / ".claude" / "agents").mkdir(parents=True)
+    store.create("slow", "Slow", repo, sources=[])
+    other = repo.parent / "other"
+    other.mkdir()
+    healthy = store.create("healthy", "Healthy", other)
+    if legacy:
+        anchor = data_dir / "projects" / "slow" / "project.json"
+        body = json.loads(anchor.read_text("utf-8"))
+        del body["sources"]
+        anchor.write_text(json.dumps(body), encoding="utf-8")
+
+    entered = Event()
+    release = Event()
+    probe = source_migration.is_dir_strict if legacy else sources.detect_sources
+
+    def held(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return probe(*args, **kwargs)
+
+    if legacy:
+        monkeypatch.setattr(source_migration, "is_dir_strict", held)
+    else:
+        monkeypatch.setattr(sources, "detect_sources", held)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        refreshing = workers.submit(store.refresh_sources, "slow")
+        try:
+            assert entered.wait(5)
+            assert workers.submit(store.get, "healthy").result(timeout=5) == healthy
+            changed = workers.submit(
+                store.update,
+                "slow",
+                display_name="Updated",
+                sources=[{"id": "claude.agents", "enabled": False}],
+            ).result(timeout=5)
+        finally:
+            release.set()
+        assert refreshing.result(timeout=5) == changed
+    assert store.get("slow") == changed
+
+
+@pytest.mark.parametrize("operation", ["list", "edit", "reorder", "register"])
+def test_legacy_catalog_reads_leave_unrelated_project_changes_available(
+    data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    from core.projects import source_migration
+
+    store = ProjectStore(data_dir)
+    store.create("legacy", "Old", repo)
+    healthy = store.create("healthy", "Healthy", repo.parent / "healthy")
+    anchor = data_dir / "projects" / "legacy" / "project.json"
+    body = json.loads(anchor.read_text("utf-8"))
+    del body["sources"]
+    anchor.write_text(json.dumps(body), encoding="utf-8")
+    entered = Event()
+    release = Event()
+    is_dir = source_migration.is_dir_strict
+
+    def inspect(path):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return is_dir(path)
+
+    monkeypatch.setattr(source_migration, "is_dir_strict", inspect)
+
+    def act() -> None:
+        if operation == "list":
+            store.list()
+        elif operation == "edit":
+            store.update("legacy", display_name="Renamed")
+        elif operation == "reorder":
+            store.reorder(["legacy", "healthy"], expected_revision=0)
+        else:
+            store.create("new", "New", repo.parent / "new")
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        pending = workers.submit(act)
+        try:
+            assert entered.wait(5)
+            assert workers.submit(store.get, "healthy").result(timeout=5) == healthy
+            changed = workers.submit(store.update, "healthy", display_name="Edited")
+            assert changed.result(timeout=5).display_name == "Edited"
+        finally:
+            release.set()
+        pending.result(timeout=5)
+    assert store.get("healthy").display_name == "Edited"
+
+
 def test_a_change_waiting_for_a_data_snapshot_never_holds_up_project_reads(
     data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
