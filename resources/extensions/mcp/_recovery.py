@@ -7,13 +7,16 @@ import hashlib
 import json
 import time
 import weakref
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from core.database import DatabaseUnavailableError
 from core.extensions.databases import Database
 from core.extensions.operations import ExtensionHost
-from core.tools.tools import ToolContext
+from core.secrets.store import SecretStoreUnavailableError
+from core.tools.tools import ToolContext, tool_failure
 
 from ._recovery_storage import MIGRATIONS, TASK_SCHEMA, payload_identity, protect_prior_records
 from .content import ContentStore, outcome_preview
@@ -24,6 +27,42 @@ if TYPE_CHECKING:
 
 _sleep = asyncio.sleep
 _RETRY_SECONDS = 30.0
+_TRANSIENT_STORAGE = (DatabaseUnavailableError, SecretStoreUnavailableError, OSError)
+
+
+async def retry_storage[T, **P](
+    operation: Callable[P, Awaitable[T]], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Retry one local recovery step, retaining any already received reply."""
+    while True:
+        try:
+            return await operation(*args, **kwargs)
+        except _TRANSIENT_STORAGE:
+            await _sleep(_RETRY_SECONDS)
+
+
+def recovery_arguments(raw: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(raw)
+    except ValueError, TypeError, RecursionError:
+        return None
+    if (
+        not isinstance(value, dict)
+        or not isinstance(value.get("name"), str)
+        or not value["name"].strip()
+    ):
+        return None
+    return value
+
+
+def unknown_outcome(
+    reason: str = "the MCP wait was interrupted before a result was saved",
+) -> dict[str, Any]:
+    return tool_failure(
+        "mcp_call_unconfirmed",
+        f"The call's outcome is unknown: {reason}. It was not repeated. "
+        "Check the target's state before deciding whether to call it again.",
+    )
 
 
 def configuration_hash(config: dict[str, Any]) -> str:
@@ -89,6 +128,21 @@ class TaskRecovery:
         literals = await self.unseal(receipt, f"{owner}.literals", sealed)
         return replace(context, prepared_secret_literals=literals)
 
+    async def restore_task(self, receipt: str, sealed: str | None) -> TaskRun | None:
+        try:
+            if sealed is None:
+                raise ValueError("missing native Task handle")
+            value = await self.unseal(receipt, "protected_tasks.task", sealed)
+            run = _decode(value, receipt)
+            if not isinstance(run.state.task_id, str) or not run.state.task_id.strip():
+                raise ValueError("missing native Task id")
+            return run
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+            self.logger.warning(
+                "Invalid saved MCP Task handle (error_type=%s)", type(error).__name__
+            )
+            return None
+
     async def remember(
         self,
         runner: ConnectionRunner,
@@ -140,13 +194,20 @@ class TaskRecovery:
 
     async def finish(self, run: TaskRun, outcome: dict[str, Any]) -> None:
         if self.database is not None and run.receipt_id is not None:
-            payload = await self.seal(run.receipt_id, "protected_tasks.outcome", outcome)
-            await self.database.write_async(
-                lambda connection: connection.execute(
-                    "UPDATE protected_tasks SET sealed_outcome=? WHERE receipt_id=?",
-                    (payload, run.receipt_id),
-                )
+            if run.receipt_id in self._workers or run.receipt_id in self.deferred_receipts:
+                await retry_storage(self._save_outcome, run.receipt_id, outcome)
+            else:
+                await self._save_outcome(run.receipt_id, outcome)
+
+    async def _save_outcome(self, receipt: str, outcome: dict[str, Any]) -> None:
+        assert self.database is not None
+        payload = await self.seal(receipt, "protected_tasks.outcome", outcome)
+        await self.database.write_async(
+            lambda connection: connection.execute(
+                "UPDATE protected_tasks SET sealed_outcome=? WHERE receipt_id=?",
+                (payload, receipt),
             )
+        )
 
     async def forget(self, receipt: str) -> None:
         if self.database is not None:
@@ -157,6 +218,20 @@ class TaskRecovery:
                 )
             )
         self._live_receipts.discard(receipt)
+
+    async def prune_delivered(self, receipt: str, forget: Callable[[str], Awaitable[None]]) -> None:
+        try:
+            if (
+                self.host.restore_tool_call is not None
+                and await self.host.restore_tool_call(receipt) is None
+            ):
+                await forget(receipt)
+        except Exception as error:
+            # Its result is already delivered. Leave pruning to a later scan and
+            # admit the still-undelivered receipts in this scan immediately.
+            self.logger.warning(
+                "MCP delivered receipt cleanup deferred (error_type=%s)", type(error).__name__
+            )
 
     def _acknowledge(self, receipt: str) -> None:
         if not self._closed and receipt not in self.deferred_receipts:
@@ -193,11 +268,7 @@ class TaskRecovery:
             ):
                 continue
             if row["delivered"]:
-                if (
-                    self.host.restore_tool_call is not None
-                    and await self.host.restore_tool_call(receipt) is None
-                ):
-                    await self.forget(receipt)
+                await self.prune_delivered(receipt, self.forget)
                 continue
             runner = selected.get(row["connection_id"])
             if (
@@ -219,55 +290,73 @@ class TaskRecovery:
     def _worker_finished(self, receipt: str, task: asyncio.Task[None]) -> None:
         if self._workers.get(receipt) is task:
             self._workers.pop(receipt)
+            self._connections.pop(receipt, None)
 
     async def _recover(self, runner: ConnectionRunner, row: dict[str, Any]) -> None:
         assert self.host.restore_tool_call is not None
         assert self.host.deliver_tool_outcome is not None
         receipt = row["receipt_id"]
-        run = _decode(
-            await self.unseal(receipt, "protected_tasks.task", row["sealed_task"]), receipt
-        )
-        self._runs[receipt] = run
+        run: TaskRun | None = None
+        result = None
+        outcome = None
+        arguments = recovery_arguments(row["arguments_json"])
+        if row["sealed_outcome"] is not None:
+            result = await retry_storage(
+                self.unseal, receipt, "protected_tasks.outcome", row["sealed_outcome"]
+            )
+        elif arguments is None:
+            result = unknown_outcome()
+        else:
+            run = await retry_storage(self.restore_task, receipt, row["sealed_task"])
+            if run is None:
+                result = unknown_outcome()
+            else:
+                self._runs[receipt] = run
         try:
             while not self._closed:
-                context = await self.host.restore_tool_call(receipt)
+                context = await retry_storage(self.host.restore_tool_call, receipt)
                 if context is None:
-                    await self.forget(receipt)
+                    await retry_storage(self.forget, receipt)
                     return
-                context = await self.restore_context(
-                    receipt, "protected_tasks", context, row["sealed_literals"]
+                context = await retry_storage(
+                    self.restore_context,
+                    receipt,
+                    "protected_tasks",
+                    context,
+                    row["sealed_literals"],
                 )
-                try:
-                    outcome = (
-                        await self.unseal(receipt, "protected_tasks.outcome", row["sealed_outcome"])
-                        if row["sealed_outcome"]
-                        else await runner.recover_task(
-                            run, context, json.loads(row["arguments_json"])
-                        )
+                if result is None:
+                    assert run is not None and arguments is not None
+                    try:
+                        result = await runner.recover_task(run, context, arguments)
+                    except ValueError, OSError:
+                        # Only transport failures retry the same server task.
+                        await _sleep(_RETRY_SECONDS)
+                        continue
+                if outcome is None:
+                    prepared, _artifacts = await retry_storage(
+                        self.content.preserve, result, context=context
                     )
-                except asyncio.CancelledError:
-                    raise
-                except ValueError, OSError:
-                    # Only a completed stored outcome is deliverable. Transport failures
-                    # keep the same handle for a later read; they never resend tools/call.
-                    await _sleep(_RETRY_SECONDS)
-                    continue
-                outcome, _artifacts = await self.content.preserve(outcome, context=context)
-                await self.finish(run, outcome)
+                    await retry_storage(self._save_outcome, receipt, prepared)
+                    outcome = prepared
                 text = _outcome_note(context.tool_name, runner.id, receipt, outcome)
-                await self.host.deliver_tool_outcome(receipt, text)
                 assert self.database is not None
-                await self.database.write_async(
-                    lambda connection: connection.execute(
-                        "UPDATE protected_tasks SET delivered=1, sealed_task=NULL, "
-                        "sealed_literals=NULL WHERE receipt_id=?",
-                        (receipt,),
-                    )
-                )
-                return
+                try:
+                    if await self.host.deliver_tool_outcome(receipt, text):
+                        await self.database.write_async(
+                            lambda connection: connection.execute(
+                                "UPDATE protected_tasks SET delivered=1, sealed_task=NULL, "
+                                "sealed_literals=NULL WHERE receipt_id=?",
+                                (receipt,),
+                            )
+                        )
+                        return
+                except _TRANSIENT_STORAGE:
+                    # The host deduplicates a repeated delivery of the saved result.
+                    pass
+                await _sleep(_RETRY_SECONDS)
         finally:
             self._runs.pop(receipt, None)
-            self._connections.pop(receipt, None)
 
     async def load_result(
         self, receipt: str, context: ToolContext, connection_id: str
@@ -292,7 +381,7 @@ class TaskRecovery:
             return None
         return {
             "connection": connection_id,
-            "source": json.loads(row["arguments_json"]).get("name"),
+            "source": (recovery_arguments(row["arguments_json"]) or {}).get("name"),
             "payload": await self.unseal(receipt, "protected_tasks.outcome", row["sealed_outcome"]),
         }
 

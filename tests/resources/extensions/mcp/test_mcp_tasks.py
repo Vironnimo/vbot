@@ -367,12 +367,17 @@ async def test_a_cancelled_call_cancels_its_task_at_the_server(
 
 
 @pytest.mark.asyncio
-async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(host, monkeypatch):
+@pytest.mark.parametrize("saved_result", [False, True])
+async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
+    host, monkeypatch, saved_result
+):
     import logging
     import sqlite3
     from dataclasses import replace
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
+    from core.database import DatabaseUnavailableError
     from resources.extensions.mcp._recovery import TaskRecovery
 
     connection = sqlite3.connect(":memory:")
@@ -393,16 +398,30 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(h
     original = context(host)
     original.prepared_secret_literals["123456"] = "{{secret:OTP.totp}}"
     delivered = []
+    attempts = []
     complete = asyncio.Event()
+    pruning = False
+    prune_attempts = 0
 
     async def capture(ctx):
         return "etr_test"
 
     async def restore(receipt):
+        nonlocal prune_attempts
+        if receipt == "etr_expired":
+            if not pruning:
+                return original
+            prune_attempts += 1
+            if prune_attempts == 1:
+                raise DatabaseUnavailableError("temporary failure checking an older receipt")
+            return None
         assert receipt == "etr_test"
         return replace(original, prepared_secret_literals={})
 
     async def deliver(receipt, content):
+        attempts.append(content)
+        if len(attempts) == 1:
+            return False
         delivered.append(content)
         complete.set()
         return True
@@ -435,6 +454,12 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(h
     )
     first = TaskRecovery(host, logging.getLogger("test"))
     await first.open()
+    connection.execute(
+        "INSERT INTO protected_tasks("
+        "receipt_id,connection_id,configuration_hash,arguments_json,delivered) "
+        "VALUES ('etr_expired','example','','{}',1)"
+    )
+    connection.commit()
     runner = runner_for(host, tasks.server, monkeypatch)
     runner._recovery = first
     arguments = {"name": "long", "arguments": {"value": "test-owned-input"}}
@@ -443,7 +468,9 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(h
     resumed = None
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        row = connection.execute("SELECT arguments_json FROM protected_tasks").fetchone()
+        row = connection.execute(
+            "SELECT arguments_json FROM protected_tasks WHERE receipt_id='etr_test'"
+        ).fetchone()
         assert json.loads(row["arguments_json"]) == {"name": "long"}
         assert _TASK not in " ".join(connection.iterdump())
         await first.resume({"example": runner})
@@ -451,6 +478,15 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(h
         assert not delivered
         [active] = list(runner._calls)
         active.server_task.kept = True
+        if saved_result:
+            # A durable reply can be delivered independently of an unreadable
+            # native task handle, including after a temporarily rejected delivery.
+            await first.finish(active.server_task, tasks.script[0]["result"])
+            connection.execute(
+                "UPDATE protected_tasks SET sealed_task=NULL, arguments_json='[]' "
+                "WHERE receipt_id='etr_test'"
+            )
+            connection.commit()
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
@@ -460,27 +496,57 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(h
         assert tasks.cancels == []
         second = TaskRecovery(host, logging.getLogger("test"))
         await second.open()
+        from resources.extensions.mcp import _recovery
+
+        async def retry_now(_delay):
+            await asyncio.sleep(0)
+
+        monkeypatch.setattr(_recovery, "_sleep", retry_now)
         resumed = runner_for(host, tasks.server, monkeypatch)
         resumed._recovery = second
+        recover_task = AsyncMock(wraps=resumed.recover_task)
+        monkeypatch.setattr(resumed, "recover_task", recover_task)
+        preserve = AsyncMock(wraps=second.content.preserve)
+        monkeypatch.setattr(second.content, "preserve", preserve)
+        refused_write = False
+
+        async def write(callback):
+            nonlocal refused_write
+            if preserve.await_count and not refused_write:
+                refused_write = True
+                raise DatabaseUnavailableError("temporary outage saving the prepared result")
+            return await transact(callback)
+
+        monkeypatch.setattr(second.database, "write_async", write)
+        pruning = True
         await second.resume({"example": resumed})
         await asyncio.wait_for(complete.wait(), 5)
         await asyncio.gather(*tuple(second._workers.values()))
         assert tasks.calls == 1
         assert len(delivered) == 1
+        assert attempts == delivered * 2
+        assert refused_write and preserve.await_count == 1
+        assert recover_task.await_count == (0 if saved_result else 1)
+        assert prune_attempts == 1
         assert "external-sentinel {{secret:OTP.totp}}" in delivered[0]
         assert "123456" not in delivered[0]
         assert "external-sentinel" not in " ".join(connection.iterdump())
         retained = connection.execute(
-            "SELECT sealed_task,sealed_literals FROM protected_tasks"
+            "SELECT sealed_task,sealed_literals FROM protected_tasks WHERE receipt_id='etr_test'"
         ).fetchone()
         assert tuple(retained) == (None, None)
         assert "<system-reminder>" not in delivered[0]
         document = await second.load_result("etr_test", original, "example")
+        assert document["source"] == (None if saved_result else "long")
         assert document["payload"]["content"][0]["text"].endswith(
             "external-sentinel {{secret:OTP.totp}}"
         )
         await second.resume({"example": resumed})
         assert all(task.done() for task in second._workers.values())
+        assert prune_attempts == 2
+        assert not connection.execute(
+            "SELECT 1 FROM protected_tasks WHERE receipt_id='etr_expired'"
+        ).fetchall()
     finally:
         call.cancel()
         await runner.close()
@@ -493,9 +559,13 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(h
 
 
 @pytest.mark.asyncio
-async def test_connection_close_settles_a_call_waiting_for_async_authorization(host, monkeypatch):
+@pytest.mark.parametrize("ending", ["close", "eof"])
+async def test_connection_close_settles_a_call_waiting_for_async_authorization(
+    host, monkeypatch, ending
+):
     tasks = _TaskServer([{"status": "working"}])
-    runner = runner_for(host, tasks.server, monkeypatch)
+    stream = StreamServer(tasks.server)
+    runner = runner_for(host, stream, monkeypatch)
     entered = asyncio.Event()
 
     async def authorize(ctx):
@@ -506,10 +576,16 @@ async def test_connection_close_settles_a_call_waiting_for_async_authorization(h
     call = asyncio.create_task(runner.invoke("tools/call", {"name": "long"}, context(host)))
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        await runner.close()
+        if ending == "close":
+            await runner.close()
+        else:
+            await stream.kill()
         with pytest.raises(InvocationNotSentError):
             await asyncio.wait_for(call, 1)
         assert tasks.calls == 0
+        if ending == "eof":
+            await asyncio.wait_for(runner.invoke("ping", {}), 5)
+            assert stream.connections == 2
     finally:
         call.cancel()
         await runner.close()
