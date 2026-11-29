@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from concurrent.futures import Executor, Future
-from contextvars import Context, copy_context
+from contextvars import Context
 from functools import partial
 from queue import Empty, Queue, ShutDown
 from typing import Any, override
@@ -18,9 +18,8 @@ class DaemonExecutor(Executor):
     A native resource operation can still be blocked after its owner shuts down.
     """
 
-    def __init__(self, max_workers: int, *, name: str, inherit_context: bool = False) -> None:
+    def __init__(self, max_workers: int, *, name: str) -> None:
         self._name = name
-        self._inherit_context = inherit_context
         self._limit = max_workers
         self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()
@@ -31,8 +30,7 @@ class DaemonExecutor(Executor):
     @override
     def submit[T, **P](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
         future: Future[T] = Future()
-        context = copy_context() if self._inherit_context else Context()
-        call = partial(context.run, fn, *args, **kwargs)
+        call = partial(Context().run, fn, *args, **kwargs)
         with self._lock:
             if self._closed:
                 raise RuntimeError(f"{self._name} executor has been shut down")

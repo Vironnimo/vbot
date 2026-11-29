@@ -1026,7 +1026,7 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
             return await super().submit_guarded(guard, function, *arguments, **keywords)
 
     pool = Pool(name="test-tool-admission", max_workers=1)
-    monkeypatch.setattr(callback_module, "_EXTENSION_WORKERS", pool)
+    monkeypatch.setattr(callback_module._EXTENSION_WORKERS, "for_owner", lambda _: pool)
     monkeypatch.setattr(worker_module, "_TOOL_WORKERS", pool)
     registry = ToolRegistry()
     called: list[str] = []

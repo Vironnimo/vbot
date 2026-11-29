@@ -25,6 +25,7 @@ from core.tools import (
     tool_failure,
     tool_success,
 )
+from core.tools.tools import offload_tool_handler
 from tests.core.tools.tools_test_support import (
     READ_FILE_SCHEMA,
     JsonObject,
@@ -1016,63 +1017,72 @@ async def test_semaphore_queues_overflow_with_lowered_limits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_500_calls_to_a_blocked_extension_leave_another_chat_free() -> None:
+@pytest.mark.parametrize("second_owner", [False, True], ids=["one-owner", "two-owners"])
+async def test_500_calls_to_a_blocked_extension_leave_another_chat_free(second_owner: bool) -> None:
     registry = ToolRegistry()
     loop = asyncio.get_running_loop()
+    batch_sizes = {"first": 500}
+    if second_owner:
+        batch_sizes["second"] = 4
     all_dispatched = asyncio.Event()
-    first_four_started = asyncio.Event()
+    owners_full = asyncio.Event()
     release = threading.Event()
-    started = 0
+    started = dict.fromkeys(batch_sizes, 0)
     dispatched = 0
 
     def observe_dispatch(arguments: JsonObject) -> JsonObject:
         nonlocal dispatched
         dispatched += 1
-        if dispatched == 500:
+        if dispatched == sum(batch_sizes.values()):
             all_dispatched.set()
         return arguments
 
-    def entered() -> None:
-        nonlocal started
-        started += 1
-        if started == 4:
-            first_four_started.set()
+    def entered(name: str) -> None:
+        started[name] += 1
+        if all(count == 4 for count in started.values()):
+            owners_full.set()
 
     def blocked(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        loop.call_soon_threadsafe(entered)
+        loop.call_soon_threadsafe(entered, context.tool_name)
         release.wait()
         return tool_success({})
 
-    registry.register(
-        "blocked",
-        "Wait.",
-        {"type": "object"},
-        blocked,
-        extension="waiting",
-        argument_normalizer=observe_dispatch,
-    )
-    register_read_file(registry)
-    busy = ToolExecutor(registry).start_batch(
-        make_execution_config(allowed_tools=["*"], session_id="busy", run_id="busy-run")
-    )
-    for i in range(500):
-        busy.add(ToolCall(id=str(i), name="blocked", arguments={}))
+    def finish(context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        return tool_success({"tool": context.tool_name})
+
+    registry.register("healthy", "Answer.", {"type": "object"}, finish, extension="healthy")
+    registry.register("builtin", "Answer.", {"type": "object"}, offload_tool_handler(finish))
+    batches = []
+    for owner, size in batch_sizes.items():
+        registry.register(
+            owner,
+            "Wait.",
+            {"type": "object"},
+            blocked,
+            extension=owner,
+            argument_normalizer=observe_dispatch,
+        )
+        batch = ToolExecutor(registry).start_batch(
+            make_execution_config(allowed_tools=["*"], session_id=owner, run_id=owner)
+        )
+        batches.append(batch)
+        for i in range(size):
+            batch.add(ToolCall(id=str(i), name=owner, arguments={}))
     try:
         async with asyncio.timeout(5):
             await all_dispatched.wait()
-            await first_four_started.wait()
-            [result] = await ToolExecutor(registry).execute_many(
-                [ToolCall(id="independent", name="read_file", arguments={"path": "notes.txt"})],
+            await owners_full.wait()
+            independent = await ToolExecutor(registry).execute_many(
+                [ToolCall(id=name, name=name, arguments={}) for name in ("healthy", "builtin")],
                 make_execution_config(allowed_tools=["*"], session_id="other", run_id="other-run"),
             )
-            assert result == tool_success(
-                {"content": "read notes.txt", "tool_call_id": "independent"}
-            )
-            assert started == 4
+            assert independent == [tool_success({"tool": name}) for name in ("healthy", "builtin")]
+            assert started == dict.fromkeys(batch_sizes, 4)
+            assert batch_sizes["first"] - started["first"] == 496
     finally:
         release.set()
-        results = await busy.results()
-    assert started == 500 and all(result["ok"] for result in results)
+        results = await asyncio.gather(*(batch.results() for batch in batches))
+    assert started == batch_sizes and all(result["ok"] for group in results for result in group)
 
 
 @pytest.mark.asyncio

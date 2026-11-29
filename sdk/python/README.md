@@ -44,6 +44,11 @@ comes from `api.operations`; `ExtensionCommandContext` comes from a command
 callback. Their authoring types intentionally reject direct construction because
 the host supplies private wiring. Other declared constructors remain callable.
 
+Synchronous Hooks, Commands and Tool handlers share four worker threads per
+Extension name, including across reloads. Other Extensions and built-in Tools
+use independent workers. Async handlers run on the serving Event Loop and must
+yield while waiting for I/O.
+
 ## Version contract and migration from API 31
 
 The SDK version is `44.0.0`, and `API_VERSION` describes the SDK's server contract.

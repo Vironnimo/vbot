@@ -7,6 +7,7 @@ import inspect
 import time
 import weakref
 from collections.abc import Callable, Coroutine
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -19,32 +20,23 @@ from core.extensions._declarations import (
     HookHandler,
     LifecycleHandler,
 )
-from core.utils._daemon_executor import DaemonExecutor
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool, cancel_and_wait, settle_before_cancelling
+from core.utils.workers import OwnerWorkerPools, cancel_and_wait, settle_before_cancelling
 
 _LOGGER = get_logger("extensions")
-_EXTENSION_WORKER_LIMIT = 8
-_OWNER_WORKER_LIMIT = _EXTENSION_WORKER_LIMIT // 2
+_OWNER_WORKER_LIMIT = 4
 _SLOW_EXTENSION_HANDLER_SECONDS = 1.0
 # Startup, shutdown and quiesce each get this long before their caller moves on.
 _LIFECYCLE_HANDLER_TIMEOUT_SECONDS = 30.0
 # Observers and transformations run on the critical path of every participating Run.
 _HOOK_HANDLER_TIMEOUT_SECONDS = 30.0
-_EXTENSION_WORKERS = BoundedWorkerPool(
-    name="extension",
-    max_workers=_EXTENSION_WORKER_LIMIT,
-    executor=DaemonExecutor(_EXTENSION_WORKER_LIMIT, name="extension", inherit_context=True),
-)
+_EXTENSION_WORKERS = OwnerWorkerPools[str](name="extension", max_workers=_OWNER_WORKER_LIMIT)
 _detached_tasks: set[asyncio.Task[Any]] = set()
 _wait = asyncio.wait
 
 
 @dataclass
 class _OwnerCallbacks:
-    workers: asyncio.Semaphore = field(
-        default_factory=lambda: asyncio.Semaphore(_OWNER_WORKER_LIMIT)
-    )
     users: int = 0
     detached: set[asyncio.Future[Any]] = field(default_factory=set)
 
@@ -114,25 +106,18 @@ async def _run_extension_handler(
 
                 def invoke_sync() -> Any:
                     try:
-                        with extension_task_context(extension_name):
-                            return handler(*arguments, **keyword_arguments)
+                        return handler(*arguments, **keyword_arguments)
                     except SystemExit as exc:
                         raise ExtensionTaskExitError(
                             "Extension callback called sys.exit()"
                         ) from exc
 
-                # One owner cannot occupy the whole shared pool. Keep its permit
-                # until an admitted worker really settles, including cancellation.
-                await state.workers.acquire()
-                try:
-                    _check_owner_available(state)
-                    worker = await _EXTENSION_WORKERS.submit_guarded(
-                        require_owner_available, invoke_sync
-                    )
-                except BaseException:
-                    state.workers.release()
-                    raise
-                worker.add_done_callback(lambda _: state.workers.release())
+                # The pool belongs to the name across registrations. Admission
+                # rechecks quarantine, and the thread holds capacity until it exits.
+                workers = _EXTENSION_WORKERS.for_owner(extension_name)
+                worker = await workers.submit_guarded(
+                    require_owner_available, copy_context().run, invoke_sync
+                )
                 if settle_on_cancel:
                     try:
                         result = await settle_before_cancelling(worker)
@@ -144,7 +129,7 @@ async def _run_extension_handler(
                     try:
                         result = await asyncio.shield(worker)
                     except asyncio.CancelledError:
-                        # The thread still holds its permits. Track its real
+                        # The thread still holds its slot. Track its real
                         # result without leaving a Task for asyncio.run to drain.
                         detach_extension_task(
                             worker,
