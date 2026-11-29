@@ -30,7 +30,11 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Protocol, override
 
-from core.model_tasks._worker_process import JsonLineWorker, WorkerStoppedError
+from core.model_tasks._worker_process import (
+    MODEL_CLEANUP_WORKERS,
+    JsonLineWorker,
+    WorkerStoppedError,
+)
 from core.model_tasks.constants import TASK_TEXT_EMBEDDING
 from core.model_tasks.local_setup import LocalSetup
 from core.model_tasks.local_targets import LocalTaskTargetDescriptor, LocalTaskTargetRegistry
@@ -224,14 +228,12 @@ class LocalEmbeddingSetup(LocalSetup):
         *,
         environment: Path | None,
         models_dir: Path | None,
-        install_lock: asyncio.Lock | None = None,
         on_ready: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             name=model.id,
             directory=environment,
             recipe=("local-embeddings", "onnx"),
-            install_lock=install_lock,
             subject="Local embedding",
             logger=_LOGGER,
             model=model.pinned,
@@ -262,14 +264,11 @@ class LocalEmbeddingSetup(LocalSetup):
     async def _perform(self) -> None:
         assert self.directory is not None and self.model_directory is not None
         model = self.embedding_model
-        if self._environment_error():
-            if await self._install_recipe() is None:
-                return
-            if await self._command([str(self.python), "-I", "-B", str(_WORKER), "--verify"]) != 0:
-                self._fail("verification_failed")
-                return
-            self._write_marker(self.directory / "verified.json")
-            _LOGGER.info("Local embedding environment installed")
+        if (
+            await self._environment_workers.run(self._environment_error)
+            and not await self._ensure_environment()
+        ):
+            return
         if not await self._fetch_model():
             return
         self._phase = "verifying"
@@ -278,13 +277,14 @@ class LocalEmbeddingSetup(LocalSetup):
             "directory": str(self.model_directory),
             "derive": dict(model.derive) if model.derive else None,
             "model": _model_spec(model, self.model_directory),
-            "threads": default_threads(),
+            "threads": await self._model_workers.run(default_threads),
         }
         environment = {**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-        code = await self._command(
-            [str(self.python), "-I", "-B", str(_WORKER), "--prepare", json.dumps(spec)],
-            environment=environment,
-        )
+        async with self._using_environment(self.directory):
+            code = await self._command(
+                [str(self.python), "-I", "-B", str(_WORKER), "--prepare", json.dumps(spec)],
+                environment=environment,
+            )
         if code != 0:
             self._fail("verification_failed")
             return
@@ -297,6 +297,23 @@ class LocalEmbeddingSetup(LocalSetup):
         )
         if self._on_ready is not None:
             self._on_ready()
+
+    async def _ensure_environment(self) -> bool:
+        assert self.directory is not None
+        async with self._using_environment(self.directory):
+            workers = self._environment_workers
+            if await workers.run(self._environment_error):
+                if await self._install_recipe() is None:
+                    return False
+                if (
+                    await self._command([str(self.python), "-I", "-B", str(_WORKER), "--verify"])
+                    != 0
+                ):
+                    self._fail("verification_failed")
+                    return False
+                await workers.run(self._write_marker, self.directory / "verified.json")
+                _LOGGER.info("Local embedding environment installed")
+            return True
 
 
 class _Child(Protocol):
@@ -411,14 +428,12 @@ class LocalEmbeddingExecutor:
         models: Sequence[LocalEmbeddingModel] | None = None,
         child_factory: ChildFactory | None = None,
     ) -> None:
-        install_lock = asyncio.Lock()
         self._models = {model.id: model for model in models or builtin_local_embedding_models()}
         self._setups = {
             model.id: LocalEmbeddingSetup(
                 model,
                 environment=engines_dir / "onnx" if engines_dir else None,
                 models_dir=engines_dir / "models" if engines_dir else None,
-                install_lock=install_lock,
                 on_ready=partial(self._installed, model.id),
             )
             for model in self._models.values()
@@ -428,7 +443,7 @@ class LocalEmbeddingExecutor:
             [self._descriptor(model) for model in self._models.values()]
         )
         self._child_factory: ChildFactory = child_factory or _WorkerProcess
-        self._workers = BoundedWorkerPool(name="embedding-local", max_workers=1)
+        self._workers = BoundedWorkerPool(name="embedding-local", max_workers=1, daemon=True)
         self._turns = _Turns()
         self._child: _Child | None = None
         self._child_key: tuple[str, int] | None = None
@@ -487,10 +502,10 @@ class LocalEmbeddingExecutor:
             except Exception:
                 _LOGGER.warning("Local embedding ready listener failed", exc_info=True)
 
-    def check_available(self, local_id: str) -> None:
+    async def check_available(self, local_id: str) -> None:
         """Raise :class:`LocalEmbeddingUnavailableError` unless the model can run now."""
         model = self.model(local_id)
-        if not self._can_execute(local_id):
+        if self._closing or (await self._setups[model.id].read_status())["state"] != "ready":
             raise LocalEmbeddingUnavailableError(
                 f"The local embedding model {model.label} is not installed or is still "
                 "installing. Install it in Settings, then retry."
@@ -520,10 +535,13 @@ class LocalEmbeddingExecutor:
     ) -> LocalEmbeddingOutput:
         """Embed *texts* exactly as given; documents yield to waiting queries per text."""
         model = self.model(local_id)
-        self.check_available(local_id)
+        await self.check_available(local_id)
         requested = options.get(THREADS_OPTION) or 0
         threads = int(requested) if isinstance(requested, int | float) and requested > 0 else 0
-        key = (local_id, threads or default_threads())
+        key = (
+            local_id,
+            threads or await self._setups[local_id].read_probe(default_threads),
+        )
         turns = [list(texts)] if query else [[text] for text in texts]
         vectors: list[list[float]] = []
         tokens: list[int] = []
@@ -694,7 +712,7 @@ class LocalEmbeddingExecutor:
         # Killing the child ends an exchange in progress; the worker thread
         # then settles and the pipes close in order.
         try:
-            await asyncio.to_thread(self._kill_child)
+            await MODEL_CLEANUP_WORKERS.for_owner(self).run(self._kill_child)
             await self._workers.run(self._unload)
         finally:
             self._workers.shutdown(wait=False)

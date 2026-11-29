@@ -50,6 +50,7 @@ from core.model_tasks._speech_context import (
     SpeechEngineDefinition as SpeechEngineDefinition,
 )
 from core.model_tasks._speech_engines import _audio_chunks, _ManagedSttEngine, _WaitingWorkers
+from core.model_tasks._worker_process import MODEL_CLEANUP_WORKERS
 from core.model_tasks.constants import TASK_SPEECH_TO_TEXT, TASK_TEXT_TO_SPEECH
 from core.model_tasks.local_targets import LocalTaskTargetDescriptor, LocalTaskTargetRegistry
 from core.model_tasks.options import (
@@ -126,7 +127,6 @@ class LocalSpeechExecutor:
         engines_dir: Path | None = None,
         managed_worker: bool = False,
     ) -> None:
-        install_lock = asyncio.Lock()
         self._waiting = _WaitingWorkers()
         packaged_app = None if managed_worker else _packaged_app_root()
         # A development checkout's STT targets share the server interpreter's packages.
@@ -143,7 +143,6 @@ class LocalSpeechExecutor:
                 name=local_id,
                 engine=environment,
                 directory=directory,
-                install_lock=install_lock,
                 model=model,
                 models_dir=engines_dir / "models" if engines_dir else None,
                 server_stack=server_stack,
@@ -205,7 +204,7 @@ class LocalSpeechExecutor:
             raise ValueError("Duplicate local speech engine id")
         self.targets = LocalTaskTargetRegistry([entry.descriptor for entry in definitions])
         self._states = {
-            name: _EngineState(BoundedWorkerPool(name=f"speech-{name}", max_workers=1))
+            name: _EngineState(BoundedWorkerPool(name=f"speech-{name}", max_workers=1, daemon=True))
             for name in self._definitions
         }
         self._closed = False
@@ -329,7 +328,7 @@ class LocalSpeechExecutor:
             except _RequestCancelledError:
                 return None  # Not a failure: nobody waits for an error.
 
-    def prepare(self, local_id: str, options: Mapping[str, Any]) -> str:
+    async def prepare(self, local_id: str, options: Mapping[str, Any]) -> str:
         """Start loading one engine in the background, before its first request.
 
         Returns ``loaded`` when the engine already runs with these load options,
@@ -342,12 +341,15 @@ class LocalSpeechExecutor:
         if state is None or definition is None or state.retired:
             return "unavailable"
         try:
-            _definition, merged, key = self._request(
-                local_id, dict(options), definition.descriptor.task_types[0]
+            generation = state.preparation_generation
+            _definition, merged, key = await self.setups[local_id].read_probe(
+                self._request, local_id, dict(options), definition.descriptor.task_types[0]
             )
         except LocalSpeechError:
             return "unavailable"
         with state.lifecycle_lock:
+            if state.retired or self._closed or state.preparation_generation != generation:
+                return "unavailable"
             if (
                 state.engine is not None
                 and state.key == key
@@ -748,7 +750,7 @@ class LocalSpeechExecutor:
             callback.close()
         # Ending loading and transcribing workers releases their worker threads.
         # Killing a process tree blocks, so it must not run on the Event Loop.
-        await asyncio.to_thread(self._waiting.close)
+        await MODEL_CLEANUP_WORKERS.for_owner(self).run(self._waiting.close)
         await asyncio.gather(
             *(
                 task

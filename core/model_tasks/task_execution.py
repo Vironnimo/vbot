@@ -459,10 +459,22 @@ class TaskBindingResolver:
         raise last
 
     async def resolve_async(
-        self, task_type: str
+        self, task_type: str, *, validate: Callable[[TaskAttempt], Awaitable[object]] | None = None
     ) -> tuple[TaskModelBinding, JsonObject, TaskModelTargetRef]:
         """Resolve current Settings and credential gates off the Event Loop."""
-        return await TASK_BINDING_WORKERS.run(self.resolve, task_type)
+        if validate is None:
+            return await TASK_BINDING_WORKERS.run(self.resolve, task_type)
+        primary = await TASK_BINDING_WORKERS.run(self.binding_for, task_type)
+        last: TaskError | None = None
+        for binding, _key in self._candidates((primary, *getattr(primary, "fallbacks", ()))):
+            try:
+                resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, binding)
+                await validate(TaskAttempt(*resolved))
+                return resolved
+            except TaskError as exc:
+                last = exc
+        assert last is not None
+        raise last
 
     def binding_for(self, task_type: str) -> TaskModelBinding:
         try:

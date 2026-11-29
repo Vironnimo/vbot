@@ -36,59 +36,77 @@ from core.utils.model_files import ModelFilesError, PinnedModel
 
 
 @pytest.mark.asyncio
-async def test_installations_share_a_queue_and_stop_on_cancel_or_close(tmp_path, monkeypatch):
+async def test_installations_queue_only_for_shared_resources_and_stop_on_cancel_or_close(
+    tmp_path, monkeypatch
+):
     executor = LocalSpeechExecutor(engines_dir=tmp_path)
-    first, second = (
-        executor.setup_for(target) for target in ("local/qwen3-tts-1.7b", "local/chatterbox")
+    first, second, independent = (
+        executor.setup_for(target)
+        for target in ("local/qwen3-tts-1.7b", "local/qwen3-tts-0.6b", "local/chatterbox")
     )
     entered = asyncio.Event()
+    release_environment = asyncio.Event()
+    downloading = asyncio.Event()
 
-    async def block():
+    async def install_environment():
         entered.set()
+        await release_environment.wait()
+        return True
+
+    async def download():
+        downloading.set()
         await asyncio.Event().wait()
 
-    next_install = AsyncMock()
-    monkeypatch.setattr(first, "_run_install", block)
-    monkeypatch.setattr(second, "_run_install", next_install)
-    first.install()
-    await entered.wait()
-    second.install()
-    await asyncio.sleep(0)
-    assert second.status()["phase"] == "queued"
-    activities = {activity["target"]: activity for activity in executor.activities()}
-    assert activities["local/chatterbox"]["state"] == "running"
-    assert activities["local/chatterbox"]["phase"] == "queued"
-    assert activities["local/chatterbox"]["task_type"] == TASK_TEXT_TO_SPEECH
-    assert activities["local/qwen3-tts-1.7b"]["state"] == "running"
-    next_install.assert_not_called()
+    next_install = AsyncMock(return_value=False)
+    unrelated_install = AsyncMock(return_value=False)
+    monkeypatch.setattr(first, "_install_tts", install_environment)
+    monkeypatch.setattr(first, "_fetch_model", download)
+    monkeypatch.setattr(second, "_install_tts", next_install)
+    monkeypatch.setattr(independent, "_install_tts", unrelated_install)
+    try:
+        await first.install()
+        await asyncio.wait_for(entered.wait(), 2)
+        await second.install()
+        await independent.install()
+        await asyncio.wait_for(independent._task, 2)
+        unrelated_install.assert_awaited_once()
+        next_install.assert_not_called()
+        activities = {activity["target"]: activity for activity in executor.activities()}
+        assert activities["local/qwen3-tts-0.6b"]["state"] == "running"
+        assert activities["local/qwen3-tts-0.6b"]["phase"] == "queued"
+        assert activities["local/qwen3-tts-0.6b"]["task_type"] == TASK_TEXT_TO_SPEECH
+        assert activities["local/qwen3-tts-1.7b"]["state"] == "running"
 
-    # Cancelling is no failure: the target is simply not installed, and the queue moves on.
-    cancelled = await first.cancel()
-    assert cancelled["state"] == "missing"
-    assert first.activity() is None
-    for _ in range(20):
-        await asyncio.sleep(0)
-    next_install.assert_awaited_once()
+        # The other Qwen size no longer queues once only the first model's files are in use.
+        release_environment.set()
+        await asyncio.wait_for(downloading.wait(), 2)
+        await asyncio.wait_for(second._task, 2)
+        next_install.assert_awaited_once()
+        cancelled = await first.cancel()
+        assert cancelled["state"] == "missing"
+        assert first.activity() is None
 
-    # Closing the server interrupts a running installation instead.
-    entered.clear()
-    first.install()
-    await entered.wait()
-    await first.aclose()
-    assert first.status()["error"] == "interrupted"
-    assert first.activity() == {"state": "failed", "error": "interrupted"}
-    await executor.aclose()
+        entered.clear()
+        await first.install()
+        await asyncio.wait_for(entered.wait(), 2)
+        await first.aclose()
+        assert first.status()["error"] == "interrupted"
+        assert first.activity() == {"state": "failed", "error": "interrupted"}
+    finally:
+        await executor.aclose()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["environment", "download", "download_failure", "publication"])
+@pytest.mark.parametrize(
+    "phase", ["environment", "download", "download_failure", "publication", "receipt"]
+)
 async def test_cancelled_installation_keeps_its_queue_until_worker_settles(
     tmp_path, monkeypatch, phase
 ):
     executor = LocalSpeechExecutor(engines_dir=tmp_path / "engines")
-    first, second = (
-        executor.setup_for(target) for target in ("local/qwen3-tts-1.7b", "local/chatterbox")
-    )
+    other = LocalSpeechExecutor(engines_dir=tmp_path / "engines")
+    first = executor.setup_for("local/qwen3-tts-1.7b")
+    second = other.setup_for("local/qwen3-tts-1.7b")
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
     release = threading.Event()
@@ -112,6 +130,14 @@ async def test_cancelled_installation_keeps_its_queue_until_worker_settles(
     if phase.startswith("download"):
         monkeypatch.setattr(local_setup, "fetch_model_files", block)
         operation = first._fetch_model
+    elif phase == "receipt":
+
+        def write_marker(marker, content):
+            block()
+            local_setup.write_receipt(marker, content)
+
+        monkeypatch.setattr(first, "_write_marker", write_marker)
+        operation = first._publish_model
     else:
         monkeypatch.setattr(local_setup.shutil, "rmtree", block)
         operation = first._publish_model
@@ -123,9 +149,9 @@ async def test_cancelled_installation_keeps_its_queue_until_worker_settles(
     monkeypatch.setattr(first, "_perform", operation)
     cancelling = None
     try:
-        first.install()
+        await first.install()
         await entered.wait()
-        second.install()
+        await second.install()
         cancelling = asyncio.create_task(first.cancel())
         await asyncio.sleep(0)
         first.close()  # a second owner cancellation while the same worker is admitted
@@ -146,6 +172,7 @@ async def test_cancelled_installation_keeps_its_queue_until_worker_settles(
         if cancelling is not None:
             await cancelling
         await executor.aclose()
+        await other.aclose()
 
 
 class _Fetch:
@@ -195,7 +222,7 @@ async def test_tts_sizes_share_their_environment_and_install_their_own_model(tmp
         monkeypatch.setattr(local_setup, "fetch_model_files", fetch)
         assert large.status()["error"] == "python_missing"
 
-        large.install()
+        await large.install()
         await large._task
 
         status = large.status()
@@ -220,7 +247,7 @@ async def test_tts_sizes_share_their_environment_and_install_their_own_model(tmp
         environment_commands = len(commands)
         fetch.error = "checksum_mismatch"
         fetch.setup = small
-        small.install()
+        await small.install()
         await small._task
 
         assert len(commands) == environment_commands
@@ -266,14 +293,14 @@ async def test_synthesis_substitution_cache_voice_changes_and_stt_switch():
     executor = LocalSpeechExecutor(engines=[entry])
     try:
         # A preload loads the engine the first synthesis then reuses.
-        assert executor.prepare("custom", {}) == "loading"
+        assert await executor.prepare("custom", {}) == "loading"
         for voice in ("one", "two"):
             result = await executor.synthesize(
                 "custom", "hello", options={"voice": voice}, progress=SpeechProgress()
             )
             assert result.audio == b"audio"
         assert factory.call_count == 1
-        assert executor.prepare("custom", {}) == "loaded"
+        assert await executor.prepare("custom", {}) == "loaded"
         with pytest.raises(LocalSpeechError):
             await executor.transcribe(
                 "custom", b"audio", filename="a.wav", media_type="audio/wav", options={}
@@ -465,7 +492,7 @@ async def test_managed_setup_never_installs_sdk_in_server_and_verifies_before_re
 
     monkeypatch.setattr(setup, "_command", command)
     monkeypatch.setattr("core.model_tasks.speech_setup.shutil.which", lambda _name: None)
-    setup.install()
+    await setup.install()
     await setup._task
     assert setup.status()["state"] == "ready" and setup.available()
     host_installs = [cmd for cmd in commands if cmd[:3] == [sys.executable, "-m", "pip"]]
@@ -503,7 +530,7 @@ async def test_managed_setup_never_installs_sdk_in_server_and_verifies_before_re
     (setup.directory / "verified.json").unlink()
     fresh = LocalSpeechSetup(engine=engine, directory=setup.directory)
     monkeypatch.setattr(fresh, "_command", AsyncMock(return_value=1))
-    fresh.install()
+    await fresh.install()
     await fresh._task
     assert fresh.status()["state"] == "failed" and not fresh.available()
     await setup.aclose()
@@ -633,13 +660,13 @@ def test_process_adapter_keeps_audio_and_text_off_arguments_and_cleans_up(
             assert len(emitted) == 1
             assert emitted[0].audio == b"\0\0" * 100
             assert emitted[0].sample_rate_hz == 24000
-        return response
+        return response.encode()
 
-    process.stdout.readline.side_effect = readline
+    process.stdout.read.side_effect = readline
     process.poll.side_effect = lambda: 0 if killed else None
 
     def write(line):
-        request = json.loads(line)
+        request = json.loads(bytes(line))
         if "output" in request:
             Path(request["output"]).write_bytes(output.getvalue())
             if failed:
@@ -649,10 +676,12 @@ def test_process_adapter_keeps_audio_and_text_off_arguments_and_cleans_up(
             assert request["stream_audio"] is streaming
             if streaming:
                 Path(request["output"]).with_name("chunk-0.wav").write_bytes(output.getvalue())
+        return len(line)
 
     process.stdin.write.side_effect = write
     popen = Mock(return_value=process)
     monkeypatch.setattr(_worker_process.subprocess, "Popen", popen)
+    monkeypatch.setattr(_worker_process.JsonLineWorker, "_make_nonblocking", lambda _: None)
     setup = LocalSpeechSetup(engine="qwen3-tts", directory=tmp_path)
     token = _PROGRESS.set(SpeechProgress())
 
@@ -665,7 +694,7 @@ def test_process_adapter_keeps_audio_and_text_off_arguments_and_cleans_up(
     engine = _TtsEngine(setup, _WaitingWorkers(), {"model_path": "installed"})
     try:
         # Construction returns once the worker loaded the installed model.
-        load = json.loads(process.stdin.write.call_args.args[0])
+        load = json.loads(bytes(process.stdin.write.call_args.args[0]))
         assert load == {"load": True, "options": {"model_path": "installed"}}
         assert _PROGRESS.get().snapshot()["phase"] == "loading"
         if failed:
@@ -677,7 +706,7 @@ def test_process_adapter_keeps_audio_and_text_off_arguments_and_cleans_up(
             assert result.audio == output.getvalue()
         assert "private test text" not in str(popen.call_args)
         assert _PROGRESS.get().snapshot()["phase"] == "synthesizing"
-        assert not Path(json.loads(process.stdin.write.call_args.args[0])["output"]).exists()
+        assert not Path(json.loads(bytes(process.stdin.write.call_args.args[0]))["output"]).exists()
     finally:
         _PROGRESS.reset(token)
         _AUDIO.reset(audio_token)
@@ -733,16 +762,23 @@ async def test_tts_worker_that_stops_answering_is_ended(tmp_path, monkeypatch, e
     process = Mock()
     process.poll.side_effect = lambda: 0 if killed.is_set() else None
     request_field = '"load"' if phase == "loading" else '"text"'
-    process.stdin.write.side_effect = lambda line: request_field in line and asked.set()
+
+    def write(line):
+        if request_field.encode() in bytes(line):
+            asked.set()
+        return len(line)
+
+    process.stdin.write.side_effect = write
     loaded = iter([] if phase == "loading" else ['{"loaded":true}\n'])
 
     def readline(_size):
         if (line := next(loaded, None)) is not None:
-            return line
-        return "" if killed.wait(10) else "{}"
+            return line.encode()
+        return b"" if killed.wait(10) else b"{}\n"
 
-    process.stdout.readline.side_effect = readline
+    process.stdout.read.side_effect = readline
     monkeypatch.setattr(_worker_process.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(_worker_process.JsonLineWorker, "_make_nonblocking", lambda _: None)
     setup = LocalSpeechSetup(engine="qwen3-tts", directory=tmp_path)
     entry = SpeechEngineDefinition(
         LocalTaskTargetDescriptor(
@@ -773,7 +809,9 @@ async def test_tts_worker_that_stops_answering_is_ended(tmp_path, monkeypatch, e
         assert executor.memory_status()["models"][0]["loaded"] is False
         process.wait.assert_called_once()
         if phase == "loading":
-            requests = [json.loads(call.args[0]) for call in process.stdin.write.call_args_list]
+            requests = [
+                json.loads(bytes(call.args[0])) for call in process.stdin.write.call_args_list
+            ]
             assert all("text" not in request for request in requests)
     finally:
         killed.set()

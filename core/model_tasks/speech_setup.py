@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import shutil
 import sys
-import tomllib
 from dataclasses import dataclass
 from importlib import metadata, util
 from pathlib import Path
@@ -46,7 +44,6 @@ class LocalSpeechSetup(LocalSetup):
         name: str = "",
         engine: str = "",
         directory: Path | None = None,
-        install_lock: asyncio.Lock | None = None,
         model: PinnedModel | None = None,
         models_dir: Path | None = None,
         server_stack: ServerSpeechStack | None = None,
@@ -57,7 +54,6 @@ class LocalSpeechSetup(LocalSetup):
             # Managed STT has no recipe: its worker imports vBot's source and
             # therefore runs on the server's Python.
             recipe=("local-tts", engine) if engine else (),
-            install_lock=install_lock,
             subject="Local speech",
             logger=_LOGGER,
             model=model,
@@ -86,10 +82,10 @@ class LocalSpeechSetup(LocalSetup):
         return status
 
     @override
-    def install(self) -> dict[str, Any]:
+    async def install(self) -> dict[str, Any]:
         if self._restart_pending:
-            return self.status()
-        return super().install()
+            return await self.read_status()
+        return await super().install()
 
     @override
     def activity(self) -> dict[str, Any] | None:
@@ -106,16 +102,17 @@ class LocalSpeechSetup(LocalSetup):
 
     @override
     async def _perform(self) -> None:
-        if self._environment_error():
-            if self.engine:
-                installed = await self._install_tts()
-            elif self._server_stack is None:
-                installed = await self._install_stt()
-            else:
-                installed = await self._install_server_stack()
-            if not installed:
-                return
-        if self.model is not None and self._model_error():
+        async with self._using_environment(self.directory or Path(sys.prefix)):
+            if await self._environment_workers.run(self._environment_error):
+                if self.engine:
+                    installed = await self._install_tts()
+                elif self._server_stack is None:
+                    installed = await self._install_stt()
+                else:
+                    installed = await self._install_server_stack()
+                if not installed:
+                    return
+        if self.model is not None and (await self._model_workers.run(self._model_error)) != "":
             if not await self._fetch_model():
                 return
             await self._publish_model()
@@ -132,14 +129,13 @@ class LocalSpeechSetup(LocalSetup):
         # Only the shipped extra is installable, never packages or paths
         # supplied by an RPC caller. Install dependencies, not vBot's
         # launchers, which may be locked by an open Windows Desktop.
-        project_file = Path(__file__).resolve().parents[2] / "pyproject.toml"
-        requirements = tomllib.loads(project_file.read_text(encoding="utf-8"))["project"][
-            "optional-dependencies"
-        ]["local-speech"]
+        workers = self._environment_workers
+        config = await workers.run(self._config)
+        requirements = config["project"]["optional-dependencies"]["local-speech"]
         if await self._command([sys.executable, "-m", "pip", "--version"]) != 0:
             self._fail("pip_unavailable")
             return False
-        gpu_tool = shutil.which("nvidia-smi")
+        gpu_tool = await workers.run(shutil.which, "nvidia-smi")
         use_cuda = bool(gpu_tool) and await self._command([str(gpu_tool), "-L"]) == 0
         self._phase = "gpu" if use_cuda else "downloading"
         torch_check = (
@@ -208,7 +204,7 @@ class LocalSpeechSetup(LocalSetup):
         ):
             self._fail("verification_failed")
             return False
-        self._write_marker(self.directory / "verified.json")
+        await self._environment_workers.run(self._write_marker, self.directory / "verified.json")
         # Only a child environment changed; the server can use it immediately.
         _LOGGER.info("Local TTS support installed (engine=%s)", self.engine)
         return True
@@ -217,8 +213,9 @@ class LocalSpeechSetup(LocalSetup):
         """Install the shipped STT recipe only inside its managed environment."""
         assert self.directory is not None
         marker = self.directory / "verified.json"
-        marker.unlink(missing_ok=True)
-        project = self._config()["project"]
+        workers = self._environment_workers
+        config = await workers.run(self._begin_environment_install)
+        project = config["project"]
         # The worker imports vBot's speech engine source, which also needs the
         # declared core dependencies. Its isolated environment must provide
         # those itself rather than borrowing the immutable server runtime.
@@ -229,17 +226,15 @@ class LocalSpeechSetup(LocalSetup):
         uv = [sys.executable, "-m", "uv"]
         self._phase = "python"
         if await self._environment_needed():
-            install = self._packaged_installation()
-            if install is None:
+            creation = await workers.run(self._environment_creation)
+            if creation is None:
                 self._fail("setup_unavailable")
                 return False
-            from cli.application.dependencies import environment_creation_command
-
-            command, environment = environment_creation_command(install, self.directory)
+            command, environment = creation
             if await self._command(command, environment=environment) != 0:
                 self._fail("install_failed")
                 return False
-        gpu_tool = shutil.which("nvidia-smi")
+        gpu_tool = await workers.run(shutil.which, "nvidia-smi")
         use_cuda = bool(gpu_tool) and await self._command([str(gpu_tool), "-L"]) == 0
         self._phase = "gpu" if use_cuda else "downloading"
         torch_requirement = next(item for item in requirements if item.startswith("torch"))
@@ -259,15 +254,7 @@ class LocalSpeechSetup(LocalSetup):
             return False
         self._phase = "verifying"
         worker = Path(__file__).with_name("speech_worker.py")
-        source = Path(__file__).resolve()
-        app = source.parents[2]
-        for parent in source.parents:
-            candidate = parent / "app"
-            if (parent / "release.json").is_file() and (
-                candidate / "core" / "model_tasks" / "speech_local.py"
-            ).is_file():
-                app = candidate
-                break
+        app = await workers.run(self._worker_app)
         if (
             await self._command(
                 [str(self.python), "-I", "-B", str(worker), "--verify-stt", str(app)]
@@ -276,9 +263,27 @@ class LocalSpeechSetup(LocalSetup):
         ):
             self._fail("verification_failed")
             return False
-        self._write_marker(marker)
+        await workers.run(self._write_marker, marker)
         _LOGGER.info("Local STT support installed in its managed environment")
         return True
+
+    def _environment_creation(self) -> tuple[list[str], dict[str, str]] | None:
+        from cli.application.dependencies import environment_creation_command
+
+        assert self.directory is not None
+        install = self._packaged_installation()
+        return None if install is None else environment_creation_command(install, self.directory)
+
+    @staticmethod
+    def _worker_app() -> Path:
+        source = Path(__file__).resolve()
+        for parent in source.parents:
+            candidate = parent / "app"
+            if (parent / "release.json").is_file() and (
+                candidate / "core" / "model_tasks" / "speech_local.py"
+            ).is_file():
+                return candidate
+        return source.parents[2]
 
     def _packaged_installation(self):
         from cli.application.state import load_installation

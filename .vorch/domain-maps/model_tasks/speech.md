@@ -178,8 +178,10 @@ option, so toggling it never reloads and turning it off unloads nothing.
 engine whose option is on; the server lifespan calls it for both bindings after startup
 (not in a safe startup mode) and `Runtime.apply_settings_change` for each of
 `model_tasks.speech_to_text` and `text_to_speech` whose binding changed.
-`SpeechService.prepare_transcription()`
-starts the same load regardless of the option and returns at once with `loaded`,
+Startup and Settings changes schedule preload checks in the background per engine.
+Repeated selections of one engine retain their configured option order. Interactive
+`SpeechService.prepare_transcription()` checks bindings and each candidate's availability
+off the Event Loop, starts the same load regardless of the option and returns `loaded`,
 `loading`, `not_local` (Provider binding) or `unavailable`. Preparation skips an
 unavailable local candidate when another usable transcription route is configured. Both use
 `LocalSpeechExecutor.prepare(local_id, options)` (Event Loop only, STT or TTS): the load

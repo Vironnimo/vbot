@@ -227,7 +227,7 @@ async def test_automatic_engine_recovery_is_scoped_to_load_options_and_gpu_evide
             assert (await transcribe(executor, entry.descriptor.id)).text == "working"
             expected = ("cuda", "float16") if failure == "precision" else ("cpu", "float32")
             assert attempted == [("auto", "auto"), expected]
-            assert executor.prepare(entry.descriptor.id, {}) == "loaded"
+            assert await executor.prepare(entry.descriptor.id, {}) == "loaded"
             await transcribe(executor, entry.descriptor.id)
             now[0] += 301
             await transcribe(executor, entry.descriptor.id)
@@ -662,15 +662,15 @@ async def test_setup_installs_only_shipped_dependencies_and_verifies_before_rest
         )
 
     monkeypatch.setattr(setup, "_command", command)
-    first = setup.install()
+    first = await setup.install()
     task = setup._task
     assert first["state"] == "installing"
-    assert setup.install()["state"] == "installing" and setup._task is task
+    assert (await setup.install())["state"] == "installing" and setup._task is task
     assert task is not None
     await task
     assert setup.status()["state"] == "restart_required"
     assert setup.blocks_execution
-    assert setup.install()["state"] == "restart_required" and setup._task is task
+    assert (await setup.install())["state"] == "restart_required" and setup._task is task
     pip_commands = [argv for argv in commands if "install" in argv]
     assert len(pip_commands) == 2
     assert all(argv[:3] == [speech_local.sys.executable, "-m", "pip"] for argv in pip_commands)
@@ -727,7 +727,7 @@ async def test_packaged_stt_setup_installs_only_in_managed_environment(
     monkeypatch.setattr(setup, "_command", command)
     monkeypatch.setattr(setup, "_packaged_installation", lambda: install)
     monkeypatch.setattr(speech_setup.shutil, "which", lambda _name: None)
-    setup.install()
+    await setup.install()
     assert setup._task is not None
     await setup._task
     assert setup.available()
@@ -808,7 +808,8 @@ def test_managed_speech_needs_setup_again_when_its_python_cannot_serve(
 
 
 @pytest.mark.parametrize("engine", ["", "qwen3-tts", "chatterbox"])
-def test_completed_managed_speech_setup_survives_application_updates(
+@pytest.mark.asyncio
+async def test_completed_managed_speech_setup_survives_application_updates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
 ) -> None:
     from core.model_tasks import speech_setup
@@ -841,7 +842,7 @@ def test_completed_managed_speech_setup_survives_application_updates(
     )
 
     assert setup.available()
-    assert setup.install()["state"] == "ready"
+    assert (await setup.install())["state"] == "ready"
     assert setup._task is None
     assert marker.read_text(encoding="utf-8") == receipt
 
@@ -923,7 +924,7 @@ async def test_failed_environment_recreation_cannot_reuse_old_completion_receipt
         raise OSError("interrupted environment recreation")
 
     monkeypatch.setattr(setup, "_config", fail_after_creating_interpreter)
-    setup.install()
+    await setup.install()
     assert setup._task is not None
     await setup._task
     assert setup.status()["state"] == "failed"
@@ -1039,14 +1040,14 @@ async def test_shutdown_during_managed_preload_ends_the_loading_worker(tmp_path:
         ]
     )
     try:
-        assert executor.prepare("fake", {}) == "loading"
+        assert await executor.prepare("fake", {}) == "loading"
         async with asyncio.timeout(10):
             while not marker.exists():
                 await asyncio.sleep(0.02)
         # The child would load for a minute; shutdown must end it instead of waiting.
         await asyncio.wait_for(executor.aclose(), 10)
         assert executor.memory_status()["models"][0]["loaded"] is False
-        assert executor.prepare("fake", {}) == "unavailable"
+        assert await executor.prepare("fake", {}) == "unavailable"
     finally:
         await executor.aclose()
 
@@ -1129,19 +1130,19 @@ async def test_prepare_loads_once_in_background_and_transcription_waits_for_it()
 
     executor = LocalSpeechExecutor(engines=[replace(definition("first", events), create=create)])
     try:
-        assert executor.prepare("unknown", {}) == "unavailable"
-        assert executor.prepare("first", {"unexpected": "value"}) == "unavailable"
+        assert await executor.prepare("unknown", {}) == "unavailable"
+        assert await executor.prepare("first", {"unexpected": "value"}) == "unavailable"
         # A failed preload is only logged; the next transcription loads again.
-        assert executor.prepare("first", {}) == "loading"
+        assert await executor.prepare("first", {}) == "loading"
         await asyncio.sleep(0)
         assert (await transcribe(executor)).text == "first"
         assert [event[1] for event in events] == ["load", "load", "transcribe"]
-        assert executor.prepare("first", {}) == "loaded"
+        assert await executor.prepare("first", {}) == "loaded"
 
         gate.clear()
         events.clear()
-        assert executor.prepare("first", {"custom": "two"}) == "loading"
-        assert executor.prepare("first", {"custom": "two"}) == "loading"
+        assert await executor.prepare("first", {"custom": "two"}) == "loading"
+        assert await executor.prepare("first", {"custom": "two"}) == "loading"
         await asyncio.wrap_future(loading)
         cancelled = asyncio.create_task(transcribe(executor, custom="two"))
         await asyncio.sleep(0)
@@ -1150,7 +1151,7 @@ async def test_prepare_loads_once_in_background_and_transcription_waits_for_it()
             await cancelled
         # The cancelled caller was queued behind a shared preload; it cannot
         # cancel that load or prevent another request from reusing it.
-        assert executor.prepare("first", {"custom": "two"}) == "loading"
+        assert await executor.prepare("first", {"custom": "two"}) == "loading"
         request = asyncio.create_task(transcribe(executor, custom="two"))
         await asyncio.sleep(0)
         assert not request.done()
@@ -1160,7 +1161,7 @@ async def test_prepare_loads_once_in_background_and_transcription_waits_for_it()
     finally:
         gate.set()
         await executor.aclose()
-    assert executor.prepare("first", {}) == "unavailable"
+    assert await executor.prepare("first", {}) == "unavailable"
 
 
 def test_managed_stt_worker_starts_without_unrelated_image_dependencies(tmp_path: Path) -> None:
@@ -1212,13 +1213,13 @@ async def test_failed_setup_can_retry_and_active_setup_closes(
     monkeypatch.setattr(setup, "_command", AsyncMock(return_value=0))
     install = AsyncMock(return_value=1)
     monkeypatch.setattr(setup, "_pip", install)
-    setup.install()
+    await setup.install()
     assert setup._task is not None
     await setup._task
     assert setup.status()["state"] == "failed"
     assert setup.status()["error"] == "install_failed"
     install.return_value = 0
-    setup.install()
+    await setup.install()
     await setup._task
     assert setup.status()["state"] == "restart_required"
     await setup.aclose()
@@ -1232,7 +1233,7 @@ async def test_failed_setup_can_retry_and_active_setup_closes(
         return 0
 
     monkeypatch.setattr(setup, "_command", blocking)
-    setup.install()
+    await setup.install()
     await entered.wait()
     await setup.aclose()
     assert setup.status()["error"] == "interrupted"
@@ -1241,13 +1242,37 @@ async def test_failed_setup_can_retry_and_active_setup_closes(
 
 @pytest.mark.asyncio
 async def test_setup_ready_is_a_noop_and_status_never_imports_models(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from core.model_tasks import speech_setup as speech_local
 
-    monkeypatch.setattr(speech_local, "_dependencies_available", lambda: True)
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def metadata_available() -> bool:
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(2)
+        return True
+
+    monkeypatch.setattr(speech_local, "_dependencies_available", metadata_available)
     setup = LocalSpeechSetup()
-    assert setup.install()["state"] == "ready"
+    reading = asyncio.create_task(setup.read_status())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        independent = LocalSpeechSetup(directory=tmp_path / "managed")
+        assert (await asyncio.wait_for(independent.read_status(), 2))["error"] == "python_missing"
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(reading, 2)
+        assert not release.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(reading, return_exceptions=True)
+    assert (await setup.install())["state"] == "ready"
     assert setup._task is None
     await setup.aclose()
 
@@ -1268,7 +1293,7 @@ async def test_setup_blocks_catalog_and_inference_until_a_new_runtime(
     monkeypatch.setattr(setup, "_command", AsyncMock(return_value=0))
     try:
         assert executor._definitions["first"].descriptor.can_execute()
-        setup.install()
+        await setup.install()
         assert not executor._definitions["first"].descriptor.can_execute()
         assert setup._task is not None
         await setup._task
@@ -1336,11 +1361,11 @@ async def test_setup_cancel_does_not_reset_a_new_installation(monkeypatch: pytes
         try:
             await asyncio.Future()
         finally:
-            asyncio.get_running_loop().call_soon(setup.install)
+            asyncio.create_task(setup.install())
 
     monkeypatch.setattr(setup, "_perform", perform)
     try:
-        setup.install()
+        await setup.install()
         await started.wait()
         await setup.cancel()
         await restarted.wait()
@@ -1399,7 +1424,7 @@ async def test_setup_command_reaps_cancelled_child_without_exposing_output(
 
     monkeypatch.setattr(setup, "_availability_error", lambda: "missing")
     monkeypatch.setattr(setup, "_perform", perform)
-    setup.install()
+    await setup.install()
     await asyncio.sleep(0)
     cancelling = [asyncio.create_task(setup.cancel())]
     try:
@@ -1627,14 +1652,14 @@ async def test_stt_binding_change_releases_after_work_unless_selected_again(work
     try:
         executor.retain_transcription_model("first")
         if work == "preload":
-            assert executor.prepare("first", {}) == "loading"
+            assert await executor.prepare("first", {}) == "loading"
             request = executor._states["first"].preparing
         else:
             request = asyncio.create_task(transcribe(executor))
         await asyncio.wrap_future(started)
         # A superseded preload may be queued behind accepted work. Reselecting
         # the engine must not revive that old preload's load options.
-        assert executor.prepare("first", {"custom": "obsolete"}) == "loading"
+        assert await executor.prepare("first", {"custom": "obsolete"}) == "loading"
         obsolete = executor._states["first"].preparing
         executor.retain_transcription_model("second" if selection else None)
         assert executor.memory_status()["models"][0]["busy"]
@@ -1642,7 +1667,7 @@ async def test_stt_binding_change_releases_after_work_unless_selected_again(work
         if selection == "reselected":
             executor.retain_transcription_model("first")
         else:
-            assert executor.prepare("first", {}) == "unavailable"
+            assert await executor.prepare("first", {}) == "unavailable"
         finish.set()
         assert request is not None and obsolete is not None
         await request
@@ -1703,7 +1728,7 @@ async def test_stt_reselection_observes_atomic_retirement(phase, monkeypatch):
         assert releasing is not None
         await asyncio.wrap_future(entered)
         executor.retain_transcription_model("first")
-        assert executor.prepare("first", {}) == (
+        assert await executor.prepare("first", {}) == (
             "loaded" if phase == "before-detach" else "loading"
         )
         finish.set()

@@ -119,7 +119,7 @@ class _LocalEngine:
         except KeyError:
             raise LocalEmbeddingUnavailableError("Unknown local embedding model") from None
 
-    def check_available(self, local_id: str) -> None:
+    async def check_available(self, local_id: str) -> None:
         if not self.installed:
             raise LocalEmbeddingUnavailableError("Install it in Settings, then retry.")
 

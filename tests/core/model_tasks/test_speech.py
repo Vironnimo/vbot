@@ -361,7 +361,8 @@ async def test_provider_transcription_preserves_independent_local_models(tmp_pat
         ("local/chatterbox", {"preload": True}, TASK_TEXT_TO_SPEECH, "unavailable", True),
     ],
 )
-def test_preparation_and_preload_load_only_the_bound_local_engine(
+@pytest.mark.asyncio
+async def test_preparation_and_preload_load_only_the_bound_local_engine(
     tmp_path: Path,
     target: str | None,
     options: dict[str, object],
@@ -370,7 +371,7 @@ def test_preparation_and_preload_load_only_the_bound_local_engine(
     preloads: bool,
 ) -> None:
     executor = LocalSpeechExecutor(engines=[])
-    executor.prepare = MagicMock(return_value="loading")  # type: ignore[method-assign]
+    executor.prepare = AsyncMock(return_value="loading")  # type: ignore[method-assign]
     executor.retain_transcription_model = MagicMock()  # type: ignore[method-assign]
     service = SpeechService(
         _SttModelTasks(target, options, task_type),
@@ -379,17 +380,18 @@ def test_preparation_and_preload_load_only_the_bound_local_engine(
         local_executor=executor,
     )
     try:
-        assert service.prepare_transcription() == state
+        assert await service.prepare_transcription() == state
         assert executor.prepare.call_count == (state == "loading")
         executor.prepare.reset_mock()
         service.preload_configured()
+        await asyncio.gather(*service._preload_jobs.values())
         if preloads:
             executor.prepare.assert_called_once_with(
                 cast(str, target).removeprefix("local/"), options
             )
         else:
             executor.prepare.assert_not_called()
-        service.transcription_binding_changed()
+        await service.transcription_binding_changed()
         executor.retain_transcription_model.assert_called_once_with(
             target.removeprefix("local/")
             if task_type == TASK_SPEECH_TO_TEXT and target and target.startswith("local/")
@@ -406,7 +408,8 @@ def test_preparation_and_preload_load_only_the_bound_local_engine(
         ("openrouter/backup::api-key", "not_local", ["missing"]),
     ],
 )
-def test_prepare_transcription_skips_an_unavailable_local_primary(
+@pytest.mark.asyncio
+async def test_prepare_transcription_skips_an_unavailable_local_primary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     backup_target: str,
@@ -420,14 +423,32 @@ def test_prepare_transcription_skips_an_unavailable_local_primary(
     tasks = _SttModelTasks(primary.target, {})
     monkeypatch.setattr(tasks, "binding_for", lambda _: primary)
     executor = LocalSpeechExecutor(engines=[])
-    prepare = MagicMock(
+    prepare = AsyncMock(
         side_effect=lambda local_id, _: "unavailable" if local_id == "missing" else "loading"
     )
     monkeypatch.setattr(executor, "prepare", prepare)
     service = SpeechService(tasks, cast(Any, object()), tmp_path, local_executor=executor)
     try:
-        assert service.prepare_transcription() == state
+        assert await service.prepare_transcription() == state
         assert [invocation.args[0] for invocation in prepare.call_args_list] == prepared
+        if backup_target.startswith("local/"):
+            release, backup_loading = asyncio.Event(), asyncio.Event()
+
+            async def preload(local_id: str, _: object) -> str:
+                if local_id == "missing":
+                    await release.wait()
+                else:
+                    backup_loading.set()
+                return "loading"
+
+            prepare.side_effect = preload
+            monkeypatch.setattr(tasks, "options_with_defaults", lambda _: {"preload": True})
+            service.preload_configured([TASK_SPEECH_TO_TEXT])
+            try:
+                await asyncio.wait_for(backup_loading.wait(), 2)
+            finally:
+                release.set()
+                await asyncio.gather(*service._preload_jobs.values())
     finally:
         service.close()
 

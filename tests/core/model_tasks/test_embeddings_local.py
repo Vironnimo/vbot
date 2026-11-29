@@ -386,7 +386,7 @@ async def test_setup_installs_the_environment_once_then_each_pinned_model(
 
         monkeypatch.setattr(local_setup.shutil, "rmtree", remove)
 
-        harrier.install()
+        await harrier.install()
         assert harrier._task is not None
         await harrier._task
 
@@ -433,7 +433,7 @@ async def test_setup_installs_the_environment_once_then_each_pinned_model(
         granite = executor.setup_for("local/granite-embedding-r2")
         granite_commands = _Commands(granite)
         monkeypatch.setattr(granite, "_command", granite_commands)
-        granite.install()
+        await granite.install()
         assert granite._task is not None
         await granite._task
 
@@ -465,7 +465,7 @@ async def test_failed_model_install_publishes_no_receipt(
         monkeypatch.setattr(local_setup, "fetch_model_files", _Fetch(setup, fetch_error))
         # Reinstalling a model withdraws its earlier receipt first.
         (setup.model_directory / "verified.json").unlink()
-        setup.install()
+        await setup.install()
         assert setup._task is not None
         await setup._task
 
