@@ -167,9 +167,9 @@ def _read_file_bytes_with_limit(resolved: FileTarget, max_bytes: int) -> bytes:
     """Read at most one byte beyond a full-file consumer's input ceiling."""
     with resolved.open("rb") as handle:
         raw = handle.read(max_bytes + 1)
-    if len(raw) > max_bytes:
-        raise _FileInputTooLargeError(max_bytes)
-    return raw
+        if len(raw) > max_bytes:
+            raise _FileInputTooLargeError(max_bytes)
+        return raw
 
 
 def _attachment_input_limit(attachment_store: Any, file_size: int) -> int:
@@ -735,7 +735,10 @@ def _list_ssh_directory(resolved: SshFile, arguments: JsonObject, label: str) ->
         if stat.S_ISLNK(attributes.mode):
             try:
                 attributes = (resolved / name).info()
-            except FileNotFoundError, NotADirectoryError, PermissionError:
+            except SshError:
+                raise
+            except OSError:
+                # SFTP v3 can report a target error without a specific errno.
                 entries.append(_RemoteEntry(name, attributes.mode, None))
                 continue
         entries.append(_RemoteEntry(name, attributes.mode, attributes.size))

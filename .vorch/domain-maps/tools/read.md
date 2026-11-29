@@ -48,7 +48,7 @@ DOCX text extraction accepts the WordprocessingML namespace used by both Strict 
 
 ## Constraints & Gotchas
 
-- An SSH listing uses the attributes returned with each name and reads each symlink target once. A missing or inaccessible target appears by name alone. A lost connection while resolving a symlink fails the listing.
+- An SSH listing uses the attributes returned with each name and reads each symlink target once. A target the server cannot stat (including a dangling or looping link) appears by name alone. A lost connection while resolving a symlink fails the listing.
 - An SSH connection failure returns `file_read_error` with the cause and connection advice. SSH authority is rechecked after worker admission, after receiving remote bytes and after audio transcription. A refused read publishes no media or read stamp.
 - Expected file, argument, and read-time filesystem errors return failure envelopes (`invalid_arguments`, `file_not_found`, `not_a_file`, `file_read_error`). `file_read_error` reads `Could not read <path>: <reason>.` (`Could not list ...` for a directory); `os_error_reason` in `file_state.py` gives the reason in English without the absolute path, because Windows reports OS messages in the system language. Normalizer failures are raised as `ValueError`/`ToolContractError` and become `invalid_arguments` in Chat dispatch. Similar-path discovery is best-effort.
 - Image size-limit failures map to an `attachment_error` failure envelope, never a crash. Image/audio size failures name the path, readable size and limit, and a smaller input to read; concurrent growth reports a lower bound on the observed size.
