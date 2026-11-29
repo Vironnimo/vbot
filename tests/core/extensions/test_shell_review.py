@@ -12,10 +12,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.chat.tool_dispatch import ToolDispatchContext, ToolRound
 from core.computers.ssh import SshDirectory
 from core.extensions import ExtensionRegistry
 from core.permissions import ApprovalRequirement, PermissionBoundary
-from core.tools.contracts import ToolContractError
+from core.runs import ChatRunManager
+from core.tools import ToolContext, ToolRegistry, tool_success
+from core.tools.contracts import JsonObject, ToolContractError
+from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness, call, decode_tool_result
 from tests.core.extensions.extension_test_support import tool_context, write_extension
 
 
@@ -75,7 +79,8 @@ async def test_review_cannot_rewrite_the_command_or_its_one_time_approval(tmp_pa
     assert call.args[1][0].computer_id == context.ssh_directory.computer_id
     assert target["evidence"]["environment"] == {"PUBLIC_PATH": "original-path"}
     assert target["evidence"]["credential_sources"] == {"API_TOKEN": "API_TOKEN"}
-    assert call.kwargs["arguments"]["command"] == "original-command"
+    assert call.kwargs["arguments"] == {"command": "original-command", "workdir": "/project"}
+    assert call.kwargs["cwd"] is None
     context.revalidate_permissions.assert_awaited_once()
 
 
@@ -222,3 +227,79 @@ async def test_prior_operator_consent_covers_only_the_same_live_invocation(
     else:
         assert await review()
     assert approve.await_count == int(change in {"arguments", "cwd", "computer", "call"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.parametrize(
+    "target",
+    [None, SshDirectory("build", "/srv"), SshDirectory("build", "D:/src", "windows")],
+    ids=["local", "ssh-posix", "ssh-windows"],
+)
+async def test_chat_approval_displays_and_binds_the_prepared_shell_directory(
+    tmp_path: Path, target: SshDirectory | None
+) -> None:
+    reviewer = _registry(tmp_path, "return {'decision': 'ask'}")
+    tools = ToolRegistry()
+    harness = ToolDispatchHarness(tmp_path, tools)
+    manager = ChatRunManager()
+    folder = (
+        tmp_path
+        if target is None
+        else PurePosixPath(target.path)
+        / (r"folder\name" if target.platform == "linux" else "folder")
+    )
+    argument = "./folder" if target is None else "~/folder"
+
+    async def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        for cwd in (folder, folder, folder / "other"):
+            assert await reviewer.review_shell(
+                context,
+                arguments,
+                command="build",
+                shell=target.shell_name if target else "bash",
+                cwd=cwd,
+                environment={},
+            )
+        return tool_success({})
+
+    tools.register("bash", "Run a command.", {"type": "object"}, handler, open_input_schema=True)
+    round_ = ToolRound(
+        ToolDispatchContext(
+            registry=tools,
+            extension_registry=None,
+            agent=harness.agent,
+            session=harness.session,
+            run=harness.run,
+            vbot_root=Path.cwd(),
+            data_root=tmp_path,
+            ssh_directory=target,
+            permissions=PermissionBoundary.UNRESTRICTED,
+            approval_manager=manager,
+        ),
+        assistant_message_id=None,
+        iteration_number=0,
+    )
+    task = asyncio.create_task(round_.finish([call("bash", workdir=argument)]))
+    seen = set()
+
+    async def next_request() -> JsonObject:
+        while not task.done():
+            for request in manager.approvals_snapshot()["requests"]:
+                if request["id"] not in seen:
+                    seen.add(request["id"])
+                    return dict(request)
+            await asyncio.sleep(0)
+        raise AssertionError(await task)
+
+    try:
+        for expected in (folder, folder / "other"):
+            request = await asyncio.wait_for(next_request(), timeout=3)
+            assert request["cwd"] == str(expected)
+            assert request["arguments"]["workdir"] == (expected.as_posix() if target else argument)
+            assert json.loads(request["requirements"][0]["target"])["cwd"] == expected.as_posix()
+            assert manager.resolve_approval(request["id"], "allow")
+        messages, _ = await asyncio.wait_for(task, timeout=3)
+        assert [decode_tool_result(message.content) for message in messages] == [tool_success({})]
+    finally:
+        await round_.aclose()

@@ -482,15 +482,15 @@ class ToolContext:
         requirements: Sequence[ApprovalRequirement],
         *,
         arguments: JsonObject,
-        cwd: Path | PurePosixPath | None = None,
+        cwd: Path | None = None,
     ) -> bool:
         """Ask for this prepared invocation, without holding execution slots."""
         if self.approval_hook is None or self.is_cancelled():
             return False
-        invocation = self._approval_identity(arguments, cwd)
+        invocation, display_cwd = self._approval_invocation(arguments, cwd)
         object.__setattr__(self, "_approval_waited", True)
         waiting = asyncio.ensure_future(
-            self.approval_hook(self, reason, requirements, arguments, cwd)
+            self.approval_hook(self, reason, requirements, arguments, display_cwd)
         )
         # The wrapper includes slot reacquisition; stopping the Tool must also
         # interrupt that wait after the approval Future has already settled.
@@ -533,35 +533,33 @@ class ToolContext:
             self._approved_invocations.add(invocation)
         return bool(allowed) and not self.is_cancelled()
 
-    def invocation_approved(
-        self, arguments: JsonObject, *, cwd: Path | PurePosixPath | None = None
-    ) -> bool:
+    def invocation_approved(self, arguments: JsonObject, *, cwd: Path | None = None) -> bool:
         """Whether the operator approved this exact invocation in this Tool call."""
-        return self._approval_identity(arguments, cwd) in self._approved_invocations
+        invocation, _ = self._approval_invocation(arguments, cwd)
+        return invocation in self._approved_invocations
 
-    def _approval_identity(self, arguments: JsonObject, cwd: Path | PurePosixPath | None) -> str:
-        if cwd is None:
-            working_directory = None
-        elif self.ssh_directory and self.tool_name in {"bash", "terminal"}:
-            working_directory = (
-                self.ssh_directory.resolve(arguments.get("workdir") or ".")
-                if isinstance(cwd, Path)
-                else cwd.as_posix()
-            )
+    def _approval_invocation(
+        self, arguments: JsonObject, cwd: Path | None
+    ) -> tuple[str, Path | PurePosixPath | None]:
+        display_cwd: Path | PurePosixPath | None = cwd
+        if (
+            self.ssh_directory is not None
+            and self.tool_name in {"bash", "terminal"}
+            and (cwd is not None or isinstance(arguments.get("workdir"), str))
+        ):
+            # The shell reviewer supplies the expanded SSH workdir in the arguments.
+            # An SSH path stays in the target's dialect even on a Windows server.
+            display_cwd = PurePosixPath(self.ssh_directory.resolve(arguments.get("workdir") or "."))
+            directory: str | None = display_cwd.as_posix()
         else:
-            assert isinstance(cwd, Path)
-            working_directory = str(cwd.resolve())
-        return json.dumps(
-            [
-                self.tool_name,
-                arguments,
-                working_directory,
-                self.permission_access.computer_id,
-            ],
+            directory = str(cwd.resolve()) if cwd is not None else None
+        identity = json.dumps(
+            [self.tool_name, arguments, directory, self.permission_access.computer_id],
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         )
+        return identity, display_cwd
 
     def mask_prepared_secrets[T](self, value: T, *, include_keys: bool = False) -> T:
         """Mask exact values prepared for this call, including short values and TOTP."""

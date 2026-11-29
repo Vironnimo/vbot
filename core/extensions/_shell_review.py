@@ -37,10 +37,16 @@ async def review_shell(
     environment: Mapping[str, str],
 ) -> bool:
     """Review a snapshot; callbacks can neither transform nor execute this call."""
-    if context.invocation_approved(arguments, cwd=cwd):
+    remote = context.ssh_directory
+    local_cwd = None
+    if remote is None:
+        assert isinstance(cwd, Path)
+        local_cwd = cwd
+    else:
+        arguments = {**arguments, "workdir": cwd.as_posix()}
+    if context.invocation_approved(arguments, cwd=local_cwd):
         await context.revalidate_permissions()
         return True
-    remote = context.ssh_directory
     prepared: dict[str, Any] = {
         "platform": remote.platform
         if remote
@@ -92,7 +98,7 @@ async def review_shell(
             )
         ],
         arguments=arguments,
-        cwd=cwd,
+        cwd=local_cwd,
     )
     if allowed:
         await context.revalidate_permissions()
