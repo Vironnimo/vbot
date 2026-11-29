@@ -319,6 +319,10 @@ async def test_worker_pool_records_admission_wait_run_time_and_occupancy(
     await asyncio.wrap_future(first_started)
     second_task = asyncio.create_task(pool.run(lambda: "second"))
     await asyncio.sleep(0.05)
+    # An independent owner publishes under the same metric label.
+    sibling = BoundedWorkerPool(name="test-metrics", max_workers=1)
+    assert await sibling.run(lambda: "independent") == "independent"
+    sibling.shutdown()
     occupied = (await performance.snapshot())["gauges"]
 
     release_first.set()
@@ -331,8 +335,8 @@ async def test_worker_pool_records_admission_wait_run_time_and_occupancy(
     assert occupied["worker_pool.test-metrics.waiting"] == 1
     assert snapshot["gauges"]["worker_pool.test-metrics.active"] == 0
     assert snapshot["gauges"]["worker_pool.test-metrics.waiting"] == 0
-    assert snapshot["metrics"]["worker_pool.test-metrics.wait"]["count"] == 2
-    assert snapshot["metrics"]["worker_pool.test-metrics.run"]["count"] == 2
+    assert snapshot["metrics"]["worker_pool.test-metrics.wait"]["count"] == 3
+    assert snapshot["metrics"]["worker_pool.test-metrics.run"]["count"] == 3
     assert snapshot["metrics"]["worker_pool.test-metrics.wait"]["max_ms"] >= 25
     events = json.loads(Path(result["trace_path"]).read_text(encoding="utf-8"))["traceEvents"]
     track_pid = next(
@@ -344,6 +348,7 @@ async def test_worker_pool_records_admission_wait_run_time_and_occupancy(
     names = sorted(span["name"] for span in spans)
     # Only the second call waited long enough for a wait span.
     assert names == [
+        "test_worker_pool_records_admission_wait_run_time_and_occupancy.<locals>.<lambda>",
         "test_worker_pool_records_admission_wait_run_time_and_occupancy.<locals>.<lambda>",
         "test_worker_pool_records_admission_wait_run_time_and_occupancy.<locals>.hold_first_slot",
         "wait",
