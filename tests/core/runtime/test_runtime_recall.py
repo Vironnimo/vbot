@@ -28,9 +28,10 @@ from tests.core.runtime.runtime_test_support import write_settings
     [
         ("team_backend", SqliteFtsRecallBackend),
         ("broken_backend", SqliteFtsRecallBackend),
+        ("exited_backend", SqliteFtsRecallBackend),
         ("vector", VectorRecallBackend),
     ],
-    ids=["unknown-falls-back", "failing-factory-falls-back", "vector"],
+    ids=["unknown-falls-back", "failing-factory-falls-back", "exited-factory-falls-back", "vector"],
 )
 def test_runtime_selects_the_configured_recall_backend_at_start(
     config: Config,
@@ -40,14 +41,16 @@ def test_runtime_selects_the_configured_recall_backend_at_start(
     expected: type,
 ) -> None:
     write_settings(config.data_dir, {"recall": {"backend": configured}})
-    if configured == "broken_backend":
+    if configured in {"broken_backend", "exited_backend"}:
         registry = RecallBackendRegistry()
         registry.register("sqlite_fts", SqliteFtsRecallBackend)
 
         def create_broken_backend(_context: Any) -> Any:
+            if configured == "exited_backend":
+                raise SystemExit(2)
             raise RuntimeError("broken derived index")
 
-        registry.register("broken_backend", create_broken_backend)
+        registry.register(configured, create_broken_backend)
         monkeypatch.setattr(
             RecallBackendRegistry, "with_builtins", classmethod(lambda _cls, **_kwargs: registry)
         )

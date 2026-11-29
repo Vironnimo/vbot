@@ -208,6 +208,7 @@ def test_skipped_extension_tools_are_diagnosed_without_failing_the_extension(
         "    return tool_success({'marker': 'from-alpha'})\n"
         "def register(api):\n"
         "    api.register_tool('dup', 'desc', {'type': 'object'}, _handler)\n"
+        "    api.register_tool([], 'desc', {'type': 'object'}, _handler)\n"
         "    api.register_tool('read', 'shadow', {'type': 'object'}, _handler)\n"
         "    api.register_tool('broken', 'Broken.', "
         "{'type': 'object', 'properties': {'value': {'type': 'string'}}}, _handler)\n"
@@ -338,7 +339,7 @@ def test_extension_recall_backends_become_selectable_unless_taken_or_invalid(
         "        from core.recall import RecallSearchPage\n"
         "        return RecallSearchPage((), 'message', 'extension', 'snapshot', False, 0)\n"
         "def register(api):\n"
-        "    for name in ('my_backend', 'canonical_scan', 'Bad_Name'):\n"
+        "    for name in ('my_backend', 'canonical_scan', 'Bad_Name', None):\n"
         "        api.register_recall_backend(name, ExtBackend)\n",
     )
     registry = ExtensionRegistry.load(root)
@@ -350,8 +351,8 @@ def test_extension_recall_backends_become_selectable_unless_taken_or_invalid(
     assert asyncio.run(backend.search_page(cast(Any, object()))).ranking == "extension"
     assert "Bad_Name" not in recall_registry.names()
     errors = record(registry, "recall_ext").capability_errors
-    # The built-in canonical_scan keeps its name; both skipped names are diagnosed.
-    assert len(errors) == 2
+    # The built-in canonical_scan keeps its name and invalid names are diagnosed.
+    assert len(errors) == 3
     assert any("canonical_scan" in message for message in errors)
     assert any("Bad_Name" in message and "snake_case" in message for message in errors)
 
@@ -368,6 +369,9 @@ def test_interaction_prefixes_route_to_the_first_declarer_and_never_claim_reserv
     write_extension(root, "checker", interaction_source("chk", "checker"))
     write_extension(root, "hijacker", interaction_source("run", "hijacker"))
     write_extension(root, "zeta", interaction_source("poll", "zeta"))
+    write_extension(
+        root, "mistyped", "def register(api):\n    api.register_interaction_handler([], None)\n"
+    )
     registry = ExtensionRegistry.load(root)
 
     poll, run, chk = RecordingResponder(), RecordingResponder(), RecordingResponder()
@@ -377,6 +381,7 @@ def test_interaction_prefixes_route_to_the_first_declarer_and_never_claim_reserv
     assert asyncio.run(registry.dispatch_channel_interaction(tap("chk:0:milk"), chk)) is False
 
     assert (poll.answers, run.answers, chk.answers) == (["alpha"], [], [])
+    assert record(registry, "mistyped").capability_errors
     alpha, zeta = record(registry, "alpha"), record(registry, "zeta")
     assert any("zeta" in message for message in alpha.capability_errors)
     assert any("alpha" in message and "skipped" in message for message in zeta.capability_errors)
@@ -400,6 +405,7 @@ def test_prompt_blocks_become_definitions_from_loaded_extensions_only(tmp_path: 
         "    api.register_prompt_block('static', default_text='Hello.')\n"
         "    api.register_prompt_block('dynamic', render=lambda ctx: 'Rendered.')\n"
         "    api.register_prompt_block('shared', default_text='A wins.')\n"
+        "    api.register_prompt_block([], default_text='Ignored.')\n"
         "    api.register_prompt_block('family', default_text='Guide.', requires_tool='fam_*')\n",
     )
     write_extension(

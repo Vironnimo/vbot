@@ -119,3 +119,19 @@ async def test_management_validation_does_not_disclose_secret_values():
 
     assert "must-never-leak" not in str(error.value)
     assert called == []
+
+
+@pytest.mark.asyncio
+async def test_management_handler_exit_fails_only_its_operation():
+    operations = ExtensionOperations("example")
+
+    async def handler(arguments):
+        if arguments.get("exit"):
+            raise SystemExit(2)
+        return {"available": True}
+
+    operations.register("status", "Status", {"type": "object"}, handler)
+    with pytest.raises(RuntimeError) as error:
+        await operations.invoke("status", {"exit": True})
+    assert isinstance(error.value.__cause__, SystemExit)
+    assert await operations.invoke("status", {}) == {"available": True}

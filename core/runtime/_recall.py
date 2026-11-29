@@ -184,7 +184,7 @@ class RecallIntegration:
                     DEFAULT_RECALL_BACKEND,
                 )
             self._unknown_backend = backend_name
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             if backend_name == DEFAULT_RECALL_BACKEND:
                 raise
             if self.logger is not None:
@@ -274,16 +274,16 @@ class RecallIntegration:
     async def _aclose_quietly(self, backend: SupportsClose) -> None:
         try:
             await backend.aclose()
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             self._warn_close_failure(error)
 
     def _close_quietly(self, backend: SupportsClose) -> None:
         try:
             backend.close()
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             self._warn_close_failure(error)
 
-    def _warn_close_failure(self, error: Exception) -> None:
+    def _warn_close_failure(self, error: Exception | SystemExit) -> None:
         if self.logger is not None:
             self.logger.warning("Recall backend could not close cleanly: %s", error)
 

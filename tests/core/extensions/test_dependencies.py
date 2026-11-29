@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from core.extensions import dependencies
 
 
@@ -63,31 +65,35 @@ def test_activate_adds_only_matching_site_without_processing_pth(
     assert not hasattr(__import__("builtins"), "extension_pth_ran")
 
 
-def test_activate_rejects_incompatible_or_linked_managed_records(
-    tmp_path: Path, monkeypatch, caplog
+@pytest.mark.parametrize("invalid", ["incompatible", "integer", "nesting", "site_path"])
+def test_activate_skips_invalid_managed_records(
+    tmp_path: Path, monkeypatch, caplog, invalid: str
 ) -> None:
     executable = _runtime(tmp_path / "versions" / "rel_a", [{"name": "base", "version": "1"}])
     runtime = dependencies.runtime_dependencies(executable.parent.parent)
     base = tmp_path / "data" / "extension-dependencies" / runtime.fingerprint
     base.mkdir(parents=True)
-    (base / "active.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "compatibility": "b" * 64,
-                "requirements": "example==1\n",
-                "site_relative": "deps_one/site",
-            }
-        ),
-        encoding="utf-8",
+    content = json.dumps(
+        {
+            "schema_version": 1,
+            "compatibility": "b" * 64 if invalid == "incompatible" else runtime.fingerprint,
+            "requirements": "example==1\n",
+            "site_relative": "deps_one\x00/site" if invalid == "site_path" else "deps_one/site",
+        }
     )
+    if invalid == "integer":
+        content = '{"schema_version":' + "9" * 5000 + "}"
+    if invalid == "nesting":
+        content = "[" * 4000 + "]" * 4000
+    (base / "active.json").write_text(content, encoding="utf-8")
     paths = list(sys.path)
+    before = paths.copy()
     monkeypatch.setattr(dependencies.sys, "executable", str(executable))
     monkeypatch.setattr(dependencies.sys, "path", paths)
 
     dependencies.activate(tmp_path / "data")
 
-    assert not any("deps_one" in entry for entry in paths)
+    assert paths == before
     assert "unavailable" in caplog.text
 
 

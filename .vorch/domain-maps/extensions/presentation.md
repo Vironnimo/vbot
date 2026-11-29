@@ -6,6 +6,8 @@
 
 ## Manifest and declaration contracts
 
+A page whose entry cannot be resolved inside its package at load time is skipped with a capability diagnostic. Other pages and capabilities in the package still load.
+
 A directory with only `extension.json` is discoverable. Its `pages` and `contributions` apply before optional Python registration and use the same validation and duplicate-id rules. `required_features` rejects an unsupported required contract before Python imports; API-version checks remain unchanged. Disabled Extensions retain metadata without executing either host's code. Optional `desktop` metadata describes a local Desktop entry, which server discovery never imports (`desktop/computer-sharing.md`).
 
 Contributions have owner-local ids and project as `extension:<owner>:<id>` with the current epoch. Built-in WebUI contributions use `core:<id>`. A view names a page of the same owner; an unavailable page contributes no view. Its optional integer `height` is 160-1600 pixels; the fallback is 480 pixels when omitted. Settings pages can report their content height through the page bridge (`webui/extension-pages.md`). Pages can declare `navigation: false` to embed without adding a main-menu route. Icons accept known names or bounded SVG path geometry, never markup, remote URLs or executable content.

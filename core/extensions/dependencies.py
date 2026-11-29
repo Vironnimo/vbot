@@ -159,7 +159,9 @@ def _read_object(path: Path, *, limit: int = _MAX_RECORD_BYTES) -> dict[str, Any
         if path.is_symlink() or path.stat().st_size > limit:
             raise DependencyError("Managed dependency record is unsafe")
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except DependencyError:
+        raise
+    except (OSError, ValueError, RecursionError) as exc:
         raise DependencyError("Cannot read managed dependency record") from exc
     if not isinstance(value, dict):
         raise DependencyError("Managed dependency record must be an object")
@@ -177,10 +179,11 @@ def _contained(root: Path, relative: str) -> Path:
         raise DependencyError("Managed dependency path is unsafe")
     path = root / candidate.as_posix()
     try:
-        if not path.resolve().is_relative_to(root.resolve()):
-            raise DependencyError("Managed dependency path escapes its root")
-    except OSError as exc:
+        contained = path.resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError) as exc:
         raise DependencyError("Managed dependency path is unavailable") from exc
+    if not contained:
+        raise DependencyError("Managed dependency path escapes its root")
     _safe_tree(path.parent)
     return path
 

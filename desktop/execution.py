@@ -16,7 +16,7 @@ import re
 import sys
 import threading
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +52,14 @@ class SharingError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.error_code = code
+
+
+async def _cleanup_capability(hook: Callable[[], Awaitable[None]]) -> None:
+    # gather() cannot collect a SystemExit once it escapes a child Task.
+    try:
+        await hook()
+    except SystemExit as error:
+        raise RuntimeError("Native capability cleanup called sys.exit()") from error
 
 
 class Authorization(Protocol):
@@ -872,7 +880,7 @@ class ComputerSharing:
                     scope.ready.add(capability)
                     continue
                 errors[capability] = str(reason)
-            except Exception as error:
+            except (Exception, SystemExit) as error:
                 errors[capability] = type(error).__name__
             # Failed initialization must not break another capability's native
             # lifetime or advertise the incomplete handler on the next link.
@@ -882,7 +890,7 @@ class ComputerSharing:
             if failed is not None:
                 try:
                     await failed.close()
-                except Exception as error:
+                except (Exception, SystemExit) as error:
                     errors[capability] += f"; close: {type(error).__name__}"
         with self._lock:
             self._capability_errors = errors
@@ -899,7 +907,7 @@ class ComputerSharing:
         self, scope: _Scope, capability: str, handler: ExecutionHandler
     ) -> None:
         """Close exactly once while pending; retain every admitted call to settlement."""
-        await handler.close()
+        await _cleanup_capability(handler.close)
         pending = [task for task, name in scope.capability_calls.items() if name == capability]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
@@ -1016,7 +1024,8 @@ class ComputerSharing:
     async def _disconnect_handlers(scope: _Scope) -> None:
         handlers = tuple(scope.handlers.items())
         results = await asyncio.gather(
-            *(handler.disconnected() for _, handler in handlers), return_exceptions=True
+            *(_cleanup_capability(handler.disconnected) for _, handler in handlers),
+            return_exceptions=True,
         )
         for (capability, _), result in zip(handlers, results, strict=True):
             if isinstance(result, BaseException):
@@ -1081,7 +1090,10 @@ class ComputerSharing:
                     "invalid_arguments",
                     "The operation and its parameters are required; nothing was done",
                 )
-            result = await handler.execute(operation, params)
+            try:
+                result = await handler.execute(operation, params)
+            except SystemExit as error:
+                raise RuntimeError("Native capability called sys.exit()") from error
             if not isinstance(result, dict):
                 raise TypeError("A computer capability returned an invalid result")
             await self._send(
@@ -1171,14 +1183,15 @@ class ComputerSharing:
         self._socket = None
         scope.connection += 1
         disconnects = await asyncio.gather(
-            *(handler.disconnected() for handler in scope.handlers.values()), return_exceptions=True
+            *(_cleanup_capability(handler.disconnected) for handler in scope.handlers.values()),
+            return_exceptions=True,
         )
         closed = await asyncio.gather(
-            *(handler.close() for handler in scope.handlers.values()),
+            *(_cleanup_capability(handler.close) for handler in scope.handlers.values()),
             *(
                 scope.retirement_tasks[capability]
                 if capability in scope.retirement_tasks
-                else handler.close()
+                else _cleanup_capability(handler.close)
                 for capability, (handler, _declaration) in scope.retiring.items()
             ),
             return_exceptions=True,

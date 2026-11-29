@@ -212,7 +212,10 @@ class ExtensionOperations:
             # Validation errors can contain credential values. Expose paths only.
             paths = ["/".join(map(str, error.absolute_path)) or "arguments" for error in errors]
             raise ValueError(f"Invalid operation arguments at: {', '.join(paths)}")
-        result = await operation.handler(copy.deepcopy(arguments))
+        try:
+            result = await operation.handler(copy.deepcopy(arguments))
+        except SystemExit as exc:
+            raise RuntimeError("Extension operation called sys.exit()") from exc
         if not isinstance(result, dict):
             raise TypeError("Extension management result must be a JSON object")
         return result

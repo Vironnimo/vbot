@@ -407,13 +407,14 @@ def test_registry_changes_during_a_listing_leave_that_listing_intact() -> None:
     assert [tool.name for tool in registry.list_tools()] == ["a_gate", "late_tool", "read_file"]
 
 
+@pytest.mark.parametrize("failure", [RuntimeError, SystemExit])
 def test_raising_readiness_predicate_counts_as_not_ready_and_warns(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, failure: type[BaseException]
 ) -> None:
     registry = ToolRegistry()
 
     def boom() -> bool:
-        raise RuntimeError("predicate exploded")
+        raise failure("predicate exploded")
 
     registry.register(
         name="gated",

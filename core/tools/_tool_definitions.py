@@ -385,6 +385,6 @@ def tool_is_ready(tool: Tool) -> bool:
         return True
     try:
         return bool(tool.ready())
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         _LOGGER.warning("Tool %s readiness predicate raised: %s", tool.name, error)
         return False

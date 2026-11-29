@@ -100,6 +100,10 @@ async def invoke_extension_handler(
         if inspect.isawaitable(result):
             return await result
         return result
+    except SystemExit as exc:
+        # A library can call sys.exit() on a missing dependency or option.
+        # Let the callback owner handle it before it escapes an asyncio Task.
+        raise RuntimeError("Extension callback called sys.exit()") from exc
     finally:
         state.users -= 1
         _forget_owner(extension_name, state)

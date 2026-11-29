@@ -562,6 +562,13 @@ def _unknown_state(cause: str) -> str:
         ),
         pytest.param(
             "handler",
+            SystemExit(2),
+            tool_failure("tool_execution_error", _unknown_state("SystemExit.")),
+            True,
+            id="handler-exit",
+        ),
+        pytest.param(
+            "handler",
             TimeoutError(),
             tool_failure("tool_execution_error", _unknown_state("TimeoutError.")),
             True,
@@ -572,7 +579,7 @@ def _unknown_state(cause: str) -> str:
 async def test_failure_code_follows_the_phase_that_raised(
     caplog: pytest.LogCaptureFixture,
     raised_by: str,
-    error: Exception,
+    error: BaseException,
     failure: JsonObject,
     logged: bool,
 ) -> None:

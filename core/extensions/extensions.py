@@ -35,7 +35,11 @@ from core.extensions._callbacks import (
     invoke_lifecycle_fail_open,
     invoke_lifecycle_handler,
 )
-from core.extensions._capabilities import ExtensionCapabilityInstaller, install_interaction_handlers
+from core.extensions._capabilities import (
+    ExtensionCapabilityInstaller,
+    install_interaction_handlers,
+    validate_capability_identifiers,
+)
 from core.extensions._declarations import (
     API_VERSION,
     CommandDeclaration,
@@ -436,10 +440,11 @@ class ExtensionRegistry:
         self._handlers[event].append((extension_name, handler))
 
     def _apply_declarations(self) -> None:
-        """Install hook declarations from every loaded record in load order."""
+        """Validate capability keys and install Hooks from each loaded record."""
         for record in self._records:
             if record.status != "loaded":
                 continue
+            validate_capability_identifiers(record)
             for event, handlers in record.declarations.hooks.items():
                 for handler in handlers:
                     self.install_handler(record.name, event, handler)

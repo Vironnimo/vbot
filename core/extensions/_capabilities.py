@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from core.extensions._declarations import RegisteredHandler
@@ -24,6 +25,22 @@ from core.extensions._declarations import (
     ToolFamilyDeclaration,
     _diagnose_capability,
 )
+
+
+def validate_capability_identifiers(record: ExtensionRecord) -> None:
+    """Skip malformed declarations before collision checks use their keys."""
+
+    def keep_named[T](items: list[T], key: Callable[[T], str], label: str) -> None:
+        valid = [item for item in items if isinstance(key(item), str)]
+        if len(valid) != len(items):
+            _diagnose_capability(record, f"{label} must be a string; invalid declarations skipped")
+            items[:] = valid
+
+    declarations = record.declarations
+    keep_named(declarations.tools, lambda item: item.name, "Tool name")
+    keep_named(declarations.prompt_blocks, lambda item: item.slug, "Prompt block slug")
+    keep_named(declarations.interaction_handlers, lambda item: item.prefix, "Interaction prefix")
+    keep_named(declarations.recall_backends, lambda item: item.name, "Recall backend name")
 
 
 class ExtensionCapabilityInstaller:

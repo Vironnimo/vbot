@@ -130,12 +130,19 @@ def test_native_capabilities_are_owner_qualified_without_a_small_count_limit(
         "        api.register_capability('printer_' + str(number), 'Printer', lambda emit: None)\n"
     )
     _extension(tmp_path, "first", declaration)
+    _extension(tmp_path, "missing_library", "raise SystemExit(2)")
+    _extension(tmp_path, "broken_registration", "def register(api):\n    raise SystemExit(2)")
     _extension(tmp_path, "second", declaration)
     catalog = load_desktop_extensions([tmp_path])
     assert len(catalog.capabilities) == 80
     assert catalog.capabilities["extension:first:printer_0"].owner == "first"
     assert catalog.capabilities["extension:second:printer_0"].owner == "second"
-    assert all(record["status"] == "loaded" for record in catalog.records)
+    assert {record["name"]: record["status"] for record in catalog.records} == {
+        "first": "loaded",
+        "second": "loaded",
+        "missing_library": "failed",
+        "broken_registration": "failed",
+    }
 
 
 def test_reload_cache_keeps_distinct_owners_when_packages_resolve_to_one_source(
