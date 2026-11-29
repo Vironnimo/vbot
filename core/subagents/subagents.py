@@ -796,8 +796,7 @@ class SubAgentCoordinator:
         """Grant the Sub-Agent's Session the named Secrets and tell it which they are."""
         assert self._secrets is not None
         granted = await settle_before_cancelling(
-            asyncio.to_thread(
-                self._secrets.pass_to_session,
+            self._secrets.pass_to_session_async(
                 parent,
                 names,
                 child,
