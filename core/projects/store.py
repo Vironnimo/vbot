@@ -24,11 +24,17 @@ import json
 import os
 import shutil
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, replace
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from core.computers.ssh import SshDirectory
 from core.config_validation import (
@@ -45,6 +51,7 @@ from core.json_documents import (
     preserve_unknown_fields,
     write_json_document,
 )
+from core.projects._memory_access import ProjectMemoryAccess
 from core.projects._order import (
     PROJECT_ORDER_FILENAME,
     InvalidProjectOrderError,
@@ -183,6 +190,8 @@ class ProjectStore:
         # snapshot while holding it: a mutation admits its document change first
         # (``_change``).
         self._write_lock = RLock()
+        self._owners: WeakValueDictionary[str, ProjectMemoryAccess] = WeakValueDictionary()
+        self._owners_guard = Lock()
         # Deletion archives the anchor and its Sessions together; a data snapshot
         # of the Runtime's barrier never copies between the two.
         self._snapshot_barrier = (
@@ -295,8 +304,38 @@ class ProjectStore:
 
     def memory_workspace(self, project_id: str) -> Path:
         """Return the Memory home of an existing Project, independent of its repository."""
-        self.get(project_id)
+        document = self._get_document(project_id)
+        self._check_memory_access(document)
         return self._project_dir(project_id)
+
+    @staticmethod
+    def _check_memory_access(document: JsonObject) -> None:
+        directory = (
+            SshDirectory.from_dict(document["ssh_directory"])
+            if "ssh_directory" in document
+            else None
+        )
+        require_source_access(directory)
+
+    def _memory_access(self, project_id: str) -> ProjectMemoryAccess:
+        with self._owners_guard:
+            return self._owners.setdefault(_validate_project_id(project_id), ProjectMemoryAccess())
+
+    def move_guard(self, project_id: str) -> AbstractAsyncContextManager[None]:
+        """Drain this owner's Memory before acquiring shared lifecycle guards or workers."""
+        return self._memory_access(project_id).change_async()
+
+    @contextmanager
+    def memory_guard(self, project_id: str) -> Iterator[tuple[Path, bool]]:
+        """Pin this Anchor and its Memory setting through one dependent file operation."""
+        with self._memory_access(project_id).memory():
+            path = self._stored_config_path(project_id)
+            if path is None:
+                raise ProjectNotFoundError(f"Project not found: {project_id}")
+            document = self._read_document(path)
+            self._check_memory_access(document)
+            with document_change(path.parent):
+                yield path.parent, document.get("memory_enabled", True)
 
     def refresh_sources(self, project_id: str, *, skill_scan: SkillScan | None = None) -> Project:
         """Scan the repository independently and publish against the Anchor that selected it."""
@@ -447,7 +486,10 @@ class ProjectStore:
 
     @contextmanager
     def _catalog_change(
-        self, check: Callable[[ProjectListResult], None] | None = None
+        self,
+        check: Callable[[ProjectListResult], None] | None = None,
+        *,
+        moving_project: str | None = None,
     ) -> Iterator[ProjectListResult]:
         """Resolve repository-dependent fields before admitting the catalog transaction."""
         while True:
@@ -455,7 +497,12 @@ class ProjectStore:
             current = self._catalog_projects(snapshot)
             if check is not None:
                 check(current)
-            with self._change():
+            owner = (
+                self._memory_access(moving_project).change()
+                if moving_project is not None
+                else nullcontext()
+            )
+            with owner, self._change():
                 if self._catalog_snapshot() == snapshot:
                     yield current
                     return
@@ -468,7 +515,7 @@ class ProjectStore:
                 project, exclude_project_id=exclude_project_id, projects=catalog.projects
             )
 
-        return self._catalog_change(check)
+        return self._catalog_change(check, moving_project=project.project_id)
 
     def find_by_cwd(
         self, cwd: str | os.PathLike[str], *, ssh_directory: SshDirectory | None = None
@@ -599,7 +646,16 @@ class ProjectStore:
                 if moved
                 else self._change()
             )
-            with guard:
+            affects_memory = (project.memory_enabled, project.ssh_directory) != (
+                rebuilt.memory_enabled,
+                rebuilt.ssh_directory,
+            )
+            owner = (
+                self._memory_access(project_id).change()
+                if affects_memory and not moved
+                else nullcontext()
+            )
+            with owner, guard:
                 if self._get_document(project_id) != document:
                     continue
                 if rebuilt is project:
@@ -718,7 +774,11 @@ class ProjectStore:
         never touched. Product-level reference and Run admission guards belong
         to the caller.
         """
-        with self._snapshot_barrier.compound_mutation(), self._change():
+        with (
+            self._memory_access(project_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+        ):
             project_dir = self._stored_project_dir(project_id)
             if project_dir is None:
                 raise ProjectNotFoundError(f"Project not found: {project_id}")
@@ -777,7 +837,11 @@ class ProjectStore:
         gets its archived bytes back and the Anchor moves back into ``source``,
         so a failed restore leaves the payload as it was.
         """
-        with self._snapshot_barrier.compound_mutation(), self._change():
+        with (
+            self._memory_access(target_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+        ):
             _validate_project_id(target_id)
             source_config = source / _PROJECT_CONFIG_FILENAME
             try:
@@ -820,7 +884,11 @@ class ProjectStore:
         self, target_id: str, *, source_id: str, expected_created_at: str | None
     ) -> None:
         """Finish the configuration rewrite of an Anchor already moved by restore."""
-        with self._snapshot_barrier.compound_mutation(), self._change():
+        with (
+            self._memory_access(target_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+        ):
             _validate_project_id(target_id)
             config = self._project_dir(target_id) / _PROJECT_CONFIG_FILENAME
             try:
@@ -877,14 +945,21 @@ class ProjectStore:
             return self._sessions
 
     @contextmanager
-    def configuration_guard(self) -> Iterator[None]:
+    def configuration_guard(self, *, moving_project: str | None = None) -> Iterator[None]:
         """Keep scoped capability checks with their synchronous dependent write.
 
         Skill merges use this to keep Project Context grants and source choices
         stable through deletion. Like a Project mutation, admit the document
         change before taking the store lock; never hold it across an await.
         """
-        with self._change():
+        # A compound restore acquires the target before the shared guard, so
+        # waiting for its active Memory operation leaves foreign Anchors available.
+        owner = (
+            self._memory_access(moving_project).change()
+            if moving_project is not None
+            else nullcontext()
+        )
+        with owner, self._change():
             yield
 
     @contextmanager

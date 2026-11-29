@@ -269,9 +269,8 @@ def _project_memory_result(
     try:
         # The owner lock holds capability checks, the anchor and the complete
         # write together, so archival cannot detach a resolved Memory path.
-        with projects.configuration_guard():
-            project = projects.get(selected)
-            if not project.memory_enabled:
+        with projects.memory_guard(selected) as (workspace, enabled):
+            if not enabled:
                 return tool_failure(
                     "memory_unavailable",
                     f"Nothing was changed. Project Memory is disabled for {selected!r}. "
@@ -282,7 +281,7 @@ def _project_memory_result(
                 arguments,
                 service,
                 tracker,
-                projects.memory_workspace(selected),
+                workspace,
                 "project",
                 project_id=selected,
             )

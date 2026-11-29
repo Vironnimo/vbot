@@ -187,7 +187,11 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
         if roots:
             projects.enter_context(services.agents.lifecycle_guard())
         if roots or scoped_ssh:
-            projects.enter_context(services.projects.configuration_guard())
+            projects.enter_context(
+                services.projects.configuration_guard(
+                    moving_project=target if entry.kind == ARCHIVE_KIND_PROJECT else None
+                )
+            )
         for root in roots:
             services.projects.get(root)
         if scoped_ssh:

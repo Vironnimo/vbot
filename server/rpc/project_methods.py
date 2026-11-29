@@ -728,7 +728,7 @@ async def _remove_project(state: Any, params: JsonObject) -> JsonObject:
     try:
         # The Agent delete lock serializes the reference check and the archive it
         # admits against every other Agent and Project lifecycle change.
-        async with _agent_reference_lock(state):
+        async with _projects(state).move_guard(project_id), _agent_reference_lock(state):
             try:
                 outcome = await state.runtime.archive.archive_project(
                     project_id, copy_identity_files=copy_identity_files

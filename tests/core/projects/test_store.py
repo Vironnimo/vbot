@@ -13,6 +13,7 @@ from threading import Event
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.database import write_bootstrap_marker
 from core.projects._order import InvalidProjectOrderError, ProjectOrderConflictError
 from core.projects.paths import cwd_exists
@@ -23,10 +24,12 @@ from core.projects.projects import (
     ProjectAlreadyExistsError,
     ProjectError,
     ProjectNotFoundError,
+    SshProjectAccessError,
 )
 from core.projects.store import ProjectStore
 from core.sessions import ChatSessionManager, SessionAddress
 from core.utils import tree_move
+from core.utils.ssh_authority import ssh_work_scope
 from tests.core.database.database_test_support import frozen_members
 
 _SEEDED_FIELDS = (
@@ -286,6 +289,70 @@ def test_legacy_catalog_reads_leave_unrelated_project_changes_available(
             release.set()
         pending.result(timeout=5)
     assert store.get("healthy").display_name == "Edited"
+
+
+def test_memory_lease_checks_the_current_working_directory_grant(
+    data_dir: Path, repo: Path
+) -> None:
+    store = ProjectStore(data_dir)
+    directory = SshDirectory("selected", "/repo")
+    store.create("work", "Work", directory.path, ssh_directory=directory, sources=[])
+    with ssh_work_scope(directory), store.memory_guard("work") as (home, enabled):
+        assert enabled and home == data_dir / "projects" / "work"
+    with ssh_work_scope(False), pytest.raises(SshProjectAccessError), store.memory_guard("work"):
+        pytest.fail("SSH Project must be unavailable")
+
+    store.update("work", cwd=repo)
+    with (
+        ssh_work_scope(directory),
+        pytest.raises(SshProjectAccessError),
+        store.memory_guard("work"),
+    ):
+        pytest.fail("The selected SSH directory no longer owns this Project")
+
+
+@pytest.mark.parametrize("change", ["disable", "archive"])
+def test_project_memory_keeps_its_grant_and_anchor_while_other_projects_progress(
+    data_dir: Path, repo: Path, change: str
+) -> None:
+    store = ProjectStore(data_dir)
+    store.create("active", "Active", repo)
+    store.create("other", "Other", repo.parent / "other")
+    attempted = Event()
+    payload = data_dir / "archived"
+
+    def change_owner() -> None:
+        attempted.set()
+        if change == "disable":
+            store.update("active", memory_enabled=False)
+        else:
+            with store.archive_files("active", payload):
+                pass
+
+    def use_other() -> None:
+        with store.memory_guard("other") as (home, enabled):
+            assert enabled
+            (home / "MEMORY.md").write_text("Other Project", encoding="utf-8")
+        assert store.update("other", display_name="Edited").display_name == "Edited"
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        with store.memory_guard("active") as (home, enabled):
+            assert enabled
+            changing = workers.submit(change_owner)
+            assert attempted.wait(5)
+            workers.submit(use_other).result(timeout=5)
+            (home / "MEMORY.md").write_text("Before change", encoding="utf-8")
+            assert not changing.done()
+        changing.result(timeout=5)
+
+    if change == "disable":
+        with store.memory_guard("active") as (home, enabled):
+            assert not enabled
+            assert (home / "MEMORY.md").read_text("utf-8") == "Before change"
+    else:
+        with pytest.raises(ProjectNotFoundError), store.memory_guard("active"):
+            pytest.fail("Archived Anchor must be unavailable")
+        assert (payload / "MEMORY.md").read_text("utf-8") == "Before change"
 
 
 def test_a_change_waiting_for_a_data_snapshot_never_holds_up_project_reads(
