@@ -10,6 +10,7 @@ import {
   findCancelRunButton,
   findNewSessionButton,
   flushSync,
+  getSessionPermissionsMock,
   hoveredContextRingCard,
   listSessionActivityMock,
   rpcCalls,
@@ -199,6 +200,8 @@ describe('ChatView', () => {
 
     it('shows the no-Agents state once a roster refresh removes the last Agent', async () => {
       let agents = [createAgent()];
+      const permissions = Promise.withResolvers();
+      getSessionPermissionsMock.mockReturnValueOnce(permissions.promise);
       const baseRpc = createChatRpcMock();
       rpcMock.mockImplementation(async (method, params) =>
         method === 'agent.list' ? { agents } : baseRpc(method, params),
@@ -206,6 +209,7 @@ describe('ChatView', () => {
       const props = reactiveProps({ ...alphaProps(), agentsRefreshToken: 0 });
       await chat.mountChat(props);
       expect(document.body.textContent).not.toContain(t('chat.noAgents'));
+      expect(getSessionPermissionsMock).toHaveBeenCalled();
 
       agents = [];
       props.sharedAgents = [];
@@ -213,6 +217,8 @@ describe('ChatView', () => {
       await waitForCondition(() =>
         document.body.textContent.includes(t('chat.noAgents')),
       );
+      permissions.resolve({ restricted: false, layers: [] });
+      await permissions.promise;
       expect(document.querySelector('.msg-input')).toBeNull();
       expect(selectedAgentName()).toBe('');
     });

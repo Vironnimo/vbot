@@ -192,7 +192,7 @@ describe('ChatView Session settings', () => {
       await waitForCondition(() => document.querySelector(full));
       if (sessionOnly)
         document
-          .querySelector('.session-permissions-card__scope input')
+          .querySelector('.session-permissions-card__scope [role="switch"]')
           .click();
       document.querySelector(full).click();
       flushSync();

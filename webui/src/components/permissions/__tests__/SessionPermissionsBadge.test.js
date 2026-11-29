@@ -291,7 +291,9 @@ describe('SessionPermissionsBadge', () => {
     choice.click();
     await settle();
     expect(setMock).toHaveBeenLastCalledWith('restricted', false);
-    document.querySelector('.session-permissions-card__scope input').click();
+    document
+      .querySelector('.session-permissions-card__scope [role="switch"]')
+      .click();
     choice.click();
     await settle();
     expect(setMock).toHaveBeenLastCalledWith('restricted', true);

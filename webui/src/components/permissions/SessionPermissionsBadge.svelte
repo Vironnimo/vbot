@@ -11,6 +11,7 @@
   import Button from '../ui/Button.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
+  import Toggle from '../ui/Toggle.svelte';
 
   // The same picker serves drafts and existing Sessions. The Session settings
   // owner saves the profile, and remembers it for the Agent unless scoped here.
@@ -35,6 +36,7 @@
   let clearing = $state(false);
   let clearError = $state('');
   let choosing = $state(false);
+  const scopeControlId = $props.id();
   let sessionOnly = $state(false);
   let chooseError = $state('');
   let removingGrant = $state('');
@@ -54,6 +56,10 @@
   $effect(() => {
     const key = requestKey;
     untrack(() => void load(key));
+    return () => {
+      // A late reply must not read props from a removed Session or Agent.
+      sequence += 1;
+    };
   });
 
   async function load(key) {
@@ -390,19 +396,19 @@
               agent: agentName || agentAddress,
             })}
         <InfoHint
-          text={t(
-            summary.session_only || sessionOnly
-              ? 'permissions.session.accessHelp'
-              : 'permissions.session.agentAccessHelp',
-          )}
+          text={summary.session_only || sessionOnly
+            ? t('permissions.session.accessHelp')
+            : t('permissions.session.agentAccessHelp')}
         />
       </div>
 
       {#if !summary.session_only}
-        <label class="session-permissions-card__scope">
-          <input
-            type="checkbox"
-            bind:checked={sessionOnly}
+        <label class="session-permissions-card__scope" for={scopeControlId}>
+          <Toggle
+            id={scopeControlId}
+            size="sm"
+            checked={sessionOnly}
+            onChange={(checked) => (sessionOnly = checked)}
             disabled={choosing}
           />
           {t('permissions.session.only')}
