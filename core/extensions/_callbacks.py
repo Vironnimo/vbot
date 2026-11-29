@@ -12,7 +12,6 @@ from functools import partial
 from typing import Any
 
 from core.extensions._callback_tasks import ExtensionTaskExitError, extension_task_context
-from core.extensions._callback_workers import CallbackExecutor
 from core.extensions._declarations import (
     Deny,
     ExtensionUnavailableError,
@@ -20,6 +19,7 @@ from core.extensions._declarations import (
     HookHandler,
     LifecycleHandler,
 )
+from core.utils._daemon_executor import DaemonExecutor
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, cancel_and_wait, settle_before_cancelling
 
@@ -34,7 +34,7 @@ _HOOK_HANDLER_TIMEOUT_SECONDS = 30.0
 _EXTENSION_WORKERS = BoundedWorkerPool(
     name="extension",
     max_workers=_EXTENSION_WORKER_LIMIT,
-    executor=CallbackExecutor(_EXTENSION_WORKER_LIMIT),
+    executor=DaemonExecutor(_EXTENSION_WORKER_LIMIT, name="extension", inherit_context=True),
 )
 _detached_tasks: set[asyncio.Task[Any]] = set()
 _wait = asyncio.wait

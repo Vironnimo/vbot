@@ -1,4 +1,4 @@
-"""Process-lifetime workers for synchronous Extension callbacks."""
+"""Daemon workers for owners whose native calls may outlive shutdown."""
 
 from __future__ import annotations
 
@@ -11,14 +11,16 @@ from queue import Empty, Queue, ShutDown
 from typing import Any, override
 
 
-class CallbackExecutor(Executor):
+class DaemonExecutor(Executor):
     """Reuse a fixed number of daemon threads without an interpreter-exit join.
 
     ThreadPoolExecutor joins even daemon threads it owns on interpreter exit.
-    An Extension callback can block forever in user code after host shutdown.
+    A native resource operation can still be blocked after its owner shuts down.
     """
 
-    def __init__(self, max_workers: int) -> None:
+    def __init__(self, max_workers: int, *, name: str, inherit_context: bool = False) -> None:
+        self._name = name
+        self._inherit_context = inherit_context
         self._limit = max_workers
         self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()
@@ -29,14 +31,15 @@ class CallbackExecutor(Executor):
     @override
     def submit[T, **P](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
         future: Future[T] = Future()
-        call = partial(copy_context().run, fn, *args, **kwargs)
+        context = copy_context() if self._inherit_context else Context()
+        call = partial(context.run, fn, *args, **kwargs)
         with self._lock:
             if self._closed:
-                raise RuntimeError("Extension callback executor is closed")
+                raise RuntimeError(f"{self._name} executor has been shut down")
             if self._outstanding >= len(self._threads) and len(self._threads) < self._limit:
                 thread = threading.Thread(
                     target=self._work,
-                    name=f"vbot-extension_{len(self._threads)}",
+                    name=f"vbot-{self._name}_{len(self._threads)}",
                     daemon=True,
                     context=Context(),
                 )

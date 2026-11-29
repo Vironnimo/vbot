@@ -26,13 +26,14 @@ import asyncio
 import contextlib
 import threading
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from functools import partial
 from time import perf_counter
 from typing import Any, cast
 
 from core.performance.performance import measure, record_span, set_gauge
+from core.utils._daemon_executor import DaemonExecutor
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import scoped_ssh_work, ssh_work_authority
@@ -85,7 +86,9 @@ class BoundedWorkerPool:
     may safely serve those loops; ``ThreadPoolExecutor`` creates its threads lazily.
     """
 
-    def __init__(self, *, name: str, max_workers: int, executor: Executor | None = None) -> None:
+    def __init__(
+        self, *, name: str, max_workers: int, executor: Executor | None = None, daemon: bool = False
+    ) -> None:
         if not name:
             raise ValueError("Worker pool name must be non-empty")
         if max_workers < 1:
@@ -95,14 +98,18 @@ class BoundedWorkerPool:
         self._wait_metric = f"worker_pool.{name}.wait"
         self._run_metric = f"worker_pool.{name}.run"
         self._occupancy = _occupancy(name)
-        self._executor = (
-            executor
-            if executor is not None
-            else ThreadPoolExecutor(
-                max_workers=max_workers,
-                thread_name_prefix=f"vbot-{name}",
-            )
-        )
+        if executor is None:
+            if daemon:
+                executor = DaemonExecutor(max_workers, name=name)
+                # An idle daemon waits on its queue until the last owner releases it.
+                weakref.finalize(self, executor.shutdown, wait=False)
+            else:
+                executor = ThreadPoolExecutor(
+                    max_workers=max_workers, thread_name_prefix=f"vbot-{name}"
+                )
+        elif daemon:
+            raise ValueError("A custom executor owns its thread lifecycle")
+        self._executor = executor
         self._semaphores: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
         ] = weakref.WeakKeyDictionary()
@@ -236,6 +243,32 @@ class BoundedWorkerPool:
     def shutdown(self, *, wait: bool = True) -> None:
         """Reject new submissions and release an owner's executor on shutdown."""
         self._executor.shutdown(wait=wait, cancel_futures=True)
+
+
+class OwnerWorkerPools[Key: Hashable]:
+    """Give each active resource its own execution capacity under one metric label.
+
+    A submission and its completion callback retain their pool during execution.
+    Once its callers release the last reference, an idle owner's threads retire.
+    """
+
+    def __init__(self, *, name: str, max_workers: int) -> None:
+        self._name = name
+        self._max_workers = max_workers
+        self._pools: weakref.WeakValueDictionary[Key, BoundedWorkerPool] = (
+            weakref.WeakValueDictionary()
+        )
+        self._lock = threading.Lock()
+
+    def for_owner(self, key: Key) -> BoundedWorkerPool:
+        with self._lock:
+            pool = self._pools.get(key)
+            if pool is None:
+                pool = BoundedWorkerPool(
+                    name=self._name, max_workers=self._max_workers, daemon=True
+                )
+                self._pools[key] = pool
+            return pool
 
 
 class OrderedWorker:

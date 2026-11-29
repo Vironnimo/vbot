@@ -18,6 +18,7 @@ from core.utils.workers import (
     BoundedWorkerPool,
     CancellationGraceExpiredError,
     OrderedWorker,
+    OwnerWorkerPools,
     SharedRefresh,
     cancel_and_wait,
     finish_despite_cancel,
@@ -212,6 +213,30 @@ async def test_worker_pool_applies_backpressure_before_submission() -> None:
     release_first.set()
     assert await first_task == "first"
     assert await second_task == "second"
+
+
+@pytest.mark.asyncio
+async def test_owner_workers_release_idle_threads_and_isolate_a_stalled_owner() -> None:
+    pools = OwnerWorkerPools[str](name="test-owner", max_workers=1)
+    entered = Future[threading.Thread]()
+    release = threading.Event()
+
+    def hold() -> None:
+        entered.set_result(threading.current_thread())
+        release.wait(5)
+
+    blocked = asyncio.create_task(pools.for_owner("busy").run(hold))
+    worker = await asyncio.wrap_future(entered)
+    later = asyncio.create_task(pools.for_owner("busy").run(lambda: 1))
+    try:
+        async with asyncio.timeout(3):
+            assert await pools.for_owner("independent").run(lambda: 2) == 2
+        assert not later.done()
+    finally:
+        release.set()
+        await asyncio.gather(blocked, later)
+    await asyncio.to_thread(worker.join, 3)
+    assert not worker.is_alive()
 
 
 @pytest.mark.asyncio
