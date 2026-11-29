@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -385,6 +386,6 @@ def tool_is_ready(tool: Tool) -> bool:
         return True
     try:
         return bool(tool.ready())
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit, asyncio.CancelledError) as error:
         _LOGGER.warning("Tool %s readiness predicate raised: %s", tool.name, error)
         return False

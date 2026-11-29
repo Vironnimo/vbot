@@ -407,11 +407,12 @@ def test_registry_changes_during_a_listing_leave_that_listing_intact() -> None:
     assert [tool.name for tool in registry.list_tools()] == ["a_gate", "late_tool", "read_file"]
 
 
-@pytest.mark.parametrize("failure", [RuntimeError, SystemExit])
+@pytest.mark.parametrize("failure", [RuntimeError, SystemExit, asyncio.CancelledError])
 def test_raising_readiness_predicate_counts_as_not_ready_and_warns(
     caplog: pytest.LogCaptureFixture, failure: type[BaseException]
 ) -> None:
     registry = ToolRegistry()
+    register_read_file(registry)
 
     def boom() -> bool:
         raise failure("predicate exploded")
@@ -422,10 +423,11 @@ def test_raising_readiness_predicate_counts_as_not_ready_and_warns(
         parameters={"type": "object"},
         handler=read_file_handler,
         ready=boom,
+        extension="gated",
     )
 
     with caplog.at_level(logging.WARNING):
-        assert registry.list_tools(ready_only=True) == []
+        assert [tool["name"] for tool in registry.prompt_definitions()] == ["read_file"]
 
     assert any("readiness predicate raised" in record.getMessage() for record in caplog.records)
 
