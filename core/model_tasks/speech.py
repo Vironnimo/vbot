@@ -540,7 +540,9 @@ class SpeechService:
 
     async def get_artifact_async(self, artifact_id: str) -> SpeechArtifact:
         """Resolve a persisted artifact on the bounded artifact pool."""
-        return await persist_artifacts(self.get_artifact, artifact_id)
+        return await persist_artifacts(
+            self.get_artifact, artifact_id, resource=(self._artifacts, artifact_id)
+        )
 
 
 def _speech_artifact(stored: StoredArtifact) -> SpeechArtifact:

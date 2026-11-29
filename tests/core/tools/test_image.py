@@ -3,9 +3,11 @@ they go, source images, and what refused or failed calls say."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -63,6 +65,37 @@ def _definition(registry: ToolRegistry) -> dict[str, Any]:
         profile_context=ToolDefinitionProfileContext(agent_id="agent"),
     )
     return definition
+
+
+@pytest.mark.asyncio
+async def test_slow_output_permission_path_keeps_another_generation_runnable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.tools._media_permissions import check_generated_output
+
+    context = make_context(tmp_path, GENERATE_IMAGE_TOOL_NAME)
+    slow = tmp_path / "slow.png"
+    ready = tmp_path / "ready.png"
+    resolve = Path.resolve
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def gated(path: Path, strict: bool = False) -> Path:
+        if path == slow:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+        return resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", gated)
+    blocked = asyncio.create_task(check_generated_output(context, tmp_path, slow))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(check_generated_output(context, tmp_path, ready), 2)
+        assert not blocked.done()
+    finally:
+        release.set()
+        await blocked
 
 
 @pytest.mark.parametrize(

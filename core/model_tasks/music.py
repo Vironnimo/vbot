@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -18,7 +17,7 @@ from core.model_tasks.artifacts import (
     write_generated_media_artifact,
 )
 from core.model_tasks.constants import TASK_MUSIC_GENERATION
-from core.model_tasks.image import load_image_inputs
+from core.model_tasks.image import load_image_inputs_async
 from core.model_tasks.model_tasks import TaskModelTargetRef, model_supports_task
 from core.model_tasks.music_providers import ProviderMusicClient
 from core.model_tasks.music_types import MusicGenerationResult
@@ -143,7 +142,7 @@ class MusicService:
             except (MusicConfigurationError, MusicOptionError) as exc:
                 raise TaskCandidateMismatchError(exc) from exc
 
-            images = await asyncio.to_thread(load_image_inputs, source_paths)
+            images = await load_image_inputs_async(source_paths)
 
             try:
                 client = await ProviderMusicClient.from_runtime_async(
@@ -193,7 +192,9 @@ class MusicService:
         directory = (
             await prepare_guarded_output_dir(output_dir, before_output_write)
             if before_output_write is not None
-            else await persist_artifacts(ensure_output_dir, output_dir)
+            else await persist_artifacts(
+                ensure_output_dir, output_dir, resource=Path(output_dir).absolute()
+            )
         )
         result = await self.generate(prompt, source_paths=source_paths, usage_context=usage_context)
         if before_output_write is not None:

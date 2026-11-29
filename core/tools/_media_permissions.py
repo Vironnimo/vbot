@@ -7,11 +7,19 @@ from pathlib import Path
 from core.permissions import PermissionDenied
 from core.tools._tool_context import ToolContext
 from core.tools.contracts import ToolContractError
+from core.utils.workers import OwnerWorkerPools
+
+_OUTPUT_CHECKS = OwnerWorkerPools[Path](name="media_output_permission", max_workers=1)
 
 
 async def check_generated_output(context: ToolContext, root: str | Path, path: Path) -> None:
     """Check a direct generated child against the call's fresh authority."""
-    await context.revalidate_permissions()
+    await _OUTPUT_CHECKS.for_owner(path).run_guarded(
+        context.revalidate_permissions, _check_paths, context, root, path
+    )
+
+
+def _check_paths(context: ToolContext, root: str | Path, path: Path) -> None:
     target_root = context.path_target(root, access="write")
     target = target_root / path.name
     if target.resolve() != path.resolve():

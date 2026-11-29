@@ -361,6 +361,38 @@ async def test_generated_output_is_rechecked_after_provider_returns(
 
 
 @pytest.mark.asyncio
+async def test_slow_authorization_only_holds_its_own_output(tmp_path: Path) -> None:
+    import asyncio
+
+    from core.model_tasks.artifacts import persist_guarded_artifact
+
+    checking, release = asyncio.Event(), asyncio.Event()
+    path = tmp_path / "first"
+
+    async def slow(_path: Path) -> None:
+        checking.set()
+        await release.wait()
+
+    async def ready(_path: Path) -> None:
+        return None
+
+    first = asyncio.create_task(persist_guarded_artifact(path, slow, lambda: 1))
+    await checking.wait()
+    same = asyncio.create_task(persist_guarded_artifact(path, ready, lambda: 2))
+    try:
+        assert (
+            await asyncio.wait_for(
+                persist_guarded_artifact(tmp_path / "other", ready, lambda: 3), 2
+            )
+            == 3
+        )
+        assert not same.done()
+    finally:
+        release.set()
+        await asyncio.gather(first, same)
+
+
+@pytest.mark.asyncio
 async def test_generated_output_guard_runs_after_worker_admission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -375,7 +407,7 @@ async def test_generated_output_guard_runs_after_worker_admission(
     from core.utils.workers import BoundedWorkerPool
 
     pool = BoundedWorkerPool(name="guarded-artifacts-test", max_workers=1)
-    monkeypatch.setattr(artifact_module, "_PERSISTENCE_WORKERS", pool)
+    monkeypatch.setattr(artifact_module._PERSISTENCE_WORKERS, "for_owner", lambda _resource: pool)
     service = ImageService(cast(Any, object()), cast(Any, object()))
     provider_entered, release_provider, generated = (asyncio.Event() for _ in range(3))
     worker_entered = asyncio.Event()
@@ -438,7 +470,7 @@ async def test_guarded_preflight_rechecks_after_worker_admission_without_creatin
     from core.utils.workers import BoundedWorkerPool
 
     pool = BoundedWorkerPool(name="guarded-preflight-test", max_workers=1)
-    monkeypatch.setattr(artifact_module, "_PERSISTENCE_WORKERS", pool)
+    monkeypatch.setattr(artifact_module._PERSISTENCE_WORKERS, "for_owner", lambda _resource: pool)
     entered = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
