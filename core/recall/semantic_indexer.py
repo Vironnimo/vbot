@@ -857,7 +857,16 @@ class SemanticIndexer:
             return
         self._last_publish = now
         self._published = (self._enabled, self._state)
-        status = await self.status()
+        try:
+            status = await self.status()
+        except Exception as error:
+            if self._conditions.started("status", type(error).__name__):
+                self._log_warning(
+                    "Could not publish Recall index status (error=%s)", type(error).__name__
+                )
+            return
+        if self._conditions.ended("status"):
+            self._log_info("Restored Recall index status publication")
         for listener in list(self._listeners):
             try:
                 listener(status)

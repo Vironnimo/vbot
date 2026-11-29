@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -132,6 +133,46 @@ def test_reload_recall_backend_swaps_backend_and_tools_and_keeps_the_shared_inde
         assert runtime.recall.indexer.enabled is False
     finally:
         runtime.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cancel_owner", [False, True], ids=["backend-cancelled", "shutdown-cancelled"]
+)
+async def test_recall_shutdown_distinguishes_a_cancelled_backend_from_its_caller(
+    config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_owner: bool,
+) -> None:
+    write_settings(config.data_dir, {"recall": {"backend": "vector"}})
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        owner = runtime.recall
+        closing = asyncio.Event()
+        pending: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+        async def close_backend() -> None:
+            closing.set()
+            await pending
+
+        close_index = Mock(wraps=owner.index.close)
+        with monkeypatch.context() as patch:
+            patch.setattr(owner.backend, "aclose", close_backend)
+            patch.setattr(owner.index, "close", close_index)
+            if not cancel_owner:
+                pending.cancel()
+            stopping = asyncio.create_task(owner.aclose())
+            await closing.wait()
+            if cancel_owner:
+                stopping.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await stopping
+            else:
+                await stopping
+                close_index.assert_called_once_with()
+    finally:
+        await runtime.aclose()
 
 
 @pytest.mark.parametrize("readable", [True, False])
