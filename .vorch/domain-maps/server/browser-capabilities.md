@@ -2,6 +2,8 @@
 
 What the server serves to browsers by capability instead of credential: signed original-file URLs and Tool media, website previews, Extension page routes, the opaque-origin exceptions and the OAuth callback. Origin guard and transport rules: `server.md`.
 
+Original-file and website HTTP reads, revision scans and download cleanup share workers by their signed directory. Selecting capacity verifies the signed path in memory, and opening the current file still verifies its authority and filesystem identity. Extension asset requests check only the requested registration and its declared entry.
+
 ## Recipient authority
 
 - In `authenticated` mode every file, website, Extension asset and Extension Run URL carries a domain-separated access envelope naming its issuing principal. `FileDelivery` verifies its HMAC, route domain and any explicit deadline without filesystem I/O; the access guard checks the issuer against the live Device store and tracks the connection as that Device. Revocation or idle expiry therefore refuses future reads and ends existing transfers/streams, including opaque-origin requests without a cookie. Another valid credential cannot revive the URL. An unavailable Device store answers 503 rather than handing out content or signing the accessor out (`access.md`).

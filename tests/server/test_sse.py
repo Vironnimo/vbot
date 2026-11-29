@@ -330,7 +330,9 @@ async def test_sse_stream_close_removes_run_subscriber(
             return [] if ending == "verification_shutdown" else value
 
         if ending == "verification_shutdown":
-            monkeypatch.setattr(_streams.FILE_PREVIEW_WORKERS, "run", paused_projection)
+            workers = _streams.RUN_PROJECTION_WORKERS.for_owner(run.id)
+            monkeypatch.setattr(_streams.RUN_PROJECTION_WORKERS, "for_owner", lambda owner: workers)
+            monkeypatch.setattr(workers, "run", paused_projection)
         else:
             monkeypatch.setattr(
                 _streams, "remove_opaque_provider_metadata_async", paused_projection

@@ -8,7 +8,8 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, override
 
-from core.utils.workers import settle_before_cancelling
+from core.utils.file_status import is_file_strict
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._capability_file import VerifiedFile
 from server._http_dependencies import (
     FastAPIType,
@@ -19,7 +20,13 @@ from server._http_dependencies import (
     Response,
 )
 from server.access import scope_principal
-from server.file_delivery import FILE_PREVIEW_WORKERS, PREVIEW_URL_PREFIX, FileDelivery, OpenedFile
+from server.file_delivery import (
+    EXTENSION_ASSET_URL_PREFIX,
+    FILE_URL_PREFIX,
+    PREVIEW_URL_PREFIX,
+    FileDelivery,
+    OpenedFile,
+)
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
@@ -27,8 +34,13 @@ type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 class _CapabilityResponse(Response):  # type: ignore[misc]
     """Keep a file owned from worker admission until the ASGI response settles."""
 
-    def __init__(self, prepare: Callable[[_CapabilityResponse], Awaitable[Response]]) -> None:
+    def __init__(
+        self,
+        workers: BoundedWorkerPool,
+        prepare: Callable[[_CapabilityResponse], Awaitable[Response]],
+    ) -> None:
         super().__init__()
+        self.workers = workers
         self._prepare = prepare
         self._opened: OpenedFile | None = None
 
@@ -42,7 +54,7 @@ class _CapabilityResponse(Response):  # type: ignore[misc]
             self._opened = opened
             return opened
 
-        return await FILE_PREVIEW_WORKERS.run(acquire)
+        return await self.workers.run(acquire)
 
     @override
     async def __call__(self, scope: Any, receive: Any, send: Send) -> None:
@@ -51,7 +63,7 @@ class _CapabilityResponse(Response):  # type: ignore[misc]
             await response(scope, receive, send)
         finally:
             if self._opened is not None:
-                await settle_before_cancelling(FILE_PREVIEW_WORKERS.run(self._opened.close))
+                await settle_before_cancelling(self.workers.run(self._opened.close))
 
 
 class _UnavailablePath:
@@ -71,11 +83,13 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
     def __init__(
         self,
         opened: OpenedFile,
+        workers: BoundedWorkerPool,
         *,
         headers: Mapping[str, str],
         filename: str | None = None,
         disposition: str = "attachment",
     ) -> None:
+        self._workers = workers
         self._handle: VerifiedFile = opened.handle
         super().__init__(
             _UnavailablePath(),
@@ -139,7 +153,7 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
         if start == end and not more:
             await self._send_body(send, b"")
         while start < end:
-            chunk = await FILE_PREVIEW_WORKERS.run(
+            chunk = await self._workers.run(
                 self._handle.read, start, min(self.chunk_size, end - start)
             )
             if not chunk:
@@ -164,9 +178,7 @@ def register_file_routes(app: FastAPIType) -> None:
             delivered = opened.presentation
             if delivered.media_type == "text/html" and not download:
                 try:
-                    preview = await FILE_PREVIEW_WORKERS.run(
-                        delivery.preview_for_html, delivered.path
-                    )
+                    preview = await resource.workers.run(delivery.preview_for_html, delivered.path)
                     principal = scope_principal(request.scope)
                     preview = delivery.bind_payload(
                         preview,
@@ -181,18 +193,21 @@ def register_file_routes(app: FastAPIType) -> None:
                 )
             return _HandleFileResponse(
                 opened,
+                resource.workers,
                 filename=delivered.path.name,
                 disposition="inline" if delivered.inline and not download else "attachment",
                 headers=delivered.response_headers,
             )
 
-        return _CapabilityResponse(prepare)
+        return _CapabilityResponse(delivery.workers_for(FILE_URL_PREFIX + token), prepare)
 
     @app.get("/api/preview-assets/{token}/.revision")
     async def get_preview_revision(request: Request, token: str) -> Response:
         delivery: FileDelivery = request.app.state.file_delivery
         try:
-            revision = await FILE_PREVIEW_WORKERS.run(delivery.preview_revision, token)
+            revision = await delivery.workers_for(PREVIEW_URL_PREFIX + token).run(
+                delivery.preview_revision, token
+            )
         except (ValueError, OSError) as exc:
             raise HTTPException(status_code=404) from exc
         return Response(
@@ -222,15 +237,15 @@ def register_file_routes(app: FastAPIType) -> None:
                     )
                 if delivered.media_type == "text/html":
                     headers["Content-Disposition"] = "inline"
-                    content = await FILE_PREVIEW_WORKERS.run(
+                    content = await resource.workers.run(
                         delivery.preview_html,
                         opened.handle,
                         f"{PREVIEW_URL_PREFIX}{token}/.revision",
                     )
                     return Response(content, media_type="text/html", headers=headers)
-                return _HandleFileResponse(opened, headers=headers)
+                return _HandleFileResponse(opened, resource.workers, headers=headers)
             except ValueError, OSError:
-                content, headers = await FILE_PREVIEW_WORKERS.run(
+                content, headers = await resource.workers.run(
                     delivery.preview_unavailable, base_url, token
                 )
                 return Response(
@@ -240,7 +255,7 @@ def register_file_routes(app: FastAPIType) -> None:
                     headers=headers,
                 )
 
-        return _CapabilityResponse(prepare)
+        return _CapabilityResponse(delivery.workers_for(PREVIEW_URL_PREFIX + token), prepare)
 
     @app.api_route("/api/extension-assets/{token}/{asset_path:path}", methods=["GET", "HEAD"])
     async def get_extension_asset(request: Request, token: str, asset_path: str) -> Response:
@@ -250,21 +265,17 @@ def register_file_routes(app: FastAPIType) -> None:
             from core.extensions import ExtensionRegistrationIdentity
 
             try:
-                claims = await FILE_PREVIEW_WORKERS.run(delivery.extension_page_claims, token)
+                claims = await resource.workers.run(delivery.extension_page_claims, token)
                 identity = ExtensionRegistrationIdentity(claims["extension"], claims["epoch"])
                 registry = request.app.state.runtime.extensions
                 if registry is None or not registry.is_registration_current(identity):
                     raise ValueError("Extension page is unavailable")
-                declarations = await FILE_PREVIEW_WORKERS.run(registry.page_declarations)
-                current = next(
-                    (
-                        entry
-                        for candidate, declaration, entry in declarations
-                        if candidate == identity and declaration.page_id == claims["page"]
-                    ),
-                    None,
-                )
-                if current is None or current.parent != Path(claims["root"]):
+                page = registry.current_page(identity, claims["page"])
+                if (
+                    page is None
+                    or page[1].parent != Path(claims["root"])
+                    or not await resource.workers.run(is_file_strict, page[1])
+                ):
                     raise ValueError("Extension page is unavailable")
                 opened = await resource.open_file(delivery.open_extension_asset, token, asset_path)
                 if (
@@ -274,9 +285,12 @@ def register_file_routes(app: FastAPIType) -> None:
                     raise ValueError("Extension page is unavailable")
                 return _HandleFileResponse(
                     opened,
+                    resource.workers,
                     headers=delivery.extension_page_headers(str(request.base_url), token),
                 )
             except OSError, ValueError, KeyError:
                 return Response(status_code=404)
 
-        return _CapabilityResponse(prepare)
+        return _CapabilityResponse(
+            delivery.workers_for(EXTENSION_ASSET_URL_PREFIX + token), prepare
+        )

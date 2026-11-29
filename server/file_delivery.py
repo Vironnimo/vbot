@@ -19,11 +19,11 @@ from urllib.parse import quote
 
 from core.attachments import sniff_media_type
 from core.utils.file_status import is_link_status, stat_or_none
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server._capability_file import VerifiedFile, open_canonical_file
 
 JsonObject = dict[str, Any]
-FILE_PREVIEW_WORKERS = BoundedWorkerPool(name="file-preview", max_workers=2)
+_FILE_PREVIEW_WORKERS = OwnerWorkerPools[Path | None](name="file-preview", max_workers=2)
 
 FILE_URL_PREFIX = "/api/files/"
 # How the WebUI presents the files of a Tool display.
@@ -325,6 +325,32 @@ class FileDelivery:
         claims = self._access_envelope(token)
         return claims["capability"] if claims is not None else token
 
+    def workers_for(self, source: str) -> BoundedWorkerPool:
+        """Select capacity by the signed directory or the operator's requested directory.
+
+        Looking up an owner performs no filesystem I/O. Every open still
+        verifies the capability and the current filesystem object.
+        """
+        root = None
+        try:
+            if source.startswith(FILE_URL_PREFIX):
+                path = self._original_path(source[len(FILE_URL_PREFIX) :])
+                root = path.parent if path else None
+            elif source.startswith(PREVIEW_URL_PREFIX):
+                root = self._preview_root(
+                    source[len(PREVIEW_URL_PREFIX) :], require_directory=False
+                )
+            elif source.startswith(EXTENSION_ASSET_URL_PREFIX):
+                claims = self._signed_page_claims(source[len(EXTENSION_ASSET_URL_PREFIX) :])
+                root = Path(claims["root"])
+            else:
+                path = Path(source)
+                root = path.parent if path.is_absolute() else None
+        except ValueError:
+            # Requests without a verified owner share the refusal path.
+            pass
+        return _FILE_PREVIEW_WORKERS.for_owner(root)
+
     def open_preview(self, source: str) -> JsonObject:
         """Grant read-only access to a website rooted beside its entry HTML file."""
         if source.startswith(FILE_URL_PREFIX):
@@ -420,6 +446,16 @@ class FileDelivery:
 
     def extension_page_claims(self, token: str) -> JsonObject:
         """Return signed page claims for the server's current-owner check."""
+        payload = self._signed_page_claims(token)
+        root = Path(payload["root"])
+        try:
+            if root.resolve(strict=True) != root or not root.is_dir():
+                raise ValueError("Extension page is unavailable")
+        except (OSError, RuntimeError) as exc:
+            raise ValueError("Extension page is unavailable") from exc
+        return payload
+
+    def _signed_page_claims(self, token: str) -> JsonObject:
         token = self._inner_token(token)
         try:
             if len(token) > MAX_FILE_TOKEN_LENGTH:
@@ -444,7 +480,7 @@ class FileDelivery:
             ):
                 raise ValueError("Invalid extension page")
             root = Path(payload["root"])
-            if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
+            if not root.is_absolute():
                 raise ValueError("Extension page is unavailable")
             return payload
         except (
@@ -944,6 +980,10 @@ class FileDelivery:
 
     def open_original(self, token: str) -> OpenedFile | None:
         """Verify one capability and prepare its current opened file for transfer."""
+        path = self._original_path(token)
+        return self._open_original_file(path) if path is not None else None
+
+    def _original_path(self, token: str) -> Path | None:
         token = self._inner_token(token)
         if not self._valid_signature(token, b""):
             return None
@@ -957,7 +997,7 @@ class FileDelivery:
                 return None
         except OSError, RuntimeError, UnicodeDecodeError, ValueError:
             return None
-        return self._open_original_file(path)
+        return path
 
     def _mint_token(self, path: Path, status: os.stat_result | None) -> str:
         # Browsers may reuse an already-decoded image at the same URL even with
