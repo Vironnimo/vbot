@@ -507,7 +507,13 @@ class WireObservations:
             timer = threading.Timer(self._save_delay, self.flush)
             timer.daemon = True
             self._timer = timer
-        timer.start()
+        try:
+            timer.start()
+        except RuntimeError as error:
+            with self._lock:
+                if self._timer is timer:
+                    self._timer = None
+            self._logger.warning("Could not schedule saving wire observations: %s", error)
 
     def flush(self) -> None:
         """Write pending changes now (best effort; a failure is logged)."""
