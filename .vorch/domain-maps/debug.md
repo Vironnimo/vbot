@@ -8,6 +8,8 @@ Captures Provider wire exchanges and original speech uploads with their outcomes
 
 Traces are local-only JSON files under `<data_dir>/artifacts/debug/traces/` plus a metadata-only `index.json` for listing without reading bodies (placement owned by Storage; schema/redaction/retention/authorization owned here). Retention caps file count at `debug.trace_limit` (default 50, max 500), pruning oldest after each write. The domain does **not** normalize or interpret captured bodies - it only undoes a response's HTTP `Content-Encoding`; secret redaction applies to headers, URL userinfo, and query parameters only.
 
+A capture retains decoded header text, including non-ASCII values. It uses only Content-Encoding to select a body decoder.
+
 The trace worker reads the current retention limit before each publication, including a capture from an Adapter that predates a Settings update.
 
 ## Trace contract (hard)

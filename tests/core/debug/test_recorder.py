@@ -62,10 +62,12 @@ class TestFullCycle:
         capture = recorder.begin_capture(
             method="POST",
             url="https://api.example.com/v1/chat",
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Location": "Zürich"},
             body=b'{"model":"gpt-4"}',
         )
-        capture.record_response_head(429, {"Content-Type": "application/json"})
+        capture.record_response_head(
+            429, {"Content-Type": "application/json", "X-Location": "Zürich"}
+        )
         capture.feed_body(b'data: {"delta":"hi"}\n\n')
         capture.feed_body(b"data: [DONE]\n\n")
         capture.finalize()
@@ -82,13 +84,15 @@ class TestFullCycle:
         assert trace["context"]["streaming"] is True
         assert trace["request"]["method"] == "POST"
         assert trace["request"]["body"] == '{"model":"gpt-4"}'
+        assert trace["request"]["headers"]["X-Location"] == "Zürich"
+        assert trace["response"]["headers"]["X-Location"] == "Zürich"
         assert trace["response"]["status_code"] == 429
         # Streamed or not, success or error: the whole raw body in one response.
         assert trace["response"]["body"] == 'data: {"delta":"hi"}\n\ndata: [DONE]\n\n'
         assert "stream" not in trace
         assert isinstance(trace["duration_ms"], int)
 
-    @pytest.mark.parametrize("content_encoding", ["gzip", "x-unsupported"])
+    @pytest.mark.parametrize("content_encoding", ["gzip", "x-unsupported", "inconnu-été"])
     def test_undecodable_content_encoding_keeps_the_received_body(
         self, recorder, store, content_encoding
     ):

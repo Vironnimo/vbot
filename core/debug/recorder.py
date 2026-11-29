@@ -137,7 +137,7 @@ class _TraceCapture:
         self._request_body = request_body
         self._request_body_chunks: list[bytes] = []
         self._request_body_bytes = 0
-        self._request_encoding = httpx.Headers(headers).get("content-encoding")
+        self._request_encoding = _content_encoding(headers)
         self._response: dict[str, Any] | None = None
         self._error: dict[str, str] | None = None
         self._body_chunks: list[bytes] = []
@@ -151,7 +151,7 @@ class _TraceCapture:
             "headers": redact_headers(headers),
             "body": None,
         }
-        self._content_encoding = httpx.Headers(headers).get("content-encoding")
+        self._content_encoding = _content_encoding(headers)
 
     def feed_body(self, chunk: bytes) -> None:
         """Accumulate one raw response body chunk as it is read, up to the body limit."""
@@ -290,6 +290,14 @@ class _TraceCapture:
         }
 
 
+def _content_encoding(headers: dict[str, str]) -> str | None:
+    # The transport already decoded these headers, including non-ASCII field values.
+    return (
+        ", ".join(value for key, value in headers.items() if key.lower() == "content-encoding")
+        or None
+    )
+
+
 def _decode_content(body: bytes, content_encoding: str | None) -> bytes:
     """Undo a response ``Content-Encoding`` exactly as httpx does for the Adapter.
 
@@ -297,7 +305,7 @@ def _decode_content(body: bytes, content_encoding: str | None) -> bytes:
     Adapter. Bytes that fail to decode are kept raw: the trace then shows
     what arrived, and the Adapter meets the same decoding error.
     """
-    if not content_encoding:
+    if not content_encoding or not content_encoding.isascii():
         return body
     try:
         return httpx.Response(
