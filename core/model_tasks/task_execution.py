@@ -35,7 +35,7 @@ from core.utils.retry import caller_owns_retries, compute_retry_delay
 from core.utils.workers import BoundedWorkerPool
 
 JsonObject = dict[str, Any]
-_TASK_BINDING_WORKERS = BoundedWorkerPool(name="task-binding", max_workers=4)
+TASK_BINDING_WORKERS = BoundedWorkerPool(name="task-binding", max_workers=4)
 _LOGGER = get_logger("model_tasks.recovery")
 _sleep = asyncio.sleep
 _clock = time.monotonic
@@ -334,10 +334,10 @@ class TaskBindingResolver:
         A settings snapshot applies for the whole operation.
         """
         if bindings is None:
-            primary = await _TASK_BINDING_WORKERS.run(self.binding_for, task_type)
+            primary = await TASK_BINDING_WORKERS.run(self.binding_for, task_type)
             bindings = (primary, *getattr(primary, "fallbacks", ()))
         if len(bindings) == 1:
-            resolved = await _TASK_BINDING_WORKERS.run(self.resolve_binding, bindings[0])
+            resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, bindings[0])
             try:
                 return await operation(TaskAttempt(*resolved))
             except TaskCandidateMismatchError as exc:
@@ -355,7 +355,7 @@ class TaskBindingResolver:
             for number in range(attempts):
                 attempt = None
                 try:
-                    resolved = await _TASK_BINDING_WORKERS.run(self.resolve_binding, binding)
+                    resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, binding)
                     attempt = TaskAttempt(*resolved)
                     with caller_owns_retries():
                         result = await operation(attempt)
@@ -462,7 +462,7 @@ class TaskBindingResolver:
         self, task_type: str
     ) -> tuple[TaskModelBinding, JsonObject, TaskModelTargetRef]:
         """Resolve current Settings and credential gates off the Event Loop."""
-        return await _TASK_BINDING_WORKERS.run(self.resolve, task_type)
+        return await TASK_BINDING_WORKERS.run(self.resolve, task_type)
 
     def binding_for(self, task_type: str) -> TaskModelBinding:
         try:
