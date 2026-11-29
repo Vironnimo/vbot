@@ -13,6 +13,7 @@ from core.channels.adapter import (
     RunButtonBinding,
     bound_run_callback_data,
 )
+from core.channels.platforms import call_transport
 from core.chat.messages import ReplySurface
 from core.extensions import InteractionButton
 from core.sessions import SessionAddress
@@ -191,12 +192,15 @@ async def send(
                 # The binding belongs to this attempt and is discarded below.
                 raise ChannelError("The Channel connection changed while preparing delivery")
         sending = True
-        await adapter.send(
+        await call_transport(
+            service._connections.active_engine(normalized_id).config,
+            adapter.send,
             normalized_message,
             platform_target,
             files=normalized_files,
             thread_id=thread_id,
             buttons=outbound_buttons,
+            possibly_delivered=True,
         )
     except BaseException as error:
         # Once the adapter started sending, only a failure that shows nothing was
@@ -333,9 +337,10 @@ async def record_outbound_note(
     """
     normalized_id = _normalize_channel_id(channel_id)
     _check_chat_target(platform_target, thread_id)
-    adapter = service._connections.active_adapter(normalized_id)
     _check_expected_identity(service, normalized_id, expected_agent_id, expected_platform)
-    route = await adapter.ensure_outbound_session(platform_target, thread_id=thread_id)
+    route = await service.ensure_outbound_session(
+        normalized_id, platform_target, thread_id=thread_id
+    )
     if route.session_id == skip_session_id:
         return False
     chat_sessions = service._chat_sessions

@@ -34,7 +34,12 @@ from core.channels.config import (
 )
 from core.channels.engine import ChannelConversationEngine
 from core.channels.mail import InboundMailSink
-from core.channels.platforms import ChannelAdapterContext, ChannelAdapterFactory, ChannelPlatforms
+from core.channels.platforms import (
+    ChannelAdapterContext,
+    ChannelAdapterFactory,
+    ChannelPlatforms,
+    call_transport,
+)
 from core.channels.state import RUN_BUTTON_PRUNE_BATCH_SIZE, ChannelStateStore
 from core.channels.storage import ChannelStorage
 from core.chat.messages import ReplySurface
@@ -275,7 +280,13 @@ class ChannelService:
         return self._connections.failure_reason(channel_id)
 
     def denied_chats(self, channel_id: str) -> list[DeniedChatFacts]:
-        return self._connections.denied_chats(channel_id)
+        """Read the adapter's local snapshot synchronously."""
+        adapter = self._connections.adapter(_normalize_channel_id(channel_id))
+        return adapter.denied_chats() if adapter is not None else []
+
+    async def denied_chats_async(self, channel_id: str) -> list[DeniedChatFacts]:
+        """Read a status snapshot without waiting on a blocked platform on the Event Loop."""
+        return await self._connections.denied_chats(channel_id)
 
     @property
     def database(self) -> Database:
@@ -300,6 +311,7 @@ class ChannelService:
 
         pending_tasks = _unique_pending_tasks(tasks)
         if pending_tasks:
+            await self._connections.finish_extension_stops()
             await asyncio.gather(*pending_tasks, return_exceptions=True)
         # Runs still own their Session leases until Runtime stops Chat next.
         # The inbox is durable; never wait for those leases during shutdown.
@@ -424,7 +436,12 @@ class ChannelService:
         if not isinstance(platform_target, str) or not platform_target:
             raise ChannelConfigError("platform_target must be a non-empty string")
         adapter = self._connections.active_adapter(normalized_id)
-        return await adapter.ensure_outbound_session(platform_target, thread_id=thread_id)
+        return await call_transport(
+            self._connections.active_engine(normalized_id).config,
+            adapter.ensure_outbound_session,
+            platform_target,
+            thread_id=thread_id,
+        )
 
     def list_channels(self) -> list[ChannelConfig]:
         """Return all persisted channels, enabled and disabled.
@@ -817,11 +834,15 @@ class ChannelService:
             tool_catalog=self._tool_catalog,
         )
 
-    def _create_adapter(self, config: ChannelConfig) -> ChannelAdapter:
+    def _create_adapter(self, config: ChannelConfig, *, validation: bool = False) -> ChannelAdapter:
         return self._platforms.create(
             config,
             ChannelAdapterContext(
-                engine=self._connections.engine_for(config),
+                # Constructors can attach their transport before discovering a
+                # missing credential. A preflight must never detach live replies.
+                engine=self._new_engine(config)
+                if validation
+                else self._connections.engine_for(config),
                 credential_resolver=self._credential_resolver,
                 attachment_store=self._attachment_store,
                 state_dir=self._channel_root / config.id,
@@ -1088,7 +1109,7 @@ class ChannelService:
             return
         if _get_running_loop_or_none() is None:
             return
-        self._create_adapter(config)
+        self._create_adapter(config, validation=True)
 
     def _validate_agent_exists(self, agent_id: str) -> None:
         """Require one of the user's Agents; a built-in Agent never serves a Channel."""

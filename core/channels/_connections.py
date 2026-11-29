@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from functools import partial
 
+from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels.adapter import (
     ChannelAdapter,
     DeniedChatFacts,
@@ -22,12 +23,17 @@ from core.channels.config import (
 )
 from core.channels.engine import ChannelConversationEngine
 from core.channels.storage import ChannelStorage
+from core.extensions._callback_tasks import extension_task_context
+from core.extensions._callbacks import invoke_isolated_handler
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 _ADAPTER_RESTART_INITIAL_DELAY_SECONDS = 1.0
 _ADAPTER_RESTART_MAX_DELAY_SECONDS = 30.0
 _ADAPTER_RESTART_MAX_RETRIES = 3
 _ADAPTER_HEALTHY_RUN_RESET_SECONDS = 300.0
+_EXTENSION_STOP_GRACE_SECONDS = 15.0
+_EXTENSION_STATUS_TIMEOUT_SECONDS = 1.0
 
 
 @dataclass
@@ -74,6 +80,8 @@ class ChannelConnections:
         self._adapter_tasks: dict[str, asyncio.Task[None]] = {}
         self._adapter_task_created: dict[str, float] = {}
         self._adapter_stop_tasks: dict[str, asyncio.Task[None]] = {}
+        self._extension_drains: dict[str, tuple[asyncio.Task[None], asyncio.Future[None]]] = {}
+        self._status_conditions = LoggedConditions()
         self._adapter_restart_attempts: dict[str, int] = {}
         self._adapter_restart_tasks: dict[str, asyncio.Task[None]] = {}
         self._draining_restarts: set[asyncio.Task[None]] = set()
@@ -97,6 +105,22 @@ class ChannelConnections:
 
     def stopping(self, channel_id: str) -> asyncio.Task[None] | None:
         return self._adapter_stop_tasks.get(channel_id)
+
+    async def finish_extension_stops(self) -> None:
+        """During service shutdown, let an overdue Extension drain outlive its waiter only."""
+        drains = self._extension_drains.copy()
+        if not drains:
+            return
+        _, overdue = await asyncio.wait(
+            [task for task, _ in drains.values()], timeout=_EXTENSION_STOP_GRACE_SECONDS
+        )
+        for channel_id, (task, waiter) in drains.items():
+            if task in overdue:
+                _LOGGER.warning(
+                    "Channel adapter exceeded its shutdown deadline (channel=%s)", channel_id
+                )
+                waiter.cancel()
+                task.cancel()
 
     def supervises(self, channel_id: str) -> bool:
         return (
@@ -233,6 +257,9 @@ class ChannelConnections:
         if existing_task is not None and existing_task.done():
             self._adapter_tasks.pop(normalized_id, None)
             self._adapters.pop(normalized_id, None)
+        drain = self._extension_drains.get(normalized_id)
+        if drain is not None and not drain[0].done():
+            raise ChannelError(f"Previous Channel adapter is still stopping: {normalized_id}")
 
         if not config.enabled:
             return
@@ -261,10 +288,20 @@ class ChannelConnections:
             engine.start()
 
         adapter = self._create_adapter(config)
-        adapter.observe_connection(partial(self._on_adapter_connected, normalized_id, adapter))
-        task = loop.create_task(
-            self._run_adapter(normalized_id, adapter, engine), name=f"channel:{normalized_id}"
-        )
+        with extension_task_context(
+            None if config.platform in ALLOWED_CHANNEL_PLATFORMS else config.platform
+        ):
+            try:
+                adapter.observe_connection(
+                    partial(self._on_adapter_connected, normalized_id, adapter)
+                )
+            except (asyncio.CancelledError, SystemExit) as error:
+                raise ChannelConfigError(
+                    f"Channel adapter setup aborted: {normalized_id}"
+                ) from error
+            task = loop.create_task(
+                self._run_adapter(normalized_id, adapter, engine), name=f"channel:{normalized_id}"
+            )
         self._adapters[normalized_id] = adapter
         self._connected_channels.discard(normalized_id)
         self._adapter_tasks[normalized_id] = task
@@ -298,8 +335,20 @@ class ChannelConnections:
                 task.cancel()
             loop = _get_running_loop_or_none()
             if loop is not None:
+                drain: asyncio.Future[None] | None = task if running else None
+                if (
+                    task is not None
+                    and running
+                    and engine is not None
+                    and engine.config.platform not in ALLOWED_CHANNEL_PLATFORMS
+                ):
+                    # A reload/config change still awaits the real task. Only
+                    # service shutdown can stop waiting, then retire the engine.
+                    drain = asyncio.shield(task)
+                    self._extension_drains[normalized_id] = (task, drain)
+                    task.add_done_callback(partial(self._on_extension_drained, normalized_id))
                 stop_task = loop.create_task(
-                    self._await_adapter_shutdown(normalized_id, task if running else None, engine),
+                    self._await_adapter_shutdown(normalized_id, drain, engine),
                     name=f"channel:{normalized_id}:stop",
                 )
                 self._adapter_stop_tasks[normalized_id] = stop_task
@@ -311,6 +360,17 @@ class ChannelConnections:
                     self._on_stop_task_done(channel, completed_task)
 
                 stop_task.add_done_callback(on_stop_done)
+
+    def _on_extension_drained(self, channel_id: str, task: asyncio.Task[None]) -> None:
+        drain = self._extension_drains.get(channel_id)
+        if drain is not None and drain[0] is task:
+            del self._extension_drains[channel_id]
+            if drain[1].cancelled() and not task.cancelled() and (error := task.exception()):
+                _LOGGER.error(
+                    "Detached Channel adapter shutdown failed (channel=%s)",
+                    channel_id,
+                    exc_info=error,
+                )
 
     def has_active_channels(self) -> bool:
         """Return whether at least one channel adapter task is currently running."""
@@ -335,7 +395,7 @@ class ChannelConnections:
             return None
         return self._failure_reasons.get(normalized_id)
 
-    def denied_chats(self, channel_id: str) -> list[DeniedChatFacts]:
+    async def denied_chats(self, channel_id: str) -> list[DeniedChatFacts]:
         """Return one channel's recently allowlist-denied inbound chats.
 
         Empty when the channel is not running: the log lives on the adapter
@@ -345,17 +405,61 @@ class ChannelConnections:
         adapter = self._adapters.get(normalized_id)
         if adapter is None:
             return []
-        return adapter.denied_chats()
+        config = self.active_engine(normalized_id).config
+        if config.platform in ALLOWED_CHANNEL_PLATFORMS:
+            return adapter.denied_chats()
+
+        def read_entries() -> list[DeniedChatFacts]:
+            entries = adapter.denied_chats()
+            if not isinstance(entries, list):
+                raise TypeError("invalid denied-chat report")
+            facts = []
+            for entry in entries:
+                if (
+                    not isinstance(entry, DeniedChatFacts)
+                    or not isinstance(entry.chat_id, str)
+                    or entry.kind not in ("direct", "group")
+                    or not isinstance(entry.display_name, str | None)
+                    or not isinstance(entry.last_seen_at, str)
+                    or type(entry.count) is not int
+                ):
+                    raise TypeError("invalid denied-chat entry")
+                facts.append(
+                    DeniedChatFacts(
+                        entry.chat_id,
+                        entry.kind,
+                        entry.display_name,
+                        entry.last_seen_at,
+                        entry.count,
+                    )
+                )
+            return facts
+
+        try:
+            entries = await invoke_isolated_handler(
+                read_entries,
+                extension_name=f"Channel status {normalized_id}",
+                description="denied chats",
+                timeout_seconds=_EXTENSION_STATUS_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            if self._status_conditions.started(normalized_id):
+                _LOGGER.warning(
+                    "Channel denied-chat status unavailable (channel=%s error_type=%s)",
+                    normalized_id,
+                    type(error).__name__,
+                )
+            return []
+        if self._status_conditions.ended(normalized_id):
+            _LOGGER.info("Channel denied-chat status recovered (channel=%s)", normalized_id)
+        return entries if self._adapters.get(normalized_id) is adapter else []
 
     def mark_failed(self, channel_id: str, reason: str) -> None:
         self._failed_channels.add(channel_id)
         self._failure_reasons[channel_id] = reason
 
     def engine_for(self, config: ChannelConfig) -> ChannelConversationEngine:
-        """The started Channel's engine for its configuration, else an unstarted one.
-
-        An adapter built only to validate a configuration gets an engine of its own.
-        """
+        """The started Channel's engine for its configuration, else an unstarted one."""
         engine = self._engines.get(config.id)
         if engine is not None and engine.config == config:
             return engine
@@ -379,7 +483,7 @@ class ChannelConnections:
     async def _await_adapter_shutdown(
         self,
         channel_id: str,
-        task: asyncio.Task[None] | None,
+        task: asyncio.Future[None] | None,
         engine: ChannelConversationEngine | None,
     ) -> None:
         """Wait for the adapter to stop, then end the Channel's engine."""
@@ -494,12 +598,18 @@ class ChannelConnections:
     ) -> None:
         try:
             await adapter.start()
+        except SystemExit as error:
+            raise ChannelError(f"Channel adapter start aborted: {channel_id}") from error
         finally:
             # Replies wait for the next adapter instead of failing on this one.
             engine.set_connected(False)
             try:
-                await adapter.stop()
-            except Exception as error:
+                if engine.config.platform in ALLOWED_CHANNEL_PLATFORMS:
+                    await adapter.stop()
+                else:
+                    async with asyncio.timeout(_EXTENSION_STOP_GRACE_SECONDS):
+                        await adapter.stop()
+            except (Exception, SystemExit) as error:
                 _LOGGER.error(
                     "Channel adapter stop failed for channel=%s: %s",
                     channel_id,

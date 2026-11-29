@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
+from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels.adapter import (
     ConversationFacts,
     PendingReply,
@@ -20,9 +21,11 @@ from core.channels.adapter import (
     owed_reply_attempt,
 )
 from core.channels.config import ChannelError
+from core.channels.platforms import call_transport
 from core.chat.content_blocks import ContentBlock
 from core.chat.messages import MessageSender, ReplySurface
 from core.database import DatabaseUnavailableError
+from core.extensions._callbacks import invoke_isolated_handler
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
     COMPACTION_COMPLETED_EVENT,
@@ -636,10 +639,23 @@ class ChannelReplies:
                     send_kwargs["buttons"] = buttons
                 if claimed and run_answer:
                     with owed_reply_attempt():
-                        await transport.send_text(reply_plan.platform_target, text, **send_kwargs)
+                        await call_transport(
+                            self._config,
+                            transport.send_text,
+                            reply_plan.platform_target,
+                            text,
+                            possibly_delivered=True,
+                            **send_kwargs,
+                        )
                 else:
                     await retry_async(
-                        transport.send_text, reply_plan.platform_target, text, **send_kwargs
+                        call_transport,
+                        self._config,
+                        transport.send_text,
+                        reply_plan.platform_target,
+                        text,
+                        possibly_delivered=True,
+                        **send_kwargs,
                     )
             except asyncio.CancelledError:
                 raise
@@ -720,11 +736,14 @@ class ChannelReplies:
             return
         try:
             await retry_async(
+                call_transport,
+                self._config,
                 transport.send_text,
                 reply_plan.platform_target,
                 text,
                 reply_to_message_id=reply_plan.reply_to_message_id,
                 thread_id=reply_plan.thread_id,
+                possibly_delivered=True,
             )
         except asyncio.CancelledError:
             raise
@@ -737,7 +756,9 @@ class ChannelReplies:
         if transport is None or self._stopped or message_id is None:
             return False
         try:
-            return await transport.delete_message(platform_target, message_id)
+            return await call_transport(
+                self._config, transport.delete_message, platform_target, message_id
+            )
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -772,8 +793,40 @@ class ChannelReplies:
         if transport is None or not self._connected.is_set():
             yield
             return
-        async with transport.activity_indicator(reply_plan.platform_target, reply_plan.thread_id):
+        if self._config.platform in ALLOWED_CHANNEL_PLATFORMS:
+            async with transport.activity_indicator(
+                reply_plan.platform_target, reply_plan.thread_id
+            ):
+                yield
+            return
+
+        # A typing indicator is optional. Keep its context manager on one task
+        # so a slow enter or a broken exit cannot hold the command or Run reply.
+        finished = asyncio.Event()
+
+        async def indicate() -> None:
+            async with transport.activity_indicator(
+                reply_plan.platform_target, reply_plan.thread_id
+            ):
+                await finished.wait()
+
+        indicator = asyncio.create_task(
+            invoke_isolated_handler(
+                indicate,
+                extension_name=f"Channel activity {self._config.id}",
+                description="activity indicator",
+            )
+        )
+        try:
             yield
+        finally:
+            finished.set()
+            try:
+                await asyncio.wait((indicator,), timeout=1.0)
+            finally:
+                if not indicator.done():
+                    indicator.cancel()
+                await asyncio.gather(indicator, return_exceptions=True)
 
     def spawn(self, work: Coroutine[Any, Any, Any]) -> bool:
         """Run engine-owned work that stop cancels; refused once the engine stopped."""
@@ -814,7 +867,14 @@ class ChannelReplies:
 
     def platform_display_name(self) -> str:
         transport = self._transport
-        return transport.platform_display_name if transport is not None else self._config.platform
+        if transport is not None:
+            try:
+                name = transport.platform_display_name
+                if isinstance(name, str) and name.strip():
+                    return name
+            except Exception, asyncio.CancelledError, SystemExit:
+                pass
+        return self._config.platform
 
 
 def _log_failed_reply(reply_plan: ReplyPlanFacts, error: Exception) -> None:

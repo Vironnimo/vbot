@@ -6,13 +6,20 @@ import asyncio
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 from telegram.error import ChatMigrated
 
-from core.channels import ChannelConfigError, ChannelError, ChannelNotFoundError, ChannelStorage
+from core.channels import (
+    ChannelAdapterContext,
+    ChannelConfig,
+    ChannelConfigError,
+    ChannelError,
+    ChannelNotFoundError,
+    ChannelStorage,
+)
 from core.channels import _delivery as delivery_module
 from core.channels.adapter import RouteFacts, parse_bound_run_callback_data
 from core.channels.channels import ChannelService
@@ -108,6 +115,51 @@ async def test_send_reaches_the_running_adapter_after_validating_buttons(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "exit", "cancelled"])
+async def test_unconfirmed_extension_send_is_not_repeated_or_propagated_to_another_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    adapters = {channel_id: BlockingAdapter() for channel_id in ("one", "two")}
+    for channel_id in adapters:
+        ChannelStorage(tmp_path).save(make_config(channel_id, platform="matrix"))
+    service = make_service(tmp_path)
+    service.register_platform(object(), "matrix", "Matrix", lambda config, _: adapters[config.id])
+    release = asyncio.Event()
+    attempts = []
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        attempts.append(args)
+        if failure == "exit":
+            raise SystemExit
+        if failure == "cancelled":
+            raise asyncio.CancelledError
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    monkeypatch.setattr(adapters["one"], "send", broken)
+    monkeypatch.setattr("core.channels.platforms._EXTENSION_IO_TIMEOUT_SECONDS", 0)
+    try:
+        service.start()
+        await adapters["one"].started.wait()
+        with pytest.raises(ChannelError) as error:
+            await service.send("one", "Hello", "room")
+        assert error.value.possibly_delivered and not error.value.retryable
+        if failure == "timeout":
+            with pytest.raises(ChannelError) as busy:
+                await service.send("one", "Another message", "room")
+            assert not busy.value.possibly_delivered and busy.value.retryable
+        await service.send("two", "Hello", "room")
+        assert adapters["two"].sent_messages == [("Hello", "room")]
+        assert len(attempts) == 1
+    finally:
+        release.set()
+        await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
 async def test_completion_run_relays_to_persisted_channel_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -150,6 +202,51 @@ async def test_completion_run_relays_to_persisted_channel_target(
         service.close()
 
     assert adapter.replies == [("12345", "77", "Done.")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_platform_preflight_and_activity_indicator_leave_live_replies_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ChannelStorage(tmp_path).save(make_config("team", platform="matrix"))
+    sessions = _origin_sessions(tmp_path)
+    service = make_service(tmp_path, chat_sessions=sessions)
+    original = BlockingAdapter()
+    created = 0
+    indicator_called = asyncio.Event()
+
+    def broken_indicator(*args: Any) -> Any:
+        indicator_called.set()
+        raise SystemExit
+
+    def factory(config: ChannelConfig, context: ChannelAdapterContext) -> BlockingAdapter:
+        nonlocal created
+        created += 1
+        if created == 1:
+            context.engine.attach(cast(Any, original))
+            return original
+        context.engine.attach(cast(Any, BlockingAdapter()))
+        raise ChannelConfigError("Missing replacement credential")
+
+    monkeypatch.setattr(original, "activity_indicator", broken_indicator)
+    service.register_platform(object(), "matrix", "Matrix", factory)
+    try:
+        service.start()
+        await original.started.wait()
+        with pytest.raises(ChannelConfigError):
+            await service.restart_channel("team")
+        run = Run(run_id="local-report", agent_id="assistant", session_id="origin-session")
+        run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Done."}})
+        run.mark_completed("Done.")
+        await service.relay_run_to_chat(run, "team", "room")
+        await asyncio.wait_for(
+            settle_replies(service._connections.active_engine("team")), timeout=1
+        )
+        assert indicator_called.is_set()
+        assert original.replies == [("room", None, "Done.")]
+    finally:
+        await service.aclose()
+        service.close()
 
 
 @pytest.mark.parametrize(
@@ -307,8 +404,12 @@ async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboar
     service = make_service(tmp_path, chat_sessions=_origin_sessions(tmp_path))
     bot = make_bot()
     monkeypatch.setattr(TelegramChannelAdapter, "_require_bot", lambda _self: bot)
-    adapter = service._create_adapter(config)
-    monkeypatch.setattr(service._connections, "active_adapter", lambda _id: adapter)
+
+    async def hold_polling(_adapter: TelegramChannelAdapter) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr(TelegramChannelAdapter, "start", hold_polling)
+    service.start()
 
     async def send(**payload: Any) -> None:
         if payload["chat_id"] == -500:
@@ -379,7 +480,7 @@ async def test_replacing_the_adapter_after_binding_refuses_the_prepared_send(
         result = await run_async(function, *args, **kwargs)
         if function is delivery_module._bind_run_buttons:
             assert _saved_run_button_ids(service, "tg-assistant")
-            monkeypatch.setattr(service, "_create_adapter", lambda _config: replacement)
+            monkeypatch.setattr(service, "_create_adapter", lambda _config, **_kwargs: replacement)
             assert await service.restart_channel("tg-assistant")
             await replacement.started.wait()
         return result
