@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -234,7 +237,9 @@ async def test_a_missing_file_without_similar_names_names_the_listing_call(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_directory_is_listed_and_paged_without_being_stamped(tmp_path: Path) -> None:
+async def test_a_directory_is_listed_and_paged_without_being_stamped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     folder = tmp_path / "folder"
     (folder / "Sub").mkdir(parents=True)
     # Sizes: bytes below 1 KB, one decimal below 10 units, whole units from 10 up.
@@ -267,6 +272,21 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(tmp_path: P
     assert first["data"]["next_offset"] == 4
     for complete in (listing, last, nothing):
         assert "next_offset" not in complete["data"]
+
+    # Entry metadata can disappear or become unreadable after the directory scan.
+    unavailable = [
+        SimpleNamespace(
+            name=name,
+            path=str(folder / name),
+            is_dir=Mock(side_effect=cause),
+            stat=Mock(side_effect=cause),
+        )
+        for name, cause in (("gone", FileNotFoundError), ("private", PermissionError))
+    ]
+    monkeypatch.setattr(
+        read_module, "os", SimpleNamespace(scandir=lambda _: nullcontext(unavailable))
+    )
+    assert content(await read(tmp_path, {"path": "folder"})).splitlines()[1:] == ["gone", "private"]
 
 
 @pytest.mark.asyncio

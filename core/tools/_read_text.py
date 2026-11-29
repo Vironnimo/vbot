@@ -993,7 +993,7 @@ def _matching_lines(
 
 class ListingStat(Protocol):
     @property
-    def st_size(self) -> int: ...
+    def st_size(self) -> int | None: ...
 
 
 class ListingEntry(Protocol):
@@ -1066,7 +1066,7 @@ def _with_size(name: str, entry: ListingEntry) -> str:
         size = entry.stat().st_size
     except OSError:
         return name
-    return f"{name}  {_size_text(size)}"
+    return name if size is None else f"{name}  {_size_text(size)}"
 
 
 def _size_text(size: int) -> str:
