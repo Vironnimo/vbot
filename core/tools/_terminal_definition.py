@@ -63,14 +63,17 @@ _LOG_RETENTION_HOURS = int(
 _SHELL_NAME = model_tool_name(BASH_TOOL_NAME)
 
 
-def _terminal_description(*, shell: str | None) -> str:
+def _terminal_description(*, shell: str | None, ssh: bool = False) -> str:
     """The description for one request: the shell Tool's name when offered."""
     sentences = [
         "Start and operate interactive programs on the selected computer, such as REPLs, TUIs and "
         "coding-agent CLIs."
     ]
     if shell:
-        sentences.append(f"On the server, run all other commands, servers included, with {shell}.")
+        computer = "SSH host" if ssh else "server"
+        sentences.append(
+            f"On the {computer}, run all other commands, servers included, with {shell}."
+        )
     sentences.append("A program keeps running after your turn ends, until it exits or is stopped.")
     sentences.append(
         "In screens, ⟦ and ⟧ mark reverse-video text, such as a selection or a drawn cursor, "

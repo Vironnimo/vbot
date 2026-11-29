@@ -40,11 +40,13 @@ class ConversationController:
         agent: str | None,
         session: str | None,
         project: str | None,
+        ssh_directory: dict[str, str] | None = None,
     ) -> None:
         self.app = app
         self.initial_agent = agent
         self.initial_session = session
         self.initial_project = project
+        self.initial_ssh = ssh_directory
         self.views: dict[tuple[str, str | None, bool, str | None], Conversation] = {}
         self.backstack: list[Conversation] = []
         self.roster: list[tuple[str, str]] = []
@@ -68,19 +70,25 @@ class ConversationController:
             await self.load_roster()
         agent = self.initial_agent
         if agent is None:
-            if len(self.roster) == 1:
-                agent = self.roster[0][1]
+            available = (
+                [entry for entry in self.roster if "@" not in entry[1]]
+                if self.initial_ssh is not None
+                else self.roster
+            )
+            if len(available) == 1:
+                agent = available[0][1]
             else:
-                agent = await self.app.push_screen_wait(Picker("Choose an Agent", self.roster))
+                agent = await self.app.push_screen_wait(Picker("Choose an Agent", available))
         if agent:
             session = self.initial_session
-            if session is None and self.initial_project is None:
+            if session is None and self.initial_project is None and self.initial_ssh is None:
                 known = next((row for row in self.agents if row["id"] == agent), {})
                 session = known.get("current_session_id")
             view = Conversation(
                 agent,
                 session=session,
                 project=self.initial_project,
+                ssh_directory=self.initial_ssh,
                 project_selected=self.initial_project is not None,
             )
             await self.open(view)
@@ -283,6 +291,7 @@ class ConversationController:
         session = summary.get("session") or {}
         view.title = session.get("title") or session.get("auto_title") or ""
         view.project = session.get("working_project_id")
+        view.ssh_directory = session.get("ssh_directory")
         view.overrides = session.get("agent_overrides") or {}
         view.parent = session.get("subagent_parent") or view.parent
         view.local_unread_count = session.get("local_unread_count") or 0

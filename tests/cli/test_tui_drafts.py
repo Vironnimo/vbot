@@ -19,11 +19,15 @@ from core.config_validation import JsonConfigValidationError
 from tests.cli.test_tui import Server
 
 
-def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ssh", [None, {"host": "buildbox", "path": "/srv/repo"}])
+def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(
+    tmp_path: Path, ssh: dict[str, str] | None
+) -> None:
     store = DraftStore("http://localhost:8420/", directory=tmp_path)
     assert store.load() == {}
     view = Conversation(
-        "main@project",
+        "main@project" if ssh is None else "main",
+        ssh_directory=ssh,
         draft="Pending text",
         uncertain=True,
         pending_session_id="ses_example",
@@ -47,6 +51,10 @@ def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(tmp_
     reopened = DraftStore("http://localhost:8420", directory=tmp_path)
     restored = restore_draft(view.draft_id, reopened.load()[view.draft_id])
     assert draft_record(restored) == record
+    if ssh is not None:
+        assert restored.params(draft=True, files=True)["ssh_directory"] == ssh
+        assert restored.submission("work")["new_session"]["ssh_directory"] == ssh
+        assert restored.key != Conversation("main").key
     restored.draft = "Later text"
     changed = draft_record(restored)
     assert changed is not None

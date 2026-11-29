@@ -105,13 +105,19 @@ def rpc_call(instance: ServerInstance, method: str, params: dict[str, Any]) -> R
 
     request_body = {"method": method, "params": params}
     verify_search = method == "data_store.status" and params.get("verify_search") is True
+    # SSH setup checks the remote directory over both SFTP and a shell before
+    # accepting the mutation. The server bounds its own connection attempts.
+    new_session = params.get("new_session")
+    checking_ssh = "ssh_directory" in params or (
+        isinstance(new_session, dict) and "ssh_directory" in new_session
+    )
     if method in _PROGRESS_PHASES:
         operation_progress(_PROGRESS_PHASES[method])
     elif verify_search:
         operation_progress("Verifying Session search index coverage")
     timeout: httpx.Timeout | float = (
         httpx.Timeout(RPC_TIMEOUT_SECONDS, read=None)
-        if method in _LONG_RUNNING_METHODS or verify_search
+        if method in _LONG_RUNNING_METHODS or verify_search or checking_ssh
         else RPC_TIMEOUT_SECONDS
     )
     url = f"{instance.url}{RPC_PATH}"

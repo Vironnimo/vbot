@@ -210,7 +210,10 @@ class ToolRound:
             agent_model=agent.model,
             agent_thinking_effort=agent.thinking_effort,
             execution_owner=run.execution_owner,
-            cwd=_resolve_tool_cwd(context.project_cwd, workspace),
+            cwd=None
+            if context.ssh_directory
+            else _resolve_tool_cwd(context.project_cwd, workspace),
+            ssh_directory=context.ssh_directory,
             # The owning run's project rides onto every ToolContext so the
             # subagent tool can inherit it; None keeps the identity path.
             project_id=context.project_id,

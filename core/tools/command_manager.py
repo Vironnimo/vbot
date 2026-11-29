@@ -117,6 +117,7 @@ from ._command_types import (
     LogLoss,
     NotRunReason,
     OutputCallback,
+    SshOutputAllowed,
     StopReason,
 )
 from ._interpreter_host import InterpreterHost
@@ -164,6 +165,7 @@ class CommandManager:
         checkpoint_store: CommandCheckpointStore | None = None,
         read_listening: ListeningReader = listening_pids,
         secrets: AgentSecrets | None = None,
+        ssh_output_allowed: SshOutputAllowed | None = None,
     ) -> None:
         """*output_host* cleans the commands' output; by default the manager
         owns one with subinterpreter workers and closes it with itself."""
@@ -184,7 +186,11 @@ class CommandManager:
         self._output_host = output_host or command_output_host()
         self._checkpoints = (
             CommandCheckpoints(
-                checkpoint_store, retention_seconds=retention_seconds, secrets=secrets, sleep=sleep
+                checkpoint_store,
+                retention_seconds=retention_seconds,
+                secrets=secrets,
+                sleep=sleep,
+                ssh_output_allowed=ssh_output_allowed,
             )
             if checkpoint_store
             else None
@@ -193,6 +199,7 @@ class CommandManager:
         self._recovered: dict[str, tuple[CommandReport, float]] = {}
         self._services = CommandServices(
             trigger_service=trigger_service,
+            ssh_output_allowed=ssh_output_allowed,
             monotonic=monotonic,
             sleep=sleep,
             run_blocking=run_blocking,
@@ -387,6 +394,8 @@ class CommandManager:
         request: bytes | PowerShellRequest | None = None,
         warm: bool = True,
         not_run_codes: Mapping[int, NotRunReason] | None = None,
+        ssh_client_cwd: Path | None = None,
+        ssh_host: str | None = None,
         consumed_once_secrets: bool = False,
     ) -> CommandHandle:
         """Start one command in the foreground and return its handle.
@@ -448,6 +457,8 @@ class CommandManager:
                     else not_run_codes or {}
                 ),
                 consumed_once_secrets=consumed_once_secrets,
+                ssh_client_cwd=ssh_client_cwd,
+                ssh_host=ssh_host,
             )
         )
         self._pending[task] = _PendingLaunch(owner, origin_run_id, execution_owner)
@@ -829,6 +840,8 @@ class CommandManager:
         warm: bool,
         not_run_codes: dict[int, NotRunReason],
         consumed_once_secrets: bool,
+        ssh_client_cwd: Path | None,
+        ssh_host: str | None,
     ) -> CommandRecord:
         lease: TemporaryFileLease | None = None
         log_fd: int | None = None
@@ -841,7 +854,8 @@ class CommandManager:
                 if generation_id is None:
                     raise CommandNotStartedError("The Session that owned this command closed")
             try:
-                directory = await self._run_blocking(is_dir_strict, cwd)
+                process_cwd = ssh_client_cwd if ssh_client_cwd is not None else cwd
+                directory = await self._run_blocking(is_dir_strict, process_cwd)
             except OSError as error:
                 raise CommandLaunchError("The workdir could not be checked") from error
             if not directory:
@@ -857,7 +871,7 @@ class CommandManager:
             log_fd = None
             try:
                 process = await self._launcher.launch(
-                    argv, cwd, env, self._process_tracker, request, warm=warm
+                    argv, process_cwd, env, self._process_tracker, request, warm=warm
                 )
             except Exception as error:
                 raise CommandLaunchError(f"The command could not be started: {error}") from error
@@ -887,6 +901,7 @@ class CommandManager:
             command=command,
             description=description,
             workdir=cwd,
+            ssh_host=ssh_host,
             origin_run_id=origin_run_id,
             execution_owner=execution_owner,
             formatter=formatter,

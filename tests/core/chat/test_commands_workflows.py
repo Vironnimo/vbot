@@ -33,8 +33,8 @@ from core.prompts.briefs import learn_brief, reflection_brief
 from core.runs import RunKind
 from core.sessions import (
     AGENT_DEFAULT_PROJECT,
-    SESSION_WORKING_PROJECT_META_KEY,
     SessionAddress,
+    SessionWorkingProject,
     WorkingProjectChoice,
 )
 from core.tools.availability import ToolAccess
@@ -134,9 +134,10 @@ class _NewSessions:
         self.created: list[tuple[str, str | None, WorkingProjectChoice]] = []
         self.working_projects: dict[str, str | None] = {}
 
-    def metadata_value(self, address: SessionAddress, key: str) -> str | None:
-        assert key == SESSION_WORKING_PROJECT_META_KEY
-        return address.project_id or self.working_projects.get(address.session_id)
+    def working_project(self, address: SessionAddress) -> SessionWorkingProject:
+        return SessionWorkingProject(
+            address.project_id or self.working_projects.get(address.session_id)
+        )
 
     def create(
         self,

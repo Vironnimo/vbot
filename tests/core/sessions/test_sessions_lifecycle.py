@@ -177,6 +177,8 @@ def _working_project(manager: ChatSessionManager, address: SessionAddress) -> st
 
 
 def test_a_session_works_in_the_project_it_was_created_with(manager) -> None:
+    from core.computers.ssh import SshDirectory
+
     defaults = {"coder": "alpha"}
     manager.set_agent_default_project(defaults.get)
 
@@ -209,6 +211,26 @@ def test_a_session_works_in_the_project_it_was_created_with(manager) -> None:
             created[0].address, lambda metadata: metadata.update(working_project_id="beta")
         )
     assert _working_project(manager, created[0].address) == "alpha"
+
+    remote = SshDirectory("devbox", "/srv/shop")
+    standalone = manager.create("coder", ssh_directory=remote).address
+    assert manager.working_project(standalone).project_id is None
+    assert manager.working_project(standalone).ssh_directory == remote
+    assert manager.summary(standalone)["ssh_directory"] == remote.to_dict()
+    assert (
+        manager.working_project(asyncio.run(manager.fork(standalone)).address).ssh_directory
+        == remote
+    )
+    for source in (standalone, created[0].address):
+        with pytest.raises(ChatSessionError):
+            manager.mutate_metadata(
+                source, lambda m: m.update(ssh_directory={"host": "other", "path": "/"})
+            )
+    with pytest.raises(ChatSessionError):
+        manager.create("coder", working_project_id="alpha", ssh_directory=remote)
+    target = _address("builder", standalone.session_id, "team")
+    asyncio.run(manager.move(standalone, target))
+    assert manager.working_project(target).ssh_directory is None
 
 
 @pytest.mark.parametrize(

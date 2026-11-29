@@ -10,13 +10,16 @@ cases that share a path share a process.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.tools import _powershell_host
@@ -31,12 +34,49 @@ from core.tools._powershell import (
     powershell_request,
 )
 from core.tools.command_manager import CommandManager, CommandReport, NotRunReason
+from core.tools.shell import ssh_shell_start
 from core.tools.shell_environment import RunIdentity, command_environment
 from tests.directory_links import link_directory
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32" or shutil.which("pwsh") is None, reason="Real PowerShell 7"
 )
+
+
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell 5.1")
+def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_path: Path) -> None:
+    native = shutil.which("powershell.exe")
+    assert native is not None
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    canary = remote / "canary"
+    canary.write_text("preserved", encoding="utf-8")
+    # Exercise the remote side of an actual OpenSSH command without an SSH service.
+    # The small PATH forces the chooser to use the inbox Windows PowerShell.
+    target = SshDirectory("devbox", remote.as_posix(), "windows")
+    start = ssh_shell_start(
+        target,
+        "Get-ChildItem | ForEach-Object { $_.Name }; "
+        "try { Move-Item -LiteralPath (Get-Location).Path -Destination ../moved } "
+        "catch { $_.FullyQualifiedErrorId }; cmd.exe /c exit 13",
+    )
+    assert isinstance(start.request, bytes)
+    result = subprocess.run(
+        [native, *start.argv[-1].split()[1:]],
+        input=start.request,
+        capture_output=True,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": os.pathsep.join(
+                (str(Path(native).parent), str(Path(os.environ["SYSTEMROOT"]) / "System32"))
+            ),
+        },
+        timeout=30,
+    )
+    assert result.returncode == 13, result.stderr
+    assert b"canary" in result.stdout and b"VBotProtectedFolder" in result.stdout
+    assert canary.read_text(encoding="utf-8") == "preserved"
 
 
 async def _run(

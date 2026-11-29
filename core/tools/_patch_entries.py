@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.tools._patch_syntax import _PatchError
+from core.tools._ssh_files import FileStamp, FileTarget, SshFile, SshFiles, content_stamp
 from core.tools._tool_context import PathResolveAccess, UnusablePathError, is_link_entry
 from core.tools.tools import ToolContext
 
@@ -24,7 +25,7 @@ class _Snapshot:
     payload: bytes | None
     mode: int | None = None
     link: str | None = None
-    stamp: tuple[float, int] | None = field(default=None, compare=False)
+    stamp: FileStamp | None = field(default=None, compare=False)
 
     @property
     def exists(self) -> bool:
@@ -34,8 +35,16 @@ class _Snapshot:
 _ABSENT = _Snapshot(None)
 
 
-def _snapshot(path: Path) -> _Snapshot:
+def _snapshot(path: FileTarget) -> _Snapshot:
     try:
+        if isinstance(path, SshFile):
+            remote = path.info(follow_links=False)
+            if stat.S_ISLNK(remote.mode):
+                return _Snapshot(None, link=path.files.client.readlink(str(path)))
+            if not stat.S_ISREG(remote.mode):
+                raise _PatchError("not_a_file", path=path)
+            payload = path.read_bytes()
+            return _Snapshot(payload, stat.S_IMODE(remote.mode), stamp=content_stamp(payload))
         info = path.lstat()
     except FileNotFoundError:
         return _ABSENT
@@ -60,10 +69,15 @@ def _resolve(
     *,
     access: PathResolveAccess,
     follow_final_link: bool = True,
-) -> Path:
+    ssh: SshFiles | None = None,
+) -> FileTarget:
     try:
         if "\x00" in path:
             raise ValueError(path)
+        if ssh is not None:
+            return ssh.resolve(path, access=access, follow_final_link=follow_final_link)
+        if context.ssh_directory is not None:
+            raise RuntimeError("The SSH file connection is unavailable.")
         return context.resolve_path(path, access=access, follow_final_link=follow_final_link)
     except UnusablePathError as error:
         raise _PatchError("invalid_path", path=path, reason=error.reason) from error
@@ -71,17 +85,25 @@ def _resolve(
         raise _PatchError("invalid_path", path=path, reason=str(error)) from error
 
 
-def _entry_path(context: ToolContext, name: str, content: Path, *, destination: bool) -> Path:
+def _entry_path(
+    context: ToolContext,
+    name: str,
+    content: FileTarget,
+    *,
+    destination: bool,
+    ssh: SshFiles | None = None,
+) -> FileTarget:
     """Return the entry a Delete/Move names instead of the file behind a final link.
 
     A move destination keeps its requested final-name spelling, so a rename that
     only changes letter case still names a different entry on Windows.
     """
-    entry = _resolve(context, name, access="write", follow_final_link=False)
-    return entry if destination or is_link_entry(entry) else content
+    entry = _resolve(context, name, access="write", follow_final_link=False, ssh=ssh)
+    linked = entry.is_link() if isinstance(entry, SshFile) else is_link_entry(entry)
+    return entry if destination or linked else content
 
 
-def _renames_entry(source: Path, destination: Path, snapshot: _Snapshot) -> bool:
+def _renames_entry(source: FileTarget, destination: FileTarget, snapshot: _Snapshot) -> bool:
     """Return whether a move must rename the entry instead of copying content.
 
     A link moves as itself. A destination naming the same entry with another
@@ -90,7 +112,9 @@ def _renames_entry(source: Path, destination: Path, snapshot: _Snapshot) -> bool
     return snapshot.link is not None or (source == destination and source.name != destination.name)
 
 
-def _rename_entry(source: Path, destination: Path, before: dict[Path, _Snapshot]) -> None:
+def _rename_entry(
+    source: FileTarget, destination: FileTarget, before: dict[FileTarget, _Snapshot]
+) -> None:
     """Rename ``source`` to ``destination`` after rechecking both entries.
 
     Precondition failures raise ``_PatchError`` before any effect; an ``OSError``
@@ -102,21 +126,35 @@ def _rename_entry(source: Path, destination: Path, before: dict[Path, _Snapshot]
     if destination != source:
         if before[destination].exists:
             raise _PatchError("destination_exists", path=destination)
-    elif os.path.lexists(destination) and not os.path.samestat(
-        os.lstat(source), os.lstat(destination)
+    elif (
+        isinstance(source, Path)
+        and isinstance(destination, Path)
+        and os.path.lexists(destination)
+        and not os.path.samestat(os.lstat(source), os.lstat(destination))
     ):
         # A case-sensitive directory can hold both spellings as distinct files.
         raise _PatchError("destination_exists", path=destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(destination, SshFile):
+        destination.make_parents()
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
     for path, expected in before.items():
         if _snapshot(path) != expected:
             raise _PatchError("file_changed", path=path)
-    os.rename(source, destination)
+    if isinstance(source, SshFile):
+        source.files.client.rename(str(source), str(destination))
+    else:
+        os.rename(source, destination)
 
 
-def _observe_renamed(destination: Path, expected: _Snapshot) -> _Snapshot:
+def _observe_renamed(destination: FileTarget, expected: _Snapshot) -> _Snapshot:
     """Verify a completed rename: same entry, now listed under the new spelling."""
     actual = _snapshot(destination)
-    if actual != expected or destination.name not in os.listdir(destination.parent):
+    entries = (
+        destination.files.client.listdir(str(destination.parent))
+        if isinstance(destination, SshFile)
+        else os.listdir(destination.parent)
+    )
+    if actual != expected or destination.name not in entries:
         raise _PatchError("file_changed", path=destination)
     return actual

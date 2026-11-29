@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.extensions import ExtensionRegistry
 from core.permissions import ApprovalRequirement, PermissionBoundary
 from core.tools.contracts import ToolContractError
@@ -35,7 +36,10 @@ def _registry(tmp_path: Path, body: str, *, active: bool = True) -> ExtensionReg
 async def _review(registry: ExtensionRegistry, context: Any, tmp_path: Path) -> bool:
     return await registry.review_shell(
         context,
-        {"command": "original-command", "workdir": str(tmp_path)},
+        {
+            "command": "original-command",
+            "workdir": context.ssh_directory.path if context.ssh_directory else str(tmp_path),
+        },
         command="original-command",
         shell="powershell",
         cwd=tmp_path,
@@ -55,6 +59,7 @@ async def test_review_cannot_rewrite_the_command_or_its_one_time_approval(tmp_pa
         ),
     )
     context = SimpleNamespace(
+        ssh_directory=SshDirectory("build", "/project", "linux"),
         shell_credential_sources=(("API_TOKEN", "API_TOKEN"),),
         invocation_approved=Mock(return_value=False),
         request_approval=AsyncMock(return_value=True),
@@ -64,6 +69,10 @@ async def test_review_cannot_rewrite_the_command_or_its_one_time_approval(tmp_pa
     call = context.request_approval.await_args
     target = json.loads(call.args[1][0].target)
     assert target["command"] == "original-command"
+    assert target["platform"] == "linux"
+    assert target["evidence"]["ssh_host"] == "build"
+    assert target["cwd"] == "/project"
+    assert call.args[1][0].computer_id == context.ssh_directory.computer_id
     assert target["evidence"]["environment"] == {"PUBLIC_PATH": "original-path"}
     assert target["evidence"]["credential_sources"] == {"API_TOKEN": "API_TOKEN"}
     assert call.kwargs["arguments"]["command"] == "original-command"
@@ -87,6 +96,7 @@ async def test_no_unusable_or_retired_judgment_can_bypass_confirmation(
 ) -> None:
     registry = _registry(tmp_path, body)
     context = SimpleNamespace(
+        ssh_directory=None,
         shell_credential_sources={},
         invocation_approved=Mock(return_value=False),
         registry=registry,
@@ -112,6 +122,7 @@ async def test_inactive_reviewers_and_valid_allows_need_no_confirmation(
 ) -> None:
     registry = _registry(tmp_path, body, active=active)
     context = SimpleNamespace(
+        ssh_directory=None,
         shell_credential_sources={},
         invocation_approved=Mock(return_value=False),
         request_approval=AsyncMock(),
@@ -139,6 +150,7 @@ async def test_caller_cancellation_never_becomes_a_confirmation_request(tmp_path
         ),
     )
     context = SimpleNamespace(
+        ssh_directory=None,
         shell_credential_sources={},
         invocation_approved=Mock(return_value=False),
         entered=asyncio.Event(),

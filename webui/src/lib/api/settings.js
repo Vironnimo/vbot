@@ -505,7 +505,7 @@ export function listProviderRoutingOptions(params = {}, options = {}) {
 // ignored ones included; the recursive index may then come back empty.
 export function listFiles(
   agentId,
-  { sessionId = '', workingProjectId, directory } = {},
+  { sessionId = '', workingProjectId, sshDirectory, directory } = {},
   options = {},
 ) {
   requireNonEmptyString(
@@ -516,6 +516,8 @@ export function listFiles(
   const params = { agent_id: agentId };
   if (sessionId) {
     params.session_id = sessionId;
+  } else if (sshDirectory) {
+    params.ssh_directory = sshDirectory;
   } else if (workingProjectId !== undefined) {
     params.working_project_id = workingProjectId;
   }

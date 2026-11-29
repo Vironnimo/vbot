@@ -213,6 +213,30 @@ class SessionPermissions:
         )
 
 
+def _permission_layers(
+    agent: RuntimeAgent, ceiling: PermissionCeiling | None
+) -> tuple[PermissionRules | None, tuple[PermissionCeiling, ...], PermissionRules | None]:
+    rules = agent.permission_rules
+    ceilings = tuple(item for item in (ceiling, agent.permission_ceiling) if item is not None)
+    extension = (
+        agent.extension_rules if isinstance(agent, TemporaryAgent | OwnedIdentityAgent) else None
+    )
+    return (
+        rules if rules and rules.restricts else None,
+        ceilings,
+        extension if extension and extension.restricts else None,
+    )
+
+
+def require_ssh_prompt_access(agent: RuntimeAgent, ceiling: PermissionCeiling | None) -> None:
+    """Check effective Agent rules before opening an SSH Project for a Model request."""
+    if any(_permission_layers(agent, ceiling)):
+        raise ChatError(
+            "An SSH working directory requires Full access for this Agent and Session. "
+            "Choose a local working directory or select Full access in Permissions."
+        )
+
+
 def session_permissions(
     agent: RuntimeAgent,
     *,
@@ -227,16 +251,10 @@ def session_permissions(
     working directory follows Tool path resolution: a temporary Agent's own
     folder, else the Working Project's repository, else the Agent's Workspace.
     """
-    rules = agent.permission_rules
-    if rules is not None and not rules.restricts:
-        rules = None
-    ceilings = tuple(item for item in (ceiling, agent.permission_ceiling) if item is not None)
+    rules, ceilings, extension_rules = _permission_layers(agent, ceiling)
     workspace = Path(agent.workspace) if agent.workspace else None
     workdir: Path
-    extension_rules = None
     if isinstance(agent, TemporaryAgent | OwnedIdentityAgent):
-        if agent.extension_rules is not None and agent.extension_rules.restricts:
-            extension_rules = agent.extension_rules
         workdir = agent.cwd
     elif project_root is not None:
         workdir = project_root
@@ -465,6 +483,7 @@ async def live_run_permission_boundary(
     project_root: Path | None,
     skill_registry: SkillRegistry,
     sources: tuple[Path, ...] = (),
+    ssh_work: bool = False,
     resolved: tuple[int, PermissionInputs, RuntimeAgent] | None = None,
 ) -> RunPermissions:
     """Build a Tool boundary from one configuration revision, including profile resolution.
@@ -481,6 +500,8 @@ async def live_run_permission_boundary(
         else:
             revision, before, agent = resolved
             resolved = None
+        if ssh_work:
+            require_ssh_prompt_access(agent, before.overrides.ceiling())
         permissions = await run_permission_boundary(
             dependencies,
             run,
@@ -548,8 +569,15 @@ def permitted_project_context(
     reaches the System Prompt. *cwd* replaces the Project's directory where the
     Run works elsewhere. Blocking: resolves links.
     """
-    root = cwd if cwd is not None else Path(project.cwd)
-    files = [name for name in project.auto_load if boundary.check_path(root / name, "read") is None]
+    ssh = project.ssh_directory
+    if ssh is not None:
+        root = project.repository_root()
+        files = [] if boundary.restricted else list(project.auto_load)
+    else:
+        root = cwd if cwd is not None else Path(project.cwd)
+        files = [
+            name for name in project.auto_load if boundary.check_path(root / name, "read") is None
+        ]
     return ProjectPromptContext.from_project(
         project.project_id,
         project.display_name,
@@ -557,6 +585,7 @@ def permitted_project_context(
         files,
         memory_workspace=memory_workspace,
         memory_enabled=project.memory_enabled,
+        ssh_directory=ssh,
     )
 
 

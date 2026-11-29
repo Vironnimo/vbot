@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.agents import Agent
 from core.projects import Project, effective_project_allowed_skills
+from core.projects.projects import SshProjectAccessError
 from core.skills._global_scanning import _origin_layers
 from core.skills.authoring import SkillRecord
 from core.skills.policy import SkillPackageRef
@@ -24,6 +25,7 @@ from core.skills.skills import (
     project_skill_origin,
     scan_skill_names,
 )
+from core.utils.ssh_authority import ssh_work_scope
 
 if TYPE_CHECKING:
     from core.skills.runtime import SkillRuntime, _ProjectSkillBundle
@@ -32,6 +34,27 @@ if TYPE_CHECKING:
 class SkillInventory:
     def __init__(self, owner: SkillRuntime) -> None:
         self._owner = owner
+
+    def available_projects(
+        self, scan: SkillScan | None = None, *, candidates: list[Project] | None = None
+    ) -> list[Project]:
+        projects: list[Project] = []
+        for project in self._owner._projects.list() if candidates is None else candidates:
+            try:
+                if project.ssh_directory is None:
+                    with ssh_work_scope(False):
+                        project = self._owner._projects.refresh_sources(
+                            project.project_id, skill_scan=scan
+                        )
+                else:
+                    snapshot = project.cached_repository_root
+                    if snapshot is None:
+                        continue
+                    project = replace(project, source_snapshot=snapshot)
+            except SshProjectAccessError:
+                continue
+            projects.append(project)
+        return projects
 
     def _manager_sources(
         self,
@@ -52,15 +75,11 @@ class SkillInventory:
                 None,
                 project.project_id,
                 "project",
+                f"ssh://{project.ssh_directory.host}{project.source_path(root)}"
+                if project.ssh_directory is not None
+                else None,
             )
-            for project in (
-                [
-                    self._owner._projects.refresh_sources(project.project_id)
-                    for project in self._owner._projects.list()
-                ]
-                if projects is None
-                else projects
-            )
+            for project in (self.available_projects() if projects is None else projects)
             for root in project.skill_roots
         )
         sources.extend(
@@ -73,16 +92,6 @@ class SkillInventory:
         for source in sources:
             unique_sources.setdefault((resolve(source.root), source.owner_id), source)
         return list(unique_sources.values())
-
-    @staticmethod
-    def _manager_entry_id(
-        root: Path,
-        path: Path,
-        owner_id: str | None,
-        resolve: Callable[[Path], Path] = Path.resolve,
-    ) -> str:
-        identity = f"{resolve(root).as_posix()}\0{resolve(path).as_posix()}\0{owner_id or ''}"
-        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
     def _inventoried_package(
         self, entry_id: str, *, loadable_only: bool = False
@@ -101,7 +110,7 @@ class SkillInventory:
                     for diagnostic in registry.invalid_diagnostics()
                 )
             for path, name in packages:
-                if self._manager_entry_id(source.root, path, source.owner_id) == entry_id:
+                if source.entry_id(path) == entry_id:
                     return source, path, name
         raise ValueError("Skill is no longer present in the inventory")
 
@@ -182,10 +191,7 @@ class SkillInventory:
         environment = self._owner._skill_environment(self._owner._storage.load_environment())
         policy = self._owner._policy.load()
         scan = SkillScan()
-        projects = [
-            self._owner._projects.refresh_sources(project.project_id, skill_scan=scan)
-            for project in self._owner._projects.list()
-        ]
+        projects = self.available_projects(scan)
         project_disabled = {
             project.project_id: frozenset(project.skills_project_disabled) for project in projects
         }
@@ -244,7 +250,7 @@ class SkillInventory:
                 status = "disabled"
             owner_shared = policy.shared.get(owner_id, {}) if owner_id else {}
             shared_receivers = owner_shared.get(skill.name, frozenset())
-            entry_id = self._manager_entry_id(root, skill.path, owner_id, scan.resolve)
+            entry_id = source.entry_id(skill.path, scan.resolve)
             if loadable:
                 package_ids.setdefault(skill.path, entry_id)
             editable_scope = (
@@ -266,7 +272,7 @@ class SkillInventory:
             # Policy entries use the visible name; usage must distinguish the
             # concrete loaded directory even when frontmatter names collide.
             package = source.package_ref(skill.path.parent.name) or SkillPackageRef(
-                "folder", skill.path.parent.name, scan.resolve(root).as_posix()
+                "folder", skill.path.parent.name, source.location or scan.resolve(root).as_posix()
             )
             skills.append(
                 {
@@ -477,6 +483,16 @@ class _ManagerSource:
     project_id: str | None
     kind: str
     location: str | None = None
+
+    def entry_id(self, path: Path, resolve: Callable[[Path], Path] = Path.resolve) -> str:
+        if self.kind == "project" and self.location is not None:
+            root = self.location
+            document = f"{root}/{path.relative_to(self.root).as_posix()}"
+        else:
+            root = resolve(self.root).as_posix()
+            document = resolve(path).as_posix()
+        identity = f"{root}\0{document}\0{self.owner_id or ''}"
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
     def package_ref(self, name: str) -> SkillPackageRef | None:
         """The Skill Policy entry that turns this root's package ``name`` off.

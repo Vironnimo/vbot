@@ -12,7 +12,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from core.secrets.agent_secrets import SINK_CLASSES
-from core.tools._tool_context import ToolHandler, ToolPreflight
+from core.tools._tool_context import ToolContext, ToolHandler, ToolPreflight
 from core.tools._tool_display import ToolDisplay
 from core.tools.availability import (
     TOOL_ACTIVATION_CONFIGURABLE,
@@ -191,6 +191,9 @@ class Tool:
     handler_validates_arguments: bool = False
     coerce_arguments: bool = True
     argument_normalizer: Callable[[Any], Any] | None = field(
+        default=None, repr=False, compare=False
+    )
+    contextual_argument_normalizer: Callable[[ToolContext, Any], Any] | None = field(
         default=None, repr=False, compare=False
     )
     definition_profile_resolver: ToolDefinitionProfileResolver | None = field(

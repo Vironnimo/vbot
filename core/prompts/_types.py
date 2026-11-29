@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.agents._types import RuntimeDelegationBinding
+from core.computers.ssh import SshDirectory
 from core.memory import (
     MemoryPromptMode,
     MemoryScope,
@@ -105,7 +106,9 @@ class ProjectPromptContext:
     Passed explicitly into ``build_system_prompt`` (and ``render_project_files``)
     so the prompt domain never imports Project or Agent classes. The caller owns
     where the stable Project id, display name, ``cwd``, and ``auto_load`` come from.
-    ``cwd`` is the Project Workspace; ``auto_load`` is its ordered file list.
+    ``cwd`` is the local repository or the local snapshot of an SSH repository's
+    configuration. ``ssh_directory`` identifies that snapshot's source host and path.
+    ``auto_load`` is the ordered instruction file list.
     ``memory_workspace`` names the data-directory Anchor, never the repository.
     """
 
@@ -115,6 +118,7 @@ class ProjectPromptContext:
     auto_load: tuple[str, ...] = ()
     memory_workspace: Path | None = None
     memory_enabled: bool = True
+    ssh_directory: SshDirectory | None = None
 
     @classmethod
     def from_project(
@@ -126,6 +130,7 @@ class ProjectPromptContext:
         *,
         memory_workspace: str | Path | None = None,
         memory_enabled: bool = True,
+        ssh_directory: SshDirectory | None = None,
     ) -> ProjectPromptContext:
         """Build a prompt context from one Project's presentation fields."""
         return cls(
@@ -135,6 +140,7 @@ class ProjectPromptContext:
             auto_load=tuple(auto_load),
             memory_workspace=Path(memory_workspace) if memory_workspace is not None else None,
             memory_enabled=memory_enabled,
+            ssh_directory=ssh_directory,
         )
 
 

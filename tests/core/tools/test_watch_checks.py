@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from core.automation.cron import CronWatch, WatchCheckError
+from core.computers.ssh import SshDirectory
 from core.permissions import BoundaryContext, PermissionBoundary, PermissionCeiling
 from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress, WorkingProjectChoice
 from core.tools import _public_http as public_http
@@ -107,6 +108,9 @@ def _runner(
             raise LookupError("Session is unavailable")
         return SimpleNamespace(address=address)
 
+    async def working_directory(address: SessionAddress) -> Any:
+        return SimpleNamespace(ssh_directory=None)
+
     return WatchCheckRunner(
         agent_resolver=cast(
             Any,
@@ -114,8 +118,12 @@ def _runner(
                 resolve_agent_async=agent, resolve_working_project_async=working_project
             ),
         ),
-        sessions=cast(Any, SimpleNamespace(get_async=session)),
-        projects=SimpleNamespace(get=lambda _project_id: SimpleNamespace(cwd=str(project_dir))),
+        sessions=cast(
+            Any, SimpleNamespace(get_async=session, working_project_async=working_directory)
+        ),
+        projects=SimpleNamespace(
+            get=lambda _project_id: SimpleNamespace(cwd=str(project_dir), ssh_directory=None)
+        ),
         data_root=tmp_path / "data",
         launcher=PipeLauncher(
             warm=warm, start=cast(Any, launches or _Launches(lambda _shell: None))
@@ -334,6 +342,11 @@ async def test_a_context_command_returns_its_output_with_any_exit_code_within_th
         await runner.run_context_command(
             "git status", workdir=tmp_path / "missing", boundary=open_boundary
         )
+    assert len(launches.calls) == 1
+
+    remote = SshDirectory("test-host", "/work")
+    with pytest.raises(WatchCheckError):
+        await runner.run_context_command("git status", workdir=remote, boundary=restricted(project))
     assert len(launches.calls) == 1
 
 

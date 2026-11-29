@@ -37,6 +37,7 @@ from core.permissions import PermissionRulesError, apply_preset, preset_name
 
 PROJECT_SET_FLAGS = (
     "--cwd",
+    "--ssh",
     "--name",
     "--default-agent",
     "--clear-default-agent",
@@ -63,12 +64,14 @@ PROJECT_SET_FLAGS = (
 
 def project_add(
     instance: ServerInstance,
-    cwd: str,
+    cwd: str | None,
     fields: Mapping[str, Any],
 ) -> CommandResult:
     """Create a project via ``project.add`` RPC and render the scan preview."""
 
-    params: dict[str, Any] = {"cwd": cwd, **dict(fields)}
+    params: dict[str, Any] = dict(fields)
+    if cwd is not None:
+        params["cwd"] = cwd
     payload = _rpc_call(instance, "project.add", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -264,14 +267,18 @@ def project_remove(
     return CommandResult(ok=ok, message="\n".join(lines), instance=instance, attention=attention)
 
 
-def project_detect(instance: ServerInstance, cwd: str | None) -> CommandResult:
+def project_detect(
+    instance: ServerInstance, cwd: str | None, ssh_directory: dict[str, str] | None = None
+) -> CommandResult:
     """Report detected repository Sources via `project.detect` RPC."""
 
     params: dict[str, Any] = {} if cwd is None else {"cwd": cwd}
+    if ssh_directory is not None:
+        params["ssh_directory"] = ssh_directory
     payload = _rpc_call(instance, "project.detect", params)
     if not payload.ok:
         return payload.to_command_result()
-    target = cwd if cwd else "the server working directory"
+    target = _project_directory(params) if params else "the server working directory"
     if payload.data.get("cwd_exists") is not True:
         return CommandResult(
             ok=True,
@@ -340,6 +347,13 @@ def _auto_instructions_text(project: dict[str, Any]) -> str:
     return f"{_switch_text(project.get('auto_instructions'))} ({found})"
 
 
+def _project_directory(project: Mapping[str, Any]) -> str:
+    ssh = project.get("ssh_directory")
+    if isinstance(ssh, dict):
+        return f"{ssh['host']}:{ssh['path']}"
+    return _string_or_default(project.get("cwd"), "-")
+
+
 def _project_config_lines(project: object) -> list[str]:
     if not isinstance(project, dict):
         return ["  config: invalid project entry"]
@@ -348,7 +362,7 @@ def _project_config_lines(project: object) -> list[str]:
     thinking_effort = _thinking_effort_text(project.get("default_thinking_effort"))
     lines = [
         f"  display_name: {_string_or_default(project.get('display_name'), '-')}",
-        f"  cwd: {_string_or_default(project.get('cwd'), '-')}",
+        f"  cwd: {_project_directory(project)}",
         f"  cwd_exists: {_bool_text(project.get('cwd_exists'))}",
         f"  default_agent: {_string_or_default(project.get('default_agent'), '-')}",
         f"  default_model: {_string_or_default(project.get('default_model'), '-')}",
@@ -488,7 +502,7 @@ def _format_project_row(project: object) -> str:
 
     project_id = _string_or_default(project.get("project_id"), "?")
     display_name = _string_or_default(project.get("display_name"), "?")
-    cwd = _string_or_default(project.get("cwd"), "-")
+    cwd = _project_directory(project)
     default_agent = _string_or_default(project.get("default_agent"), "-")
     return record_fields(
         [

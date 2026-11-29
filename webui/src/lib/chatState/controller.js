@@ -846,7 +846,9 @@ function newSessionParams(draft) {
   const params = {};
   if (draft.fastMode === true) params.fast_mode = true;
   if (isRecord(draft.execution)) params.execution = draft.execution;
-  if (draft.workingProjectId !== undefined) {
+  if (draft.sshDirectory) {
+    params.ssh_directory = draft.sshDirectory;
+  } else if (draft.workingProjectId !== undefined) {
     params.working_project_id = draft.workingProjectId;
   }
   const overrides = Object.fromEntries(

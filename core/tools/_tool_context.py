@@ -9,7 +9,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from core.computers import normalize_execution
@@ -45,6 +45,7 @@ from core.utils.paths import file_url_path
 if TYPE_CHECKING:
     from core.agents._types import RuntimeDelegationBinding, ScopedDelegationBinding
     from core.chat.messages import ReplySurface
+    from core.computers.ssh import SshDirectory
     from core.memory import MemoryPromptMode
 
 _DISPLAY_MEDIA_KINDS = ("image", "video", "audio")
@@ -134,11 +135,11 @@ def _local_path_text(text: str, *, windows: bool) -> str | None:
     return file_url_path(text)
 
 
-def _names(path: Path) -> tuple[str, ...]:
+def _names(path: PurePath) -> tuple[str, ...]:
     return path.parts[1:] if path.anchor else path.parts
 
 
-def _windows_name_problem(text: str, candidate: Path, access: PathResolveAccess) -> str | None:
+def _windows_name_problem(text: str, candidate: PurePath, access: PathResolveAccess) -> str | None:
     """Return why Windows cannot use the names of ``candidate``, or ``None``.
 
     A ``:`` inside a name makes Windows read the path as another drive's current
@@ -221,7 +222,8 @@ ToolTurnEndHook = Callable[[str], None]
 ToolLoadHook = Callable[[str, Sequence[str]], None]
 # (tool_call_id, absolute paths) of the files and folders a call worked in;
 # Chat gives the Agent the folder instructions governing them.
-ToolWorkedPathsHook = Callable[[str, Sequence[Path]], None]
+type WorkedPath = Path | tuple[str, str]
+ToolWorkedPathsHook = Callable[[str, Sequence[WorkedPath]], None]
 # (tool_call_id, tool_name, payload) -> payload_id. Chat stages the payload and
 # persists it with this call's Tool Result in the same Session transaction.
 ToolResultPayloadHook = Callable[[str, str, Any], str]
@@ -297,6 +299,7 @@ class ToolContext:
     # supplies the repo cwd, which is a runtime field separate from workspace
     # (workspace stays the memory-tool home).
     cwd: Path | None = None
+    ssh_directory: SshDirectory | None = field(default=None, kw_only=True)
     # Project the owning run belongs to, or ``None`` for an identity run. A tool
     # (the subagent tool especially) reads this to inherit the parent run's
     # project end-to-end: a child spawned from a project run gets a project-keyed
@@ -367,7 +370,9 @@ class ToolContext:
     tool_load_hook: ToolLoadHook | None = field(default=None, repr=False, compare=False)
     _loaded_tools: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
     worked_paths_hook: ToolWorkedPathsHook | None = field(default=None, repr=False, compare=False)
-    _worked_paths: list[Path] = field(default_factory=list, init=False, repr=False, compare=False)
+    _worked_paths: list[WorkedPath] = field(
+        default_factory=list, init=False, repr=False, compare=False
+    )
     allowed_skills: Sequence[str] | None = None
     skill_ceiling: frozenset[str] | None = None
     # Environment credentials made available by Skills active in this Session.
@@ -461,8 +466,14 @@ class ToolContext:
         object.__setattr__(
             self,
             "permission_access",
-            # Permission Rules inspect the server's paths and command environment.
-            PermissionGrant(self.permissions),
+            PermissionGrant(
+                self.permissions,
+                computer_id=(
+                    self.ssh_directory.computer_id
+                    if self.ssh_directory and self.tool_name in {"bash", "terminal"}
+                    else "server"
+                ),
+            ),
         )
 
     async def request_approval(
@@ -527,11 +538,17 @@ class ToolContext:
         return self._approval_identity(arguments, cwd) in self._approved_invocations
 
     def _approval_identity(self, arguments: JsonObject, cwd: Path | None) -> str:
+        if cwd is None:
+            working_directory = None
+        elif self.ssh_directory and self.tool_name in {"bash", "terminal"}:
+            working_directory = self.ssh_directory.resolve(arguments.get("workdir") or ".")
+        else:
+            working_directory = str(cwd.resolve())
         return json.dumps(
             [
                 self.tool_name,
                 arguments,
-                str(cwd.resolve()) if cwd else None,
+                working_directory,
                 self.permission_access.computer_id,
             ],
             ensure_ascii=False,
@@ -652,10 +669,19 @@ class ToolContext:
         shell tools resolve against the project repo in a project session and
         against the agent workspace everywhere else.
         """
+        self.require_local_filesystem()
         return self.cwd if self.cwd is not None else self.workspace
+
+    def require_local_filesystem(self) -> None:
+        """Refuse server-only path consumers before they interpret a remote path locally."""
+        if self.ssh_directory is not None:
+            raise ToolContractError(
+                f"{self.tool_name} cannot use files on the SSH host {self.ssh_directory.host}."
+            )
 
     def path_target(self, path: str | Path, *, access: PathResolveAccess) -> Path:
         """Interpret an explicit Tool path while retaining its lexical identity."""
+        self.require_local_filesystem()
         if "\x00" in str(path):
             name = model_tool_name(self.tool_name)
             raise ToolContractError(
@@ -1046,14 +1072,18 @@ class ToolContext:
         """
         self._loaded_tools.extend(names)
 
-    def record_worked_paths(self, *paths: Path) -> None:
+    def record_worked_paths(self, *paths: Path | PurePosixPath) -> None:
         """Record absolute paths of files or folders this call read, changed or ran in.
 
         Chat gives the Agent the folder instructions that govern them, with this
         call's Tool Result. Recorded whatever the call's outcome; a worker thread
         of the call can record too.
         """
-        self._worked_paths.extend(paths)
+        for path in paths:
+            if isinstance(path, Path):
+                self._worked_paths.append(path)
+            elif self.ssh_directory is not None:
+                self._worked_paths.append((self.ssh_directory.host, path.as_posix()))
 
     def _commit_worked_paths(self) -> None:
         """Hand the recorded paths to the batch owner once the call finished."""
@@ -1120,6 +1150,7 @@ class ToolExecutionConfig:
     # ``workspace`` so existing execution groups keep today's behavior. See
     # ``ToolContext.cwd`` for the contract.
     cwd: Path | None = None
+    ssh_directory: SshDirectory | None = field(default=None, kw_only=True)
     # Project of the owning run, threaded onto every ``ToolContext`` built from
     # this group. ``None`` is the identity path. See ``ToolContext.project_id``.
     project_id: str | None = None

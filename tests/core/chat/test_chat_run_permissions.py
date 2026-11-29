@@ -13,7 +13,8 @@ from typing import Any, cast
 import pytest
 
 import core.chat._run_permissions as run_permissions
-from core.chat import session_permissions
+from core.chat import ChatError, session_permissions
+from core.computers.ssh import SshDirectory
 from core.json_documents import document_change
 from core.permissions import (
     BoundaryContext,
@@ -294,6 +295,50 @@ async def test_a_run_without_rules_gets_full_access_without_building_a_boundary(
     # The Agent still learns that nothing limits it.
     assert "## Permission rules" in _system_prompt(runtime)
     assert "full access" in _system_prompt(runtime)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["agent", "ceiling"])
+async def test_restricted_ssh_project_fails_before_automatic_project_inputs(
+    tmp_path: Path,
+    source: str,
+) -> None:
+    rules = {"read": "work_area"}
+    runtime, _ = _runtime(tmp_path, rules if source == "agent" else None)
+    target = SshDirectory("review-host", "/repo")
+
+    def unexpected_repository(**_: Any) -> Path:
+        pytest.fail("restricted SSH Run opened the repository")
+
+    runtime.projects._projects["remote"] = SimpleNamespace(
+        project_id="remote",
+        local_cwd=None,
+        ssh_directory=target,
+        repository_root=unexpected_repository,
+    )
+    session = runtime.chat_sessions.create("coder", working_project_id="remote")
+    if source == "ceiling":
+        boundary = PermissionBoundary.build(
+            normalize_permission_rules(rules),
+            BoundaryContext(workdir=tmp_path, home=tmp_path, data_dir=tmp_path / "data"),
+        )
+        runtime.agent_resolver.join_session_ceiling(
+            session.address, boundary.ceiling(source="parent")
+        )
+
+    with pytest.raises(ChatError, match="requires Full access"):
+        await build_chat_loop(runtime).send("coder", "Read the repository", session_id=session.id)
+    assert not runtime.adapter.requests
+
+    if source == "ceiling":
+        from tests.core.chat.chat_loop_compaction_test_support import seed_tail
+        from tests.core.chat.chat_loop_support import StubCompactionService, StubStorage
+
+        runtime.storage = StubStorage({}, data_dir=tmp_path / "data")
+        service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+        loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+        assert "requires Full access" in await loop.compact_session("coder", session.id)
+        assert not service.compact_calls
 
 
 @pytest.mark.asyncio

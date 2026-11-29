@@ -128,7 +128,7 @@ async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | N
     key = view.key
     editor = app.query_one("#composer", TextArea)
     draft = editor.text
-    response = await app.client.rpc("files.list", view.params(draft=True))
+    response = await app.client.rpc("files.list", view.params(draft=True, files=True))
     if app.conversation is not view or view.key != key or editor.text != draft:
         return
     choices: list[tuple[str, Any]] = [(name, name) for name in response.get("files", [])]
@@ -139,7 +139,7 @@ async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | N
     while isinstance(choice, tuple):
         directory = choice[1]
         listing = await app.client.rpc(
-            "files.list", {**view.params(draft=True), "directory": directory}
+            "files.list", {**view.params(draft=True, files=True), "directory": directory}
         )
         if app.conversation is not view or view.key != key or editor.text != draft:
             return

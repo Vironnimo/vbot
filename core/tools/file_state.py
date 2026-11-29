@@ -7,7 +7,8 @@ never read or that changed on disk since it was last read. A text change (Update
 content. Per-path locks serialize in-process
 mutations, and atomic same-directory replacement prevents partial files on write
 failure. Modeled on OpenCode's (since-removed) ``FileTimeService`` for the
-session-scoped ``(mtime, size)`` stamps, with no content hashing.
+session-scoped local ``(mtime, size)`` stamps. SSH files use a content digest
+because SFTP v3 timestamps have only one-second precision.
 
 The registry is a single runtime-owned instance injected into ``read`` and the file
 edit tools (constructor injection, like ``TerminalManager`` for ``bash``) — not a module
@@ -26,14 +27,31 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast, overload
 
+from core.tools._ssh_files import (
+    FileKey,
+    FileStamp,
+    FileTarget,
+    SshFile,
+    content_stamp,
+    file_key,
+    ssh_key,
+)
 from core.utils.atomic import preserve_windows_file_metadata
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 
-# A file and the metadata captured before reading the bytes shown to the Model.
-type FileRead = tuple[Path, tuple[float, int]]
+if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
+
+# A file identity and the stamp of the content shown to the Model.
+type FileRead = tuple[FileKey, FileStamp]
+
+
+def ssh_file_read(directory: SshDirectory, path: str, payload: bytes) -> FileRead:
+    return ssh_key(directory, path), content_stamp(payload)
+
 
 _LOGGER = get_logger("tools.file_state")
 
@@ -92,11 +110,11 @@ class FileReadState:
     """
 
     def __init__(self) -> None:
-        self._stamps: dict[tuple[str, str], tuple[float, int]] = {}
+        self._stamps: dict[tuple[str, FileKey], FileStamp] = {}
         # Stamped files whose current content holds changes the Session never read.
-        self._unseen: set[tuple[str, str]] = set()
+        self._unseen: set[tuple[str, FileKey]] = set()
         self._stamps_lock = threading.Lock()
-        self._path_locks: dict[Path, _PathLockEntry] = {}
+        self._path_locks: dict[FileKey, _PathLockEntry] = {}
         self._path_locks_lock = threading.Lock()
 
     def record_read(self, generation_id: str | None, resolved: Path) -> None:
@@ -109,7 +127,13 @@ class FileReadState:
         if stamp is not None:
             self.record_stamp(generation_id, resolved, stamp)
 
-    def stamp(self, resolved: Path) -> tuple[float, int] | None:
+    @overload
+    def stamp(self, resolved: Path) -> tuple[float, int] | None: ...
+
+    @overload
+    def stamp(self, resolved: SshFile) -> bytes | None: ...
+
+    def stamp(self, resolved: FileTarget) -> FileStamp | None:
         """Capture a file's ``(mtime, size)`` before a reader consumes its bytes.
 
         ``read`` records the captured stamp with ``record_stamp`` only after the
@@ -119,21 +143,33 @@ class FileReadState:
         """
         if not FILE_STATE_GUARD_ENABLED:
             return None
-        return _stamp(resolved)
+        return resolved.read_stamp() if isinstance(resolved, SshFile) else _stamp(resolved)
 
     def record_stamp(
-        self, generation_id: str | None, resolved: Path, stamp: tuple[float, int]
+        self, generation_id: str | None, resolved: FileTarget | FileKey, stamp: FileStamp
     ) -> None:
         """Record a stamp captured by ``stamp`` for a completed read."""
         if not FILE_STATE_GUARD_ENABLED or generation_id is None:
             return
-        self._record(generation_id, resolved, stamp, unseen=False)
+        key = resolved if isinstance(resolved, tuple) else file_key(resolved)
+        self._record(generation_id, key, stamp, unseen=False)
+
+    def record_ssh_read(
+        self,
+        generation_id: str | None,
+        directory: SshDirectory,
+        canonical_path: str,
+        payload: bytes,
+    ) -> None:
+        """Stamp bytes the Session received from the indicated SSH host."""
+        if FILE_STATE_GUARD_ENABLED and generation_id is not None:
+            self.record_stamp(generation_id, *ssh_file_read(directory, canonical_path, payload))
 
     def record_change(
         self,
         generation_id: str | None,
-        resolved: Path,
-        stamp: tuple[float, int] | None,
+        resolved: FileTarget,
+        stamp: FileStamp | None,
         *,
         merged: bool,
     ) -> None:
@@ -147,20 +183,20 @@ class FileReadState:
         """
         if not FILE_STATE_GUARD_ENABLED or generation_id is None or stamp is None:
             return
-        self._record(generation_id, resolved, stamp, unseen=merged, keep_unseen=True)
+        self._record(generation_id, file_key(resolved), stamp, unseen=merged, keep_unseen=True)
 
     def _record(
         self,
         generation_id: str | None,
-        resolved: Path,
-        stamp: tuple[float, int],
+        identity: FileKey,
+        stamp: FileStamp,
         *,
         unseen: bool,
         keep_unseen: bool = False,
     ) -> None:
         if generation_id is None:
             return
-        key = (generation_id, str(resolved))
+        key = (generation_id, identity)
         with self._stamps_lock:
             # Re-insert so a re-read counts as most-recently-used for eviction.
             self._stamps.pop(key, None)
@@ -180,13 +216,15 @@ class FileReadState:
             keys = list(self._stamps)
         recent: list[Path] = []
         for owner, path in reversed(keys):
-            if owner == generation_id:
-                recent.append(Path(path))
+            if owner == generation_id and isinstance(path, Path):
+                recent.append(path)
                 if len(recent) == limit:
                     break
         return recent
 
-    def check_stale(self, generation_id: str | None, resolved: Path) -> StaleReason | None:
+    def check_stale(
+        self, generation_id: str | None, resolved: FileTarget, *, observed: FileStamp | None = None
+    ) -> StaleReason | None:
         """Return why a mutation on ``resolved`` is stale, or ``None`` if safe.
 
         Only meaningful for a file that exists — the caller skips a non-existent
@@ -200,13 +238,13 @@ class FileReadState:
             return None
         if generation_id is None:
             return StaleReason.NEVER_READ
-        key = (generation_id, str(resolved))
+        key = (generation_id, file_key(resolved))
         with self._stamps_lock:
             stamp = self._stamps.get(key)
             unseen = key in self._unseen
         if stamp is None:
             return StaleReason.NEVER_READ
-        current = _stamp(resolved)
+        current = observed if observed is not None else self.stamp(resolved)
         # A file that vanished between the caller's existence check and here is a
         # race, not staleness; let the write proceed and surface any real error.
         if current is None:
@@ -218,14 +256,14 @@ class FileReadState:
         return None
 
     @contextmanager
-    def lock_path(self, resolved: Path) -> Iterator[None]:
+    def lock_path(self, resolved: FileTarget) -> Iterator[None]:
         """Serialize in-process mutations of one resolved filesystem path.
 
         Entries are reference-counted and removed after the final waiter leaves,
         so a long-lived Runtime does not retain every path ever mutated.
         """
         # Path equality includes Windows case aliases, even before a file exists.
-        key = resolved
+        key = file_key(resolved)
         with self._path_locks_lock:
             entry = self._path_locks.get(key)
             if entry is None:

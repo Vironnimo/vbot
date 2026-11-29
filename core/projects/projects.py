@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
+from core.computers.ssh import SshDirectory
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -52,7 +53,11 @@ from core.json_documents import (
     validate_format_version,
     warn_unknown_fields,
 )
-from core.projects.instructions import FolderInstructions, resolve_instruction_files
+from core.projects.instructions import (
+    FolderInstructions,
+    SshFolderInstructions,
+    resolve_instruction_files,
+)
 from core.projects.paths import normalize_cwd
 from core.projects.sources.catalog import detect_sources, initial_sources, normalize_sources
 from core.projects.sources.profile import SourceSelection
@@ -72,6 +77,10 @@ from core.settings.validation import (
 )
 from core.utils.context_commands import context_commands_problem, normalize_context_commands
 from core.utils.timestamps import utc_now_timestamp
+
+if TYPE_CHECKING:
+    from core.projects._ssh_repository import SshProjectSources
+
 
 DEFAULT_DEFAULT_AGENT = ""
 DEFAULT_DEFAULT_MODEL = ""
@@ -124,6 +133,7 @@ _PROJECT_CONFIG_FIELDS = frozenset(
         "context_commands",
         "created_at",
         "cwd",
+        "ssh_directory",
         "default_agent",
         "default_model",
         "default_temperature",
@@ -164,6 +174,7 @@ def project_shape() -> JsonShape:
             # An override holding only fields this vBot does not model loads as an
             # empty entry and keeps those fields on write; an entry left with no
             # field at all is not written.
+            "ssh_directory": json_object({"host", "path", "platform"}),
             "sources": json_list(json_object({"id", "enabled", "agent_paths"}), key="id"),
             "overrides": json_map(
                 json_object(
@@ -185,6 +196,10 @@ def project_shape() -> JsonShape:
 
 class ProjectError(ValueError):
     """Base error for expected project lifecycle failures."""
+
+
+class SshProjectAccessError(ProjectError):
+    """This caller lacks authority to select this SSH Project."""
 
 
 class ProjectAlreadyExistsError(ProjectError):
@@ -246,6 +261,14 @@ def validate_project_data(data: Any) -> list[JsonDiagnostic]:
     # A moved repository remains a valid re-point candidate, so the file rule
     # checks only that cwd is a non-empty path string, never that it exists.
     validate_non_empty_string(diagnostics, "$.cwd", data.get("cwd"), required=True)
+    if "ssh_directory" in data:
+        try:
+            location = SshDirectory.from_dict(data["ssh_directory"])
+            if location.path != data.get("cwd"):
+                raise ValueError("cwd must match the SSH directory path")
+            validate_ssh_project_inputs(data.get("auto_load") or [], data.get("sources") or [])
+        except ValueError as error:
+            add_error(diagnostics, "$.ssh_directory", str(error))
     validate_optional_string(diagnostics, "$.default_agent", data.get("default_agent"))
     validate_optional_string(diagnostics, "$.default_model", data.get("default_model"))
     validate_temperature_diagnostic(
@@ -438,27 +461,73 @@ class Project:
     # not model: it overrides nothing, and the writer keeps those fields on disk.
     overrides: dict[str, dict[str, Any]]
     memory_enabled: bool = True
+    ssh_directory: SshDirectory | None = None
+    source_cache: SshProjectSources | None = field(default=None, repr=False, compare=False)
+    source_snapshot: Path | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def local_cwd(self) -> Path | None:
+        """The server directory only if this Project works on the server."""
+        return Path(self.cwd) if self.ssh_directory is None else None
+
+    def source_path(self, file: Path) -> str:
+        """The actual path of a repository input, suitable for display to an operator."""
+        if self.ssh_directory is not None and self.source_cache is not None:
+            return self.source_cache.source_path(self.ssh_directory, file)
+        return str(file)
+
+    @property
+    def cached_repository_root(self) -> Path | None:
+        if self.ssh_directory is not None:
+            from core.projects._ssh_repository import require_source_access
+
+            require_source_access(self.ssh_directory)
+        if self.source_snapshot is not None:
+            return self.source_snapshot
+        if self.ssh_directory is None:
+            return Path(self.cwd)
+        if self.source_cache is None:
+            return None
+        return self.source_cache.cached(self.ssh_directory, self.auto_load, self.sources)
+
+    def repository_root(self, *, refresh: bool = False) -> Path:
+        """Server-readable Project configuration; SSH repositories supply a bounded snapshot."""
+        if self.ssh_directory is not None:
+            from core.projects._ssh_repository import require_source_access
+
+            require_source_access(self.ssh_directory)
+        if self.source_snapshot is not None and not refresh:
+            return self.source_snapshot
+        if self.ssh_directory is None:
+            return Path(self.cwd)
+        if self.source_cache is None:
+            raise ProjectError("The SSH Project has no configuration reader.")
+        return self.source_cache.root(
+            self.ssh_directory, self.auto_load, self.sources, refresh=refresh
+        )
 
     @property
     def skill_roots(self) -> list[Path]:
         from core.projects.sources.catalog import skill_roots
 
-        return skill_roots(Path(self.cwd), self.sources)
+        return skill_roots(self.repository_root(), self.sources)
 
     @property
     def instruction_files(self) -> list[str]:
         """The files this Project's instructions load from, in order. Blocking."""
         return resolve_instruction_files(
-            Path(self.cwd), automatic=self.auto_instructions, additional=self.auto_load
+            self.repository_root(), automatic=self.auto_instructions, additional=self.auto_load
         )
 
-    def folder_instructions_finder(self) -> FolderInstructions | None:
+    def folder_instructions_finder(self) -> FolderInstructions | SshFolderInstructions | None:
         """The finder for this Project's folder instructions, or ``None`` when off.
 
         Blocking: resolves the instruction files the System Prompt carries.
         """
         if not self.folder_instructions:
             return None
+        if self.ssh_directory is not None:
+            return SshFolderInstructions(self.ssh_directory, tuple(self.auto_load))
         return FolderInstructions.for_project(Path(self.cwd), self.instruction_files)
 
     def to_dict(self) -> dict[str, Any]:
@@ -487,6 +556,8 @@ class Project:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if self.ssh_directory is not None:
+            data["ssh_directory"] = self.ssh_directory.to_dict()
         if self.default_top_p is not None:
             data["default_top_p"] = self.default_top_p
         if self.context_commands:
@@ -507,6 +578,8 @@ def build_project(
     display_name: str,
     cwd: str | os.PathLike[str],
     *,
+    ssh_directory: SshDirectory | None = None,
+    source_cache: SshProjectSources | None = None,
     default_agent: str = DEFAULT_DEFAULT_AGENT,
     default_model: str = DEFAULT_DEFAULT_MODEL,
     default_temperature: float | None = DEFAULT_DEFAULT_TEMPERATURE,
@@ -535,7 +608,7 @@ def build_project(
     """
     validated_id = _validate_project_id(project_id)
     validated_display_name = _normalize_project_display_name(validated_id, display_name)
-    validated_cwd = str(_normalize_cwd(cwd))
+    validated_cwd = ssh_directory.path if ssh_directory is not None else str(_normalize_cwd(cwd))
     validated_default_agent = _validate_optional_string("default_agent", default_agent)
     validated_default_model = _validate_optional_string("default_model", default_model)
     validated_default_temperature = _validate_default_temperature(default_temperature)
@@ -546,12 +619,18 @@ def build_project(
         validated_context_commands = normalize_context_commands(context_commands)
     except ValueError as error:
         raise ProjectError(f"context_commands {error}") from error
+    if ssh_directory is not None:
+        validate_ssh_project_inputs(validated_auto_load, sources or [])
+    if sources is None:
+        if ssh_directory is None:
+            root = Path(validated_cwd)
+        elif source_cache is not None:
+            root = source_cache.root(ssh_directory, validated_auto_load, [])
+        else:
+            raise ProjectError("The SSH Project has no configuration reader.")
+        sources = [item.to_dict() for item in initial_sources(detect_sources(root))]
     try:
-        validated_sources = normalize_sources(
-            sources
-            if sources is not None
-            else [item.to_dict() for item in initial_sources(detect_sources(Path(validated_cwd)))]
-        )
+        validated_sources = normalize_sources(sources)
     except ValueError as error:
         raise ProjectError(str(error)) from error
     validated_mappings = _validate_model_mappings({} if model_mappings is None else model_mappings)
@@ -568,6 +647,8 @@ def build_project(
         project_id=validated_id,
         display_name=validated_display_name,
         cwd=validated_cwd,
+        ssh_directory=ssh_directory,
+        source_cache=source_cache,
         default_agent=validated_default_agent,
         default_model=validated_default_model,
         default_temperature=validated_default_temperature,
@@ -602,6 +683,9 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         project_id=project_id,
         display_name=data.get("display_name") or project_id,
         cwd=data["cwd"],
+        ssh_directory=SshDirectory.from_dict(data["ssh_directory"])
+        if "ssh_directory" in data
+        else None,
         default_agent=data.get("default_agent") or DEFAULT_DEFAULT_AGENT,
         default_model=data.get("default_model") or DEFAULT_DEFAULT_MODEL,
         default_temperature=data.get("default_temperature", DEFAULT_DEFAULT_TEMPERATURE),
@@ -623,6 +707,26 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         created_at=data.get("created_at") or timestamp_default,
         updated_at=data.get("updated_at") or timestamp_default,
     )
+
+
+def validate_ssh_project_inputs(names: Any, sources: Any) -> None:
+    from core.projects._ssh_repository import relative_input
+    from core.projects.sources.catalog import folder_source_path
+
+    try:
+        if isinstance(names, list):
+            for name in names:
+                relative_input(name)
+        if isinstance(sources, list):
+            for source in sources:
+                if (
+                    isinstance(source, dict)
+                    and isinstance(source.get("id"), str)
+                    and (folder := folder_source_path(source["id"]))
+                ):
+                    relative_input(folder)
+    except ValueError as error:
+        raise ProjectError(str(error)) from error
 
 
 def _normalize_project_display_name(project_id: str, value: Any) -> str:

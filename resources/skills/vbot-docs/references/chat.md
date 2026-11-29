@@ -5,9 +5,10 @@ For a human-operated terminal conversation, use `vbot tui`. It requires interact
 `vbot chat` sends one message to an Agent Session, waits until the Run it starts ends, and prints the answer.
 
 ```bash
-vbot chat [<prompt> | --file <path>] [--agent <agent>] [-c | --session <session-id> | --project <project-id> | --workspace] [--ephemeral] [--attach <path>]... [--model <provider/model-id>] [--thinking-effort <effort>] [--temperature <0.0-2.0>] [--top-p <0.0-1.0>] [--json]
+vbot chat [<prompt> | --file <path>] [--agent <agent>] [-c | --session <session-id> | --project <project-id> | --workspace | --ssh <host> <absolute-path>] [--ephemeral] [--attach <path>]... [--model <provider/model-id>] [--thinking-effort <effort>] [--temperature <0.0-2.0>] [--top-p <0.0-1.0>] [--json]
 ```
 
+- The operator can start a Session on an SSH host with `vbot chat --ssh <host> <absolute-path> <prompt>` or `vbot tui --ssh <host> <absolute-path>`. The Session keeps that working directory. Starting a Run there requires the operator to select Full Access explicitly for the Agent or Session. A restrictive inherited permission ceiling blocks the Run.
 - `<prompt>` is the message. For long or multiline text in a local file, use `vbot chat --agent reviewer --file notes.md`; `--file` cannot be combined with a positional message or `-`. With `-`, or without `<prompt>` and `--file`, the message is read from piped stdin; without a message source the command fails with a usage error and sends nothing.
 - `--attach <path>` sends a local file with the message, such as an image, a PDF or a text file; repeat it for several files. With attachments the message text can be omitted. A file that cannot be read or uploaded sends nothing.
 - `--agent` takes an Identity Agent id or `agent@project`; the default is `main`.

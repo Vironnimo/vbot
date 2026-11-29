@@ -10,6 +10,7 @@
     projectSkillView,
   } from '../skills/skillAccess.js';
   import { projectRowMenu } from '../skills/skillMenus.js';
+  import TextField from '../ui/TextField.svelte';
   import PathField from '../ui/PathField.svelte';
   import ProjectSourceList from './ProjectSourceList.svelte';
   import { isImeComposing } from '$lib/keyboard.js';
@@ -175,6 +176,17 @@
   let folderError = $state('');
   let folderAdding = $state(false);
 
+  function setFolderDraft(next) {
+    folderDraft = next;
+    folderError = '';
+  }
+
+  function addOnEnter(event) {
+    if (event.key !== 'Enter' || isImeComposing(event)) return;
+    event.preventDefault();
+    void addFolders([folderDraft]);
+  }
+
   async function addFolders(paths) {
     if (!paths.length || folderAdding) return;
     folderAdding = true;
@@ -203,30 +215,37 @@
       <ProjectSourceList {projectsState} {projectsController} kind="skills" />
       <div class="s-group">
         <div class="s-group__block projects-file-add">
-          <PathField
-            id="project-skill-folder-add"
-            class="projects-file-input"
-            mode="directory"
-            startPath={projectsController.selectedProject()?.cwd ?? ''}
-            projectShortcuts
-            rememberLocation={`project-skill-folders.${projectsState.selectedProjectId}`}
-            onSelectMany={addFolders}
-            disabled={folderAdding}
-            value={folderDraft}
-            invalid={folderError !== ''}
-            placeholder={t('projects.sources.folderPlaceholder')}
-            ariaLabel={t('projects.sources.addFolder')}
-            onInput={(next) => {
-              folderDraft = next;
-              folderError = '';
-            }}
-            onkeydown={(event) => {
-              if (event.key === 'Enter' && !isImeComposing(event)) {
-                event.preventDefault();
-                void addFolders([folderDraft]);
-              }
-            }}
-          />
+          {#if projectsController.selectedProject()?.ssh_directory}
+            <TextField
+              id="project-skill-folder-add"
+              class="projects-file-input"
+              code
+              disabled={folderAdding}
+              value={folderDraft}
+              invalid={folderError !== ''}
+              placeholder={t('projects.sources.folderPlaceholder')}
+              ariaLabel={t('projects.sources.addFolder')}
+              onInput={setFolderDraft}
+              onkeydown={addOnEnter}
+            />
+          {:else}
+            <PathField
+              id="project-skill-folder-add"
+              class="projects-file-input"
+              mode="directory"
+              startPath={projectsController.selectedProject()?.cwd ?? ''}
+              projectShortcuts
+              rememberLocation={`project-skill-folders.${projectsState.selectedProjectId}`}
+              onSelectMany={addFolders}
+              disabled={folderAdding}
+              value={folderDraft}
+              invalid={folderError !== ''}
+              placeholder={t('projects.sources.folderPlaceholder')}
+              ariaLabel={t('projects.sources.addFolder')}
+              onInput={setFolderDraft}
+              onkeydown={addOnEnter}
+            />
+          {/if}
           <Button
             variant="secondary"
             data-testid="project-skill-folder-add"

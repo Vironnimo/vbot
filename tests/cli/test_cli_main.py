@@ -60,6 +60,7 @@ def test_tui_opens_only_in_an_interactive_terminal(
                 "agent_id": "coder@vbot",
                 "session_id": "session-one",
                 "project_id": None,
+                "ssh_directory": None,
             }
         ]
         assert not output.out and not output.err

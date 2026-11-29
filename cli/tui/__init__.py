@@ -19,6 +19,7 @@ async def run_tui(
     agent_id: str | None = None,
     session_id: str | None = None,
     project_id: str | None = None,
+    ssh_directory: dict[str, str] | None = None,
 ) -> int:
     """Run until the operator detaches; server Runs keep their own lifetime."""
     from cli.tui.app import ConversationApp
@@ -33,6 +34,7 @@ async def run_tui(
             agent_id=agent_id,
             session_id=session_id,
             project_id=project_id,
+            ssh_directory=ssh_directory,
             draft_store=store,
             restored_drafts=restored,
             setup_state={},

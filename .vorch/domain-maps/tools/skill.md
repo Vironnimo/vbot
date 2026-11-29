@@ -8,6 +8,8 @@ read diagnostics; it uses `core.skills.resolve_package_resource` for package pat
 validation, excluded-resource checks and resolved containment. Public read helpers
 remain available from `skill.py`.
 
+A Project Skill read from an SSH configuration snapshot presents its directory, `{baseDir}` and executable resource paths on the SSH host. Skill activation and paged supporting-file reads use the same snapshot. Its package reference uses the stable SSH host and repository path. The global inventory uses authorized cached SSH Project catalogs. A merge that must preserve access across Projects refuses if a catalog is unavailable.
+
 ## Interfaces
 
 - Tool name: `skill`.

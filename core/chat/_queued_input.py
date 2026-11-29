@@ -32,6 +32,7 @@ from core.chat.messages import (
 )
 from core.runs import USER_MESSAGE_EVENT, QueuedRunItem, Run, RunKind
 from core.sessions import SessionAddress
+from core.utils.ssh_authority import ssh_work_allowed
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
@@ -85,6 +86,7 @@ class QueuedChatInput:
             self,
             request=replace(
                 self.request,
+                allow_ssh=self.request.allow_ssh and ssh_work_allowed(),
                 content=content,
                 cron_approval_scope=None,
                 input_origin=input_origin,
@@ -106,6 +108,8 @@ async def persist_steering_input(
     request = executor.request
     if request.content is None:
         raise ChatError("steering requires user content")
+    if not request.allow_ssh and context.ssh_directory is not None:
+        raise ChatError("This input cannot steer a Run in an SSH working directory.")
     session = context.session
     await context.session_snapshot.refresh(session)
     reply_target = subagent_input_reply_target(context, request)
@@ -148,8 +152,11 @@ async def persist_steering_input(
         if item.admission.accessor_input_id is not None
         else (),
     )
-    if request.reply_surface is not None:
-        context.request = replace(context.request, reply_surface=request.reply_surface)
+    context.request = replace(
+        context.request,
+        reply_surface=request.reply_surface or context.request.reply_surface,
+        allow_ssh=context.request.allow_ssh and request.allow_ssh,
+    )
     if (
         not request.internal
         and not request.parent_agent_input

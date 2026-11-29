@@ -2,6 +2,8 @@
 
 Reads a file or lists a directory, from the working directory or an absolute path. Text files return their contents with an unpadded `N| ` line-number gutter and separator space; image, audio, and video files are handled by media type.
 
+For remote files and directories, SSH transport, scope and read stamps are described in `file_state.md` -> SSH file operations.
+
 ## Interfaces
 
 - Tool name: `read`

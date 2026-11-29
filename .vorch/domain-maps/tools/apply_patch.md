@@ -25,6 +25,8 @@ item), `write` one Add.
 Shared failure messages are worded per Tool through `ChangeBatch.templates`
 (`change_batch(context, templates)`) over `apply_patch`'s defaults (`_patch_syntax._MESSAGES`).
 
+The same pipeline operates on a selected SSH working directory (`file_state.md` -> SSH file operations).
+
 ## Contract
 
 Every parsed source and destination is preflighted together before the first operation; hard refusals take precedence over requests for missing access. Later path checks still guard links changed during a patch.

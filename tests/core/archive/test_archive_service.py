@@ -31,7 +31,9 @@ from core.archive import (
     convert_archived_projects,
 )
 from core.chat import ChatMessage, ChatSessionError
+from core.computers.ssh import SshDirectory
 from core.projects import ProjectError
+from core.projects.projects import SshProjectAccessError
 from core.runs import RunAdmissionBlockedError, RunKind
 from core.sessions import (
     ARCHIVE_KIND_FILES,
@@ -43,6 +45,7 @@ from core.sessions import (
     ArchiveTree,
     SessionAddress,
 )
+from core.utils.ssh_authority import ssh_work_scope
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 from tests.core.archive.archive_test_support import (
     ArchiveWorld,
@@ -56,6 +59,29 @@ def _repo(tmp_path: Path, name: str = "repo") -> Path:
     repo = tmp_path / name
     repo.mkdir()
     return repo
+
+
+@pytest.mark.asyncio
+async def test_restore_requires_authority_for_an_ssh_default_project(world: ArchiveWorld) -> None:
+    directory = SshDirectory("builder", "/app")
+    world.projects.create("remote", "Remote", directory.path, ssh_directory=directory, sources=[])
+    world.agents.create("owner")
+    world.agents.create("worker", placement=AgentPlacement("private", "owner"))
+    world.agents.update("worker", root_project_id="remote")
+    group = await world.service.archive_agent("owner")
+    with ssh_work_scope(False), pytest.raises(SshProjectAccessError):
+        await world.service.restore(group.entry_id)
+    assert not world.agents.exists("owner")
+    assert not world.agents.exists("worker")
+    await world.service.restore(group.entry_id)
+    assert world.agents.get_raw("worker").root_project_id == "remote"
+    project = await world.service.archive_project("remote")
+    with ssh_work_scope(False), pytest.raises(SshProjectAccessError):
+        await world.service.restore(project.entry_id)
+    assert not world.projects.exists("remote")
+    assert world.agents.get_raw("worker").root_project_id is None
+    await world.service.restore(project.entry_id)
+    assert world.agents.get_raw("worker").root_project_id == "remote"
 
 
 @pytest.mark.asyncio

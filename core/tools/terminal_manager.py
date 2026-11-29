@@ -113,6 +113,7 @@ _LOGGER = get_logger("tools.terminal_manager")
 
 if TYPE_CHECKING:
     from core.computers import ComputerInfo, ComputerRegistry
+    from core.computers.ssh import SshDirectory
 
 
 class TerminalManager:
@@ -416,6 +417,41 @@ class TerminalManager:
             group_id=group_id,
             execution_owner=execution_owner,
             integrate_shell=True,
+        )
+        return session.info()
+
+    async def spawn_ssh(
+        self,
+        owner: TerminalOwner,
+        target: SshDirectory,
+        argv: Sequence[str],
+        *,
+        command: str,
+        arguments: Sequence[str],
+        workdir: str,
+        columns: int,
+        rows: int,
+        origin_run_id: str,
+        execution_owner: RunExecutionOwner | None = None,
+    ) -> TerminalInfo:
+        """Retain the remote program identity while a local SSH client owns the PTY."""
+        _validate_owner(owner)
+        session = await self._spawn(
+            owner,
+            argv,
+            launch=TerminalLaunch(
+                command=command,
+                arguments=tuple(arguments),
+                cwd=Path(workdir),
+                computer_id=target.computer_id,
+                computer_name=target.host,
+            ),
+            env=None,
+            ssh=True,
+            columns=columns,
+            rows=rows,
+            origin_run_id=origin_run_id,
+            execution_owner=execution_owner,
         )
         return session.info()
 

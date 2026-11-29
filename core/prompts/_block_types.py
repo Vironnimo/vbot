@@ -11,6 +11,7 @@ from core.tools.file_state import FileRead
 from core.utils.errors import VBotError
 
 if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
     from core.prompts._types import ProjectPromptContext, PromptAgent
 
 # Shared immutable empty mapping for the optional build-time replacements default,
@@ -140,6 +141,7 @@ class BlockRenderContext:
     # for an oversized file names ``read`` only when it answers ``True`` for it; the
     # default names no Tool.
     tool_available: ToolAvailability = no_tools_available
+    ssh_directory: SshDirectory | None = None
 
 
 @dataclass(frozen=True)

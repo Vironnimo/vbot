@@ -19,6 +19,7 @@ from core.agents.temporary_execution import (
 from core.automation.cron import CronService
 from core.chat import ChatLoop
 from core.computers.computers import ComputerRegistry, ExtensionComputers
+from core.computers.policy import working_directory_execution
 from core.extensions import ExtensionRegistry
 from core.extensions.databases import ExtensionDatabases
 from core.extensions.notifications import (
@@ -687,7 +688,7 @@ class ExtensionHostFactory:
         )
         if project_id is not None:
             project = self.projects.get(project_id)
-            if config.cwd.resolve() != Path(project.cwd).resolve():
+            if project.local_cwd is None or config.cwd.resolve() != project.local_cwd.resolve():
                 raise RuntimeError("temporary working directory is outside its Project")
 
         available = self.tools.list_tools(include_internal=False)
@@ -968,14 +969,23 @@ class ExtensionHostFactory:
         permissions = await _RUNTIME_WORKERS.run(
             self._session_boundary,
             agent,
-            Path(project.cwd) if project else None,
+            project.local_cwd if project else None,
             ceiling,
             address,
+        )
+        ssh_directory = (
+            project.ssh_directory
+            if project
+            else (await self.chat_sessions.working_project_async(address)).ssh_directory
         )
         return replace(
             context,
             workspace=Path(agent.workspace),
-            cwd=Path(project.cwd) if project else Path(agent.workspace),
+            cwd=project.local_cwd if project else None,
+            ssh_directory=ssh_directory,
+            execution=working_directory_execution(
+                await self.chat_sessions.metadata_value_async(address, "execution"), ssh_directory
+            ),
             working_project_id=working_project,
             skill_project_id=working_project,
             permissions=permissions,
@@ -1105,8 +1115,9 @@ class ExtensionHostFactory:
             ProjectPromptContext.from_project(
                 project.project_id,
                 project.display_name,
-                project.cwd,
+                project.repository_root(),
                 project.instruction_files,
+                ssh_directory=project.ssh_directory,
                 memory_workspace=self.projects.memory_workspace(project.project_id),
                 memory_enabled=project.memory_enabled,
             )
@@ -1157,7 +1168,9 @@ class ExtensionHostFactory:
 
     def _extension_catalog_projection(self) -> dict[str, Any]:
         self._ensure_started()
-        projects = self.projects.list()
+        # The temporary execution API accepts a server Path; its catalog contains
+        # only Projects which can actually supply that working directory.
+        projects = [project for project in self.projects.list() if project.local_cwd is not None]
         skill_choices = [
             {"name": skill.name, "description": skill.description}
             for skill in self._get_skills().list_all()

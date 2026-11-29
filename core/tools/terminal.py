@@ -145,6 +145,7 @@ from ._terminal_target import (
     check_terminal_target,
     optional_string_array,
     start_remote,
+    start_ssh,
 )
 
 _LOGGER = get_logger("tools.terminal")
@@ -210,6 +211,9 @@ async def _handle_terminal(
     scratch_areas: ScratchAreas | None,
     command_checker: CommandChecker | None,
 ) -> JsonObject:
+    if context.ssh_directory is not None:
+        await context.revalidate_permissions(force_refresh=True)
+        context.permissions.require_ssh_access()
     action = arguments["action"]
     terminal_id = arguments.get("terminal_id")
     owner = _owner(context)
@@ -394,6 +398,18 @@ async def _handle_start(
     columns, rows = _dimensions(arguments, starting=True)
     assert columns is not None and rows is not None
     requested_computer = optional_string(arguments.get("computer_id"), field_name="computer_id")
+    if context.ssh_directory is not None:
+        started = await start_ssh(
+            terminal_manager,
+            context,
+            arguments,
+            requested_computer=requested_computer,
+            command=command,
+            args=args,
+            columns=columns,
+            rows=rows,
+        )
+        return await _started_result(terminal_manager, context, arguments, started, [], unsent)
     if terminal_manager.computers is not None:
         computer = terminal_manager.computers.resolve(context, requested_computer, "terminal")
         if computer.id != "server":
@@ -604,7 +620,17 @@ async def _handle_list(
         }
         rows.append({key: value for key, value in row.items() if value not in (None, "")})
     data: JsonObject = {"terminals": rows}
-    if terminal_manager.computers is not None:
+    if context.ssh_directory is not None:
+        target = context.ssh_directory
+        data["computers"] = [
+            {
+                "computer_id": target.computer_id,
+                "name": target.host,
+                "platform": target.platform,
+                "terminal": True,
+            }
+        ]
+    elif terminal_manager.computers is not None:
         data["computers"] = [
             {
                 "computer_id": item.id,
@@ -1102,14 +1128,15 @@ async def _screen_allowed(
 ) -> bool:
     """Refresh permission to publish output after a launch, action, or screen read."""
     boundary = context.permissions
-    execution = context.execution
+    allowed = allowed_computers(context)
     if context.approval_refresh_hook is not None:
         boundary, execution = await context.approval_refresh_hook(False)
+        allowed = set(normalize_execution(execution)["allowed_computer_ids"])
     info = _find(manager, terminal_id)
     return (
         info is not None
         and (owner is None or info.attachment == owner)
-        and info.computer_id in normalize_execution(execution)["allowed_computer_ids"]
+        and info.computer_id in allowed
         and (info.computer_id == "server" or not boundary.restricted)
         and may_attach(boundary, info)
     )

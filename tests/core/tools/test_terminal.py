@@ -14,6 +14,7 @@ from typing import Any, cast, override
 import pytest
 import pytest_asyncio
 
+from core.computers.ssh import SshDirectory, ssh_client_cwd
 from core.projects import ProjectStore
 from core.providers.tool_schema import render_tool_definitions
 from core.sessions import SessionAddress
@@ -51,6 +52,37 @@ from tests.core.tools.terminal_manager_helpers import (
 )
 
 SHELL = model_tool_name(BASH_TOOL_NAME)
+
+
+@pytest.mark.asyncio
+async def test_ssh_terminal_retains_its_host_and_never_falls_back_to_server(
+    manager: tuple[TerminalManager, AdapterFactory],
+    tmp_path: Path,
+) -> None:
+    terminals, factory = manager
+    target = SshDirectory("devbox", "/srv/remote")
+    context = replace(make_context(tmp_path), ssh_directory=target)
+    arguments = {"action": "start", "command": "git", "args": ["status"], "workdir": "repo"}
+    result = await call(terminals, context, arguments)
+    assert result["ok"], result
+    argv, cwd, _, _, _ = factory.calls[0]
+    assert argv == target.program_argv("git", ["status"], cwd="/srv/remote/repo", pty=True)
+    assert cwd == ssh_client_cwd()
+    terminal_id = result["data"]["terminal_id"]
+    info = terminals.list_terminals()[0]
+    assert (info.computer_id, info.command, info.cwd.as_posix()) == (
+        target.computer_id,
+        "git",
+        "/srv/remote/repo",
+    )
+    redirected = await call(terminals, context, {**arguments, "computer_id": "server"})
+    assert redirected["error"]["code"] == "computer_not_allowed"
+    foreign = replace(context, ssh_directory=SshDirectory("other", target.path))
+    denied = await call(
+        terminals, foreign, {"action": "input", "terminal_id": terminal_id, "text": "bad"}
+    )
+    assert denied["error"]["code"] == "computer_not_allowed"
+    assert len(factory.calls) == 1
 
 
 def test_definition_follows_flat_action_conventions_within_its_budget(tmp_path: Path) -> None:

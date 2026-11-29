@@ -157,6 +157,7 @@ _MERGE_ACCESS_REASONS = {
     "disabled": "the successor is disabled",
     "shadowed": "the name loads a different Skill",
     "unavailable": "the successor's requirements are not met",
+    "unknown_project_access": "an SSH Project Skill catalog is unavailable to verify access",
 }
 # follow_merge(owner_id, name, target, delete) -> the references that could not move.
 SkillMergeFollower = Callable[

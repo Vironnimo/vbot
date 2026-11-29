@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.tools._line_diff import line_change_counts
+from core.tools._ssh_files import FileTarget, SshFile
 from core.tools.arguments import split_text_lines
 
 if TYPE_CHECKING:
@@ -72,18 +73,27 @@ class ChangeTracker:
         self._retained = 0
         self._lock = threading.Lock()
 
-    def record_write(self, run_key: RunKey, resolved: Path, before: str, after: str) -> None:
+    def record_write(self, run_key: RunKey, resolved: FileTarget, before: str, after: str) -> None:
         """Record one committed text write of ``resolved`` by the Run.
 
         ``before`` is the file's actual content immediately before the write
         (empty for a new file), ``after`` the content it wrote (empty for a
         deletion).
         """
-        if self._scratch_root is not None and resolved.is_relative_to(self._scratch_root):
+        if (
+            isinstance(resolved, Path)
+            and self._scratch_root is not None
+            and resolved.is_relative_to(self._scratch_root)
+        ):
             return
         with self._lock:
             files = self._runs.setdefault(run_key, {})
-            segments = files.setdefault(str(resolved), [])
+            key = (
+                f"ssh://{resolved.files.directory.host}{resolved}"
+                if isinstance(resolved, SshFile)
+                else str(resolved)
+            )
+            segments = files.setdefault(key, [])
             last = segments[-1] if segments else None
             if last is not None and last.current is not None and last.current == before:
                 self._retained -= last.retained

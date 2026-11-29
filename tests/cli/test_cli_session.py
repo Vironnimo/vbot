@@ -441,6 +441,12 @@ def test_session_list_json_resolution_failure_still_prints_one_document(capsys: 
             "session-two",
             id="explicit",
         ),
+        pytest.param(
+            ("--ssh", "lab", "/work"),
+            {"agent_id": "assistant", "ssh_directory": {"host": "lab", "path": "/work"}},
+            "generated-id",
+            id="ssh",
+        ),
         pytest.param((), {"agent_id": "assistant"}, "generated-id", id="server-generated"),
     ],
 )
@@ -458,6 +464,8 @@ def test_session_create_sends_only_the_given_fields(
     assert code == 0
     assert rpc.calls == [("session.create", params)]
     assert session_id in out and "assistant" in out
+    if ssh := params.get("ssh_directory"):
+        assert f"{ssh['host']}:{ssh['path']}" in out
 
 
 def test_session_permanent_delete_requires_confirmation_before_any_request(

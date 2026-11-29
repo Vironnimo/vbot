@@ -85,6 +85,7 @@ class ChatRequest:
     continue_latest: bool = False
     overrides: JsonObject = field(default_factory=dict)
     working_project_id: str | None = None
+    ssh_directory: dict[str, str] | None = None
     workspace: bool = False
     ephemeral: bool = False
     attachments: tuple[str, ...] = ()
@@ -117,7 +118,9 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
         new_session: JsonObject = (
             {"agent_overrides": dict(request.overrides)} if request.overrides else {}
         )
-        if request.workspace:
+        if request.ssh_directory is not None:
+            new_session["ssh_directory"] = request.ssh_directory
+        elif request.workspace:
             new_session["working_project_id"] = None
         elif request.working_project_id is not None:
             new_session["working_project_id"] = request.working_project_id

@@ -315,6 +315,44 @@ describe('ChatView Session settings', () => {
         ...overrides,
       });
 
+    it('starts a one-off SSH Session without replacing the Agent default Project', async () => {
+      const sshDirectory = { host: 'devbox', path: '/srv/shop' };
+      rpcMock.mockImplementation(
+        settingsRpcMock({
+          agents: [draftAgent()],
+          streamHandler: () => ({
+            ...runningRun('run-first'),
+            session_id: 'created-ssh',
+          }),
+        }),
+      );
+      getSessionMock.mockResolvedValue({
+        session: { id: 'created-ssh', ssh_directory: sshDirectory },
+      });
+      await chat.mountChat({ projects: PROJECTS }, { ready: null });
+      await choose('Project', 'Choose SSH directory…');
+      const form = document.querySelector('[role="dialog"] form');
+      const [host, path] = form.querySelectorAll('input');
+      setInputValue(host, sshDirectory.host);
+      flushSync();
+      setInputValue(path, sshDirectory.path);
+      flushSync();
+      form.querySelector('button[type="submit"]').click();
+      flushSync();
+      expect(pickerText('Project')).toBe('devbox:/srv/shop');
+      sendComposerMessage('Check this folder');
+      await waitForCondition(() =>
+        readOnlyProject()?.textContent.includes('devbox:/srv/shop'),
+      );
+      expect(rpcCalls('chat.stream')[0].new_session).toEqual({
+        ssh_directory: sshDirectory,
+        agent_overrides: { model: SONNET, thinking_effort: 'medium' },
+      });
+      expect(rpcCalls('agent.update')).toEqual([]);
+      findNewSessionButton().click();
+      await waitForCondition(() => pickerText('Project') === 'vBot');
+    });
+
     it('moves to another Agent with its text and Project and that Agent’s Model', async () => {
       const builderScan = {
         team: [

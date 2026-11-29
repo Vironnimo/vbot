@@ -85,8 +85,10 @@ from core.runtime._bootstrap_services import (
     _build_performance_service,
     _build_scratch_areas,
     _build_terminal_manager,
+    _cron_ssh_target,
     _goal_work_pending,
     _librarian_service,
+    _ssh_command_output_allowed,
     authorize_recovered_video,
 )
 from core.runtime._configuration import (
@@ -865,6 +867,7 @@ def bootstrap(runtime: Runtime) -> None:
             launcher=pipe_launcher,
             temporary_files=runtime._storage.temporary_files,
             checkpoint_store=runtime._chat_sessions,
+            ssh_output_allowed=partial(_ssh_command_output_allowed, runtime),
             secrets=runtime._agent_secrets,
         )
         if runtime._operational_producers == "enabled":
@@ -892,6 +895,7 @@ def bootstrap(runtime: Runtime) -> None:
             runtime._trigger_service,
             runtime._storage.data_dir,
             agent_resolver=runtime._agent_resolver,
+            ssh_target=partial(_cron_ssh_target, runtime),
             sessions=runtime._chat_sessions,
             tz=timezone_name,
             calendar=runtime._calendar_service,
@@ -1177,7 +1181,7 @@ def _protected_folders(data_dir: Path, projects: ProjectStore, agents: AgentStor
         if resolved != folders[0]:
             folders.append(resolved)
     with suppress(Exception):
-        folders.extend(project.cwd for project in projects.list() if project.cwd)
+        folders.extend(project.cwd for project in projects.list() if project.local_cwd is not None)
     with suppress(Exception):
         folders.extend(
             str(agent.workspace) for agent in agents.list_with_builtins() if agent.workspace
@@ -1217,7 +1221,7 @@ def _watch_boundary(
     else:
         agent = runtime.agent_resolver.resolve_agent(project_id, agent_id, require_model=False)
         project_root = (
-            Path(runtime.projects.get(working_project_id).cwd)
+            runtime.projects.get(working_project_id).local_cwd
             if working_project_id is not None
             else None
         )

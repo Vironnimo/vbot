@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, cast, override
 
 import pytest
@@ -13,12 +14,14 @@ from core.activity import SessionActivity
 from core.chat.errors import ChatError, QueueItemSteeringError
 from core.chat.messages import ChatMessage, ReplySurface
 from core.chat.session_peers import SessionPeers
-from core.projects import AgentOverrides
+from core.computers.ssh import SshDirectory
+from core.projects import AgentOverrides, ProjectStore
 from core.runs import ChatRunManager, RunAdmission, RunCancelledError, RunKind
 from core.sessions import ChatSession
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.tools import ToolRegistry
 from core.tools.session import register_session_tool
+from core.utils.ssh_authority import ssh_work_scope
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -241,9 +244,13 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
         )
         removed = await _submit(loop, "remove", "removed input", session_id=address.session_id)
         selected = await _submit(loop, "selected", "selected input", session_id=address.session_id)
-        assert await loop.update_accessor_queued(address, edited.record.queue_id, "after")
+        with ssh_work_scope(False):
+            assert await loop.update_accessor_queued(address, edited.record.queue_id, "after")
+            await loop.steer_accessor_queued(address, selected.record.queue_id)
+        for input_id in ("edit", "selected"):
+            record = await runtime.chat_sessions.lookup_accessor_input_async(input_id)
+            assert record.payload["allow_ssh"] is False
         assert await loop.remove_accessor_queued(address, removed.record.queue_id)
-        await loop.steer_accessor_queued(address, selected.record.queue_id)
         stable_ids = {edited.record.queue_id, selected.record.queue_id}
         assert {item.item_id for _, item in runtime.chat_runs.all_queued()} == stable_ids
 
@@ -277,6 +284,33 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
             "selected input",
             "after",
         ]
+
+
+@pytest.mark.asyncio
+async def test_restored_input_refuses_project_repointed_to_ssh(tmp_path):
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        session = runtime.chat_sessions.create("coder", working_project_id="shared")
+        await _submit(loop, "active", "first", session_id=session.id)
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        with ssh_work_scope(False):
+            queued = await _submit(loop, "queued", "next", session_id=session.id)
+        assert queued.queued_item is not None
+
+    resumed = StubAdapter([])
+    async with _harness(tmp_path, resumed) as (runtime, loop):
+        projects = ProjectStore(tmp_path, sessions=runtime.chat_sessions)
+        project = projects.create("shared", "Shared", tmp_path)
+        runtime.projects._projects["shared"] = replace(
+            project, ssh_directory=SshDirectory("host", "/repo")
+        )
+        started = asyncio.Queue()
+        runtime.chat_runs.add_run_started_callback(started.put_nowait)
+        await loop.restore_accessor_inputs()
+        run = await asyncio.wait_for(started.get(), 3)
+        with pytest.raises(ChatError, match="cannot use an SSH Project"):
+            await run.wait()
+        assert not resumed.requests
 
 
 @pytest.mark.asyncio

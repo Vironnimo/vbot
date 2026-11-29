@@ -154,12 +154,6 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
     plan = _plan(services, _require_entry(services, entry_id), target_id)
     _raise_blockers(plan)
     entry = plan.entry
-    try:
-        cleanup_session_secrets(services, entry)
-    except ArchivedSessionSecretsPendingError as error:
-        raise ArchiveNotRestorableError(
-            entry_id, (RestoreProblem(error.code, str(error)),)
-        ) from error
     target = plan.check.target_id
     renamed = target != entry.subject_id
     restore_plan: dict[str, Any] = {"target_id": target, "strip_channel_keys": renamed}
@@ -179,7 +173,25 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
         ]
     if plan.workspace_move is not None:
         restore_plan["workspace_destination"] = str(plan.workspace_move[1])
-    with services.snapshot_barrier.compound_mutation():
+    with services.snapshot_barrier.compound_mutation(), ExitStack() as projects:
+        roots = {
+            member.root_project_id
+            for member in plan.private_agents
+            if member.root_project_id is not None
+        }
+        if plan.root_project_id is not None:
+            roots.add(plan.root_project_id)
+        if roots:
+            projects.enter_context(services.agents.lifecycle_guard())
+            projects.enter_context(services.projects.configuration_guard())
+            for root in roots:
+                services.projects.get(root)
+        try:
+            cleanup_session_secrets(services, entry)
+        except ArchivedSessionSecretsPendingError as error:
+            raise ArchiveNotRestorableError(
+                entry_id, (RestoreProblem(error.code, str(error)),)
+            ) from error
         ledger.begin_restore(entry.entry_id, restore_plan)
         try:
             if entry.cleanup_pending and entry.kind != ARCHIVE_KIND_AGENT:
@@ -851,7 +863,7 @@ def _plan_project(
     else:
         _check_addresses(services, entry, findings, **({"project_id": target} if renamed else {}))
     if project is not None:
-        owner = services.projects.find_by_cwd(project.cwd)
+        owner = services.projects.find_by_cwd(project.cwd, ssh_directory=project.ssh_directory)
         if owner is not None and owner.project_id != target:
             findings.block(
                 "project_cwd_claimed",

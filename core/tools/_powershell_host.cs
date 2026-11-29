@@ -24,13 +24,13 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
     public object[] Record;
     public object NativeExit;
     public VBotPowerShellHost(PSHost inner) { this.inner = inner; }
-    public override string Name => inner.Name;
-    public override Version Version => inner.Version;
-    public override Guid InstanceId => inner.InstanceId;
-    public override PSHostUserInterface UI => inner.UI;
-    public override CultureInfo CurrentCulture => inner.CurrentCulture;
-    public override CultureInfo CurrentUICulture => inner.CurrentUICulture;
-    public override PSObject PrivateData => inner.PrivateData;
+    public override string Name { get { return inner.Name; } }
+    public override Version Version { get { return inner.Version; } }
+    public override Guid InstanceId { get { return inner.InstanceId; } }
+    public override PSHostUserInterface UI { get { return inner.UI; } }
+    public override CultureInfo CurrentCulture { get { return inner.CurrentCulture; } }
+    public override CultureInfo CurrentUICulture { get { return inner.CurrentUICulture; } }
+    public override PSObject PrivateData { get { return inner.PrivateData; } }
     public override void SetShouldExit(int code) {
         ExitCode = code;
         inner.SetShouldExit(code);
@@ -45,14 +45,15 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
         try {
             using (var pipeline = CommandRunspace.CreateNestedPipeline("prompt", false)) {
                 var output = pipeline.Invoke();
-                if (output.Count != 0) prompt = output[0]?.BaseObject?.ToString();
+                if (output.Count != 0 && output[0] != null && output[0].BaseObject != null)
+                    prompt = output[0].BaseObject.ToString();
             }
         }
         catch { } // ConsoleHost falls back when prompt evaluation fails.
         UI.Write(string.IsNullOrEmpty(prompt) ? "PS>" : prompt);
         promptInputEnded = true;
     }
-    public override void ExitNestedPrompt() => inner.ExitNestedPrompt();
+    public override void ExitNestedPrompt() { inner.ExitNestedPrompt(); }
     public override void NotifyBeginApplication() {
         inner.NotifyBeginApplication();
         RecordCommand();
@@ -78,28 +79,31 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
         else AppDomain.CurrentDomain.FirstChanceException -= GuardLocationBinding;
     }
     void GuardLocationBinding(object sender, FirstChanceExceptionEventArgs args) {
-        if (args.Exception is ParameterBindingException error &&
-            error.CommandInvocation?.MyCommand is CmdletInfo cmd &&
+        var error = args.Exception as ParameterBindingException;
+        var cmd = error != null && error.CommandInvocation != null
+            ? error.CommandInvocation.MyCommand as CmdletInfo : null;
+        if (cmd != null &&
             (cmd.ImplementingType == typeof(VBotSetLocation) ||
              cmd.ImplementingType == typeof(VBotPushLocation)) &&
             System.Management.Automation.Runspaces.Runspace.DefaultRunspace == CommandRunspace) {
             error.WasThrownFromThrowStatement = true;
         }
     }
-    public EventHandler<CommandLookupEventArgs> LookupHook => OnCommandLookup;
+    public EventHandler<CommandLookupEventArgs> LookupHook { get { return OnCommandLookup; } }
     void OnCommandLookup(object sender, CommandLookupEventArgs lookup) {
         try {
             var command = lookup.Command;
-            if (command is AliasInfo alias) command = alias.ResolvedCommand;
+            if (command is AliasInfo) command = ((AliasInfo)command).ResolvedCommand;
             if (command is ExternalScriptInfo) RecordCommand();
         }
         catch { Record = null; NativeExit = null; }
     }
-    public bool IsRunspacePushed => ((IHostSupportsInteractiveSession)inner).IsRunspacePushed;
-    public Runspace Runspace => ((IHostSupportsInteractiveSession)inner).Runspace;
-    public void PushRunspace(Runspace runspace) =>
+    public bool IsRunspacePushed { get { return ((IHostSupportsInteractiveSession)inner).IsRunspacePushed; } }
+    public Runspace Runspace { get { return ((IHostSupportsInteractiveSession)inner).Runspace; } }
+    public void PushRunspace(Runspace runspace) {
         ((IHostSupportsInteractiveSession)inner).PushRunspace(runspace);
-    public void PopRunspace() => ((IHostSupportsInteractiveSession)inner).PopRunspace();
+    }
+    public void PopRunspace() { ((IHostSupportsInteractiveSession)inner).PopRunspace(); }
 }
 public static class VBotUnwritableVariables {
     public static ParseError[] Find(ScriptBlockAst root, PSVariableIntrinsics variables) {
@@ -109,20 +113,20 @@ public static class VBotUnwritableVariables {
             var path = node.VariablePath;
             if (!path.IsVariable) continue;
             Ast target = node, parent = node.Parent;
-            while ((parent is AttributedExpressionAst attributed && attributed.Child == target) ||
+            while ((parent is AttributedExpressionAst && ((AttributedExpressionAst)parent).Child == target) ||
                 parent is ArrayLiteralAst) {
                 target = parent;
                 parent = parent.Parent;
             }
             var written = false;
-            if (parent is AssignmentStatementAst assignment) written = assignment.Left == target;
-            else if (parent is UnaryExpressionAst unary) {
-                var kind = unary.TokenKind;
+            if (parent is AssignmentStatementAst) written = ((AssignmentStatementAst)parent).Left == target;
+            else if (parent is UnaryExpressionAst) {
+                var kind = ((UnaryExpressionAst)parent).TokenKind;
                 written = kind == TokenKind.PlusPlus || kind == TokenKind.MinusMinus ||
                     kind == TokenKind.PostfixPlusPlus || kind == TokenKind.PostfixMinusMinus;
             }
-            else if (parent is ForEachStatementAst loop) written = loop.Variable == node;
-            else if (parent is ParameterAst parameter) written = parameter.Name == node;
+            else if (parent is ForEachStatementAst) written = ((ForEachStatementAst)parent).Variable == node;
+            else if (parent is ParameterAst) written = ((ParameterAst)parent).Name == node;
             if (!written) continue;
             var name = path.UserPath.Substring(path.UserPath.LastIndexOf(':') + 1);
             var variable = variables.Get(name);
@@ -175,7 +179,8 @@ public static class VBotUnassignedVariables {
         var reads = new List<VariableExpressionAst>();
         foreach (var found in root.FindAll(ast => true, true)) {
             if (found is UsingStatementAst) return none;
-            if (found is CommandAst command) {
+            var command = found as CommandAst;
+            if (command != null) {
                 if (command.InvocationOperator == TokenKind.Dot) return none;
                 var called = command.GetCommandName();
                 if (called != null &&
@@ -188,7 +193,8 @@ public static class VBotUnassignedVariables {
                         "var", StringComparison.OrdinalIgnoreCase) < 0) continue;
                     var value = option.Argument ??
                         (index + 1 < elements.Count ? elements[index + 1] : null);
-                    if (value is StringConstantExpressionAst named) {
+                    var named = value as StringConstantExpressionAst;
+                    if (named != null) {
                         assigned.Add(named.Value.TrimStart('+'));
                     }
                     else if (value != null && !(value is CommandParameterAst)) return none;
@@ -199,25 +205,26 @@ public static class VBotUnassignedVariables {
             if (node == null || !node.VariablePath.IsVariable) continue;
             Ast target = node, parent = node.Parent;
             if (parent is UsingExpressionAst) continue;
-            if (parent is ConvertExpressionAst reference && reference.Type.TypeName.Name.Equals(
+            var reference = parent as ConvertExpressionAst;
+            if (reference != null && reference.Type.TypeName.Name.Equals(
                 "ref", StringComparison.OrdinalIgnoreCase)) {
                 assigned.Add(Name(node));
                 continue;
             }
-            while ((parent is AttributedExpressionAst attributed && attributed.Child == target) ||
+            while ((parent is AttributedExpressionAst && ((AttributedExpressionAst)parent).Child == target) ||
                 parent is ArrayLiteralAst || parent is ParenExpressionAst) {
                 target = parent;
                 parent = parent.Parent;
             }
             var written = false;
-            if (parent is AssignmentStatementAst assignment) written = assignment.Left == target;
-            else if (parent is UnaryExpressionAst unary) {
-                var kind = unary.TokenKind;
+            if (parent is AssignmentStatementAst) written = ((AssignmentStatementAst)parent).Left == target;
+            else if (parent is UnaryExpressionAst) {
+                var kind = ((UnaryExpressionAst)parent).TokenKind;
                 written = kind == TokenKind.PlusPlus || kind == TokenKind.MinusMinus ||
                     kind == TokenKind.PostfixPlusPlus || kind == TokenKind.PostfixMinusMinus;
             }
-            else if (parent is ForEachStatementAst loop) written = loop.Variable == node;
-            else if (parent is ParameterAst parameter) written = parameter.Name == node;
+            else if (parent is ForEachStatementAst) written = ((ForEachStatementAst)parent).Variable == node;
+            else if (parent is ParameterAst) written = ((ParameterAst)parent).Name == node;
             if (written) assigned.Add(Name(node));
             else reads.Add(node);
         }
@@ -234,7 +241,7 @@ public static class VBotUnassignedVariables {
     }
 }
 public static class VBotGuard {
-    static string[] folders = Array.Empty<string>();
+    static string[] folders = new string[0];
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern uint GetFullPathNameW(string path, uint size, StringBuilder full, IntPtr filePart);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -257,8 +264,11 @@ public static class VBotGuard {
             if (size == 0) return null;
             var buffer = new StringBuilder(checked((int)size));
             uint length = GetFullPathNameW(path, size, buffer, IntPtr.Zero);
-            return length > 0 && length < size
-                ? Path.TrimEndingDirectorySeparator(buffer.ToString()) : null;
+            if (length == 0 || length >= size) return null;
+            var full = buffer.ToString();
+            var root = Path.GetPathRoot(full);
+            return full.Length > root.Length && full.EndsWith(@"\", StringComparison.Ordinal)
+                ? full.Substring(0, full.Length - 1) : full;
         }
         catch { return null; }
     }
@@ -319,9 +329,9 @@ public static class VBotGuard {
     static void Stop(PSCmdlet cmdlet, RuntimeException error) {
         // Ends the command like `throw`: try/catch still catches it, -ErrorAction does not.
         try {
-            typeof(ErrorRecord).GetMethod("SetInvocationInfo",
-                BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(
-                error.ErrorRecord, new object[] { cmdlet.MyInvocation });
+            var setter = typeof(ErrorRecord).GetMethod("SetInvocationInfo",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (setter != null) setter.Invoke(error.ErrorRecord, new object[] { cmdlet.MyInvocation });
         }
         catch { }
         error.WasThrownFromThrowStatement = true;
@@ -332,15 +342,18 @@ public static class VBotGuard {
         var record = new ErrorRecord(new InvalidOperationException(message), id, category, target);
         Stop(cmdlet, new RuntimeException(message, record.Exception, record));
     }
-    static bool Bound(PSCmdlet cmdlet, string name) =>
-        cmdlet.MyInvocation.BoundParameters.ContainsKey(name);
-    static bool FileSystem(ProviderInfo provider) =>
-        provider != null && provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase);
+    static bool Bound(PSCmdlet cmdlet, string name) {
+        return cmdlet.MyInvocation.BoundParameters.ContainsKey(name);
+    }
+    static bool FileSystem(ProviderInfo provider) {
+        return provider != null && provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase);
+    }
     // Refuses to remove or move a protected folder, a folder that contains one,
     // or everything directly in one at once (`folder\*`).
     public static void Keep(PSCmdlet cmdlet, string[] paths, bool literal, string verb) {
+        object whatIf;
         if (paths == null || (cmdlet.MyInvocation.BoundParameters.TryGetValue("WhatIf",
-            out var whatIf) && LanguagePrimitives.IsTrue(whatIf))) return;
+            out whatIf) && LanguagePrimitives.IsTrue(whatIf))) return;
         var selective = Bound(cmdlet, "Include") || Bound(cmdlet, "Filter");
         foreach (var path in paths) {
             if (string.IsNullOrEmpty(path)) continue;
@@ -367,7 +380,8 @@ public static class VBotGuard {
                     if (FileSystem(provider)) Check(cmdlet, one, false, path, verb);
                 }
             }
-            catch (RuntimeException error) when (!error.WasThrownFromThrowStatement) {
+            catch (RuntimeException error) {
+                if (error.WasThrownFromThrowStatement) throw;
                 // The cmdlet reports a path it cannot resolve.
             }
         }
@@ -402,7 +416,7 @@ public static class VBotGuard {
         try {
             if (Bound(cmdlet, "ErrorAction")) return;
             var runtime = cmdlet.CommandRuntime;
-            var action = runtime?.GetType().GetProperty("ErrorAction",
+            var action = runtime == null ? null : runtime.GetType().GetProperty("ErrorAction",
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             if (action != null && action.CanWrite &&
                 Equals(action.GetValue(runtime), ActionPreference.Continue)) {

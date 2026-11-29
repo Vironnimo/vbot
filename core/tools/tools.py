@@ -228,7 +228,7 @@ def _closest_tool_name(name: str, candidates: Sequence[str]) -> str | None:
 
 
 def _checked_arguments(
-    tool: Tool, contract: ToolContract, arguments: Any
+    tool: Tool, contract: ToolContract, arguments: Any, context: ToolContext | None = None
 ) -> tuple[Any, tuple[str, ...]]:
     """Return the arguments the handler receives, or refuse the call before it runs.
 
@@ -248,7 +248,9 @@ def _checked_arguments(
             arguments = contract.read_name_value_pair(
                 arguments, unadvertised=tool.unadvertised_parameters or {}
             )
-        if tool.argument_normalizer is not None:
+        if context is not None and tool.contextual_argument_normalizer is not None:
+            arguments = tool.contextual_argument_normalizer(context, copy.deepcopy(arguments))
+        elif tool.argument_normalizer is not None:
             arguments = tool.argument_normalizer(copy.deepcopy(arguments))
         if (
             tool.coerce_arguments
@@ -425,6 +427,7 @@ class ToolRegistry:
         handler_validates_arguments: bool = False,
         coerce_arguments: bool = True,
         argument_normalizer: Callable[[Any], Any] | None = None,
+        contextual_argument_normalizer: Callable[[ToolContext, Any], Any] | None = None,
         definition_profile_resolver: ToolDefinitionProfileResolver | None = None,
         announce_changes: Sequence[str] = (),
         secret_sinks: Mapping[str, str] | None = None,
@@ -498,6 +501,7 @@ class ToolRegistry:
             handler_validates_arguments=handler_validates_arguments,
             coerce_arguments=coerce_arguments,
             argument_normalizer=argument_normalizer,
+            contextual_argument_normalizer=contextual_argument_normalizer,
             definition_profile_resolver=definition_profile_resolver,
             # Tool validates and normalizes the entries into a tuple.
             announce_changes=cast(tuple[str, ...], announce_changes),
@@ -854,7 +858,7 @@ class ToolRegistry:
         if unavailable := self._readiness_failure(tool):
             return unavailable
         normalized_arguments, ignored = _checked_arguments(
-            tool, context.input_contract or tool.contract, arguments
+            tool, context.input_contract or tool.contract, arguments, context
         )
         object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
         note = ignored_fields_note(context.tool_name, ignored) if ignored else None

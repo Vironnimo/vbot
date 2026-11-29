@@ -17,9 +17,10 @@ fields (``_shell_results``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from core.permissions import PermissionBoundary
@@ -124,6 +125,11 @@ class _Tree:
     subagents: Sequence[SubAgentState]
     # Each Session with the id of the Sub-Agent working in it; the caller's own is None.
     sessions: Mapping[SessionAddress, str | None]
+    ssh_host: str | None = None
+    ssh_allowed: bool = False
+
+    def permits(self, report: CommandReport) -> bool:
+        return report.ssh_host == self.ssh_host and (self.ssh_host is None or self.ssh_allowed)
 
     def subagent(self, subagent_id: str) -> SubAgentState | None:
         return next((item for item in self.subagents if item.id == subagent_id), None)
@@ -166,7 +172,21 @@ class BackgroundTasksTool:
             refusal = await self._input_refusal(context, caller, input_action, arguments, names)
             return tool_failure("invalid_arguments", refusal)
         tree = await self._tree(caller)
+        if context.ssh_directory is not None:
+            await context.revalidate_permissions(force_refresh=True)
+            tree = replace(
+                tree,
+                ssh_host=context.ssh_directory.host,
+                ssh_allowed=not context.permissions.restricted,
+            )
         action = arguments["action"]
+        if "offset" in arguments or "limit" in arguments:
+            task_id = arguments.get("id")
+            if action != "status" or not isinstance(task_id, str) or not task_id.startswith("cmd_"):
+                return tool_failure(
+                    "invalid_arguments", "Use offset and limit with a command id and action status."
+                )
+            return await self._output_page(context, task_id, arguments, tree)
         no_effect = arguments.get(NO_EFFECT_FIELDS) or {}
         if action == "list":
             data = self._list(caller, tree)
@@ -300,10 +320,48 @@ class BackgroundTasksTool:
             return self._status(context, report, subagent, names)
         return await self._stop(context, report, subagent, names, tree)
 
+    async def _output_page(
+        self, context: ToolContext, command_id: str, arguments: JsonObject, tree: _Tree
+    ) -> JsonObject:
+        """Read only the selected SSH command's own spool, in the same windows as read."""
+        from core.tools._read_arguments import normalize_read_arguments
+        from core.tools._read_text import render_text_path
+
+        try:
+            report = self._commands.report(command_id)
+        except CommandNotFoundError:
+            return tool_failure("task_not_found", self._not_found(command_id, "status", tree))
+        if report.owner not in tree.sessions or not tree.permits(report):
+            return tool_failure("task_not_found", self._not_found(command_id, "status", tree))
+        if report.ssh_host is None:
+            return tool_failure(
+                "invalid_arguments", "For a local command, read the log file named in its status."
+            )
+        if report.log_path is None:
+            return tool_failure(
+                "output_unavailable", "No output file is available for this command."
+            )
+        try:
+            window = normalize_read_arguments(
+                {k: arguments[k] for k in ("offset", "limit") if k in arguments}
+            )
+            page = await asyncio.to_thread(
+                render_text_path, report.log_path, window, command_log=True
+            )
+        except ValueError as error:
+            return tool_failure("invalid_arguments", str(error))
+        except OSError:
+            return tool_failure("output_unavailable", "The command's output file is unavailable.")
+        await context.revalidate_permissions(force_refresh=True)
+        context.permissions.require_ssh_access()
+        if context.ssh_directory is None or context.ssh_directory.host != report.ssh_host:
+            return tool_failure("task_not_found", "This command belongs to another SSH host.")
+        return tool_success({"command_id": command_id, **page.data()})
+
     # list
 
     def _list(self, caller: SessionAddress, tree: _Tree) -> JsonObject:
-        reports = self._commands.commands(tree.sessions)
+        reports = [r for r in self._commands.commands(tree.sessions) if tree.permits(r)]
         rows = [_subagent_fields(item) for item in tree.subagents[:_SUBAGENT_ROWS_SHOWN]]
         rows.extend(_command_row(report, tree.sessions[report.owner]) for report in reports)
         data: JsonObject = {"tasks": rows}
@@ -420,7 +478,8 @@ class BackgroundTasksTool:
             else:
                 notes.append("The command had already ended; nothing was stopped.")
         elif stopped_here and data["status"] == "stopped":
-            data["stopped_because"] = _STOPPED_BY_YOU
+            if report.ssh_host is None:
+                data["stopped_because"] = _STOPPED_BY_YOU
             if subagent is not None:
                 notes.append(f"Sub-Agent {subagent} receives a message about this stop.")
         if notes:
@@ -439,7 +498,7 @@ class BackgroundTasksTool:
             report = self._commands.report(task_id)
         except CommandNotFoundError:
             return None
-        if not report.background or report.owner not in tree.sessions:
+        if not report.background or report.owner not in tree.sessions or not tree.permits(report):
             return None
         return report
 
@@ -453,7 +512,7 @@ class BackgroundTasksTool:
         running.extend(
             f"{report.command_id} ({report.label})"
             for report in self._commands.commands(tree.sessions)
-            if not report.ended or report.still_running
+            if tree.permits(report) and (not report.ended or report.still_running)
         )
         if not running:
             return "Nothing of yours is running now."

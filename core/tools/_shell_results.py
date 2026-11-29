@@ -177,6 +177,11 @@ def running_output_note(report: CommandReport) -> str:
             f" {lost}. The command is still running. Stop and repeat it only if "
             "interrupting it and repeating its effects are safe."
         )
+    elif report.log_path is not None and report.ssh_host:
+        note = (
+            f" Its raw output is on the vBot server at {model_path(report.log_path)}. "
+            f"Read its output with {_ssh_page_call(report)}."
+        )
     elif report.log_path is not None:
         # A running result shows only the newest output; Agents did not know what a
         # bare log_file field held. A stage's output reaches the file only at its end.
@@ -202,6 +207,11 @@ def output_location(report: CommandReport, output: str) -> str | None:
     if kept is None or kept in output:
         return None
     return f"{kept}."
+
+
+def _ssh_page_call(report: CommandReport) -> str:
+    arguments = {"action": "status", "id": report.command_id, "offset": 1}
+    return f"{BACKGROUND_TASKS_TOOL_NAME} {json.dumps(arguments)}"
 
 
 def stop_call(command_id: str) -> str:
@@ -259,6 +269,11 @@ def stopped_because(
     *subagent* is the Sub-Agent whose Session ran the command when an Agent above
     it reads the text; without it, the text speaks to the Session that ran it.
     """
+    if report.ssh_host:
+        return (
+            f"the SSH connection to {report.ssh_host} closed. "
+            "Check the remote process before retrying."
+        )
     reason = report.stop_reason or "agent"
     if reason == "user" and not delivery:
         return f"the user stopped it after {duration(report.elapsed_seconds)}."
@@ -466,6 +481,10 @@ def failure_hint(
     only paths *permissions*, the reading Session's boundary, may read. Jobs
     a trailing & started and the shell ended add their hint after any other.
     """
+    if report.ssh_host:
+        if report.exit_code == 255 and report.stop_reason is None:
+            return "SSH returned 255. Check the remote command's effects before retrying."
+        return None
     if report.stop_reason is not None:
         stage = holding_stage(report.command)
         if stage is None:
@@ -653,6 +672,11 @@ def _kept_output(report: CommandReport) -> str | None:
     path = report.log_path
     if path is None or report.not_run is not None:
         return None
+    if report.ssh_host:
+        return (
+            f"vBot kept the received output on the vBot server at {model_path(path)}. "
+            f"Read its output with {_ssh_page_call(report)}"
+        )
     if report.stop_reason == "server_restart" or (
         report.stop_reason is not None and holding_stage(report.command) is not None
     ):

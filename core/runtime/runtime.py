@@ -310,7 +310,10 @@ class Runtime(RuntimeServiceGraph):
         agent = self.agent_resolver.resolve_agent(project_id, agent_id)
         working_project_id = self.agent_resolver.new_session_working_project(project_id, agent)
         if working_project_id is not None:
-            return Path(self.projects.get(working_project_id).cwd)
+            cwd = self.projects.get(working_project_id).local_cwd
+            if cwd is None:
+                raise ValueError("This Extension operation requires a server working directory.")
+            return cwd
         return Path(agent.workspace)
 
     async def _extension_permissions(
@@ -323,7 +326,7 @@ class Runtime(RuntimeServiceGraph):
         agent = self.agent_resolver.resolve_agent(project_id, agent_id)
         working_project_id = self.agent_resolver.new_session_working_project(project_id, agent)
         project_root = (
-            Path(self.projects.get(working_project_id).cwd)
+            self.projects.get(working_project_id).local_cwd
             if working_project_id is not None
             else None
         )
@@ -709,7 +712,7 @@ class Runtime(RuntimeServiceGraph):
             if len(content) > 128 * 1024:
                 return None
             body = split_skill_document(content.decode("utf-8-sig"))[1]
-            directory = metadata.path.parent.as_posix()
+            directory = metadata.resource_directory or metadata.path.parent.as_posix()
             body = body.replace(SKILL_BASE_DIR_MARKER, directory)
             return f"Skill directory: {directory}\n\n{body}"
         except KeyError, OSError, ValueError:

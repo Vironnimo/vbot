@@ -95,13 +95,19 @@ class TerminalSessionFactory:
         cleanup: Callable[[], None] | None = None,
         integrate_shell: bool = False,
         remote: dict[str, Any] | None = None,
+        ssh: bool = False,
     ) -> TerminalSession:
         """Start one process behind PTY/ConPTY and its Terminal Session.
 
         With *integrate_shell*, an interactive shell starts with shell integration.
         """
         _validate_dimensions(columns, rows)
-        cwd = launch.cwd
+        if ssh:
+            from core.computers.ssh import ssh_client_cwd
+
+            cwd = ssh_client_cwd()
+        else:
+            cwd = launch.cwd
         if remote is None and not cwd.is_dir():
             raise ValueError(f"Terminal workdir is not a directory: {model_path(cwd)}")
         self._validate_pin(group_id)
@@ -124,6 +130,15 @@ class TerminalSessionFactory:
                 adapter, launch = await self._start_remote(launch, remote, rows, columns)
                 observer = RemoteTerminalTree(adapter)
                 services = replace(services, program_probe=adapter.program_runs)
+            elif ssh:
+                from core.computers.ssh import ssh_client_env
+
+                # The adapter PID belongs to OpenSSH on the server. The remote
+                # process tree cannot confirm an expected program for guarded input.
+                services = replace(services, program_probe=lambda _pid, _name: False)
+                adapter = await self._start_process(
+                    argv, cwd, ssh_client_env(), rows, columns, None
+                )
             else:
                 confined = launch.permission_scope is not None
                 process_env = await asyncio.to_thread(

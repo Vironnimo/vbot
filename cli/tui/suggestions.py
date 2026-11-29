@@ -125,9 +125,9 @@ class ComposerSuggestions:
                         "models", []
                     )
                 else:
-                    items = (await self.app.client.rpc("files.list", view.params(draft=True))).get(
-                        "files", []
-                    )
+                    items = (
+                        await self.app.client.rpc("files.list", view.params(draft=True, files=True))
+                    ).get("files", [])
             except ClientError, OSError:
                 items = []
             finally:

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import io
 import os
+import stat
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -24,16 +27,20 @@ from core.chat.file_mentions import (
     MENTION_INLINE_MAX_BYTES,
     MentionDirectory,
     MentionIndex,
+    MentionRead,
     expand_file_mentions,
     file_mention_request_text,
     list_mention_directory,
     list_mention_files,
+    record_mention_reads,
     resolve_mention_root,
 )
+from core.computers._sftp import SftpClient, SftpStat
+from core.computers.ssh import SshDirectory
 from core.projects import AgentResolutionError, AgentResolver, WorkingProjectMissingError
 from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingProject
 from core.tools.file_state import FileReadState, StaleReason
-from core.utils.directory_listing import DirectoryListingError
+from core.utils.directory_listing import DirectoryListingError, ListingPathError
 from tests.directory_links import link_directory
 
 # ---------------------------------------------------------------------------
@@ -86,6 +93,58 @@ async def test_index_lists_hidden_files_and_respects_ignore_rules(tmp_path: Path
         files=tuple(expected), directories=("src", "src/deep"), truncated=False
     )
     assert await list_mention_files(tmp_path / "does-not-exist") == MentionIndex((), (), False)
+
+
+@pytest.mark.asyncio
+async def test_remote_mentions_browse_and_snapshot_the_operator_selected_tree(monkeypatch) -> None:
+    directory = SshDirectory("lab", "/repo")
+    regular = SftpStat(3, stat.S_IFREG | 0o644, 100)
+    link = SftpStat(0, stat.S_IFLNK | 0o777, 100)
+    client = Mock(spec=SftpClient)
+    client.realpath.side_effect = lambda path: "/elsewhere" if path == "/repo/link" else path
+    client.stat.side_effect = lambda path: (
+        SftpStat(0, stat.S_IFDIR, 100) if path == "/repo" else regular
+    )
+    client.scandir.return_value = (
+        [(".gitignore", regular), ("ignored", regular), ("note", regular), ("link", link)],
+        False,
+    )
+    client.read_bytes.side_effect = lambda path, *, limit: {
+        "/repo/.gitignore": b"ignored",
+        "/repo/note": b"ssh",
+    }[path]
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(client))
+
+    assert (await list_mention_files(directory)).files == (".gitignore", "note")
+    listing = await list_mention_directory(directory, "")
+    assert {item.name: item.ignored for item in listing.entries} == {
+        ".gitignore": False,
+        "note": False,
+        "ignored": True,
+    }
+    with pytest.raises(ListingPathError):
+        await list_mention_directory(directory, "link")
+    state = Mock(spec=FileReadState)
+    captured: list[MentionRead] = []
+    blocks = expand_file_mentions(
+        "see @note",
+        ["note"],
+        root=directory,
+        generation_id=None,
+        file_state=state,
+        on_read=captured.append,
+    )
+    assert isinstance(blocks, list) and isinstance(blocks[1], FileMentionBlock)
+    assert blocks[1].text == "ssh"
+    record_mention_reads(state, "accepted-generation", captured)
+    state.record_ssh_read.assert_called_with("accepted-generation", directory, "/repo/note", b"ssh")
+    with pytest.raises(ListingPathError):
+        expand_file_mentions(
+            "see @link", ["link"], root=directory, generation_id=None, file_state=state
+        )
+    client.scandir.side_effect = OSError("SSH disconnected")
+    with pytest.raises(ChatError):
+        await list_mention_files(directory)
 
 
 @pytest.mark.asyncio
@@ -386,6 +445,8 @@ def test_degraded_request_text_names_the_file_and_the_next_step(
 
 
 class _FakeProject:
+    ssh_directory = None
+
     def __init__(self, cwd: str) -> None:
         self.cwd = cwd
 
@@ -461,7 +522,8 @@ class _FakeRuntime:
         session_projects: dict[str, str | None],
     ) -> None:
         self.projects = projects
-        self.agent_resolver = _FakeResolver(agent, projects, _SessionProjects(session_projects))
+        self.chat_sessions = _SessionProjects(session_projects)
+        self.agent_resolver = _FakeResolver(agent, projects, self.chat_sessions)
         self.storage = _FakeStorage(data_dir)
 
 

@@ -100,6 +100,7 @@ def load_skill_content(
     skill_file: Path,
     *,
     env_keys: Sequence[str] = (),
+    resource_directory: str | None = None,
 ) -> JsonObject:
     """Load the instruction body and activation metadata for one Skill file.
 
@@ -109,8 +110,8 @@ def load_skill_content(
     Session's Skill context carry only that page.
     """
     skill_directory = skill_file.resolve().parent
-    directory = skill_directory.as_posix()
-    body, partial = _skill_instructions_window(skill_name, skill_file, ReadPosition(1))
+    directory = resource_directory or skill_directory.as_posix()
+    body, partial = _skill_instructions_window(skill_name, skill_file, ReadPosition(1), directory)
     if partial:
         body = f"{SKILL_PARTIAL_INSTRUCTIONS_NOTE}\n\n{body}"
     resources = scan_skill_resources(skill_directory)
@@ -151,25 +152,30 @@ def _load_skill_content_with_env(
     skill_name: str,
     skill_file: Path,
     env_keys: Sequence[str],
+    resource_directory: str | None = None,
 ) -> JsonObject:
-    return load_skill_content(skill_name, skill_file, env_keys=env_keys)
+    return load_skill_content(
+        skill_name, skill_file, env_keys=env_keys, resource_directory=resource_directory
+    )
 
 
-def load_skill_instructions_page(skill_name: str, skill_file: Path, position: ReadPosition) -> str:
+def load_skill_instructions_page(
+    skill_name: str, skill_file: Path, position: ReadPosition, resource_directory: str | None = None
+) -> str:
     """Return the page of a Skill's instructions that starts at *position*."""
-    page, _ = _skill_instructions_window(skill_name, skill_file, position)
+    page, _ = _skill_instructions_window(skill_name, skill_file, position, resource_directory)
     return page
 
 
 def _skill_instructions_window(
-    skill_name: str, skill_file: Path, position: ReadPosition
+    skill_name: str, skill_file: Path, position: ReadPosition, resource_directory: str | None
 ) -> tuple[str, bool]:
     """Page the instruction body exactly as activation presents it.
 
     Line numbers count lines of the body after its frontmatter, with ``{baseDir}``
     replaced, so an activation's continuation offset addresses the same text.
     """
-    directory = skill_file.resolve().parent.as_posix()
+    directory = resource_directory or skill_file.resolve().parent.as_posix()
     body = _read_skill_body(skill_name, skill_file).replace(SKILL_BASE_DIR_MARKER, directory)
     return render_text_window(
         body,
@@ -195,6 +201,7 @@ def load_skill_file(
     skill_file: Path,
     file_path: str,
     position: ReadPosition | None = None,
+    resource_directory: str | None = None,
 ) -> JsonObject:
     """Read one page of a UTF-8 package file by skill-relative path.
 
@@ -202,6 +209,8 @@ def load_skill_file(
     at *position* (default: the first line), ended by the ``skill`` call that
     continues it.
     """
+    if resource_directory and file_path.startswith(resource_directory + "/"):
+        file_path = file_path[len(resource_directory) + 1 :]
     file_path = _package_relative_path(file_path, skill_name, skill_file.parent)
     normalized = file_path.replace("\\", "/")
     skill_directory = skill_file.resolve().parent
@@ -214,10 +223,13 @@ def load_skill_file(
     try:
         content = candidate.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
+        displayed = (
+            f"{resource_directory}/{normalized}" if resource_directory else candidate.as_posix()
+        )
         raise ValueError(
             f"Skill '{skill_name}' file '{normalized}' is not UTF-8 text. "
             "skill reads UTF-8 text only. For a binary asset, use the file at "
-            f"'{candidate.as_posix()}' as directed by the Skill; "
+            f"'{displayed}' as directed by the Skill; "
             "for a text file, save it as UTF-8 before reading it again."
         ) from error
     start = position or ReadPosition(1)

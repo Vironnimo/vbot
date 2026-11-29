@@ -251,7 +251,7 @@ async def test_rejected_queue_edit_leaves_mentioned_files_unread(
     state.runtime.chat_sessions.get_async = AsyncMock(
         return_value=SimpleNamespace(generation_id="generation")
     )
-    monkeypatch.setattr("server.rpc._chat_input.resolve_mention_root", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr("server.rpc._chat_reads.resolve_mention_root", lambda *a, **kw: tmp_path)
     monkeypatch.setattr(runs, "update_queued", lambda *a, **kw: False)
 
     response = await call(

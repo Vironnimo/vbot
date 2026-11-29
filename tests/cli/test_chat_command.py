@@ -185,6 +185,12 @@ def reply_run(rpc: FakeRpc, session_id: str) -> None:
         pytest.param(
             ("--project", "vbot"), None, {"working_project_id": "vbot"}, id="in-a-project"
         ),
+        pytest.param(
+            ("--ssh", "lab", "/work"),
+            None,
+            {"ssh_directory": {"host": "lab", "path": "/work"}},
+            id="ssh",
+        ),
         pytest.param(("--workspace",), None, {"working_project_id": None}, id="in-the-workspace"),
         pytest.param(("--ephemeral",), None, {"ephemeral": True}, id="ephemeral"),
         # The words of other chat CLIs reach the same Ephemeral Session.

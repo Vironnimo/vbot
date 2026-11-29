@@ -37,6 +37,7 @@ class OutputFileScope:
 
     cwd: Path | None
     permissions: PermissionBoundary
+    server_files: bool = True
 
 
 @dataclass(frozen=True)

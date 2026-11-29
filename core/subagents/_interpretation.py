@@ -127,6 +127,7 @@ def _available_targets(
             context.project_id,
             context.tool_settings,
             delegation_bindings=context.effective_delegation_bindings,
+            ssh_directory=context.ssh_directory,
         )
     except Exception:
         # Naming choices only improves a message; a catalog failure must not

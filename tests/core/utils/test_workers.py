@@ -144,6 +144,26 @@ async def test_owned_worker_pool_shutdown_rejects_new_work() -> None:
 
 
 @pytest.mark.asyncio
+async def test_bounded_workers_keep_the_delegated_ssh_directory() -> None:
+    from core.computers.ssh import SshDirectory
+    from core.utils.ssh_authority import admitted_ssh_scope, require_ssh_work, ssh_work_scope
+
+    target = SshDirectory("devbox", "/app")
+    other = SshDirectory(target.host, "/different")
+    pool = BoundedWorkerPool(name="test-ssh-scope", max_workers=1)
+    try:
+        with ssh_work_scope(False), admitted_ssh_scope(target), ssh_work_scope(True):
+            await pool.run(require_ssh_work, target)
+            with pytest.raises(PermissionError):
+                await pool.run(require_ssh_work, other)
+            with ssh_work_scope(False), pytest.raises(PermissionError):
+                await pool.run(require_ssh_work, target)
+        await pool.run(require_ssh_work, other)
+    finally:
+        pool.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_worker_pool_applies_backpressure_before_submission() -> None:
     pool = BoundedWorkerPool(name="test-backpressure", max_workers=1)
     release_first = threading.Event()

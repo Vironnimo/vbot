@@ -244,68 +244,88 @@ describe('ProjectsView list and selection', () => {
     await waitForCondition(() => listedIds() === 'alpha,gamma,beta');
   });
 
-  it('adds a project from the modal and reviews its team and report', async () => {
-    listProjectsMock.mockResolvedValueOnce({ projects: [] }).mockResolvedValue({
-      projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
-    });
-    addProjectMock.mockResolvedValue({
-      project: project({ project_id: 'demo', display_name: 'My Repo' }),
-      scan: {
-        team: [
-          member({
-            agent_id: 'builder',
-            display_name: 'Builder',
-            model: 'openai/gpt-5.2',
-          }),
-        ],
-        report: {
-          clean: false,
-          findings: [
-            {
-              type: 'bad_model',
-              detail: 'model not configured',
+  it.each([false, true])(
+    'adds a project from the modal and reviews its team and report (SSH: %s)',
+    async (useSsh) => {
+      listProjectsMock
+        .mockResolvedValueOnce({ projects: [] })
+        .mockResolvedValue({
+          projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
+        });
+      addProjectMock.mockResolvedValue({
+        project: project({ project_id: 'demo', display_name: 'My Repo' }),
+        scan: {
+          team: [
+            member({
               agent_id: 'builder',
-            },
+              display_name: 'Builder',
+              model: 'openai/gpt-5.2',
+            }),
           ],
+          report: {
+            clean: false,
+            findings: [
+              {
+                type: 'bad_model',
+                detail: 'model not configured',
+                agent_id: 'builder',
+              },
+            ],
+          },
         },
-      },
-    });
+      });
 
-    const navigation = createStandaloneNavigation();
-    view.mount({ navigation });
+      const navigation = createStandaloneNavigation();
+      view.mount({ navigation });
 
-    await waitForCondition(() =>
-      document.querySelector('[data-testid="project-add-open"]'),
-    );
-    const addButton = buttonByTestId('project-add-open');
-    expect(addButton.querySelector('svg')).toBeTruthy();
-    addButton.click();
-    flushSync();
+      await waitForCondition(() =>
+        document.querySelector('[data-testid="project-add-open"]'),
+      );
+      const addButton = buttonByTestId('project-add-open');
+      expect(addButton.querySelector('svg')).toBeTruthy();
+      addButton.click();
+      flushSync();
 
-    await waitForCondition(() => inputById('projects-add-cwd'));
-    setInputValue('projects-add-cwd', 'C:/repos/demo');
-    setInputValue('projects-add-display-name', 'My Repo');
-    submitButtonInDialog('Add project').click();
+      await waitForCondition(() => inputById('projects-add-cwd'));
+      const sshDirectory = { host: 'devbox', path: '/srv/shop' };
+      if (useSsh) {
+        document.querySelector('[role="dialog"] [role="checkbox"]').click();
+        flushSync();
+        const [host, path] = document.querySelectorAll(
+          '[role="dialog"] input[type="text"]',
+        );
+        setInputValue(host.id, sshDirectory.host);
+        setInputValue(path.id, sshDirectory.path);
+      } else {
+        setInputValue('projects-add-cwd', 'C:/repos/demo');
+      }
+      setInputValue('projects-add-display-name', 'My Repo');
+      submitButtonInDialog('Add project').click();
 
-    await waitForCondition(() => addProjectMock.mock.calls.length === 1);
-    expect(addProjectMock).toHaveBeenCalledWith({
-      cwd: 'C:/repos/demo',
-      display_name: 'My Repo',
-    });
+      await waitForCondition(() => addProjectMock.mock.calls.length === 1);
+      expect(addProjectMock).toHaveBeenCalledWith({
+        ...(useSsh
+          ? { ssh_directory: sshDirectory }
+          : { cwd: 'C:/repos/demo' }),
+        display_name: 'My Repo',
+      });
 
-    await waitForCondition(() => document.body.textContent.includes('Builder'));
-    // Showing the added Project is a step to its place.
-    expect(navigation.place).toEqual(['demo']);
-    // A non-clean report surfaces a collapsed summary at the top of the Team
-    // section; the findings themselves stay hidden until expanded.
-    expect(document.body.textContent).toContain(
-      t('projects.report.findingCountOne'),
-    );
-    expect(document.body.textContent).not.toContain('model not configured');
-    buttonWithTextContent('Show details').click();
-    flushSync();
-    expect(document.body.textContent).toContain('model not configured');
-  });
+      await waitForCondition(() =>
+        document.body.textContent.includes('Builder'),
+      );
+      // Showing the added Project is a step to its place.
+      expect(navigation.place).toEqual(['demo']);
+      // A non-clean report surfaces a collapsed summary at the top of the Team
+      // section; the findings themselves stay hidden until expanded.
+      expect(document.body.textContent).toContain(
+        t('projects.report.findingCountOne'),
+      );
+      expect(document.body.textContent).not.toContain('model not configured');
+      buttonWithTextContent('Show details').click();
+      flushSync();
+      expect(document.body.textContent).toContain('model not configured');
+    },
+  );
 
   it('re-points a project with a missing cwd through project.set with the new cwd', async () => {
     serveProject({ cwd_exists: false });
@@ -365,6 +385,45 @@ describe('ProjectsView list and selection', () => {
     await waitForCondition(() => setProjectMock.mock.calls.length === 1);
     expect(setProjectMock).toHaveBeenCalledWith('demo', {
       cwd: 'C:/repos/moved',
+    });
+  });
+
+  it('keeps the chosen SSH target when re-point validation fails and retries with its corrected path', async () => {
+    const remote = { host: 'devbox', path: '/srv/shop' };
+    serveProject({ ssh_directory: remote, cwd: remote.path });
+    view.mount();
+    await selectDemo();
+    expect(document.querySelector('.detail-sub').textContent).toBe(
+      'devbox:/srv/shop',
+    );
+    expect(
+      inputById('project-edit-auto-load').closest('.path-field'),
+    ).toBeNull();
+    expect(
+      inputById('project-skill-folder-add').closest('.path-field'),
+    ).toBeNull();
+
+    setProjectMock.mockRejectedValueOnce(new Error('test-ssh-setup-error'));
+    buttonByTestId('project-repoint-demo').click();
+    await waitForCondition(() =>
+      document.querySelector('[role="dialog"] form'),
+    );
+    const [host, path] = document.querySelectorAll('[role="dialog"] input');
+    expect(host.value).toBe(remote.host);
+    expect(path.value).toBe(remote.path);
+    setInputValue(path.id, '/srv/new');
+    submitButtonInDialog('Re-point').click();
+    await waitForCondition(() =>
+      document
+        .querySelector('[role="dialog"] [role="alert"]')
+        ?.textContent.includes('test-ssh-setup-error'),
+    );
+    expect(path.value).toBe('/srv/new');
+    setInputValue(path.id, '/srv/moved');
+    submitButtonInDialog('Re-point').click();
+    await waitForCondition(() => setProjectMock.mock.calls.length === 2);
+    expect(setProjectMock).toHaveBeenLastCalledWith('demo', {
+      ssh_directory: { host: 'devbox', path: '/srv/moved' },
     });
   });
 

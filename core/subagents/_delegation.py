@@ -62,6 +62,7 @@ from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.agents._types import RuntimeDelegationBinding
+    from core.computers.ssh import SshDirectory
     from core.runtime.interfaces import RuntimeServices
     from core.sessions.session import ChatSession
 
@@ -208,6 +209,8 @@ def _open_subagent_session(
     metadata[SESSION_AUTO_TITLE_KEY] = title
     metadata[SESSION_AUTO_TITLE_INITIALIZED_KEY] = True
     metadata["execution"] = normalize_execution(context.execution)
+    if context.ssh_directory is not None:
+        metadata["execution"]["ssh_directory"] = context.ssh_directory.to_dict()
     # Delegated work of an Ephemeral Session expires with it.
     if sessions.metadata_value(_caller(context), SESSION_EPHEMERAL_META_KEY) is True:
         metadata[SESSION_EPHEMERAL_META_KEY] = True
@@ -215,6 +218,11 @@ def _open_subagent_session(
         agent_id,
         project_id=project_id,
         metadata=metadata,
+        ssh_directory=(
+            context.ssh_directory
+            if project_id is None and context.working_project_id is None
+            else None
+        ),
         working_project_id=(
             AGENT_DEFAULT_PROJECT
             if project_id is not None
@@ -350,6 +358,9 @@ async def _validate_target_agent(
     cannot run reports ``agent_unavailable`` with the resolver's reason, and a
     requested *model* that cannot run reports ``invalid_arguments``.
     """
+    allow_ssh = (
+        caller.ssh_directory or False if caller and not caller.permissions.restricted else False
+    )
     try:
         own_agent = (
             caller is not None
@@ -379,6 +390,7 @@ async def _validate_target_agent(
                 project_id,
                 target_agent_id,
                 new_session_overrides=AgentOverrides.from_stored(source),
+                allow_ssh=allow_ssh,
             )
         else:
             if (
@@ -401,11 +413,14 @@ async def _validate_target_agent(
                         )
                     else:
                         parent = await runtime.agent_resolver.resolve_agent_async(
-                            caller.project_id, caller.agent_id, session_id=caller.session_id
+                            caller.project_id,
+                            caller.agent_id,
+                            session_id=caller.session_id,
+                            allow_ssh=allow_ssh,
                         )
                     caller_model = parent.model
                 target = await runtime.agent_resolver.resolve_delegated_agent_async(
-                    project_id, target_agent_id, caller_model=caller_model
+                    project_id, target_agent_id, caller_model=caller_model, allow_ssh=allow_ssh
                 )
                 if getattr(target, "model_inherit", False):
                     overrides["model"] = caller_model
@@ -414,6 +429,7 @@ async def _validate_target_agent(
                     project_id,
                     target_agent_id,
                     new_session_overrides=AgentOverrides.from_stored(overrides),
+                    allow_ssh=allow_ssh,
                 )
         if is_builtin_agent(target):
             raise ResolutionAgentNotFoundError(f"Agent not found: {target_agent_id}")
@@ -446,7 +462,11 @@ async def _validate_target_agent(
 
 
 async def _validate_continued_session(
-    runtime: RuntimeServices, link: SubAgentLink, *, model: str | None
+    runtime: RuntimeServices,
+    link: SubAgentLink,
+    *,
+    model: str | None,
+    allow_ssh: bool | SshDirectory,
 ) -> JsonObject | None:
     """Refuse a message to a Sub-Agent whose stored Agent settings stop its next Run."""
     resolver = runtime.agent_resolver
@@ -475,6 +495,7 @@ async def _validate_continued_session(
                 session_id=link.session.session_id,
                 session_overrides=stored,
                 include_temporary=True,
+                allow_ssh=allow_ssh,
             )
         except AgentResolutionError, ModelConfigurationError:
             pass

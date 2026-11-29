@@ -13,6 +13,7 @@ from core.runs import RunExecutionOwner
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+    from core.computers.ssh import SshDirectory
 
 
 JsonObject = dict[str, Any]
@@ -497,6 +498,8 @@ class SessionWorkingProject:
 
     project_id: str | None
     archived: bool = False
+    ssh_directory: SshDirectory | None = None
+    generation_id: str | None = None
 
 
 @dataclass(frozen=True)

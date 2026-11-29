@@ -417,7 +417,12 @@ def _render_subagent_prompt_block(context: Any, coordinator: SubAgentCoordinator
     """Render the Sub-Agent guidance with its targets as a catalog, one entry per id."""
     from core.prompts import BlockCatalog, RenderedBlock
 
-    targets = coordinator.prompt_targets(context.agent, context.agent_project_id)
+    if context.ssh_directory is None:
+        targets = coordinator.prompt_targets(context.agent, context.agent_project_id)
+    else:
+        targets = coordinator.prompt_targets(
+            context.agent, context.agent_project_id, ssh_directory=context.ssh_directory
+        )
     entries = tuple((target.agent_id, _subagent_target_line(target)) for target in targets)
     target_choices = (
         TARGET_CHOICES_TEMPLATE.replace(

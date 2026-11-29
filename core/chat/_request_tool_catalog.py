@@ -17,6 +17,7 @@ from core.chat._tool_epoch import (
     definition_source,
 )
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
+from core.chat.errors import ChatError
 from core.chat.events import _close_adapter
 from core.chat.messages import (
     JsonObject,
@@ -41,6 +42,7 @@ from core.tools import (
     offer_edit_dialect,
     tool_is_ready,
 )
+from core.tools._shell_definition import project_ssh_process_definitions
 from core.tools.availability import TOOL_ACCESS_MODE_NONE
 from core.tools.on_demand import (
     CALL_TOOL_NAME,
@@ -53,6 +55,7 @@ from core.utils.errors import VBotError
 
 if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, _RunExecutionContext
+    from core.computers.ssh import SshDirectory
 
 from core.chat._request_epoch import _live_session_tool_grants, _withheld_session_tools
 
@@ -102,6 +105,7 @@ class RequestToolCatalog:
             route_on_demand=target.on_demand_tools,
             known=known,
             told=told,
+            ssh_directory=context.ssh_directory,
         )
 
     async def announce_tool_changes(
@@ -123,7 +127,12 @@ class RequestToolCatalog:
             return state
         changes = tool_epoch.plan(catalog)
         for change in changes:
-            session.add_note(change.note_content())
+            note = (
+                replace(change, shell_name=state.model_shell_name)
+                if change.tool == "bash" and state.model_shell_name
+                else change
+            )
+            session.add_note(note.note_content())
         tool_epoch = tool_epoch.with_changes(changes)
         tool_loads = tool_epoch.loads(catalog)
         if not changes and tool_loads == (state.tool_loads or {}):
@@ -235,6 +244,7 @@ class RequestToolCatalog:
         wire_media_types: frozenset[str],
         model_family: str,
         route_on_demand: bool,
+        ssh_directory: SshDirectory | None = None,
         known: Collection[str] = (),
         told: Collection[str] = (),
     ) -> LiveToolCatalog:
@@ -267,6 +277,14 @@ class RequestToolCatalog:
             # A prompt epoch keeps the file edit dialect its Model was told about.
             edit_dialect=known_edit_dialect(told) or edit_dialect(model_family),
         )
+        if ssh_directory is not None:
+            names = {tool["name"] for tool in offered}
+            if ssh_directory.shell_name == "powershell" and {"bash", "powershell"} <= names:
+                raise ChatError(
+                    "The Windows SSH shell and another enabled Tool both use the name "
+                    "powershell. Disable one before starting this Session."
+                )
+            offered = project_ssh_process_definitions(offered, shell_name=ssh_directory.shell_name)
         usable = {str(definition["name"]) for definition in definitions}
         if (
             ANALYZE_IMAGE_TOOL_NAME in usable
@@ -402,7 +420,11 @@ class RequestToolCatalog:
         ]
 
     async def preview_tool_definitions(
-        self, agent: Any, *, session_tool_grants: Sequence[str] = ()
+        self,
+        agent: Any,
+        *,
+        session_tool_grants: Sequence[str] = (),
+        ssh_directory: SshDirectory | None = None,
     ) -> list[JsonObject]:
         """Inspect the production catalog, including its fixed transport Tools."""
         try:
@@ -411,6 +433,7 @@ class RequestToolCatalog:
             catalog = await self._live_tool_catalog(
                 agent,
                 session_tool_grants=session_tool_grants,
+                ssh_directory=ssh_directory,
                 input_modalities=frozenset(),
                 wire_media_types=frozenset(),
                 model_family=_model_family(self._dependencies, agent),
@@ -421,6 +444,7 @@ class RequestToolCatalog:
             catalog = await self._live_tool_catalog(
                 agent,
                 session_tool_grants=session_tool_grants,
+                ssh_directory=ssh_directory,
                 input_modalities=target.input_modalities,
                 wire_media_types=target.wire_media_types,
                 model_family=target.model_family,

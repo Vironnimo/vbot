@@ -95,9 +95,9 @@ def stamp_prompt_files_read(
     are treated as already read, so the agent can edit one directly with
     full-file replacement without a redundant ``read`` call.
     The guard still forces a re-read if such a file changes on disk afterwards
-    (its ``(mtime, size)`` no longer matches), so the "only while unchanged"
-    contract holds. ``paths`` carries resolved paths and metadata captured before
-    reading the prompt bytes; registering it never stats the files again. The explicit
+    (its local metadata or SSH content digest no longer matches). ``paths``
+    identifies each source and carries the stamp captured at read time;
+    registering it never stats the files again. The explicit
     Project Tool stamps its own result files through the same ``FileReadState`` instance.
     """
     if not paths:

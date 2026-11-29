@@ -146,6 +146,104 @@ async def test_add_derives_the_project_id_from_the_cwd_of_a_bare_repo(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+    from pathlib import PurePosixPath
+
+    from core.computers.ssh import SshDirectory
+    from core.projects.projects import SshProjectAccessError
+    from core.projects.resolver import AgentResolutionError, resolve_prompt_project
+    from core.skills.skills import SkillRegistry
+    from core.utils.ssh_authority import ssh_work_scope
+    from server.access import bound_principal
+    from server.access._principal import HOST
+
+    state = _make_state(tmp_path)
+    repo = _make_repo(tmp_path, "remote", "builder.md")
+    (repo / "AGENTS.md").write_text("Remote instructions.", encoding="utf-8")
+    _write_project_skill(repo, "remote-skill", "A remote Skill.")
+    target = {"host": "workbox", "path": "/srv/app"}
+
+    class Files:
+        def path(self, name: str) -> Path:
+            return repo / PurePosixPath(name).relative_to(target["path"])
+
+        def realpath(self, name: str) -> str:
+            return name
+
+        def stat(self, name: str, *, follow_symlinks: bool = True) -> SimpleNamespace:
+            info = self.path(name).stat(follow_symlinks=follow_symlinks)
+            return SimpleNamespace(mode=info.st_mode, size=info.st_size)
+
+        def scandir(self, name: str, *, limit: int) -> tuple[list[tuple[str, None]], bool]:
+            children = sorted(self.path(name).iterdir())
+            return [(p.name, None) for p in children[:limit]], len(children) > limit
+
+        def read_bytes(self, name: str, *, limit: int) -> bytes:
+            data = self.path(name).read_bytes()
+            assert len(data) <= limit
+            return data
+
+    monkeypatch.setattr(SshDirectory, "checked", lambda self: self)
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(Files()))
+    with bound_principal(HOST):
+        result = await rpc_result(state, "project.add", ssh_directory=target)
+        assert result["project"]["project_id"] == "app"
+        assert result["project"]["ssh_directory"] == {**target, "platform": "linux"}
+        assert result["project"]["instruction_status"]["main_file"] == "AGENTS.md"
+        assert _team(result) == ["builder"]
+        assert result["scan"]["team"][0]["source_path"].startswith("/srv/app/.opencode/")
+        loaded = state.runtime.projects.get("app")
+        assert loaded.local_cwd is None
+        assert loaded.cwd == target["path"]
+        assert (loaded.repository_root() / "AGENTS.md").read_text() == "Remote instructions."
+        assert loaded.ssh_directory is not None
+        registry = SkillRegistry.load(loaded.skill_roots[0])
+        registry.bind_ssh_resources(loaded.repository_root(), loaded.ssh_directory)
+        skill = registry.get("remote-skill")
+        assert skill.resource_directory == "/srv/app/.opencode/skills/remote-skill"
+        assert skill.package_ref is not None
+        assert skill.package_ref.location == "ssh://workbox/srv/app/.opencode/skills"
+        assert state.runtime.projects.find_by_cwd(loaded.cwd) is None
+        assert (
+            state.runtime.projects.find_by_cwd(loaded.cwd, ssh_directory=loaded.ssh_directory)
+            == loaded
+        )
+        resolver = state.runtime.agent_resolver
+        for scope in (False, SshDirectory("other-host", target["path"])):
+            with pytest.raises(AgentResolutionError, match="cannot use an SSH Project"):
+                await resolver.resolve_agent_async("app", "builder", allow_ssh=scope)
+            with pytest.raises(SshProjectAccessError):
+                resolve_prompt_project(state.runtime.projects, "app", allow_ssh=scope)
+        with ssh_work_scope(False), pytest.raises(SshProjectAccessError):
+            resolver.team_for_project(loaded)
+        with ssh_work_scope(False), pytest.raises(AgentResolutionError):
+            await resolver.resolve_delegated_agent_async(
+                "app", "builder", caller_model="openai/gpt-5.2"
+            )
+        error = await rpc_error(
+            state, "project.add", ssh_directory=target, display_name="duplicate"
+        )
+        assert error["code"] == "project_already_exists"
+        error = await rpc_error(state, "project.set", project_id="app", auto_load=["../other"])
+        assert error["code"] == "invalid_request"
+        updated = await rpc_result(state, "project.set", project_id="app", display_name="Remote")
+        assert updated["project"]["ssh_directory"] == result["project"]["ssh_directory"]
+        (repo / "AGENTS.md").unlink()
+        refreshed = await rpc_result(state, "project.show", project_id="app")
+        assert refreshed["project"]["instruction_status"]["main_file"] is None
+    assert (await rpc_error(state, "project.show", project_id="app"))["code"] == "access_denied"
+    assert not (await rpc_result(state, "project.list", include_scan=True))["projects"]
+    with bound_principal(HOST):
+        local = await rpc_result(state, "project.set", project_id="app", cwd=str(tmp_path))
+        assert "ssh_directory" not in local["project"]
+        assert state.runtime.projects.get("app").local_cwd == tmp_path
+    state.runtime.projects.close()
+
+
+@pytest.mark.asyncio
 async def test_add_report_flags_unconfigured_model(tmp_path: Path) -> None:
     state = _make_state(tmp_path)
     repo = _make_repo(tmp_path, "vbot")

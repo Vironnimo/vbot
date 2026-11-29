@@ -228,6 +228,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("statistics_index", statistics.close, statistics.aclose)
     if (usage := runtime._usage_recorder) is not None:
         yield _Step("model_usage", usage.close, usage.aclose)
+    if (projects := runtime._projects) is not None:
+        yield _Step("projects", projects.close, partial(asyncio.to_thread, projects.close))
     if (sessions := runtime._chat_sessions) is not None:
         if (attachments := runtime._attachment_store) is not None:
             # Only async shutdown has drained admission, Runs and producers.

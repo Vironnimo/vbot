@@ -119,6 +119,7 @@ def test_full_access_does_no_work(monkeypatch: pytest.MonkeyPatch, area: Area) -
 
     assert boundary is PermissionBoundary.UNRESTRICTED
     assert not boundary.restricted
+    boundary.require_ssh_access()
     assert boundary.check_path(area.path("{data}/settings.json"), "write") is None
     assert boundary.check_url("http://127.0.0.1:22333/api/rpc") is None
     assert boundary.to_ceiling_dict(source="parent") is None
@@ -331,6 +332,8 @@ def test_the_files_rules_come_from_stay_readable_but_unwritable(area: Area) -> N
     ceiling = PermissionCeiling.from_ceiling_dict(boundary.to_ceiling_dict(source="parent"))
     # A Sub-Agent working elsewhere under that ceiling may not rewrite them either.
     child = PermissionBoundary.build(None, area.context(workdir=area.outside), ceilings=[ceiling])
+    with pytest.raises(PermissionDenied, match="SSH"):
+        child.require_ssh_access()
 
     for checked in (boundary, child):
         assert checked.check_path(str(profile), "read") is None

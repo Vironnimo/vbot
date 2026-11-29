@@ -10,6 +10,7 @@ from core.agents._types import runtime_delegation_bindings
 from core.projects import (
     AgentResolutionError,
     InvalidAgentAddressError,
+    ProjectNotFoundError,
     ResolutionProjectNotFoundError,
     format_agent_address,
     parse_agent_address,
@@ -18,6 +19,8 @@ from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.agents._types import RuntimeDelegationBinding
+    from core.computers.ssh import SshDirectory
+    from core.projects.projects import Project
     from core.runtime.interfaces import RuntimeServices
 
 _LOGGER = get_logger("subagents")
@@ -36,6 +39,8 @@ def build_subagent_prompt_targets(
     runtime: RuntimeServices,
     agent: Any,
     project_id: str | None,
+    *,
+    ssh_directory: SshDirectory | None = None,
 ) -> list[SubAgentPromptTarget]:
     """Return the caller's additional targets in deterministic Tool-call form.
 
@@ -53,6 +58,7 @@ def build_subagent_prompt_targets(
         project_id,
         agent_tool_settings(agent.tools),
         delegation_bindings=runtime_delegation_bindings(agent),
+        ssh_directory=ssh_directory,
     )
 
 
@@ -63,6 +69,7 @@ def subagent_targets(
     tool_settings: Any,
     *,
     delegation_bindings: Mapping[str, RuntimeDelegationBinding] | None = None,
+    ssh_directory: SshDirectory | None = None,
 ) -> list[SubAgentPromptTarget]:
     """Return the additional targets a caller with these Tool settings may select.
 
@@ -73,20 +80,25 @@ def subagent_targets(
 
     allowed = subagent_allowed_agents(tool_settings)
     if project_id is not None:
-        return _project_targets(runtime, caller_agent_id, project_id, allowed)
-    return _identity_targets(runtime, caller_agent_id, allowed, delegation_bindings or {})
+        project = runtime.projects.get(project_id)
+        if project.ssh_directory != ssh_directory:
+            return []
+        return _project_targets(runtime, caller_agent_id, project, allowed)
+    return _identity_targets(
+        runtime, caller_agent_id, allowed, delegation_bindings or {}, ssh_directory
+    )
 
 
 def _project_targets(
     runtime: RuntimeServices,
     caller_agent_id: str,
-    project_id: str,
+    project: Project,
     allowed: list[str],
 ) -> list[SubAgentPromptTarget]:
     allowed_set = set(allowed)
     wildcard = "*" in allowed_set
     targets: list[SubAgentPromptTarget] = []
-    for member in runtime.agent_resolver.team_for_project(project_id):
+    for member in runtime.agent_resolver.team_for_project(project):
         if member.agent_id == caller_agent_id:
             continue
         if not wildcard and member.agent_id not in allowed_set:
@@ -106,6 +118,7 @@ def _identity_targets(
     caller_agent_id: str,
     allowed: list[str],
     delegation_bindings: Mapping[str, RuntimeDelegationBinding],
+    ssh_directory: SshDirectory | None,
 ) -> list[SubAgentPromptTarget]:
     wildcard = "*" in allowed
     roster = runtime.agents.list()
@@ -133,7 +146,11 @@ def _identity_targets(
     # if the wildcard or an explicit qualified address needs that Project.
     selected: dict[str, set[str]] = {}
     if wildcard:
-        project_ids = [project.project_id for project in runtime.projects.list()]
+        project_ids = [
+            project.project_id
+            for project in runtime.projects.list()
+            if project.ssh_directory == ssh_directory
+        ]
     else:
         for configured_target in allowed:
             try:
@@ -149,8 +166,11 @@ def _identity_targets(
 
     for project_id in project_ids:
         try:
-            team = runtime.agent_resolver.team_for_project(project_id)
-        except ResolutionProjectNotFoundError:
+            project = runtime.projects.get(project_id)
+            if project.ssh_directory != ssh_directory:
+                continue
+            team = runtime.agent_resolver.team_for_project(project)
+        except ProjectNotFoundError, ResolutionProjectNotFoundError:
             continue
         except (AgentResolutionError, OSError, ValueError) as error:
             _LOGGER.warning(

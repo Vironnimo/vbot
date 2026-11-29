@@ -54,6 +54,7 @@ from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+    from core.computers.ssh import SshDirectory
     from core.sessions._types import (
         PromptEpoch,
         SeenSkillsUpdate,
@@ -258,6 +259,7 @@ class SessionStore:
         run_kind: str | None = None,
         metadata: JsonObject | None = None,
         working_project_id: str | None = None,
+        ssh_directory: SshDirectory | None = None,
         initial_messages: Sequence[ChatMessage] = (),
     ) -> tuple[SessionAddress, str, bool]:
         def create(connection: sqlite3.Connection) -> tuple[SessionAddress, str, bool]:
@@ -297,6 +299,7 @@ class SessionStore:
                 run_kind=run_kind,
                 metadata=metadata,
                 working_project_id=working_project_id,
+                ssh_directory=ssh_directory,
             )
             if initial_messages:
                 _store_mutations.append_messages(connection, created, initial_messages)
@@ -659,6 +662,22 @@ class SessionStore:
             _store_prompts.record_seen_skills(connection, int(state["session_key"]), update)
 
         self._execute_write(_fn)
+
+    def bind_prompt_directory(self, address: SessionAddress, directory: JsonObject | None) -> str:
+        """Resolve affinity for this target; replace stale prompt state atomically on a change."""
+        affinity = self._read(
+            lambda connection: _store_prompts.prompt_directory_affinity(
+                connection, address, directory, update=False
+            )
+        )
+        if affinity is None:
+            affinity = self._execute_write(
+                lambda connection: _store_prompts.prompt_directory_affinity(
+                    connection, address, directory, update=True
+                )
+            )
+        assert affinity is not None
+        return affinity
 
     def prompt_cache_affinity_id(self, address: SessionAddress) -> str:
         return self._read(

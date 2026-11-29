@@ -75,6 +75,11 @@ def project_workdir(
             "Project's directory path instead.",
             code="project_unavailable",
         ) from error
+    if project.ssh_directory is not None:
+        raise ProjectWorkdirError(
+            f"Project {project_id} uses SSH. Start a Session in that Project.",
+            code="project_unavailable",
+        )
     if prepare_only:
         return Path(project.cwd)
     if refusal := permissions.check_path(project.cwd, "start_dir"):

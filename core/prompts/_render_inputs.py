@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from core.computers.ssh import SshDirectory
 from core.memory import (
     DEFAULT_MEMORY_PROMPT_MODE,
     MEMORY_FILES_PRODUCER_NAME,
@@ -83,7 +84,10 @@ class PromptRenderInputs:
         self._loaded_extensions = frozenset(loaded_extensions)
 
     def _runtime_replacements(
-        self, agent: PromptAgent, thinking_effort: str | None = None
+        self,
+        agent: PromptAgent,
+        thinking_effort: str | None = None,
+        ssh_directory: SshDirectory | None = None,
     ) -> dict[str, str]:
         """Return the build-time runtime-variable substitutions.
 
@@ -95,10 +99,23 @@ class PromptRenderInputs:
         """
         effort = agent.thinking_effort if thinking_effort is None else thinking_effort
         thinking_effort = effort or "provider default"
+        ssh_location = ""
+        workspace_role = " (your working directory unless a Working Project is set)"
+        if ssh_directory is not None:
+            os_name = "Windows" if ssh_directory.platform == "windows" else "Linux"
+            ssh_location = (
+                f"\n- SSH host: `{ssh_directory.host}`"
+                f"\n- Working directory: `{ssh_directory.display_path}`"
+            )
+            workspace_role = " (on the vBot server)"
+        else:
+            os_name = self._operating_system or platform.platform()
         return {
             "{server_hostname}": self._server_hostname or socket.gethostname(),
             "{vbot_version}": self._vbot_version,
-            "{operating_system}": self._operating_system or platform.platform(),
+            "{operating_system}": os_name,
+            "{ssh_working_directory}": ssh_location,
+            "{identity_workspace_role}": workspace_role,
             "{model}": agent.model,
             "{agent_id}": agent.id,
             "{agent_name}": agent.name or agent.id,
@@ -149,12 +166,14 @@ class PromptRenderInputs:
         active_skill_registry = self._resolve_skill_registry(skill_registry)
 
         def tool_list(context: BlockRenderContext) -> str:
+            shell_name = context.ssh_directory.shell_name if context.ssh_directory else None
             if effective_tool_definitions is not None:
                 return _format_tool_list(
                     [
                         {"name": definition["name"], "description": definition["description"]}
                         for definition in effective_tool_definitions
-                    ]
+                    ],
+                    shell_name=shell_name,
                 )
             on_demand_names = {name for name, _summary in on_demand()}
             return _format_tool_list(
@@ -164,11 +183,15 @@ class PromptRenderInputs:
                         context.agent, session_tool_grants
                     )
                     if definition.get("name") not in on_demand_names
-                ]
+                ],
+                shell_name=shell_name,
             )
 
-        def on_demand_tool_list(_context: BlockRenderContext) -> str:
-            return _format_on_demand_tool_list(on_demand())
+        def on_demand_tool_list(context: BlockRenderContext) -> str:
+            return _format_on_demand_tool_list(
+                on_demand(),
+                shell_name=context.ssh_directory.shell_name if context.ssh_directory else None,
+            )
 
         def channel_list(context: BlockRenderContext) -> str:
             return _format_channel_list(self._agent_enabled_channels(context.agent))

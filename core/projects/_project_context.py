@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.projects._runtime_agent import ConfigAgent, RuntimeAgent
+from core.projects._ssh_repository import with_source_access
 from core.projects.projects import ProjectError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from core.computers.ssh import SshDirectory
     from core.projects.projects import Project
     from core.projects.store import ProjectStore
 
@@ -33,7 +36,11 @@ def runtime_agent_body(agent: RuntimeAgent) -> str:
 
 
 def resolve_prompt_project(
-    projects: ProjectStore, working_project_id: str | None
+    projects: ProjectStore,
+    working_project_id: str | None,
+    *,
+    allow_ssh: bool | SshDirectory = True,
+    check_ssh: Callable[[], None] | None = None,
 ) -> Project | None:
     """Return the project whose auto-load files belong in this run's system prompt.
 
@@ -48,11 +55,24 @@ def resolve_prompt_project(
     never learns working-Project or Session-addressing policy itself.
     """
     if working_project_id is not None:
-        project = projects.get(working_project_id)
-        if not Path(project.cwd).is_dir():
-            raise ProjectError(f"Project repository is unavailable: {project.cwd}")
-        return replace(project, auto_load=project.instruction_files)
+        return with_source_access(
+            allow_ssh, _read_prompt_project, projects, working_project_id, check_ssh
+        )
     return None
+
+
+def _read_prompt_project(
+    projects: ProjectStore, working_project_id: str, check_ssh: Callable[[], None] | None
+) -> Project:
+    project = projects.get(working_project_id)
+    if project.ssh_directory is not None and check_ssh is not None:
+        check_ssh()
+    root = project.repository_root(refresh=project.ssh_directory is not None)
+    if not root.is_dir():
+        raise ProjectError(f"Project repository is unavailable: {project.cwd}")
+    if project.ssh_directory is not None:
+        project = replace(project, source_snapshot=root)
+    return replace(project, auto_load=project.instruction_files)
 
 
 def resolve_skill_scope(

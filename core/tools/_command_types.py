@@ -198,6 +198,8 @@ class CommandReport:
     output_incomplete: bool = False
     # Only a potentially stale transcript was available at restart.
     output_from_checkpoint: bool = False
+    # An SSH client runs locally while the command and its workdir belong to this host.
+    ssh_host: str | None = None
 
     @property
     def status(self) -> CommandStatus:
@@ -243,6 +245,25 @@ OutputCallback = Callable[[str], Awaitable[None]]
 # Receives the id of a background command whose status may have changed, or
 # that was forgotten (its status is then None).
 CommandChangedCallback = Callable[[str], None]
+
+
+type SshOutputAllowed = Callable[[SessionAddress, str], Awaitable[bool]]
+
+
+def ssh_output_filter(
+    host: str | None, command_id: str, allowed: SshOutputAllowed | None
+) -> Callable[[SessionAddress, str], Awaitable[str]] | None:
+    if host is None:
+        return None
+
+    async def filter_body(address: SessionAddress, body: str) -> str:
+        if allowed is not None and await allowed(address, host):
+            return body
+        return (
+            f"The background command {command_id} ended on an SSH host this Session cannot access."
+        )
+
+    return filter_body
 
 
 class CompletionSink(Protocol):

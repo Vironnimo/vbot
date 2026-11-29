@@ -56,7 +56,7 @@ _SESSION_STATE_COLUMNS = """
     s.list_visibility_mask, s.latest_completion_run_key, s.latest_completion_status,
     s.latest_completion_at, s.read_completion_run_key, s.prompt_cache_affinity_id,
     s.seen_skills_initialized, s.compaction_policy_json, s.metadata_json,
-    s.agent_overrides_json, s.working_project_id, s.subagent_parent_generation_id,
+    s.agent_overrides_json, s.working_project_id, s.ssh_directory_json, s.subagent_parent_generation_id,
     s.notification_policy
 """
 # Derived facade values: the direct fork source's address and the Run kinds.
@@ -131,7 +131,7 @@ _SESSION_LIST_COLUMNS = f"""
     s.fork_point_seq,
     s.compaction_policy_json,
     s.agent_overrides_json,
-    s.working_project_id,
+    s.working_project_id, s.ssh_directory_json,
     s.pinned_at,
     json_extract(s.metadata_json, '$.goal') AS goal_json,
     json_extract(s.metadata_json, '$.fast_mode') AS fast_mode,
@@ -177,6 +177,7 @@ _REFLECTION_RUN_KINDS_SQL = (
 _RECALL_USER_FACING_RUN_KINDS = ("user", "session_message", "channel", "cron", "calendar")
 # Summary values a Session list may add on request, by name.
 _SUMMARY_METADATA_COLUMNS = {
+    "execution": "s.metadata_json -> '$.execution'",
     "generation_id": "json_quote(s.generation_id)",
     "seen_skills": (
         "CASE WHEN s.seen_skills_initialized = 1 THEN "
@@ -219,7 +220,8 @@ _AGENT_OVERRIDES_KEY = "agent_overrides"
 _FORK_SOURCE_KEY = "fork_source"
 _RUN_KINDS_KEY = "run_kinds"
 _WORKING_PROJECT_KEY = "working_project_id"
-_MANAGED_KEYS = (_FORK_SOURCE_KEY, _RUN_KINDS_KEY, _WORKING_PROJECT_KEY)
+_SSH_DIRECTORY_KEY = "ssh_directory"
+_MANAGED_KEYS = (_FORK_SOURCE_KEY, _RUN_KINDS_KEY, _WORKING_PROJECT_KEY, _SSH_DIRECTORY_KEY)
 # Subagent parent fields in facade order, each with its column.
 _SUBAGENT_PARENT_FIELDS = (
     ("id", "subagent_parent_id"),
@@ -436,6 +438,10 @@ def _derived_metadata_from_state(state: sqlite3.Row) -> JsonObject:
     working_project_id = _working_project_from_state(state)
     if working_project_id is not None:
         derived[_WORKING_PROJECT_KEY] = working_project_id
+    if state["ssh_directory_json"] is not None:
+        derived[_SSH_DIRECTORY_KEY] = _json_from_payload(
+            state["ssh_directory_json"], "Session SSH directory"
+        )
     if state["fork_parent_session_id"] is not None:
         derived[_FORK_SOURCE_KEY] = {
             "agent_id": str(state["fork_parent_agent_id"]),
@@ -472,6 +478,7 @@ def _session_metadata_from_state(state: sqlite3.Row) -> JsonObject:
         metadata[_AGENT_OVERRIDES_KEY] = _json_from_payload(
             str(state["agent_overrides_json"]), "Session agent overrides"
         )
+    metadata.pop(_SSH_DIRECTORY_KEY, None)
     metadata.update(_derived_metadata_from_state(state))
     return metadata
 

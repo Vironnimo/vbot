@@ -25,6 +25,7 @@ from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress, WorkingProjectC
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
     from core.permissions import PermissionCeiling
     from core.projects import AgentOverrides
     from core.runs import RunContinuationSource
@@ -247,6 +248,7 @@ class TriggerService:
         reply_surface: ReplySurface | None = None,
         project_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
+        ssh_directory: SshDirectory | None = None,
         run_overrides: AgentOverrides | None = None,
         actor: str | None = None,
         tool_restriction: Sequence[str] | None = None,
@@ -308,6 +310,8 @@ class TriggerService:
             run_kwargs["run_overrides"] = run_overrides
         if session_id is None:
             session_kwargs: dict[str, Any] = {}
+            if ssh_directory is not None:
+                session_kwargs["ssh_directory"] = ssh_directory
             if working_project_id is not AGENT_DEFAULT_PROJECT:
                 session_kwargs["working_project_id"] = working_project_id
             if actor is not None:

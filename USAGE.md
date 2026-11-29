@@ -711,9 +711,22 @@ Agent create/update also expose delegation policy through `--subagent-allow <age
 
 `agent rename <current-id> <new-id>` moves the complete Identity Agent tree, including Sessions, the internal Workspace, Memory, prompts, and private Skills. Live Channel targets, non-terminal Cron jobs, bare Identity Agent delegation entries, and functional Sub-Agent parent links are retargeted; historical provenance remains unchanged. The operation refuses collisions and runs while either id is busy, and rolls back server-owned changes if a reference cannot be updated.
 
+### SSH working directories
+
+Choose **Use SSH** when starting a Session or setting up a Project. Enter the SSH host name or alias known to the vBot server and the absolute directory on that host. The server account needs an OpenSSH client, a trusted host key, and a login that works without an interactive prompt. The remote account needs SFTP and shell access to the directory. vBot checks both during setup.
+
+Before starting a Run there, explicitly select **Full Access** for the Agent or Session. A restrictive permission ceiling inherited from a parent Session or automation still blocks the Run. Files, commands and the Terminal use the remote host with the SSH account's operating-system permissions.
+
+```bash
+vbot chat --agent coder --ssh devbox /srv/shop "Run the tests"
+vbot project add --ssh devbox /srv/shop --name Shop
+```
+
+Set the SSH-backed Project as an Agent's default Project to use that repository for its new Sessions.
+
 ### Projects and Project Agents
 
-A Project registers a server-side repository path, an ordered list of Sources, optional auto-load files, Project defaults, and Sessions. vBot detects the agent definitions, Skills and instruction files the repository already has for other coding tools (OpenCode, Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI and the shared `.agents/skills/`) and lists each as a Source you can switch on or off and reorder. When two active Sources define the same Agent or Skill name, the earlier one wins and the other is shown as shadowed. Each Agent gets the vBot Tools for everything its definition allows, even where the other tool restricts it further; a status (ready, limited, needs attention) shows how completely it carried over. Foreign Model names map to vBot Models through the Project's Model mappings.
+A Project registers a repository directory on the server or an SSH host, an ordered list of Sources, optional auto-load files, Project defaults, and Sessions. vBot detects the agent definitions, Skills and instruction files the repository already has for other coding tools (OpenCode, Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI and the shared `.agents/skills/`) and lists each as a Source you can switch on or off and reorder. When two active Sources define the same Agent or Skill name, the earlier one wins and the other is shown as shadowed. Each Agent gets the vBot Tools for everything its definition allows, even where the other tool restricts it further; a status (ready, limited, needs attention) shows how completely it carried over. Foreign Model names map to vBot Models through the Project's Model mappings.
 
 Project Agents are Config Agents scanned from the Project Team. They are profiles rather than identities: they have no Workspace, private Memory, private Skills, or `memory` Tool. Their runtime configuration resolves from repository definitions, Project defaults and capability ceilings, and vBot-owned overrides. Their Sessions live under the Project anchor and their address is `agent@project`.
 

@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 from core.automation import _cron_claims as _claims
@@ -111,6 +111,7 @@ from core.projects import (
     WorkingProjectMissingError,
     format_agent_address,
 )
+from core.projects._ssh_repository import with_source_access
 from core.secrets._references import EMPTY_MASKER, SecretMasker
 from core.sessions import (
     AGENT_DEFAULT_PROJECT,
@@ -128,6 +129,7 @@ if TYPE_CHECKING:
     from core.automation.automation import TriggerService
     from core.calendar import CalendarEvent
     from core.channels import InboundMail
+    from core.computers.ssh import SshDirectory
     from core.projects import AgentResolver
     from core.secrets import SecretStore
     from core.sessions import ChatSessionManager
@@ -244,6 +246,7 @@ class CronService:
         data_root: str | Path,
         *,
         agent_resolver: AgentResolver | None = None,
+        ssh_target: Callable[[CronJob], SshDirectory | None] | None = None,
         sessions: ChatSessionManager | None = None,
         tz: str | ZoneInfo | None = None,
         calendar: EventCalendar | None = None,
@@ -253,6 +256,7 @@ class CronService:
         self._writer = _CRON_WRITER
         self._trigger_service = trigger_service
         self._agent_resolver = agent_resolver
+        self._ssh_target = ssh_target
         self._sessions = sessions
         self._calendar = calendar
         # Delivers Run answers and failure alerts to Channel chats once wired.
@@ -463,6 +467,7 @@ class CronService:
         email: CronEmailTrigger | None = None,
         permission_ceiling: dict[str, Any] | None = None,
         actor: str = _DEFAULT_ACTOR,
+        allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
         owner: CronOwner | None = None,
         owner_schedule: str | None = None,
     ) -> CronJob:
@@ -533,12 +538,18 @@ class CronService:
                 owner_schedule=owner_schedule,
             )
             self._validate_job(job, validate_references=False)
+            await self._check_ssh_target(job, allowed_ssh_directory)
             self._check_watch_available(job)
             if job.schedule_type == "webhook":
                 self._webhooks.check_available()
             self._event_binding._check_event_binding(job)
             await self._validate_references_async(
-                job, check_delivery=True, bind_delivery=True, check_email=True, snapshot_new=True
+                job,
+                check_delivery=True,
+                bind_delivery=True,
+                check_email=True,
+                snapshot_new=True,
+                allowed_ssh_directory=allowed_ssh_directory,
             )
             self._reject_past_once_run(job)
             self._validate_capacity(job)
@@ -874,7 +885,13 @@ class CronService:
         )
 
     async def update_job(
-        self, job_id: str, *, actor: str = _DEFAULT_ACTOR, owner: str | None = None, **fields: Any
+        self,
+        job_id: str,
+        *,
+        actor: str = _DEFAULT_ACTOR,
+        owner: str | None = None,
+        allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
+        **fields: Any,
     ) -> CronJob:
         """Update mutable cron job fields and persist changes.
 
@@ -884,7 +901,9 @@ class CronService:
         if self._owned_job(job_id, owner).owner is not None and set(fields) - _OWNED_MUTABLE_FIELDS:
             joined = ", ".join(sorted(set(fields) - _OWNED_MUTABLE_FIELDS))
             raise CronJobValidationError(f"An Extension's trigger cannot change: {joined}")
-        _job, updated, changed_fields = await self._edit(job_id, fields, actor=actor)
+        _job, updated, changed_fields = await self._edit(
+            job_id, fields, actor=actor, allowed_ssh_directory=allowed_ssh_directory
+        )
         if set(changed_fields) - {"operator_approval"} == {"status"} and updated.status in {
             "active",
             "paused",
@@ -1059,6 +1078,7 @@ class CronService:
         *,
         rename: bool = False,
         actor: str = _DEFAULT_ACTOR,
+        allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
     ) -> tuple[CronJob, CronJob, list[str]]:
         """Apply ``fields`` to memory and the job tasks at once, then save; undo both on failure.
 
@@ -1072,6 +1092,8 @@ class CronService:
             )
             issued = False
             try:
+                if not rename and set(fields) != {"notification_policy"}:
+                    await self._check_ssh_target(candidate, allowed_ssh_directory)
                 if (
                     changed_fields and changed_fields != ["notification_policy"]
                 ) or "delivery" in fields:
@@ -1096,6 +1118,7 @@ class CronService:
                             {"email", "agent_id", "schedule_type"} & set(changed_fields)
                         ),
                         snapshot_new=snapshot_target,
+                        allowed_ssh_directory="operator" if rename else allowed_ssh_directory,
                     )
                     if snapshot_target:
                         fields = {**fields, "working_project_id": candidate.working_project_id}
@@ -1448,13 +1471,21 @@ class CronService:
             await settle_before_cancelling(save())
         _LOGGER.info("Cron job deleted (job=%s actor=%s)", job_id, actor)
 
-    async def enable_job(self, job_id: str, *, actor: str = _DEFAULT_ACTOR) -> CronJob:
+    async def enable_job(
+        self,
+        job_id: str,
+        *,
+        actor: str = _DEFAULT_ACTOR,
+        allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
+    ) -> CronJob:
         """Set one of the user's cron jobs active."""
         self._ensure_jobs_loaded()
         existing = self._owned_job(job_id, None)
         if existing.status in {"completed", "missed"}:
             raise CronJobValidationError("Completed or missed jobs cannot be re-enabled")
-        return await self.update_job(job_id, status="active", actor=actor)
+        return await self.update_job(
+            job_id, status="active", actor=actor, allowed_ssh_directory=allowed_ssh_directory
+        )
 
     async def disable_job(self, job_id: str, *, actor: str = _DEFAULT_ACTOR) -> CronJob:
         """Pause one of the user's cron jobs."""
@@ -1462,7 +1493,10 @@ class CronService:
         existing = self._owned_job(job_id, None)
         if existing.status in {"completed", "missed"}:
             raise CronJobValidationError("Completed or missed jobs cannot be paused")
-        return await self.update_job(job_id, status="paused", actor=actor)
+        # Stopping an existing job does not start work at its SSH target.
+        return await self.update_job(
+            job_id, status="paused", actor=actor, allowed_ssh_directory="operator"
+        )
 
     def start(self) -> None:
         """Load jobs and start per-job scheduling tasks. Idempotent."""
@@ -1700,6 +1734,24 @@ class CronService:
             self._validate_references(job)
         _schedule.normalize_job_schedule(self._timezone, _timing._utc_now(), job)
 
+    async def _check_ssh_target(
+        self, job: CronJob, allowed: SshDirectory | Literal["operator"] | None
+    ) -> None:
+        if allowed == "operator" or self._ssh_target is None or job.owner is not None:
+            return
+        try:
+            target = (
+                await self._sessions.run_async(self._ssh_target, job)
+                if self._sessions is not None
+                else self._ssh_target(job)
+            )
+        except Exception as error:
+            raise _target_validation_error(job, error) from error
+        if target is not None and target != allowed:
+            raise CronJobValidationError(
+                "This job targets a different SSH working directory. Ask the user to schedule it."
+            )
+
     async def _validate_references_async(
         self,
         job: CronJob,
@@ -1708,6 +1760,7 @@ class CronService:
         bind_delivery: bool = False,
         check_email: bool = False,
         snapshot_new: bool = False,
+        allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
     ) -> None:
         """Event-Loop-safe :meth:`_validate_references`: its reads use the Session pool.
 
@@ -1720,14 +1773,18 @@ class CronService:
             if snapshot_new
             else self._validate_references
         )
+        scope = True if allowed_ssh_directory == "operator" else allowed_ssh_directory or False
         if self._sessions is None:
-            validate(job)
+            with_source_access(scope, validate, job)
         else:
-            await self._sessions.run_async(validate, job)
+            await self._sessions.run_async(with_source_access, scope, validate, job)
         if check_delivery:
             await check_chat_delivery(job, self._chats, bind_platform=bind_delivery)
         if check_email:
             await check_email_channel(job, self._chats)
+        # A default can change during resolution. Check the selected binding
+        # after capturing the Project id this job will actually persist.
+        await self._check_ssh_target(job, allowed_ssh_directory)
 
     def _validate_references(self, job: CronJob, *, snapshot_new: bool = False) -> None:
         """Refuse a job whose target Agent or selected Session is unavailable. Blocking."""

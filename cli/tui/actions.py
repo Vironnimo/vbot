@@ -216,6 +216,7 @@ def _retain_edit(
         "session": previous["session"] if previous else view.session,
         "project": view.project,
         "project_selected": view.project_selected,
+        **({"ssh_directory": view.ssh_directory} if view.ssh_directory else {}),
         "text": request["content"],
         "attachments": [],
         "mentions": [],
@@ -360,6 +361,7 @@ async def _recover_edit(app: ConversationApp, record: JsonObject) -> None:
                 session=record["session"],
                 project=record.get("project"),
                 project_selected=record.get("project_selected", False),
+                ssh_directory=record.get("ssh_directory"),
             )
         )
         view = app.conversation

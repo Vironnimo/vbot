@@ -30,6 +30,7 @@ from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING, Any
 
+from core.computers.ssh import SshDirectory
 from core.config_validation import (
     JsonConfigValidationError,
     JsonObject,
@@ -54,6 +55,7 @@ from core.projects._order import (
     load_project_order,
     write_project_order,
 )
+from core.projects._ssh_repository import SshProjectSources, require_source_access
 from core.projects.conversion import converted_project_document, is_convertible_project_version
 from core.projects.paths import cwd_identity_key
 from core.projects.projects import (
@@ -73,6 +75,7 @@ from core.projects.projects import (
 from core.settings import (
     is_valid_project_id,
 )
+from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
@@ -167,6 +170,7 @@ class ProjectStore:
         self._data_dir = Path(data_dir).expanduser()
         self._sessions = sessions
         self._owns_sessions = sessions is None
+        self.ssh_sources = SshProjectSources(DataDirectoryLayout(self._data_dir).temporary)
         # Commands and RPC workers share this store. Serialize complete config
         # transactions, including duplicate-cwd checks and failure compensation.
         # Event Loop code takes it for reads, so no thread may wait for a data
@@ -182,6 +186,7 @@ class ProjectStore:
         self._reported_order_error: str | None = None
 
     def close(self) -> None:
+        self.ssh_sources.close()
         with self._write_lock:
             if self._owns_sessions and self._sessions is not None:
                 self._sessions.close()
@@ -199,6 +204,7 @@ class ProjectStore:
         display_name: str,
         cwd: str | os.PathLike[str],
         *,
+        ssh_directory: SshDirectory | None = None,
         default_agent: str = "",
         default_model: str = "",
         default_temperature: float | None = None,
@@ -222,11 +228,15 @@ class ProjectStore:
         have to exist yet — a bare/missing repo is detected at open time, not
         here — but it is normalized (symlinks, ``.``/``..``) before storage.
         """
+        if ssh_directory is not None and sources is None:
+            self.ssh_sources.root(ssh_directory, auto_load or [], [])
         with self._change():
             project = build_project(
                 project_id,
                 display_name,
                 cwd,
+                ssh_directory=ssh_directory,
+                source_cache=self.ssh_sources,
                 default_agent=default_agent,
                 default_model=default_model,
                 default_temperature=default_temperature,
@@ -249,7 +259,7 @@ class ProjectStore:
             if project_dir.exists():
                 raise ProjectAlreadyExistsError(f"Project already exists: {project.project_id}")
 
-            self._reject_duplicate_cwd(project.cwd, exclude_project_id=None)
+            self._reject_duplicate_cwd(project, exclude_project_id=None)
 
             project_dir.mkdir(parents=True)
             try:
@@ -266,7 +276,10 @@ class ProjectStore:
             config_path = self._stored_config_path(project_id)
             if config_path is None:
                 raise ProjectNotFoundError(f"Project not found: {project_id}")
-            return self._read_project(config_path)
+            project = self._read_project(config_path)
+            if project.ssh_directory is not None:
+                require_source_access(project.ssh_directory)
+            return project
 
     def memory_workspace(self, project_id: str) -> Path:
         """Return the Memory home of an existing Project, independent of its repository."""
@@ -276,24 +289,44 @@ class ProjectStore:
 
     def refresh_sources(self, project_id: str, *, skill_scan: SkillScan | None = None) -> Project:
         """Discover newly present sources under the existing mutation lock."""
+        while True:
+            project = self.get(project_id)
+            if project.ssh_directory is None:
+                with self._change():
+                    current = self.get(project_id)
+                    if current.local_cwd is None:
+                        continue
+                    return self._refresh_detected_sources(current, current.local_cwd, skill_scan)
+            root = project.repository_root(refresh=True)
+            with self._change():
+                current = self.get(project_id)
+                if (current.ssh_directory, current.auto_load, current.sources) == (
+                    project.ssh_directory,
+                    project.auto_load,
+                    project.sources,
+                ):
+                    refreshed = self._refresh_detected_sources(current, root, skill_scan)
+                    return replace(refreshed, source_snapshot=root)
+
+    def _refresh_detected_sources(
+        self, project: Project, root: Path, skill_scan: SkillScan | None
+    ) -> Project:
         from core.projects.sources import detect_sources, refresh_sources
 
-        with self._change():
-            project = self.get(project_id)
-            root = Path(project.cwd)
-            sources = refresh_sources(
-                project.sources,
-                detect_sources(root, skill_scan=skill_scan, selections=project.sources),
-                root=root,
+        project_id = project.project_id
+        sources = refresh_sources(
+            project.sources,
+            detect_sources(root, skill_scan=skill_scan, selections=project.sources),
+            root=root,
+        )
+        if sources == project.sources:
+            raw = load_validated_json_file(
+                self._config_path(project_id), validate_project_data, missing_ok=False
             )
-            if sources == project.sources:
-                raw = load_validated_json_file(
-                    self._config_path(project_id), validate_project_data, missing_ok=False
-                )
-                if "sources" not in raw:
-                    self._write_project(project)
-                return project
-            return self.update(project_id, sources=[item.to_dict() for item in sources])
+            if "sources" not in raw:
+                self._write_project(project)
+            return project
+        return self.update(project_id, sources=[item.to_dict() for item in sources])
 
     def exists(self, project_id: str) -> bool:
         """Return whether a valid Project with exactly this id can be loaded."""
@@ -406,7 +439,9 @@ class ProjectStore:
                     _LOGGER.warning("Skipping invalid project config %s: %s", config_path, error)
             return sorted(projects, key=lambda project: project.project_id)
 
-    def find_by_cwd(self, cwd: str | os.PathLike[str]) -> Project | None:
+    def find_by_cwd(
+        self, cwd: str | os.PathLike[str], *, ssh_directory: SshDirectory | None = None
+    ) -> Project | None:
         """Return the project whose repo cwd is ``cwd``, or ``None`` if none match.
 
         Equality is decided by :func:`core.projects.paths.cwd_identity_key` — the
@@ -419,11 +454,11 @@ class ProjectStore:
         """
         with self._write_lock:
             try:
-                target_key = cwd_identity_key(cwd)
+                target_key = _location_key(cwd, ssh_directory)
             except ValueError:
                 return None
             for project in self.list():
-                if cwd_identity_key(project.cwd) == target_key:
+                if _location_key(project.cwd, project.ssh_directory) == target_key:
                     return project
             return None
 
@@ -443,6 +478,7 @@ class ProjectStore:
             allowed_fields = {
                 "display_name",
                 "cwd",
+                "ssh_directory",
                 "default_agent",
                 "default_model",
                 "default_temperature",
@@ -469,6 +505,10 @@ class ProjectStore:
                 project.project_id,
                 changes.get("display_name", project.display_name),
                 changes.get("cwd", project.cwd),
+                ssh_directory=changes.get(
+                    "ssh_directory", None if "cwd" in changes else project.ssh_directory
+                ),
+                source_cache=self.ssh_sources,
                 default_agent=changes.get("default_agent", project.default_agent),
                 default_model=changes.get("default_model", project.default_model),
                 default_temperature=changes.get("default_temperature", project.default_temperature),
@@ -502,8 +542,8 @@ class ProjectStore:
 
             if rebuilt == project:
                 return project
-            if "cwd" in changes and rebuilt.cwd != project.cwd:
-                self._reject_duplicate_cwd(rebuilt.cwd, exclude_project_id=project_id)
+            if rebuilt.cwd != project.cwd or rebuilt.ssh_directory != project.ssh_directory:
+                self._reject_duplicate_cwd(rebuilt, exclude_project_id=project_id)
 
             updated = replace(rebuilt, updated_at=utc_now_timestamp())
             self._write_project(updated)
@@ -581,6 +621,8 @@ class ProjectStore:
             project.project_id,
             project.display_name,
             project.cwd,
+            ssh_directory=project.ssh_directory,
+            source_cache=self.ssh_sources,
             default_agent=project.default_agent,
             default_model=project.default_model,
             default_temperature=project.default_temperature,
@@ -686,12 +728,14 @@ class ProjectStore:
             except (OSError, ValueError) as error:
                 raise ProjectError(f"Project restore failed: {error}") from error
             project, converted = _read_restore_config(source_config, raw)
+            if project.ssh_directory is not None:
+                require_source_access(project.ssh_directory)
             # Checked first: Windows reports a device name such as ``nul`` as taken.
             if target_id != project.project_id:
                 _reject_reserved_project_id(target_id)
             if self.restore_target_problem(target_id) is not None:
                 raise ProjectAlreadyExistsError(f"Project already exists: {target_id}")
-            self._reject_duplicate_cwd(project.cwd, exclude_project_id=None)
+            self._reject_duplicate_cwd(project, exclude_project_id=None)
             restored = replace(project, project_id=target_id, updated_at=utc_now_timestamp())
             project_dir = self._project_dir(target_id)
             config = project_dir / _PROJECT_CONFIG_FILENAME
@@ -740,7 +784,7 @@ class ProjectStore:
                 raise ProjectError(
                     f"The restore target cannot be verified as the archived Project: {target_id}"
                 ) from error
-            self._reject_duplicate_cwd(project.cwd, exclude_project_id=target_id)
+            self._reject_duplicate_cwd(project, exclude_project_id=target_id)
             restored = replace(project, project_id=target_id, updated_at=utc_now_timestamp())
             _write_restore_config(config, restored, converted)
 
@@ -836,12 +880,12 @@ class ProjectStore:
         config_path = project_dir / _PROJECT_CONFIG_FILENAME
         return config_path if is_file_strict(config_path) else None
 
-    def _reject_duplicate_cwd(self, cwd: str, *, exclude_project_id: str | None) -> None:
-        target_key = cwd_identity_key(cwd)
+    def _reject_duplicate_cwd(self, project: Project, *, exclude_project_id: str | None) -> None:
+        target_key = _location_key(project.cwd, project.ssh_directory)
         for existing in self.list():
             if existing.project_id == exclude_project_id:
                 continue
-            if cwd_identity_key(existing.cwd) == target_key:
+            if _location_key(existing.cwd, existing.ssh_directory) == target_key:
                 raise ProjectAlreadyExistsError(
                     f"A project already points at this folder: {existing.project_id}"
                 )
@@ -863,7 +907,16 @@ class ProjectStore:
                 f"Project id mismatch for {config_path}: "
                 f"expected {config_path.parent.name}, got {project.project_id}"
             )
-        return project
+        return replace(project, source_cache=self.ssh_sources)
+
+
+def _location_key(
+    cwd: str | os.PathLike[str], ssh_directory: SshDirectory | None
+) -> tuple[str | None, str]:
+    if ssh_directory is not None:
+        path = ssh_directory.path
+        return ssh_directory.host, path.casefold() if ssh_directory.platform == "windows" else path
+    return None, cwd_identity_key(cwd)
 
 
 def _move_back(source: Path, destination: Path, error: BaseException, failure: str) -> None:

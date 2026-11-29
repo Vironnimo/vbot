@@ -34,3 +34,21 @@ Reasons for selection and execution failures from `core/computers/computers.py`,
 | `The server's computer connections have closed.` | Ends availability waits on Runtime shutdown; reconnecting to this retired registry cannot recover them. |
 
 Registration-only errors (`computer_protocol`, `computer_store_unavailable`, `computer_identity_conflict`, `computer_registration_failed`, `computers_closed`) report to the Desktop connection, before any capability request. They describe transport/ownership state; they do not grant Session authority or advise replaying an operation.
+
+SSH working-directory setup errors reach the operator. These errors can also
+reach an Agent when its selected host or SFTP connection fails during a Tool call.
+
+| Text | Reason |
+|---|---|
+| `Install the OpenSSH client on the vBot server.` | Identifies which computer lacks the client. Installing software on the target cannot repair that failure. |
+| `Use a path on the selected SSH host.` | A URI or network share addresses another target and cannot become a relative file name. |
+| `The SSH host uses {self.shell_name}.` | A command for a different shell needs the target's syntax. |
+| `The SSH connection timed out.` / `... ended before the operation completed.` | Identifies the transport failure. Mutation callers receive the more specific unknown-outcome message. |
+| `Verify the SSH host key in the vBot server account's known_hosts.` | Names the operator's recovery path without weakening verification or exposing keys. |
+| `The SSH host refused the vBot server account's authentication.` | Distinguishes an unavailable credential from a missing remote directory. |
+| `SSH connected, but the host refused SFTP.` | A working shell alone cannot serve the file Tools. |
+| `The vBot server could not resolve the SSH host.` / `The SSH host refused the connection.` | The operator needs to correct the alias, address or availability rather than changing a path. |
+| `The SFTP operation was interrupted. Inspect the remote file before repeating it.` | A missing write, close or rename reply cannot establish the state of the destination. |
+| `The SFTP connection did not complete the operation.` | The read has no complete result and does not prove file absence. |
+| `The remote directory exceeds the listing limit.` / `The remote file exceeds the ... read limit.` | Distinguish bounded transfer from an empty directory or file. |
+| `The SFTP server returned ...` / `The SFTP server did not ...` | Missing or invalid directory, file, symbolic link and attribute replies must not be interpreted as a local object or absence. |

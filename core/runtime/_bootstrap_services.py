@@ -7,14 +7,16 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from core.agents.agents import AgentStore
+from core.agents.agents import AgentNotFoundError, AgentStore
 from core.archive import ArchiveRetentionUnknownError, ArchiveServices
 from core.automation import LibrarianService
 from core.chat import SessionPermissions, session_permissions
+from core.computers.policy import working_directory_execution
 from core.performance import PerformanceService
 from core.permissions import run_permission_decision
+from core.projects import ProjectNotFoundError
 from core.runs import ChatRunManager
-from core.sessions import SessionAddress
+from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.sessions.video_jobs import VideoJob
 from core.statistics import StatisticsService
@@ -37,6 +39,8 @@ from core.utils.logging import get_logger
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from core.automation.cron import CronJob
+    from core.computers.ssh import SshDirectory
     from core.runtime.runtime import Runtime
 
 _LOGGER = get_logger("core")
@@ -309,7 +313,7 @@ def _session_output_permissions(runtime: Runtime, address: SessionAddress) -> Se
     work_project = resolver.resolve_working_project(
         address.project_id, agent, session_id=address.session_id
     )
-    root = Path(projects.get(work_project).cwd) if work_project is not None else None
+    root = projects.get(work_project).local_cwd if work_project is not None else None
     overrides = resolver.session_overrides(address)
     return session_permissions(
         agent,
@@ -354,6 +358,48 @@ async def authorize_recovered_video(runtime: Runtime, job: VideoJob, path: Path)
                 )
 
     await run_permission_decision(check)
+
+
+def _cron_ssh_target(runtime: Runtime, job: CronJob) -> SshDirectory | None:
+    """Look up the target before resolving Team configuration or starting any remote work."""
+    try:
+        if job.session_id is not None:
+            address = SessionAddress(job.project_id, job.agent_id, job.session_id)
+            return runtime.agent_resolver.session_ssh_directory(address)
+        project_id = job.project_id
+        if project_id is None:
+            if job.working_project_id is AGENT_DEFAULT_PROJECT:
+                project_id = runtime.agents.get_raw(job.agent_id).root_project_id
+            else:
+                project_id = job.working_project_id
+        return runtime.projects.get(project_id).ssh_directory if project_id is not None else None
+    except AgentNotFoundError, SessionNotFoundError, ProjectNotFoundError:
+        # The subsequent reference check reports the missing Agent, Project or Session.
+        return None
+
+
+async def _ssh_command_output_allowed(runtime: Runtime, address: SessionAddress, host: str) -> bool:
+    """Deliver SSH output only while this Session still holds the host and its grant."""
+    sessions, resolver = runtime._chat_sessions, runtime._agent_resolver
+    if (
+        sessions is None
+        or resolver is None
+        or runtime._storage is None
+        or runtime._projects is None
+    ):
+        return False
+
+    def allowed() -> bool:
+        directory = resolver.session_ssh_directory(address)
+        if directory is None or directory.host != host:
+            return False
+        working_directory_execution(sessions.metadata_value(address, "execution"), directory)
+        return not _session_output_permissions(runtime, address).restricted
+
+    try:
+        return await sessions.run_async(allowed)
+    except VBotError, OSError, ValueError:
+        return False
 
 
 async def _terminal_output_allowed(
@@ -404,7 +450,10 @@ def _build_terminal_manager(runtime: Runtime) -> TerminalManager:
         reserved_call_names=partial(_agent_names, agents),
         credential_names=runtime.environment_credential_names,
         computers=runtime._computers,
-        session_execution=lambda address: sessions.metadata_value(address, "execution"),
+        session_execution=lambda address: working_directory_execution(
+            sessions.metadata_value(address, "execution"),
+            runtime.agent_resolver.session_ssh_directory(address),
+        ),
         output_allowed=partial(_terminal_output_allowed, runtime),
         output_masker=lambda: runtime.agent_secrets.masker,
     )

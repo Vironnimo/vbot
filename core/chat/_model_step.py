@@ -204,6 +204,7 @@ class ModelStepBoundary:
                 offered_tool_names,
                 self._dependencies.tools,
                 removed=removed_tool_names,
+                shell_name=context.ssh_directory.shell_name if context.ssh_directory else None,
             )
             if started_tool_calls:
                 # The turn records its started calls exactly as they run.
@@ -329,6 +330,7 @@ class ModelStepBoundary:
             vbot_root=Path(self._dependencies.get_system_prompts().vbot_root),
             data_root=Path(self._dependencies.storage.data_dir),
             project_cwd=context.project_cwd,
+            ssh_directory=context.ssh_directory,
             project_id=project_id,
             skill_project_id=context.skill_project_id,
             skill_registry=context.skill_registry,

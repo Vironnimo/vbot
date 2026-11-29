@@ -116,11 +116,19 @@ class Conversation:
     available: bool = True
     draft_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     generation_id: str | None = None
+    ssh_directory: dict[str, str] | None = None
 
     @property
     def key(self) -> tuple[str, str | None, bool, str | None]:
         if self.session:
             return self.agent, self.session, False, None
+        if self.ssh_directory is not None:
+            return (
+                self.agent,
+                None,
+                False,
+                f"{self.ssh_directory['host']}:{self.ssh_directory['path']}",
+            )
         return (
             self.agent,
             None,
@@ -128,10 +136,15 @@ class Conversation:
             self.project if self.project_selected else None,
         )
 
-    def params(self, *, draft: bool = False) -> JsonObject:
+    def params(self, *, draft: bool = False, files: bool = False) -> JsonObject:
         result: JsonObject = {"agent_id": self.agent}
         if self.session:
             result["session_id"] = self.session
+        elif draft and self.ssh_directory is not None:
+            if files:
+                result["ssh_directory"] = self.ssh_directory
+            else:
+                result["working_project_id"] = None
         elif draft and self.project_selected and "@" not in self.agent:
             result["working_project_id"] = self.project
         return result
@@ -148,7 +161,9 @@ class Conversation:
             result["new_session"] = {}
             if self.pending_session_id:
                 result["new_session"]["session_id"] = self.pending_session_id
-            if self.project_selected and "@" not in self.agent:
+            if self.ssh_directory is not None:
+                result["new_session"]["ssh_directory"] = self.ssh_directory
+            elif self.project_selected and "@" not in self.agent:
                 result["new_session"]["working_project_id"] = self.project
             if self.overrides:
                 result["new_session"]["agent_overrides"] = dict(self.overrides)

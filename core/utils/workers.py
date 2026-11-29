@@ -35,6 +35,7 @@ from typing import Any, cast
 from core.performance.performance import measure, record_span, set_gauge
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import scoped_ssh_work, ssh_work_authority
 
 # Admission waits shorter than this stay histogram-only in recordings.
 _WAIT_SPAN_MIN_MS = 1.0
@@ -142,7 +143,12 @@ class BoundedWorkerPool:
     ) -> WorkerResult:
         loop = asyncio.get_running_loop()
         name = _callable_name(function)
-        call = partial(self._run_measured, name, function, arguments, keyword_arguments)
+        call: Callable[[], WorkerResult] = partial(
+            self._run_measured, name, function, arguments, keyword_arguments
+        )
+        allowed = ssh_work_authority()
+        if allowed is not True:
+            call = partial(scoped_ssh_work, allowed, call)
         # Settling first keeps a cancelled caller from releasing the semaphore early.
         return await settle_before_cancelling(
             loop.run_in_executor(self._executor, call),

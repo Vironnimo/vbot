@@ -11,6 +11,7 @@ from contextlib import aclosing, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, override
 
+from core.access import AGENT_CLI_HEADER
 from core.access.config import AccessConfig, access_config, inferred_access_mode
 from core.extensions.extensions import ExtensionUnavailableError
 from core.extensions.oauth_redirects import CALLBACK_PATH as OAUTH_CALLBACK_PATH
@@ -466,7 +467,9 @@ def create_app(
             )
         try:
             # Only handlers of this request act for its principal, never tasks it starts.
-            with bound_principal(scope_principal(request.scope)):
+            with bound_principal(
+                scope_principal(request.scope), agent_cli=AGENT_CLI_HEADER in request.headers
+            ):
                 result = await dispatch_rpc(request.app.state, payload)
                 principal = scope_principal(request.scope)
                 answer = cast(

@@ -151,7 +151,7 @@ def _editor_context(
             raise ResolutionAgentNotFoundError(
                 f"agent '{agent_id}' is not on project '{project_id}' team"
             )
-        cwd = str(Path(project.cwd))
+        cwd = str(project.local_cwd) if project.local_cwd is not None else project.cwd
         values = {"workdir": cwd, "project": cwd, "workspace": None, "home": str(Path.home())}
     else:
         agent = runtime.agents.get(agent_id)
@@ -424,7 +424,7 @@ def _session_values(
 def _project_root(state: Any, working_project_id: str | None) -> Path | None:
     if working_project_id is None:
         return None
-    return Path(state.runtime.projects.get(working_project_id).cwd)
+    return cast("Path | None", state.runtime.projects.get(working_project_id).local_cwd)
 
 
 def _rules_or_none(stored: dict[str, Any] | None) -> PermissionRules | None:

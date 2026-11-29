@@ -12,6 +12,12 @@ Task-gated detail for `sessions.md`: the Working Project binding, Identity-renam
 
 The Working Project migration aborts without recording completion when an Agent configuration or Project presence check fails with a filesystem error. A later open retries after access returns.
 
+## Standalone SSH working directory
+
+An operator can bind an Identity Session to an SSH directory in its creating transaction. This takes precedence over the Agent's Default Project. The trusted value in `sessions.ssh_directory_json` records the SSH host, canonical SFTP path and probed shell platform. `working_project(address).ssh_directory` returns it; metadata and list summaries expose a read-only projection. A Session with a Working Project instead takes its working directory from the registered Project. Malformed stored destinations refuse execution. A fork, move or handoff to an Identity and a delegated Identity child keep the source's directory. Entering a Project scope selects that Project's repository.
+
+`sessions.0019_ssh_working_directory` fences older writers because they would interpret a standalone SSH Session as local. Existing Sessions have a null column and retain their working location.
+
 ## Sub-Agent links
 
 Sub-Agent links: `subagent_children(parent)` (live Sessions whose `subagent_parent` names *parent*, oldest first) and `subagent_session(subagent_id)` (the live Session with that public id) read the projected `subagent_parent_*` columns through the partial indexes `sessions_by_subagent_parent` and `sessions_by_subagent_id` (`test_store_query_plans.py`). Child discovery excludes links whose recorded Parent generation differs from the live Parent, including when that generation is gone; legacy unproven links keep address-based discovery. Writing a changed link also captures its live Parent's generation in private `subagent_parent_generation_id`; unrelated metadata writes preserve it. Restore retargets links by that generation through `sessions_by_parent_generation`, including archived children, so an exact old address reused by a replacement cannot claim the originals. Migration `sessions.0004_restore_provenance` identifies legacy links only at addresses with one stored generation; ambiguous links stay unproven. Forks strip `is_subagent_session`, `subagent_parent`, its generation, `subagent_reply_target` and the historical `subagent_taken_over_at`. Reply routing does not change links or controls; semantics: `subagents.md`.

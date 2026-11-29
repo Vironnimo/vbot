@@ -52,6 +52,9 @@ from core.prompts._templates import (
     wrap_include_file,
 )
 from core.prompts._templates import (
+    oversized_file_frame as oversized_file_frame,
+)
+from core.prompts._templates import (
     render_prompt_file as render_prompt_file,
 )
 from core.utils.logging import get_logger

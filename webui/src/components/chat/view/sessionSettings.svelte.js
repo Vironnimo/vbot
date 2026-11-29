@@ -223,6 +223,7 @@ export function createSessionSettings(context) {
       return {
         ...base,
         project,
+        sshDirectory: draft.sshDirectory ?? null,
         // Until its first send, a draft can move to another Agent that can
         // work in its Project.
         agent: {
@@ -233,7 +234,9 @@ export function createSessionSettings(context) {
         thinkingEffort: draft.thinking_effort ?? defaults.thinkingEffort,
         fastMode: draft.fast_mode === true,
         execution: normalizeExecution(draft.execution),
-        executionLocked: false,
+        executionLocked: Boolean(
+          draft.sshDirectory || projectUsesSsh(project.value),
+        ),
       };
     }
     const row = rows[shown.key];
@@ -248,6 +251,7 @@ export function createSessionSettings(context) {
             (field === 'model' ? defaults.model : defaults.thinkingEffort);
     return {
       ...base,
+      sshDirectory: row?.sshDirectory ?? null,
       project: teamProject ?? {
         editable: false,
         known: row?.projectKnown === true,
@@ -260,12 +264,24 @@ export function createSessionSettings(context) {
       fastMode: changes.fast_mode ?? row?.fastMode ?? false,
       execution: changes.execution ?? row?.execution ?? null,
       executionLocked:
+        Boolean(
+          row?.sshDirectory ||
+          projectUsesSsh(teamProjectId || row?.workingProjectId),
+        ) ||
         !row?.execution ||
         isRunActive(context.target.activeSessionState) ||
         (context.target.activeSessionState?.queue?.length ?? 0) > 0,
       goal: row?.goal ?? null,
     };
   });
+
+  function projectUsesSsh(projectId) {
+    return Boolean(
+      projectId &&
+      context.projects.find((project) => project.project_id === projectId)
+        ?.ssh_directory,
+    );
+  }
 
   function agentDefaults(agentAddress) {
     const { agentId, projectId } = parseAgentAddress(agentAddress);
@@ -412,6 +428,7 @@ export function createSessionSettings(context) {
         ...rows,
         [shown.key]: {
           workingProjectId: text(session.working_project_id) || null,
+          sshDirectory: session.ssh_directory ?? null,
           projectKnown: true,
           overrides: isRecord(session.agent_overrides)
             ? session.agent_overrides
@@ -472,6 +489,7 @@ export function createSessionSettings(context) {
         ...rows,
         [writes.key]: {
           workingProjectId: row?.workingProjectId ?? null,
+          sshDirectory: row?.sshDirectory ?? null,
           projectKnown: row?.projectKnown === true,
           overrides: saved,
           goal: row?.goal ?? null,
@@ -575,8 +593,24 @@ export function createSessionSettings(context) {
       if (shown?.kind !== 'draft' || view?.project.editable !== true) {
         return;
       }
-      updateDraft(shown.key, { workingProjectId: value || null });
+      updateDraft(shown.key, {
+        workingProjectId: value || null,
+        sshDirectory: undefined,
+        ...(projectUsesSsh(value) ? { execution: undefined } : {}),
+      });
       remember(shown, { workingProjectId: value || null });
+    },
+    selectSshDirectory(directory) {
+      const shown = current;
+      if (shown?.kind !== 'draft' || view?.project.editable !== true) return;
+      updateDraft(shown.key, {
+        workingProjectId: null,
+        sshDirectory: {
+          host: directory.host.trim(),
+          path: directory.path.trim(),
+        },
+        execution: undefined,
+      });
     },
     // A draft started in a Project of the by-Project Session list (null: the
     // Workspace). Unlike `selectProject`, the Agent's default Project stays.
@@ -584,7 +618,11 @@ export function createSessionSettings(context) {
       if (!draft?.key || parseAgentAddress(draft.agentAddress).projectId) {
         return;
       }
-      updateDraft(draft.key, { workingProjectId: workingProjectId || null });
+      updateDraft(draft.key, {
+        workingProjectId: workingProjectId || null,
+        sshDirectory: undefined,
+        ...(projectUsesSsh(workingProjectId) ? { execution: undefined } : {}),
+      });
     },
     // The draft moved to another Agent's draft: it keeps working in
     // `workingProjectId`, with the new Agent's Model and effort.
@@ -594,11 +632,12 @@ export function createSessionSettings(context) {
       }
       const next = { ...drafts };
       const execution = next[fromDraft.key]?.execution;
+      const sshDirectory = next[fromDraft.key]?.sshDirectory;
       delete next[fromDraft.key];
       next[toDraft.key] = {
         ...(parseAgentAddress(toDraft.agentAddress).projectId
           ? {}
-          : { workingProjectId: workingProjectId || null }),
+          : { workingProjectId: workingProjectId || null, sshDirectory }),
         ...(execution ? { execution } : {}),
       };
       drafts = next;
@@ -639,7 +678,11 @@ export function createSessionSettings(context) {
       if (shown?.kind === 'session') {
         return { sessionId: shown.sessionId };
       }
-      const projectId = shown ? drafts[shown.key]?.workingProjectId : undefined;
+      const draft = shown ? drafts[shown.key] : null;
+      if (draft?.sshDirectory) {
+        return { workingProjectId: null, sshDirectory: draft.sshDirectory };
+      }
+      const projectId = draft?.workingProjectId;
       return projectId === undefined ? {} : { workingProjectId: projectId };
     },
     // The draft with what its new Session should start with.
@@ -647,17 +690,21 @@ export function createSessionSettings(context) {
       const settings = drafts[draft.key] ?? {};
       const defaults = agentDefaults(draft.agentAddress);
       const effort = settings.thinking_effort ?? defaults.thinkingEffort;
+      const workingProjectId =
+        settings.workingProjectId !== undefined
+          ? settings.workingProjectId
+          : defaults.rootProjectId;
+      const sshDirectory = settings.sshDirectory;
+      const remote = sshDirectory || projectUsesSsh(workingProjectId);
       return {
         ...draft,
         fastMode: settings.fast_mode === true,
-        ...(settings.execution ? { execution: settings.execution } : {}),
+        ...(settings.execution && !remote
+          ? { execution: settings.execution }
+          : {}),
+        ...(sshDirectory ? { sshDirectory } : {}),
         ...(!parseAgentAddress(draft.agentAddress).projectId
-          ? {
-              workingProjectId:
-                settings.workingProjectId !== undefined
-                  ? settings.workingProjectId
-                  : defaults.rootProjectId,
-            }
+          ? { workingProjectId }
           : {}),
         agentOverrides: {
           model: settings.model || defaults.model || undefined,
@@ -684,6 +731,7 @@ export function createSessionSettings(context) {
               ? draft.workingProjectId
               : agentDefaults(draft.agentAddress).rootProjectId),
           projectKnown: true,
+          sshDirectory: draft.sshDirectory ?? null,
           fastMode: draft.fastMode === true,
           execution: normalizeExecution(draft.execution),
           overrides: Object.fromEntries(
@@ -698,17 +746,17 @@ export function createSessionSettings(context) {
           ),
         },
       };
+      const submitted = {
+        workingProjectId: draft.workingProjectId,
+        sshDirectory: draft.sshDirectory,
+        fast_mode: draft.fastMode,
+        execution: draft.execution,
+        ...draft.agentOverrides,
+      };
       if (
         Object.entries(settings).every(
           ([field, value]) =>
-            value ===
-            (field === 'workingProjectId'
-              ? draft.workingProjectId
-              : field === 'fast_mode'
-                ? draft.fastMode
-                : field === 'execution'
-                  ? draft.execution
-                  : draft.agentOverrides?.[field] || ''),
+            value === submitted[field] || (!value && !submitted[field]),
         )
       ) {
         const next = { ...drafts };

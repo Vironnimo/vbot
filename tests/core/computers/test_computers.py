@@ -12,6 +12,8 @@ import pytest
 
 from core.computers import ComputerError, ComputerRegistry, normalize_execution
 from core.computers._store import COMPUTERS_PATH, MAX_COMPUTERS, validate_computers_file
+from core.computers.policy import working_directory_execution
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.tools.tools import ToolContext
 from core.utils import native_capabilities
@@ -65,6 +67,16 @@ def test_policy_preserves_a_narrowed_selection_and_never_defaults_invalid_input(
     ):
         with pytest.raises(ValueError):
             normalize_execution(invalid)
+    remote = SshDirectory("build", "/repo")
+    selected = working_directory_execution(None, remote)
+    assert selected == {
+        "computer_id": remote.computer_id,
+        "allowed_computer_ids": [remote.computer_id],
+    }
+    assert working_directory_execution(selected, remote) == selected
+    selected["allowed_computer_ids"].clear()
+    with pytest.raises(ValueError, match="Computer grant"):
+        working_directory_execution(selected, remote)
 
 
 @pytest.mark.asyncio

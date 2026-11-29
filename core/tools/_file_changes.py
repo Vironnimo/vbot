@@ -22,6 +22,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from core.computers.ssh import SshOutcomeUnknown
 from core.permissions import PermissionBoundary, PermissionDenied
 from core.sessions import SessionAddress
 from core.tools._edit_engine import (
@@ -44,6 +45,7 @@ from core.tools._patch_report import _FileReport, file_report
 from core.tools._patch_syntax import _Operation, _PatchError
 from core.tools._path_suggestions import missing_file_message
 from core.tools._read_text import add_line_numbers, plain_line_end
+from core.tools._ssh_files import FileTarget, SshFile, SshFiles
 from core.tools._swarm_references import wiki_page_call
 from core.tools._tool_context import _path_argument
 from core.tools.arguments import split_text_lines
@@ -154,12 +156,12 @@ def _is_empty(payload: bytes | None) -> bool:
 
 def _plan(
     operations: list[_Operation],
-    paths: dict[str, Path],
-    before: dict[Path, _Snapshot],
-    change_ends: dict[Path, int | None],
+    paths: dict[str, FileTarget],
+    before: dict[FileTarget, _Snapshot],
+    change_ends: dict[FileTarget, int | None],
     failures: list[_PatchError] | None = None,
     unchanged: dict[str, str] | None = None,
-) -> tuple[dict[Path, _Snapshot], dict[Path, list[str]]]:
+) -> tuple[dict[FileTarget, _Snapshot], dict[FileTarget, list[str]]]:
     """Plan the operations' effects; each Update's change end goes into ``change_ends``.
 
     See ``apply_hunks`` for what a change end orders, and for ``failures``: with
@@ -168,7 +170,7 @@ def _plan(
     nothing go to ``unchanged``, with why.
     """
     pending = before.copy()
-    warnings: dict[Path, list[str]] = {}
+    warnings: dict[FileTarget, list[str]] = {}
     for operation in operations:
         path = paths[operation.path]
         source = pending[path]
@@ -257,28 +259,29 @@ class ChangeBatch:
     ``partial_change`` how to change part of a file the guard refused to replace.
     """
 
-    shown: Callable[[Path], str]
-    cwd: Path
+    shown: Callable[[FileTarget], str]
+    cwd: Path | None
     templates: Mapping[str, str] = field(default_factory=dict)
+    ssh: SshFiles | None = None
     # The Run's Permission Rules: a file's current text is shown only where they permit reading.
     permissions: PermissionBoundary = field(kw_only=True)
     # Whether the Model request offered a Tool (``ToolContext.offers``).
     offers: Callable[[str], bool] = field(default=lambda _name: False)
     # Actual observations and completed mutations only; never a speculative final plan.
-    observed: dict[Path, _Snapshot] = field(default_factory=dict)
-    before: dict[Path, _Snapshot] = field(default_factory=dict)
-    after: dict[Path, _Snapshot] = field(default_factory=dict)
-    warnings: dict[Path, list[str]] = field(default_factory=dict)
-    blocked: set[Path] = field(default_factory=set)
-    failed_text: set[Path] = field(default_factory=set)
-    replaced: set[Path] = field(default_factory=set)
+    observed: dict[FileTarget, _Snapshot] = field(default_factory=dict)
+    before: dict[FileTarget, _Snapshot] = field(default_factory=dict)
+    after: dict[FileTarget, _Snapshot] = field(default_factory=dict)
+    warnings: dict[FileTarget, list[str]] = field(default_factory=dict)
+    blocked: set[FileTarget] = field(default_factory=set)
+    failed_text: set[FileTarget] = field(default_factory=set)
+    replaced: set[FileTarget] = field(default_factory=set)
     # Case-only renames keep one path key: (original spelling, current spelling).
-    respelled: dict[Path, tuple[Path, Path]] = field(default_factory=dict)
+    respelled: dict[FileTarget, tuple[FileTarget, FileTarget]] = field(default_factory=dict)
     # Completed moves by shown path: source -> destination.
     moves: dict[str, str] = field(default_factory=dict)
     # Where the line holding the current Update's last completed change starts,
     # by file; a later hunk takes the first of several occurrences after it.
-    change_ends: dict[Path, int | None] = field(default_factory=dict)
+    change_ends: dict[FileTarget, int | None] = field(default_factory=dict)
     results: list[JsonObject] = field(default_factory=list)
 
     def error_text(self, error: _PatchError) -> str:
@@ -286,11 +289,21 @@ class ChangeBatch:
         return error.text(self.shown, self.templates)
 
 
-def change_batch(context: ToolContext, templates: Mapping[str, str] | None = None) -> ChangeBatch:
+def change_batch(
+    context: ToolContext, templates: Mapping[str, str] | None = None, *, ssh: SshFiles | None = None
+) -> ChangeBatch:
     """Start the batch of one call, showing paths relative to its working directory."""
-    cwd = _call_cwd(context)
+    cwd = None if ssh is not None else _call_cwd(context)
+
+    def shown(path: FileTarget) -> str:
+        if ssh is not None:
+            return ssh.shown(path)
+        assert cwd is not None and isinstance(path, Path)
+        return display_path(path, cwd=cwd)
+
     return ChangeBatch(
-        shown=lambda path: display_path(path, cwd=cwd),
+        shown=shown,
+        ssh=ssh,
         cwd=cwd,
         templates=templates or {},
         permissions=context.permissions,
@@ -303,6 +316,8 @@ def _os_reason(error: OSError, batch: ChangeBatch, *, reading: bool = False) -> 
 
     ``reading`` says the error came from reading the file it names.
     """
+    if batch.ssh is not None:
+        return os_error_reason(error)
     path = Path(error.filename) if isinstance(error.filename, str) and error.filename else None
     reason = os_error_reason(error, reading=path if reading else None)
     if path is not None:
@@ -310,12 +325,12 @@ def _os_reason(error: OSError, batch: ChangeBatch, *, reading: bool = False) -> 
     return reason
 
 
-def _write_failure(path: Path, error: OSError, batch: ChangeBatch) -> JsonObject:
+def _write_failure(path: FileTarget, error: OSError, batch: ChangeBatch) -> JsonObject:
     """Describe a failed write, delete or rename of the shown ``path``."""
     # Windows sharing and lock violations: another program holds the file open.
     held_open = getattr(error, "winerror", None) in {32, 33}
     reason = os_error_reason(error)
-    if isinstance(error, FileExistsError) and error.filename:
+    if isinstance(path, Path) and isinstance(error, FileExistsError) and error.filename:
         obstruction = Path(error.filename)
         if obstruction in path.parents:
             reason = _os_reason(error, batch)
@@ -353,9 +368,9 @@ def _error_data(error: _PatchError | OSError | PermissionDenied, batch: ChangeBa
         return {"code": "file_read_error", "message": f"Could not read {reason}."}
     data: JsonObject = {"code": error.code, "message": batch.error_text(error), **error.details}
     path = error.values.get("path")
-    if isinstance(path, Path):
+    if isinstance(path, (Path, SshFile)):
         data["path_label"] = batch.shown(path)
-        if error.code == "file_not_found":
+        if isinstance(path, Path) and batch.cwd is not None and error.code == "file_not_found":
             page = wiki_page_call(path, batch.cwd, batch.offers, change=True)
             data["message"] = missing_file_message(
                 path, batch.cwd, permissions=batch.permissions, elsewhere=page
@@ -366,13 +381,21 @@ def _error_data(error: _PatchError | OSError | PermissionDenied, batch: ChangeBa
     return data
 
 
+def _staleness(
+    state: FileReadState, context: ToolContext, path: FileTarget, snapshot: _Snapshot
+) -> StaleReason | None:
+    if isinstance(path, SshFile):
+        return state.check_stale(context.session_generation_id, path, observed=snapshot.stamp)
+    return state.check_stale(context.session_generation_id, path)
+
+
 def _commit(
     context: ToolContext,
     state: FileReadState,
     batch: ChangeBatch,
-    before: dict[Path, _Snapshot],
-    pending: dict[Path, _Snapshot],
-    warnings: dict[Path, list[str]],
+    before: dict[FileTarget, _Snapshot],
+    pending: dict[FileTarget, _Snapshot],
+    warnings: dict[FileTarget, list[str]],
     *,
     moved_unseen: bool = False,
 ) -> tuple[list[str], JsonObject | None]:
@@ -391,14 +414,23 @@ def _commit(
         target = pending[path]
         try:
             check_expected()
-            stale = state.check_stale(context.session_generation_id, path) is StaleReason.MODIFIED
+            stale = _staleness(state, context, path, before[path]) is StaleReason.MODIFIED
             if target.payload is None:
                 path.unlink()
+            elif isinstance(path, SshFile):
+                path.install(
+                    target.payload,
+                    target.mode,
+                    replacing=before[path].exists,
+                    before_replace=check_expected,
+                )
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(
                     path, target.payload, mode=target.mode, before_replace=check_expected
                 )
+        except SshOutcomeUnknown:
+            raise
         except (OSError, _PatchError) as error:
             batch.blocked.update(before)
             if isinstance(error, _PatchError):
@@ -431,11 +463,13 @@ def _commit(
         # not report that nothing happened or invite a blind replay.
         try:
             actual = _snapshot(path)
+        except SshOutcomeUnknown:
+            raise
         except (OSError, _PatchError) as error:
             batch.blocked.update(before)
             if isinstance(error, _PatchError):
                 return completed, _error_data(error, batch)
-            reason = os_error_reason(error, reading=path)
+            reason = os_error_reason(error, reading=path if isinstance(path, Path) else None)
             return completed, {
                 "code": "file_read_error",
                 "message": _UNCONFIRMED.format(path=batch.shown(path), reason=reason),
@@ -456,7 +490,7 @@ def _commit(
         batch.observed[path] = pending[path]
         if path not in changed and pending[path].payload is not None:
             # A file left as it was shows the Session no more than it had read.
-            unread = state.check_stale(context.session_generation_id, path) is StaleReason.MODIFIED
+            unread = _staleness(state, context, path, before[path]) is StaleReason.MODIFIED
             state.record_change(
                 context.session_generation_id,
                 path,
@@ -470,16 +504,18 @@ def _rename(
     context: ToolContext,
     state: FileReadState,
     batch: ChangeBatch,
-    source: Path,
-    destination: Path,
-    before: dict[Path, _Snapshot],
+    source: FileTarget,
+    destination: FileTarget,
+    before: dict[FileTarget, _Snapshot],
 ) -> tuple[list[str], JsonObject | None]:
     """Move a link itself, or respell a file name, as one directory-entry rename."""
     snapshot = before[source]
     context.record_worked_paths(source, destination)
-    unread = state.check_stale(context.session_generation_id, source) in _UNREAD_CHANGES
+    unread = _staleness(state, context, source, before[source]) in _UNREAD_CHANGES
     try:
         _rename_entry(source, destination, before)
+    except SshOutcomeUnknown:
+        raise
     except OSError as error:
         batch.blocked.update(before)
         failed_path = source
@@ -513,7 +549,7 @@ def _guard_failure(
     state: FileReadState,
     batch: ChangeBatch,
     reason: StaleReason,
-    path: Path,
+    path: FileTarget,
     snapshot: _Snapshot,
 ) -> JsonObject:
     """Refuse to replace a file the Session has not seen, and show it when small.
@@ -538,7 +574,8 @@ def _guard_failure(
         text is not None
         and len(payload) <= _GUARD_CONTENT_MAX_BYTES
         and len(lines) <= _GUARD_CONTENT_MAX_LINES
-        and (stamp := state.stamp(path)) is not None
+        and (stamp := snapshot.stamp if isinstance(path, SshFile) else state.stamp(path))
+        is not None
         and _snapshot(path) == snapshot
     ):
         state.record_stamp(context.session_generation_id, path, stamp)
@@ -565,7 +602,7 @@ def _elsewhere(
     context: ToolContext,
     state: FileReadState,
     batch: ChangeBatch,
-    source: Path,
+    source: FileTarget,
     error: _PatchError,
     operations: list[_Operation],
 ) -> str | None:
@@ -574,7 +611,7 @@ def _elsewhere(
     An edit meant for another file the Session works on fails as not found;
     naming that file says why. The change is never applied there.
     """
-    if error.code != "text_not_found":
+    if isinstance(source, SshFile) or error.code != "text_not_found":
         return None
     label = error.values.get("label", "")
     hunks = [
@@ -612,7 +649,7 @@ def _skipped_changes(
     context: ToolContext,
     state: FileReadState,
     batch: ChangeBatch,
-    source: Path,
+    source: FileTarget,
     failures: list[_PatchError],
     operations: list[_Operation],
 ) -> list[JsonObject]:
@@ -637,7 +674,7 @@ def _run_step(
     state: FileReadState,
     batch: ChangeBatch,
     operations: list[_Operation],
-    paths: dict[str, Path],
+    paths: dict[str, FileTarget],
     outcome: JsonObject,
     *,
     one_write: bool = False,
@@ -707,7 +744,7 @@ def _run_step(
                 and pending[source] != before[source]
                 and not _is_empty(before[source].payload)
             ):
-                stale = state.check_stale(context.session_generation_id, source)
+                stale = _staleness(state, context, source, before[source])
                 if stale is not None:
                     error = _guard_failure(context, state, batch, stale, source, before[source])
                     outcome.update(status="failed", error=error)
@@ -758,6 +795,8 @@ def _run_step(
             outcome["status"] = "already_applied"
             if "already_applied" in batch.templates:
                 outcome["note"] = batch.templates["already_applied"].format(where=outcome["where"])
+    except SshOutcomeUnknown:
+        raise
     except (OSError, _PatchError) as error:
         outcome.update(status="failed", error=_error_data(error, batch))
         if (
@@ -786,10 +825,10 @@ def _run_step(
             batch.change_ends.pop(source, None)
 
 
-def _folder_problem(name: str) -> str | None:
+def _folder_problem(name: str, *, windows: bool) -> str | None:
     """Say why a file cannot be created at ``name`` when it ends with a separator."""
-    text = str(_path_argument(name, windows=os.name == "nt")).rstrip()
-    separators = "/\\" if os.name == "nt" else "/"
+    text = str(_path_argument(name, windows=windows)).rstrip()
+    separators = "/\\" if windows else "/"
     if not text or text[-1] not in separators:
         return None
     return _FOLDER_PATH.format(separator=text[-1], path=text)
@@ -828,22 +867,29 @@ def run_operations(
         for operation in operations:
             if operation.action == "update":
                 operation.hunks = with_literal_readings(operation.hunks, context.secret_literals)
-    resolved: dict[str, Path] = {}
+    resolved: dict[str, FileTarget] = {}
     resolution_errors: dict[str, JsonObject] = {}
     for operation in operations:
         for name in (operation.path, operation.destination):
             if name is not None and name not in resolved and name not in resolution_errors:
                 try:
-                    resolved[name] = _resolve(context, name, access="write")
+                    resolved[name] = _resolve(context, name, access="write", ssh=batch.ssh)
                 except _PatchError as error:
                     resolution_errors[name] = _error_data(error, batch)
-        folder = _folder_problem(operation.path) if operation.action == "add" else None
+        folder = (
+            _folder_problem(
+                operation.path,
+                windows=batch.ssh.directory.platform == "windows" if batch.ssh else os.name == "nt",
+            )
+            if operation.action == "add"
+            else None
+        )
         if folder is not None and operation.path not in resolution_errors:
             # The path would resolve to the folder's own name and create a file there.
             refusal = _PatchError("invalid_path", path=operation.path, reason=folder)
             resolution_errors[operation.path] = _error_data(refusal, batch)
     # Delete and Move act on the named entry: a final link itself, not its target.
-    entries: dict[tuple[str, bool], Path] = {}
+    entries: dict[tuple[str, bool], FileTarget] = {}
     for operation in operations:
         if operation.action in {"delete", "move"} or operation.destination:
             roles = [(operation.path, False), (operation.destination, True)]
@@ -851,7 +897,7 @@ def run_operations(
                 if name in resolved and (name, is_destination) not in entries:
                     try:
                         entries[name, is_destination] = _entry_path(
-                            context, name, resolved[name], destination=is_destination
+                            context, name, resolved[name], destination=is_destination, ssh=batch.ssh
                         )
                     except _PatchError as error:
                         resolution_errors[name] = _error_data(error, batch)
@@ -878,7 +924,7 @@ def run_operations(
                         n for op in step for n in (op.path, op.destination) if n is not None
                     )
                 )
-                paths: dict[str, Path] = {}
+                paths: dict[str, FileTarget] = {}
                 step_error: JsonObject | None = None
                 for name in names:
                     if name in resolution_errors:
@@ -890,6 +936,7 @@ def run_operations(
                             entry=first.action in {"delete", "move"},
                             destination=name == first.destination,
                             locked=all_paths,
+                            ssh=batch.ssh,
                         )
                     except (_PatchError, PermissionDenied) as error:
                         step_error = step_error or _error_data(error, batch)
@@ -930,22 +977,28 @@ def run_operations(
 
 
 def _current_path(
-    context: ToolContext, name: str, *, entry: bool, destination: bool, locked: set[Path]
-) -> Path:
+    context: ToolContext,
+    name: str,
+    *,
+    entry: bool,
+    destination: bool,
+    locked: set[FileTarget],
+    ssh: SshFiles | None,
+) -> FileTarget:
     """Resolve ``name`` as the filesystem stands now, after the patch's earlier steps.
 
     A Delete or Move earlier in the patch can remove or rename a link, so a later
     Add at that name creates a file there instead of writing to the old target.
     """
-    path = _resolve(context, name, access="write")
+    path = _resolve(context, name, access="write", ssh=ssh)
     if entry:
-        path = _entry_path(context, name, path, destination=destination)
+        path = _entry_path(context, name, path, destination=destination, ssh=ssh)
     if path not in locked:
         raise _PatchError("path_redirected", path=name)
     return path
 
 
-def _file_effects(batch: ChangeBatch) -> list[tuple[Path, _Snapshot, _Snapshot]]:
+def _file_effects(batch: ChangeBatch) -> list[tuple[FileTarget, _Snapshot, _Snapshot]]:
     """Return net per-entry effects; a case-only rename reads like any other move."""
     effects = []
     for path, before in batch.before.items():
@@ -997,7 +1050,7 @@ def file_reports(
         if not by_label[source][2].exists or source not in destinations
     }
     sources = {destination: source for source, destination in moved.items()}
-    entries: list[tuple[Path, str, str, _Snapshot, _Snapshot, str | None]] = []
+    entries: list[tuple[FileTarget, str, str, _Snapshot, _Snapshot, str | None]] = []
     reported: set[str] = set()
     for path, before, after in effects:
         label = batch.shown(path)

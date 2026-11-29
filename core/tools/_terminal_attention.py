@@ -90,11 +90,12 @@ class TerminalNotices:
             created_at=_utc_now(),
         )
         self.current = attention
+        log = None if self._info().computer_id.startswith("ssh_") else self._output.log_file()
         behind = None
         if self._output.failure is not None:
             behind = screen_behind_note(
                 str(self._output.failure),
-                self._output.log_file(),
+                log,
                 complete=not self._output.log.failed,
             )
         unseen = None
@@ -104,7 +105,7 @@ class TerminalNotices:
                 unseen_from=self._output.seen_line or 0,
                 shown_from=observation.screen_start_line,
                 first_line=observation.first_line,
-                log=self._output.log_file(),
+                log=log,
                 log_complete=not self._output.log.failed,
                 log_end_line=self._output.log.end_line,
                 seen=True,

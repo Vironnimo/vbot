@@ -40,7 +40,8 @@ def adopt_agent_root_projects(connection: sqlite3.Connection, data_dir: Path) ->
             continue
         cursor = connection.execute(
             "UPDATE sessions SET working_project_id = ? "
-            f"WHERE project_id = '' AND working_project_id IS NULL AND {where}",
+            "WHERE project_id = '' AND working_project_id IS NULL AND ssh_directory_json IS NULL "
+            f"AND {where}",
             (project_id, *parameters),
         )
         if cursor.rowcount:

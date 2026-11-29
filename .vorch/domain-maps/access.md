@@ -85,7 +85,7 @@ How the access guard classifies a request by whether it needs a credential: `exe
 - Pairing requests, login tickets and rate-limit windows live in memory only, bounded; a restart drops them.
 - No RPC changes the access mode; `vbot application access set` records a change that applies at the next start.
 - Device management needs a principal. Approving requires a signed-in principal (`host` or `device`), never `open`.
-- Actions that hand out access refuse inside an Agent's Run (`VBOT_RUN_AGENT_ID`, `cli.device_management.run_refusal`): `vbot devices approve`, the tray's login ticket minting, and `vbot application access set`. The guard lives in the CLI only. The server has no reliable signal that a request comes from a Run (an Agent runs as the same user as the host, can unset the variable and read the local access token, and the CLI forwards no marker), so `devices.approve`/`devices.deny` do not check one; do not add a weaker one.
+- Actions that hand out access refuse inside an Agent's Run (`VBOT_RUN_AGENT_ID`, `cli.device_management.run_refusal`): `vbot devices approve`, the tray's login ticket minting, and `vbot application access set`. The guard lives in the CLI only. The server has no reliable signal that a request comes from a Run (an Agent runs as the same user as the host, can unset the variable and read the local access token, and a direct request can omit the CLI's Run marker), so `devices.approve`/`devices.deny` do not check one; do not add a weaker one.
 
 ## Constraints & Gotchas
 

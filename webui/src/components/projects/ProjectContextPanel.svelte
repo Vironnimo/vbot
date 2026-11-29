@@ -7,11 +7,12 @@
   import PathField from '../ui/PathField.svelte';
   import { tooltip } from '$lib/tooltip.js';
   import Toggle from '../ui/Toggle.svelte';
+  import TextField from '../ui/TextField.svelte';
   import TextArea from '../ui/TextArea.svelte';
   let { projectsState = $bindable(), projectsController } = $props();
 
   // Additional files are picked inside the Project folder, relative to it.
-  let projectRoot = $derived(projectsController.selectedProject()?.cwd ?? '');
+  let project = $derived(projectsController.selectedProject());
   // What the server found when the Project was last loaded or saved.
   let instructionStatus = $derived(
     projectsController.selectedProject()?.instruction_status ?? {
@@ -156,24 +157,37 @@
           </div>
         {/if}
         <div class="s-group__block projects-file-add">
-          <PathField
-            id="project-edit-auto-load"
-            class="projects-file-input"
-            mode="file"
-            createFile={createServerFile}
-            root={projectRoot}
-            value={projectsState.autoLoadDraft}
-            placeholder={t('projects.manage.autoLoadPlaceholder')}
-            ariaLabel={t('projects.manage.autoLoad')}
-            browseLabel={t('projects.manage.autoLoadBrowse')}
-            onInput={(next) => {
-              projectsState.autoLoadDraft = next;
-            }}
-            onSelect={(path) => addAutoLoadEntries([path])}
-            onSelectMany={addAutoLoadEntries}
-            rememberLocation="project-additional-files"
-            onkeydown={handleAutoLoadKeydown}
-          />
+          {#if project?.ssh_directory}
+            <TextField
+              id="project-edit-auto-load"
+              class="projects-file-input"
+              code
+              value={projectsState.autoLoadDraft}
+              placeholder={t('projects.manage.autoLoadPlaceholder')}
+              ariaLabel={t('projects.manage.autoLoad')}
+              onInput={(next) => (projectsState.autoLoadDraft = next)}
+              onkeydown={handleAutoLoadKeydown}
+            />
+          {:else}
+            <PathField
+              id="project-edit-auto-load"
+              class="projects-file-input"
+              mode="file"
+              createFile={createServerFile}
+              root={project?.cwd ?? ''}
+              value={projectsState.autoLoadDraft}
+              placeholder={t('projects.manage.autoLoadPlaceholder')}
+              ariaLabel={t('projects.manage.autoLoad')}
+              browseLabel={t('projects.manage.autoLoadBrowse')}
+              onInput={(next) => {
+                projectsState.autoLoadDraft = next;
+              }}
+              onSelect={(path) => addAutoLoadEntries([path])}
+              onSelectMany={addAutoLoadEntries}
+              rememberLocation="project-additional-files"
+              onkeydown={handleAutoLoadKeydown}
+            />
+          {/if}
         </div>
       </div>
     </div>

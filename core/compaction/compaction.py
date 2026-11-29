@@ -459,6 +459,7 @@ class CompactionService:
         active_tools: list[JsonObject] | None = None,
         active_thinking_effort: str | None = None,
         active_effort: EffortState | None = None,
+        model_shell_name: str | None = None,
         minimum_reclaim_tokens: int = 0,
         estimate_factor: float = 1.0,
         active_context: RequestInput | None = None,
@@ -527,7 +528,11 @@ class CompactionService:
                     masker: SecretMasker,
                 ) -> tuple[list[JsonObject], list[JsonObject], JsonObject]:
                     shaped, tools = _prepare_compaction_model_request(
-                        plan, active_tools, strip_reasoning=not same_target, masker=masker
+                        plan,
+                        active_tools,
+                        strip_reasoning=not same_target,
+                        masker=masker,
+                        shell_name=model_shell_name,
                     )
                     shaped, effort = route_effort(
                         active_effort if same_target else None,
@@ -672,6 +677,7 @@ def _prepare_compaction_model_request(
     *,
     strip_reasoning: bool,
     masker: SecretMasker,
+    shell_name: str | None = None,
 ) -> tuple[list[JsonObject], list[JsonObject]]:
     """Return the Model-facing messages and Tools of one Compaction request."""
     if plan.model_messages is None:
@@ -679,7 +685,7 @@ def _prepare_compaction_model_request(
     model_messages = [dict(message) for message in plan.model_messages]
     if strip_reasoning:
         _strip_assistant_reasoning_fields(model_messages)
-    return model_facing_request(model_messages, list(tools or []), masker)
+    return model_facing_request(model_messages, list(tools or []), masker, shell_name=shell_name)
 
 
 def _finalize_compaction(

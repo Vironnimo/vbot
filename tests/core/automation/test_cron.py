@@ -25,11 +25,13 @@ from core.automation.cron import (
     CronJobNotFoundError,
     CronJobStatus,
     CronJobValidationError,
+    CronService,
     CronStorageError,
     CronTargetAgentNotFoundError,
     CronTargetProjectNotFoundError,
     CronTargetUnavailableError,
 )
+from core.computers.ssh import SshDirectory
 from core.projects import (
     AgentOverrides,
     AgentResolutionError,
@@ -41,6 +43,68 @@ from tests.core.automation.cron_test_support import (
     FakeChats,
     make_service,
 )
+
+
+@pytest.mark.asyncio
+async def test_jobs_can_target_only_an_authorized_ssh_directory(tmp_path: Path) -> None:
+    remote = SshDirectory("builder", "/srv/app")
+    other = SshDirectory("other", remote.path)
+    service = CronService(
+        cast(Any, SimpleNamespace()),
+        tmp_path,
+        ssh_target=lambda job: remote if job.project_id == "app" else None,
+    )
+    fields: dict[str, Any] = {
+        "agent_id": "dev",
+        "project_id": "app",
+        "prompt": "review",
+        "schedule_type": "interval",
+        "interval_seconds": 3600,
+        "status": "paused",
+    }
+    for denied in (None, other):
+        with pytest.raises(CronJobValidationError, match="SSH working directory"):
+            await service.create_job(**fields, allowed_ssh_directory=denied)
+    assert service.list_jobs() == []
+    job = await service.create_job(**fields, allowed_ssh_directory="operator")
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.update_job(job.id, prompt="another task", allowed_ssh_directory=other)
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.enable_job(job.id)
+    assert service.get_job(job.id) == job
+    enabled = await service.enable_job(job.id, allowed_ssh_directory=remote)
+    assert enabled.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_cron_rechecks_the_default_project_captured_during_resolution(tmp_path: Path) -> None:
+    remote = SshDirectory("builder", "/srv/app")
+    resolver = SimpleNamespace(
+        resolve_agent=Mock(return_value=SimpleNamespace(id="dev")),
+        resolve_working_project=Mock(return_value="remote"),
+    )
+    service = CronService(
+        cast(Any, SimpleNamespace()),
+        tmp_path,
+        agent_resolver=cast(Any, resolver),
+        ssh_target=lambda job: remote if job.working_project_id == "remote" else None,
+    )
+    fields: dict[str, Any] = {
+        "agent_id": "dev",
+        "prompt": "review",
+        "schedule_type": "interval",
+        "interval_seconds": 3600,
+        "status": "paused",
+    }
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.create_job(**fields)
+    assert service.list_jobs() == []
+    pinned = await service.create_job(**fields, session_id="pinned")
+    with pytest.raises(CronJobValidationError, match="SSH working directory"):
+        await service.update_job(pinned.id, session_id=None)
+    assert service.get_job(pinned.id) == pinned
+    moved = await service.update_job(pinned.id, session_id=None, allowed_ssh_directory="operator")
+    assert moved.working_project_id == "remote"
 
 
 @pytest.mark.asyncio

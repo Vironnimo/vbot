@@ -254,11 +254,17 @@ def _permission_edit_from_args(args: argparse.Namespace) -> PermissionEdit | Non
     return PermissionEdit(preset=permissions, allow=allow, deny=deny, clear=clear)
 
 
+def _ssh_directory(args: argparse.Namespace) -> dict[str, str] | None:
+    return {"host": args.ssh[0], "path": args.ssh[1]} if args.ssh else None
+
+
 def dispatch_project_command(
     args: argparse.Namespace,
     instance: ServerInstance,
     *,
-    add_project_fn: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] = project_add,
+    add_project_fn: Callable[
+        [ServerInstance, str | None, dict[str, Any]], CommandResult
+    ] = project_add,
     list_projects_fn: Callable[[ServerInstance], CommandResult] = project_list,
     show_project_fn: Callable[[ServerInstance, str], CommandResult] = project_show,
     set_project_fn: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] = project_set,
@@ -291,12 +297,14 @@ def dispatch_project_command(
             instance, args.id, args.copy_rooted_agent_files, args.permanent, args.yes
         )
     if args.command == "detect":
-        return project_detect(instance, getattr(args, "cwd", None))
+        return project_detect(instance, args.cwd, _ssh_directory(args))
     raise ValueError(f"Unsupported project command: {args.command}")
 
 
 def _project_add_fields_from_args(args: argparse.Namespace) -> dict[str, Any]:
     fields: dict[str, Any] = {}
+    if ssh := _ssh_directory(args):
+        fields["ssh_directory"] = ssh
     if args.name is not None:
         fields["display_name"] = args.name
     if args.default_agent is not None:
@@ -317,7 +325,9 @@ def _project_add_fields_from_args(args: argparse.Namespace) -> dict[str, Any]:
 
 def _project_set_changes_from_args(args: argparse.Namespace) -> dict[str, Any]:
     changes: dict[str, Any] = {}
-    if args.cwd is not None:
+    if ssh := _ssh_directory(args):
+        changes["ssh_directory"] = ssh
+    elif args.cwd is not None:
         changes["cwd"] = args.cwd
     if args.name is not None:
         changes["display_name"] = args.name
@@ -392,7 +402,7 @@ def dispatch_session_command(
     *,
     list_sessions_fn: Callable[[ServerInstance, str | None], CommandResult] = session_list,
     create_session_fn: Callable[
-        [ServerInstance, str, str | None, bool], CommandResult
+        [ServerInstance, str, str | None, bool, dict[str, str] | None], CommandResult
     ] = session_create,
     delete_session_fn: Callable[
         [ServerInstance, str, str, bool, bool], CommandResult
@@ -456,7 +466,9 @@ def dispatch_session_command(
             )
         return list_sessions_fn(instance, agent)
     if args.command == "create":
-        return create_session_fn(instance, args.agent, args.id, args.make_current)
+        return create_session_fn(
+            instance, args.agent, args.id, args.make_current, _ssh_directory(args)
+        )
     if args.command == "delete":
         return delete_session_fn(instance, args.agent, args.session, args.yes, args.permanent)
     if args.command == "fork":
@@ -534,6 +546,7 @@ def dispatch_chat_command(args: argparse.Namespace, instance: ServerInstance) ->
             continue_latest=args.continue_latest,
             overrides=overrides,
             working_project_id=args.working_project,
+            ssh_directory=_ssh_directory(args),
             workspace=args.workspace,
             ephemeral=args.ephemeral,
             attachments=tuple(args.attachments),

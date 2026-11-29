@@ -19,9 +19,11 @@ from typing import TYPE_CHECKING, Any, cast
 from core.chat.messages import SubAgentMessage
 from core.projects import (
     InvalidAgentAddressError,
+    ProjectNotFoundError,
     WorkingProjectMissingError,
     format_agent_address,
 )
+from core.projects.projects import SshProjectAccessError
 from core.runs import (
     ActiveRunError,
     ChatRunManager,
@@ -142,6 +144,7 @@ from core.utils.logging import get_logger
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
+    from core.computers.ssh import SshDirectory
     from core.runtime.interfaces import RuntimeServices
     from core.secrets.agent_secrets import AgentSecrets
     from core.sessions.session import ChatSession
@@ -259,9 +262,13 @@ class SubAgentCoordinator:
         """
         self._forwarding.install(run_manager)
 
-    def prompt_targets(self, agent: Any, project_id: str | None) -> list[SubAgentPromptTarget]:
+    def prompt_targets(
+        self, agent: Any, project_id: str | None, *, ssh_directory: SshDirectory | None = None
+    ) -> list[SubAgentPromptTarget]:
         """Return additional targets for the Tool-owned System Prompt block."""
-        return build_subagent_prompt_targets(self._runtime, agent, project_id)
+        return build_subagent_prompt_targets(
+            self._runtime, agent, project_id, ssh_directory=ssh_directory
+        )
 
     def subagent_reply_to_user(
         self, address: SessionAddress, message_id: str, generation_id: str | None = None
@@ -572,6 +579,19 @@ class SubAgentCoordinator:
             await preparation.bind_working_project(
                 _child_working_project(context, target_project_id)
             )
+            if target_project_id is not None:
+                try:
+                    project = await sessions.run_async(runtime.projects.get, target_project_id)
+                except SshProjectAccessError:
+                    return _working_directory_refusal()
+                except ProjectNotFoundError:
+                    return tool_failure(
+                        "project_not_found", f"Project {target_project_id!r} was not found."
+                    )
+                if project.ssh_directory != context.ssh_directory:
+                    return _working_directory_refusal()
+                if project.ssh_directory is not None:
+                    context.permissions.require_ssh_access()
             temporary_parent = await self._temporary_parent(
                 context, target_agent_id, target_project_id
             )
@@ -862,9 +882,6 @@ class SubAgentCoordinator:
             temporary_parent = await self._temporary_parent(
                 context, address.agent_id, address.project_id
             )
-            failure = await _validate_continued_session(runtime, link, model=overrides.get("model"))
-            if failure is not None:
-                return failure
             try:
                 working_project_id = await runtime.agent_resolver.session_working_project_async(
                     address
@@ -878,6 +895,23 @@ class SubAgentCoordinator:
                     retryable=False,
                 )
             await preparation.bind_working_project(working_project_id)
+            try:
+                directory = await sessions.run_async(
+                    runtime.agent_resolver.session_ssh_directory, address
+                )
+            except SshProjectAccessError:
+                return _working_directory_refusal()
+            except SessionNotFoundError:
+                return _not_found(subagent_id, await sessions.run_async(children, sessions, caller))
+            if directory != context.ssh_directory:
+                return _working_directory_refusal()
+            if directory is not None:
+                context.permissions.require_ssh_access()
+            failure = await _validate_continued_session(
+                runtime, link, model=overrides.get("model"), allow_ssh=directory or False
+            )
+            if failure is not None:
+                return failure
             steerable = context.execution_owner is None and temporary_parent is None
             # Child Tool rounds can themselves need coordinator admission. Wait for
             # their Session before taking the coordinator lock or protecting delivery.
@@ -1098,6 +1132,15 @@ def _implied_action(arguments: JsonObject, *, can_stop: bool) -> str | JsonObjec
             ),
         )
     return "run"
+
+
+def _working_directory_refusal() -> JsonObject:
+    return tool_failure(
+        "computer_not_allowed",
+        "This Sub-Agent works in a different location. "
+        "Start a Sub-Agent in this Session's working directory.",
+        retryable=False,
+    )
 
 
 def _not_found(subagent_id: str, own: list[SubAgentLink]) -> JsonObject:

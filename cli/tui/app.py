@@ -148,6 +148,7 @@ class ConversationApp(App[int]):
         agent_id: str | None = None,
         session_id: str | None = None,
         project_id: str | None = None,
+        ssh_directory: dict[str, str] | None = None,
         draft_store: DraftStore | None = None,
         restored_drafts: dict[str, JsonObject] | None = None,
         setup_state: JsonObject | None = None,
@@ -173,7 +174,11 @@ class ConversationApp(App[int]):
         self._copied_selection: object = None
         self._render_lock = asyncio.Lock()
         self.navigation = ConversationController(
-            self, agent=agent_id, session=session_id, project=project_id
+            self,
+            agent=agent_id,
+            session=session_id,
+            project=project_id,
+            ssh_directory=ssh_directory,
         )
         self.submissions = SubmissionController(self, store=draft_store, restored=restored_drafts)
         self.suggestions = ComposerSuggestions(self)
@@ -380,6 +385,8 @@ class ConversationApp(App[int]):
         where the Agent's default Project does; an Agent without one works in its
         Workspace.
         """
+        if ssh := view.facts.get("ssh_directory") or view.ssh_directory:
+            return f"SSH · {ssh['host']}:{ssh['path']}"
         project_id = view.project if (view.session or view.project_selected) else None
         if project_id is None and view.session is None:
             address_project = view.agent.partition("@")[2] if "@" in view.agent else ""
@@ -390,6 +397,8 @@ class ConversationApp(App[int]):
                 None,
             )
             name = str((project or {}).get("display_name") or project_id)
+            if ssh := (project or {}).get("ssh_directory"):
+                return f"{name} · {ssh['host']}:{ssh['path']}"
             cwd = (project or {}).get("cwd")
             return f"{name} · {display_path(str(cwd))}" if cwd else name
         workspace = self._agent_workspace(view.agent)

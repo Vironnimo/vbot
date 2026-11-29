@@ -138,6 +138,8 @@ Each native process retains at most 64 MiB of output in a temporary ring file. E
 
 Remote Agent terminals currently require full access. Existing Permission Rules resolve commands, environment and paths on the server and cannot validate a different computer's filesystem. Restricted Sessions receive an explicit refusal before remote launch, attach, input or output access; machine grants do not replace those rules. Target-aware restricted rules would require target-local path semantics and validation before launch and integrated-shell input, not a copied server check.
 
+An SSH working directory pins Agent Terminal starts and access to that Session's SSH host. Relative paths use the remote working directory. A server-side PTY runs the OpenSSH client with a remote PTY and the remote shell or requested program. Screen rendering, history and retention stay on the server. A program-name guard for operator input cannot inspect the remote process tree and refuses the guarded write. SSH terminal output is readable through Terminal status. Requests cannot switch to a different Computer.
+
 ## Permission Rules
 
 Start preflights the whole program and workdir before launch and refreshes authority immediately before spawn, including calls prepared with full access. Changed Rules or prompt state return retryable `terminal_preparation_changed` before any effect. Integrated-shell input checks the whole submitted line before sending; after an approval it rechecks the prompt, screen and Rules. Grants remain local to the Tool call, not the terminal.

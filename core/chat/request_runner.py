@@ -186,6 +186,7 @@ class WireRequestRunner:
         message_id: str | None = None,
         on_tool_calls: ToolCallSink | None = None,
         effort: EffortState | None = None,
+        shell_name: str | None = None,
         session_generation_id: str | None = None,
         chat_origin: ChatOrigin | None = None,
         before_request: Callable[[], Awaitable[None]] | None = None,
@@ -275,7 +276,11 @@ class WireRequestRunner:
                 if masker is not projected_masker:
                     # Recheck grants after retry waits, keeping the unchanged projection cheap.
                     messages, tools = await _CHAT_TRANSFORM_WORKERS.run(
-                        model_facing_request, source_messages, source_tools, masker
+                        model_facing_request,
+                        source_messages,
+                        source_tools,
+                        masker,
+                        shell_name=shell_name,
                     )
                     projected_masker = masker
                 reasoning = await _CHAT_TRANSFORM_WORKERS.run(

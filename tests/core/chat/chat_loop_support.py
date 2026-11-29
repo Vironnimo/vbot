@@ -18,6 +18,7 @@ from core.chat import (
     ChatSessionManager,
 )
 from core.chat._run_state import RequestBuildInputs
+from core.computers.ssh import SshDirectory
 from core.database import write_bootstrap_marker
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
 from core.permissions import PermissionCeiling, PermissionRules
@@ -215,6 +216,15 @@ class StubProject:
     folder_instructions: bool = False
     memory_enabled: bool = True
 
+    ssh_directory = None
+
+    @property
+    def local_cwd(self) -> Path:
+        return Path(self.cwd)
+
+    def repository_root(self, *, refresh: bool = False) -> Path:
+        return Path(self.cwd)
+
     @property
     def instruction_files(self) -> list[str]:
         return self.auto_load
@@ -287,6 +297,7 @@ class StubAgentResolver:
         session_overrides: AgentOverrides | None = None,
         run_overrides: AgentOverrides | None = None,
         require_model: bool = True,
+        allow_ssh: bool | SshDirectory = True,
     ) -> StubAgent | ConfigAgent:
         del require_model  # This double permits every configured test Model.
         self.calls.append((project_id, agent_id))
@@ -417,6 +428,9 @@ class StubAgentResolver:
             project_id, agent, **options
         )
 
+    def session_ssh_directory(self, address: SessionAddress):
+        return self._working_projects().session_ssh_directory(address)
+
     def new_session_working_project(
         self, project_id: str | None, agent: Any, *options: Any
     ) -> str | None:
@@ -470,6 +484,7 @@ class StubPrompts:
         agent_body: str = "",
         project_context: Any = None,
         working_project_context: str | None = None,
+        ssh_directory: Any = None,
         soul_context: str | None = None,
         memory_files_context: str | None = None,
         agent_project_id: str | None = None,

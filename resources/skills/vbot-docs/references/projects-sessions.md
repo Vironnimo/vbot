@@ -7,7 +7,7 @@ Address form: a bare id (`assistant`) targets an Identity Agent; `agent@project`
 A Project points vBot at a repository directory (its `cwd`) and exposes the Agents defined in that repository (its Team). A Project needs no Team. vBot reads the repository and never writes it.
 
 ```bash
-vbot project add <path> [--name <display-name>] [--sources <json-array>] [--model-mappings <json-object>] [--default-agent <agent-id>] [--default-model <provider/model-id>] [--default-temperature <0..2>] [--default-top-p <0..1>] [--default-thinking-effort <effort>] [--auto-instructions on|off] [--folder-instructions on|off] [--auto-load <file>...] [capability flags]
+vbot project add (<path> | --ssh <host> <absolute-path>) [--name <display-name>] [--sources <json-array>] [--model-mappings <json-object>] [--default-agent <agent-id>] [--default-model <provider/model-id>] [--default-temperature <0..2>] [--default-top-p <0..1>] [--default-thinking-effort <effort>] [--auto-instructions on|off] [--folder-instructions on|off] [--auto-load <file>...] [capability flags]
 vbot project list
 vbot project show <project-id>
 vbot project set <project-id> [--cwd <path>] [add flags] [--clear-default-agent] [--clear-default-model] [--clear-default-temperature] [--clear-default-top-p] [--clear-default-thinking-effort] [--context-commands <command>...]
@@ -18,6 +18,7 @@ vbot project remove <project-id> [--copy-rooted-agent-files] [--permanent --yes]
 ```
 
 - Paths are on the server's computer; use absolute paths when the CLI runs elsewhere. `detect` without a path inspects the server's working directory.
+- The operator can use `--ssh <host> <absolute-path>` with `project add`, `project detect` or `project set <project-id>` for a repository on the SSH host. vBot connects from the server account. Running an Agent in the SSH directory requires an explicit Full Access choice for the Agent or Session and an unrestricted inherited permission ceiling.
 - Add a Project with `project add <path> [--name ...]`; vBot detects the repository's Agent and Skill Sources itself. An empty folder is a valid Project with an empty Team. `add`, `show` and `set --cwd` scan the repository and print the Team with a report of anything unclean: a bad or unconfigured Model, a name collision, a name that gives no usable id.
 - `--sources` replaces the complete ordered list, for example `[{"id":"claude.agents","enabled":true},{"id":"shared.skills","enabled":true}]`. Copy Source ids from `project detect <path>` or `project show`. Earlier enabled Sources win name collisions; shadowed definitions stay in the report. Newly detected Sources are enabled unless they collide with an enabled Source. A Source entry can carry `agent_paths`, which limits it to those Agent definitions; keep the field when you change switches or order, and remove it to include every detected definition.
 - `--model-mappings` replaces the whole mapping from the Model names that repository Agents ask for to vBot Models, for example `{"sonnet":"anthropic/claude-sonnet-4-6"}`; targets must be usable vBot Models. An unmapped name uses the Project or global default and is reported; `inherit` uses the caller's Model when delegated, otherwise the default.
@@ -34,7 +35,7 @@ vbot project remove <project-id> [--copy-rooted-agent-files] [--permanent --yes]
 
 ```bash
 vbot session list [--agent <agent>] [--limit <count>] [--cursor <cursor>] [--json] [--all]
-vbot session create <agent> [--id <session-id>] [--make-current]
+vbot session create <agent> [--ssh <host> <absolute-path>] [--id <session-id>] [--make-current]
 vbot session fork <agent> <session-id> [--target-agent <agent>]
 vbot session rename <agent> <session-id> (--title <text> | --clear-title)
 vbot session policy set <agent> <session-id> (--policy <json-object> | --clear)

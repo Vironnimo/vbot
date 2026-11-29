@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from dataclasses import replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.agents import SKILL_AGENT_CREATED_AT_KEY
@@ -75,6 +74,7 @@ from core.projects._session_resolution import (
     TEAM_WORKING_PROJECT_MESSAGE,
     SessionResolution,
 )
+from core.projects._ssh_repository import with_source_access
 from core.projects._team_resolution import TeamResolution, _profile_skill_allowed
 from core.projects._temporary_resolution import TemporaryResolution
 from core.projects.projects import ProjectError, ProjectNotFoundError
@@ -88,12 +88,14 @@ from core.sessions import AGENT_DEFAULT_PROJECT
 from core.settings import AgentDefaults
 from core.tools.availability import ToolAccess, normalize_tool_access
 from core.tools.tool_loading import complete_tool_loading, inherit_tool_loading
+from core.utils.ssh_authority import ssh_work_allowed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from core.agents.agents import Agent, AgentStore
     from core.agents.temporary import OwnedIdentityAgent, TemporaryAgent, TemporaryAgentConfig
+    from core.computers.ssh import SshDirectory
     from core.models.models import ModelRegistry
     from core.projects.projects import Project
     from core.projects.store import ProjectStore
@@ -339,6 +341,7 @@ class AgentResolver:
         run_overrides: AgentOverrides | None = None,
         require_model: bool = True,
         include_temporary: bool = False,
+        allow_ssh: bool | SshDirectory = True,
     ) -> RuntimeAgent:
         """Event-Loop-safe :meth:`resolve_agent`.
 
@@ -371,6 +374,8 @@ class AgentResolver:
         overrides = _with_run_settings(overrides, run_overrides)
         if project_id is not None:
             agent: RuntimeAgent = await _RESOLUTION_WORKERS.run(
+                with_source_access,
+                allow_ssh if ssh_work_allowed() else False,
                 self._resolve_config_agent,
                 project_id,
                 agent_id,
@@ -409,13 +414,23 @@ class AgentResolver:
         return agent
 
     async def resolve_delegated_agent_async(
-        self, project_id: str | None, agent_id: str, *, caller_model: str
+        self,
+        project_id: str | None,
+        agent_id: str,
+        *,
+        caller_model: str,
+        allow_ssh: bool | SshDirectory = True,
     ) -> RuntimeAgent:
         """Resolve `inherit` before requiring a default Model, for delegation only."""
         if project_id is None:
             return await self.resolve_agent_async(None, agent_id)
         return await _RESOLUTION_WORKERS.run(
-            self._resolve_config_agent, project_id, agent_id, caller_model
+            with_source_access,
+            allow_ssh if ssh_work_allowed() else False,
+            self._resolve_config_agent,
+            project_id,
+            agent_id,
+            caller_model,
         )
 
     async def resolve_temporary_agent_async(
@@ -503,6 +518,17 @@ class AgentResolver:
     def session_overrides(self, address: SessionAddress) -> AgentOverrides:
         """Return the Agent overrides *address* stores (none for a missing Session)."""
         return self._session_resolution.session_overrides(address)
+
+    def session_ssh_directory(self, address: SessionAddress) -> SshDirectory | None:
+        """The existing Session's operator-bound SSH target; a missing binding fails closed."""
+        if self._sessions is None:
+            raise AgentResolutionError("The Session store is unavailable.")
+        binding = self._sessions.working_project(address)
+        if binding.project_id is None:
+            return binding.ssh_directory
+        if binding.archived:
+            raise WorkingProjectMissingError(binding.project_id)
+        return self._projects.get(binding.project_id).ssh_directory
 
     async def session_overrides_async(self, address: SessionAddress) -> AgentOverrides:
         """Event-Loop-safe :meth:`session_overrides`."""
@@ -604,6 +630,8 @@ class AgentResolver:
         self, config: TemporaryAgentConfig, project_id: str | None
     ) -> TemporaryAgentConfig:
         """Resolve a repository Profile within the owner's selection, for a snapshot."""
+        if project_id is not None and self._projects.get(project_id).ssh_directory is not None:
+            raise AgentResolutionError("Temporary execution requires a server working directory.")
         return self._temporary_resolution.prepare_config(config, project_id)
 
     def preview_temporary_agent(
@@ -766,7 +794,7 @@ class AgentResolver:
             # A restricted member must not loosen its rules through a definition
             # that would replace its own.
             definition_locations=definition_locations(
-                Path(project.cwd), project.sources, scanned.source
+                project.repository_root(), project.sources, scanned.source
             ),
         )
         return replace(
@@ -1023,7 +1051,7 @@ class AgentResolver:
         """
         return self._team_resolution.scan_project_report(project)
 
-    def team_for_project(self, project_id: str) -> list[AgentProfile]:
+    def team_for_project(self, project_id: str | Project) -> list[AgentProfile]:
         """Return the current cached Team snapshot for one registered Project."""
         return self._team_resolution.team_for_project(project_id)
 

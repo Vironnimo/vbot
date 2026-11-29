@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -45,6 +46,7 @@ from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+    from core.computers.ssh import SshDirectory
     from core.sessions._types import SessionAddress
 
 # ruff: noqa: E501
@@ -115,17 +117,20 @@ def _insert_session(
     address: SessionAddress,
     created_at: str,
     working_project_id: str | None = None,
+    ssh_directory: SshDirectory | None = None,
 ) -> int:
     _require_secret_cleanup(connection, address)
     cursor = connection.execute(
         "INSERT INTO sessions (generation_id, project_id, agent_id, session_id, state, "
-        "created_at, last_activity_at, working_project_id) VALUES (?, ?, ?, ?, 'live', ?, ?, ?)",
+        "created_at, last_activity_at, working_project_id, ssh_directory_json) "
+        "VALUES (?, ?, ?, ?, 'live', ?, ?, ?, ?)",
         (
             uuid.uuid4().hex,
             *_store_values._scope(address),
             created_at,
             created_at,
             _new_working_project(address, working_project_id),
+            None if ssh_directory is None else json.dumps(ssh_directory.to_dict()),
         ),
     )
     if cursor.lastrowid is None:
@@ -142,6 +147,7 @@ def create(
     run_kind: str | None = None,
     metadata: JsonObject | None = None,
     working_project_id: str | None = None,
+    ssh_directory: SshDirectory | None = None,
 ) -> SessionAddress:
     """Create a live Session; with *generate_id*, allocate a fresh id in its scope.
 
@@ -158,7 +164,9 @@ def create(
     if generate_id:
         address = _store_values._allocate_address(connection, address)
     try:
-        session_key = _insert_session(connection, address, timestamp, working_project_id)
+        session_key = _insert_session(
+            connection, address, timestamp, working_project_id, ssh_directory
+        )
     except sqlite3.IntegrityError as exc:
         raise ChatSessionError(f"session already exists: {address.session_id}") from exc
     if run_kind is not None:
@@ -487,8 +495,13 @@ def move(
         )
     connection.execute(
         "UPDATE sessions SET project_id = ?, agent_id = ?, session_id = ?, "
-        "working_project_id = ?, state_revision = state_revision + 1 WHERE session_key = ?",
-        (*_store_values._scope(target), _carried_working_project(state, target), session_key),
+        "working_project_id = ?, ssh_directory_json = ?, state_revision = state_revision + 1 WHERE session_key = ?",
+        (
+            *_store_values._scope(target),
+            _carried_working_project(state, target),
+            state["ssh_directory_json"] if target.project_id is None else None,
+            session_key,
+        ),
     )
     if target.project_id is not None:
         # Entering a live Project selects that incarnation, even when an old
@@ -631,6 +644,7 @@ def fork(
         *SESSION_FORK_ALWAYS_STRIP_META_KEYS,
         _store_values._FORK_SOURCE_KEY,
         _store_values._WORKING_PROJECT_KEY,
+        _store_values._SSH_DIRECTORY_KEY,
     ):
         metadata.pop(key, None)
     if side_chat:
@@ -656,9 +670,9 @@ def fork(
     cursor = connection.execute(
         "INSERT INTO sessions (generation_id, project_id, agent_id, session_id, state, "
         "created_at, next_seq, last_activity_at, last_entry_id, fork_parent_key, forked_at, "
-        "fork_point_seq, working_project_id, "
+        "fork_point_seq, working_project_id, ssh_directory_json, "
         + ", ".join(_store_values._METADATA_WRITE_COLUMNS)
-        + ") VALUES (?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?, ?, "
+        + ") VALUES (?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?, ?, ?, "
         + ", ".join("?" for _ in _store_values._METADATA_WRITE_COLUMNS)
         + ")",
         (
@@ -672,6 +686,7 @@ def fork(
             now,
             point,
             _carried_working_project(state, target),
+            state["ssh_directory_json"] if target.project_id is None else None,
             *storage.columns,
         ),
     )

@@ -6,6 +6,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
+from core.tools._background_tasks_arguments import SSH_OUTPUT_PARAMETERS
 from core.tools._powershell import (
     PowerShellCulture,
     powershell_culture,
@@ -132,6 +133,69 @@ SHELL_TOOL_PARAMETERS: JsonObject = {
 }
 
 
+def project_ssh_process_definitions(
+    definitions: list[JsonObject], *, shell_name: str
+) -> list[JsonObject]:
+    """Describe command execution and output retrieval on this SSH host."""
+    remote_shell = "PowerShell" if shell_name == "powershell" else "bash"
+    shell_offered = any(tool.get("name") == "bash" for tool in definitions)
+    projected = []
+    for tool in definitions:
+        name = tool.get("name")
+        if name not in {"bash", "terminal", "background_tasks"}:
+            projected.append(tool)
+            continue
+        parameters = tool["parameters"]
+        properties = dict(parameters["properties"])
+        if name == "background_tasks":
+            description = tool["description"]
+            properties.update(SSH_OUTPUT_PARAMETERS)
+            if action := properties.get("action"):
+                properties["action"] = {
+                    **action,
+                    "description": (
+                        "status shows one task's state and command output. For SSH commands, "
+                        "use offset and limit to read output in pages. stop closes the SSH "
+                        "connection. Processes the remote command started may keep running."
+                    ),
+                }
+        elif name == "bash":
+            description = (
+                f"Run a {remote_shell} command in the SSH working directory and return its "
+                "output and exit code. Calls in one message run at the same time; "
+                "chain dependent commands in one call."
+            )
+            properties.pop("env_keys", None)
+            if background := properties.get("run_in_background"):
+                properties["run_in_background"] = {
+                    **background,
+                    "description": "Start a background command. Omit to wait for the command.",
+                }
+        else:
+            from core.tools._terminal_definition import _terminal_description
+
+            description = _terminal_description(
+                shell=shell_name if shell_offered else None, ssh=True
+            )
+            properties.pop("computer_id", None)
+            if workdir := properties.get("workdir"):
+                properties["workdir"] = {
+                    **workdir,
+                    "description": (
+                        "Directory on the SSH host, absolute or relative to the working directory. "
+                        "Omit to use the working directory."
+                    ),
+                }
+        projected.append(
+            {
+                **tool,
+                "description": description,
+                "parameters": {**parameters, "properties": properties},
+            }
+        )
+    return projected
+
+
 # Granted credentials
 
 
@@ -154,6 +218,8 @@ def format_shell_env_usage(env_keys: Sequence[str], *, intro: str) -> str:
 
 
 def _render_env_prompt_block(context: Any) -> str:
+    if context.ssh_directory is not None:
+        return ""
     env_keys = bash_allowed_env_keys(getattr(context.agent, "tools", None))
     if not env_keys:
         return ""

@@ -31,6 +31,7 @@ Tokens are never logged or printed.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Any, Literal, override
@@ -40,6 +41,7 @@ import httpx
 
 from cli._server_target import ServerInstance, is_loopback_target, server_origin
 from cli.sign_ins import SignInStore, SignInStoreError
+from core.access import AGENT_CLI_HEADER
 from core.access.local_token import local_token_path, read_local_access
 from core.utils.tls import ssl_context_for
 
@@ -134,6 +136,8 @@ class ServerAuth(httpx.Auth):
         if self._origin is None or server_origin(str(request.url)) != self._origin:
             yield request
             return
+        if os.environ.get("VBOT_RUN_AGENT_ID") and os.environ.get("VBOT_RUN_SESSION_ID"):
+            request.headers[AGENT_CLI_HEADER] = "1"
         if not self._looked_up:
             self._credential, self._looked_up = self._lookup(), True
         sent = self._credential

@@ -80,6 +80,8 @@ Every text addresses the Agent as `you` (`vbot-agent-tools` Skill -> Wording), e
 | `Before you delete, overwrite or move files or folders, check that each path is the one your task means; when a wildcard or recursive command could reach more, list what it matches first.` (every Run) | No rule decides which of the allowed files a deletion hits; a wrong variable, glob or working directory deletes the wrong files, also inside the Work Area (user request 2026-11-03). The trigger limits the extra listing to destructive calls whose reach is unclear. |
 | `Show, copy or send the contents of credential files, such as keys, tokens and `.env` files, only when the user asks for it.` (every Run) | Agents print or forward secrets they read while debugging; the rules allow reading them inside the folders, and the user named sensitive files (2026-11-03). Reading stays allowed, so configuration work is not blocked. |
 
+The hard refusal for an SSH working directory explains that vBot cannot enforce these Permission Rules on the SSH host. Its hint offers the two supported choices, a local working directory or an Agent with full access. A Session Grant cannot authorize an unanalyzable operation.
+
 ## Permission change reminder
 
 The `[prompt-block-change]` note for a changed `core:permissions` block (`describe_permissions_change`, `core/chat/_run_permissions.py`). The System Prompt keeps the prompt epoch's block, so the Provider cache holds (user decision 2026-11-03); a block that starts showing in a Session pinned before it existed gets the generic wording (`chat/request-building.md` -> Dynamic prompt blocks).

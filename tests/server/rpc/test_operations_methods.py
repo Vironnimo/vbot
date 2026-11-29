@@ -60,6 +60,8 @@ class StubAgent:
     model: str = "openai/gpt-5"
     workspace: str = ""
     root_project_id: str | None = None
+    permission_rules: Any = None
+    permission_ceiling: Any = None
     thinking_effort: str | None = "high"
     memory_prompt_mode: str = "off"
     project_memory_enabled: bool = False
@@ -268,7 +270,9 @@ def _preview_state(
     ``route_on_demand`` is true.
     """
 
-    async def preview_tool_definitions(_agent: Any) -> list[dict[str, Any]]:
+    async def preview_tool_definitions(
+        _agent: Any, *, ssh_directory: Any = None
+    ) -> list[dict[str, Any]]:
         definitions = await manager.provider_tool_definitions_async(_agent)
         if not route_on_demand:
             definitions.append(
@@ -296,6 +300,7 @@ def _preview_state(
             "agent_resolver": SimpleNamespace(
                 resolve_agent=resolve_agent,
                 resolve_working_project=working_projects.resolve_working_project,
+                session_ssh_directory=working_projects.session_ssh_directory,
             ),
             "projects": projects if projects is not None else SimpleNamespace(),
             "skills_for": skills_for or (lambda _project, _agent=None: StubSkills()),
@@ -847,6 +852,8 @@ async def test_preview_missing_rooted_project_cwd_maps_error_without_fallback(
     missing_project = SimpleNamespace(
         project_id="vbot",
         cwd=str(tmp_path / "missing-repo"),
+        ssh_directory=None,
+        repository_root=lambda **_: tmp_path / "missing-repo",
         auto_load=(),
     )
     state = _preview_state(
@@ -858,6 +865,28 @@ async def test_preview_missing_rooted_project_cwd_maps_error_without_fallback(
     with pytest.raises(RpcError) as exc_info:
         await _preview_prompt(state, {"agent_id": "coder"})
     assert exc_info.value.code == "domain_error"
+
+
+@pytest.mark.asyncio
+async def test_preview_rejects_restricted_ssh_before_reading_project_content(
+    tmp_path: Path,
+) -> None:
+    from core.computers.ssh import SshDirectory
+    from core.permissions import normalize_permission_rules
+
+    agent = StubAgent(
+        id="coder",
+        name="Coder",
+        root_project_id="remote",
+        permission_rules=normalize_permission_rules({"read": "work_area"}),
+    )
+    # Only the Anchor metadata is available, so any attempt to open the snapshot fails.
+    project = SimpleNamespace(ssh_directory=SshDirectory("remote", "/srv/repo"))
+    state = _preview_state(
+        _manager(tmp_path, agents=[agent]), agent, projects=SimpleNamespace(get=lambda _: project)
+    )
+    with pytest.raises(RpcError, match="requires Full access"):
+        await _preview_prompt(state, {"agent_id": "coder"})
 
 
 @pytest.mark.asyncio
