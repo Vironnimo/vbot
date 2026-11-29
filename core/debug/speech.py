@@ -23,6 +23,7 @@ from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id, write_id_file
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.surrogates import without_lone_surrogates
 
@@ -102,6 +103,7 @@ class SpeechDebugStore:
         self._directory = debug_dir / "speech"
         self._settings = settings
         self._clock = clock
+        self._list_failures = LoggedConditions()
 
     def begin(self, audio: bytes, media_type: str) -> SpeechDebugCapture | None:
         """Snapshot admission policy on the caller's worker; never fail transcription."""
@@ -169,14 +171,26 @@ class SpeechDebugStore:
             raise ValueError("Invalid speech debug metadata")
         return data
 
-    def _list(self) -> list[dict[str, Any]]:
+    def _list(self, *, inspection: bool = False) -> list[dict[str, Any]]:
         if not self._check_directory():
             return []
-        records = [
-            self._metadata(path.stem)
-            for path in self._directory.iterdir()
-            if path.suffix == ".json" and _is_recording_id(path.stem) and path.lstat().st_size > 0
-        ]
+        records = []
+        unreadable = 0
+        for path in self._directory.iterdir():
+            if path.suffix != ".json" or not _is_recording_id(path.stem):
+                continue
+            try:
+                if path.lstat().st_size > 0:
+                    records.append(self._metadata(path.stem))
+            except OSError, ValueError, RecursionError:
+                if not inspection:
+                    raise
+                unreadable += 1
+        if inspection:
+            if unreadable and self._list_failures.started("metadata", unreadable):
+                _LOGGER.warning("Skipped unreadable speech debug metadata (count=%d)", unreadable)
+            elif not unreadable and self._list_failures.ended("metadata"):
+                _LOGGER.info("Speech debug metadata readable again")
         return sorted(records, key=lambda record: record["timestamp"], reverse=True)
 
     def _ensure_enabled(self) -> None:
@@ -185,7 +199,7 @@ class SpeechDebugStore:
 
     def _inspect(self) -> list[dict[str, Any]]:
         self._ensure_enabled()
-        return self._list()
+        return self._list(inspection=True)
 
     def _audio(self, recording_id: str) -> tuple[bytes, str]:
         self._ensure_enabled()

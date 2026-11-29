@@ -356,6 +356,8 @@ class DebugTraceStore:
                 data = json.load(file)
         except FileNotFoundError:
             return None
+        except RecursionError as error:
+            raise ValueError("Debug trace index exceeds the JSON decoder limit") from error
         if not isinstance(data, list) or any(
             not isinstance(entry, dict)
             or not isinstance(entry.get("trace_id"), str)
