@@ -136,13 +136,17 @@ def test_server_start_detaches_only_when_parent_is_not_already_independent(
     assert result.ok
 
 
+@pytest.mark.parametrize("writable", [True, False])
 def test_server_start_keeps_only_process_output_in_a_bounded_startup_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writable: bool
 ) -> None:
     install = _install(tmp_path)
     startup_log = tmp_path / "logs" / "server-startup.log"
-    startup_log.parent.mkdir()
-    startup_log.write_bytes(b"old crash output")
+    if writable:
+        startup_log.parent.mkdir()
+        startup_log.write_bytes(b"old crash output")
+    else:
+        startup_log.parent.write_bytes(b"occupied")
     monkeypatch.setattr(processes, "STARTUP_LOG_ROTATE_BYTES", 8)
     spawned: list[dict] = []
     _spawned_server_becomes_ready(monkeypatch, tmp_path, spawned)
@@ -156,6 +160,10 @@ def test_server_start_keeps_only_process_output_in_a_bounded_startup_log(
     assert processes.start(install).ok
     # Log lines go to the daily log only; the startup file receives raw process output.
     assert spawned[0]["env"][CONSOLE_LOGGING_ENV_VAR] == "0"
+    if not writable:
+        assert spawned[0]["stdout"] == processes.subprocess.DEVNULL
+        assert startup_log.parent.read_bytes() == b"occupied"
+        return
     assert spawned[0]["stdout"].name == str(startup_log)
     assert startup_log.read_bytes() == b""
     assert startup_log.with_name("server-startup.log.1").read_bytes() == b"old crash output"

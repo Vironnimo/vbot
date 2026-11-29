@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
@@ -28,7 +28,7 @@ from cli.server_management import (
     resolve_instance,
     stop_server,
 )
-from core.utils.logging import CONSOLE_LOGGING_ENV_VAR
+from core.utils.logging import CONSOLE_LOGGING_ENV_VAR, get_logger
 from core.utils.outside_job import Confinement, start_outside_foreign_job
 from core.utils.processes import subprocess_creation_flags
 
@@ -154,17 +154,28 @@ def start(
     # only output that bypasses logging, such as a crash before logging starts.
     environment = {**child_environment(install), CONSOLE_LOGGING_ENV_VAR: "0"}
     startup_log = install.root / "logs" / "server-startup.log"
-    startup_log.parent.mkdir(parents=True, exist_ok=True)
-    _rotate_startup_log(startup_log)
 
     def spawn() -> subprocess.Popen[bytes]:
-        with startup_log.open("ab") as output:
+        # The separate daily server log lives in the data directory. Its server
+        # can still start when the installation cannot capture early stdio.
+        with ExitStack() as files:
+            try:
+                startup_log.parent.mkdir(parents=True, exist_ok=True)
+                _rotate_startup_log(startup_log)
+                output = files.enter_context(startup_log.open("ab"))
+            except OSError as exc:
+                get_logger("application.processes").warning(
+                    "Server startup output unavailable (path=%s error=%s)",
+                    startup_log,
+                    type(exc).__name__,
+                )
+                output = None
             return subprocess.Popen(
                 args,
                 cwd=app,
                 env=environment,
                 stdin=subprocess.DEVNULL,
-                stdout=output,
+                stdout=output if output is not None else subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 creationflags=subprocess_creation_flags(
                     new_process_group=True, breakaway=breakaway

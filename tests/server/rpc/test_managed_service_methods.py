@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
 from cli.application._service_prerequisites import ActionRequiredError
+from cli.application.state import Installation
 from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.services import ExtensionServiceCatalog, ExtensionServiceError
 from server.extension_services import bind_application_services
@@ -136,6 +138,43 @@ async def test_managed_service_development_checkout_is_inspectable_without_host_
     assert result["available"] is False
     assert result["plan"] is None
     assert result["actions"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["state", "runtime", "service_directory"])
+async def test_managed_service_startup_preserves_unusable_installation_state(
+    tmp_path, monkeypatch, caplog, failure
+):
+    data_dir = tmp_path / "data"
+    install = Installation(tmp_path, "server", "127.0.0.1", 22332, str(data_dir))
+    state = SimpleNamespace(runtime=SimpleNamespace(storage=SimpleNamespace(data_dir=data_dir)))
+    monkeypatch.setattr(methods, "owning_installation", lambda _: install)
+    if failure == "service_directory":
+
+        def unavailable(_install):
+            raise PermissionError("service directory unavailable")
+
+        monkeypatch.setattr(methods, "ManagedService", unavailable)
+    else:
+        service = methods.ManagedService(install)
+        service.directory.mkdir(parents=True)
+        record = {
+            "schema": 1,
+            "state": "idle",
+            failure: {},
+            "installed": True,
+            "desired_running": True,
+        }
+        original = json.dumps(record)
+        service.record_path.write_text(original, encoding="utf-8")
+
+    await methods.start_services(state)
+    await methods.close_services(state)
+
+    assert any(record.name == "vbot.server.rpc.managed_services" for record in caplog.records)
+    if failure != "service_directory":
+        assert service.record_path.read_text(encoding="utf-8") == original
+        assert state._managed_service_operations.task is None
 
 
 @pytest.mark.asyncio

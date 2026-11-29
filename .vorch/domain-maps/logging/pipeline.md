@@ -4,7 +4,7 @@ The writing pipeline in `core/utils/logging.py` and the process logging around i
 
 ## LogManager
 
-Constructing a `LogManager` activates it; `close()` deactivates it. Managers nest: the newest open manager owns the outputs, and closing it hands them back to the manager it replaced. The Runtime opens its manager at startup and closes it at shutdown, so an unstarted Runtime leaves logging alone. The `logs` directory and daily file are created with the first record.
+Unrecognized `LOG_LEVEL` values use INFO, including numeric values that Config parsed as a float. Constructing a `LogManager` activates it; `close()` deactivates it. Managers nest: the newest open manager owns the outputs, and closing it hands them back to the manager it replaced. The Runtime opens its manager at startup and closes it at shutdown, so an unstarted Runtime leaves logging alone. The `logs` directory and daily file are created with the first record.
 
 An I/O error opening a daily file goes through the logging handler's ordinary error path. The next record retries the open, including after date rollover.
 

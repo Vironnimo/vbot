@@ -231,11 +231,11 @@ async def close_services(state: Any) -> None:
 
 async def start_services(state: Any) -> None:
     """Restart only a previously installed service the operator left enabled."""
-    operations = _operations(state)
-    service = operations.service
-    if service is None:
-        return
     try:
+        operations = _operations(state)
+        service = operations.service
+        if service is None:
+            return
         record = await _WORKERS.run(service.read)
         if (
             record.get("installed")

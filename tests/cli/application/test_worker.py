@@ -512,8 +512,9 @@ def test_incompatible_authenticated_candidate_is_refused_before_update_effects(
     assert install.version().name == "rel_old"
 
 
+@pytest.mark.parametrize("spawn_failed", [False, True])
 def test_a_candidate_that_changed_nothing_needs_no_restore(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spawn_failed: bool
 ):
     install = _install(tmp_path)
     data_dir = _server_data(install)
@@ -524,16 +525,18 @@ def test_a_candidate_that_changed_nothing_needs_no_restore(
     monkeypatch.setattr(
         worker, "restore_update_snapshot", lambda *_a, **_k: pytest.fail("nothing to restore")
     )
-    monkeypatch.setattr(
-        worker.processes,
-        "start",
-        lambda _install, *, version_id=None, verification=False, breakaway=True: SimpleNamespace(
-            ok=version_id != "rel_new", message="port occupied"
-        ),
-    )
+    starts = []
 
+    def start(_install, *, version_id=None, verification=False, breakaway=True):
+        starts.append((version_id, verification))
+        if version_id == "rel_new" and spawn_failed:
+            raise PermissionError("candidate executable is unavailable")
+        return SimpleNamespace(ok=version_id != "rel_new", message="port occupied")
+
+    monkeypatch.setattr(worker.processes, "start", start)
     worker.execute(install, operation)
 
+    assert starts == [("rel_new", True), ("rel_old", True), ("rel_old", False)]
     assert operation.phase == "rolled_back"
     assert "left the data unchanged" in operation.message
     assert read_incident(data_dir, "notes") is None

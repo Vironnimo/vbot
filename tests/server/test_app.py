@@ -63,6 +63,8 @@ async def test_startup_failure_closes_initialized_services_without_hiding_the_er
     access_start = AsyncMock(side_effect=error if stage == "access" else None)
     access_close = AsyncMock()
     monkeypatch.setattr("server._log_sources.build_log_viewer", build_viewer)
+    start_managed_services = AsyncMock()
+    monkeypatch.setattr("server.app.start_services", start_managed_services)
     monkeypatch.setattr("server.app.AccessService.start", access_start)
     monkeypatch.setattr("server.app.AccessService.close", access_close)
     if stage == "runtime":
@@ -82,6 +84,7 @@ async def test_startup_failure_closes_initialized_services_without_hiding_the_er
             pytest.fail("startup should fail before serving requests")
 
     assert raised.value is error
+    start_managed_services.assert_not_awaited()
     assert runtime.aclose_called is (stage != "runtime")
     assert log_viewer.aclose.await_count == int(stage not in {"runtime", "log_viewer"})
     assert access_close.await_count == int(stage in {"access", "ready"})
