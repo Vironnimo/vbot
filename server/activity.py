@@ -31,6 +31,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from core.database import DatabaseUnavailableError
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("server.activity")
@@ -120,7 +121,7 @@ class ActivityMonitor:
                 )
         try:
             setups = self._runtime.channel_service.setup_activities()
-        except RuntimeError:
+        except RuntimeError, DatabaseUnavailableError:
             setups = []
         for report in setups:
             channel = report["channel_id"]

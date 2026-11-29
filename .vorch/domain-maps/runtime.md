@@ -19,7 +19,7 @@ Runtime builds `ComputerRegistry` before TerminalManager, injects it into Termin
 `start()` is idempotent and runs dependency-ordered phases (`_bootstrap.py`; every phase and its services: `runtime/lifecycle-steps.md`). Any exception after startup work begins runs the synchronous shutdown steps (Shutdown) for every service built so far (`clean_up_failed_startup`), which clears references and closes logging; a failing step is logged with its step name but never raised, the failure is logged once at ERROR (`Runtime startup failed`), and the startup error is re-raised unchanged. The same Runtime can retry after failure (`tests/core/runtime/test_runtime_lifecycle.py`). Ordering invariants worth knowing before touching bootstrap:
 
 - Invalid Settings, Agents, Projects and unreadable Tool/Extension/Skill roots degrade individually and never abort startup; data-dir creation failure and a failing `sqlite_fts` construction (the Recall fallback below which no registration remains) are fatal.
-- Canonical Sessions open before `UsageRecorder` and every request producer (DI Contracts).
+- Sessions precede Usage and all producers. Unavailable Channel state isolates Channels (`channels/config-lifecycle.md`).
 - A pending Agent rename (Constraints) and interrupted archive operations settle before Channels and Cron start. Update verification defers archive recovery to the serving start (`archive.md` -> Recovery).
 - Cron/Channels start after CommandDispatcher and recovery; accepted Accessor inputs install before their tasks run. Bootstrap activates at server readiness (`activate_bootstrap`).
 - Extension Tools are applied **last**, after built-in and Sub-Agent Tools; SystemPromptManager follows them.

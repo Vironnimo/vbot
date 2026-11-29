@@ -4,9 +4,13 @@ Group response gating, group access with sender roles and the group Tool ceiling
 
 ## Response gating
 
+All wake-word searches for one addressing check share a 50 ms deadline. On timeout the engine treats the message as unaddressed. Direct messages, platform mentions and replies to the bot bypass the wake-word search.
+
 `response_mode` is `"mention"` (default - groups respond only when addressed) or `"all"` (respond to every allowed group message). `mention_patterns` are wake-word regexes (must compile, matched case-insensitively against text and captions). `observe_unaddressed: true` persists otherwise-unaddressed group messages as internal context notes in `"mention"` mode. DMs always respond regardless of `response_mode`. The decision itself is `should_respond` (`channels.md` -> Interfaces).
 
 ## Group access and roles
+
+A saved member Tool policy with an unreadable mode or selection denies every member Tool in that scope until repaired. The stored row survives unchanged, other groups keep their own policies, and the Channel state store remains available.
 
 - Group access: `channel_admins(channel_id, access_scope_id, user_id)` and `channel_participants(channel_id, access_scope_id, user_id, display_name, last_seen_at)`, keyed by the stable adapter-supplied access scope. Roles are only `admin`/`member`; the own identity is effectively admin everywhere and cannot be demoted; additional admins are scoped per group. Ingress records the participant and reads its role and effective member Tool policy in one write transaction (`snapshot_participant_access`); the per-Tool-dispatch `role_for` reads an in-memory index that every committed access mutation refreshes, never storage. Access mutations are transactional and never rewrite `channel.json`, restart an adapter, rebuild the System Prompt, or alter provider Tool definitions; the access projection lists groups with admins, participants or an explicit member Tool override.
 - Access reads and mutations are async `ChannelService` methods (the `channels.db` I/O runs on the database worker pool); mutations return the complete saved access projection and publish `resource_changed(kind: "channels")`, deliberately without calling `runtime.reload_channel_tool()`; config/lifecycle mutations keep their existing reload behavior.

@@ -29,14 +29,16 @@ from core.automation import (
 )
 from core.automation.inputs import DirectInputService
 from core.calendar import CalendarService
-from core.channels import ChannelService
+from core.channels import ChannelService, ChannelStorage
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, CommandDispatcher
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.session_peers import SessionPeers
 from core.compaction import CompactionService
 from core.computers import ComputerRegistry
 from core.database import (
+    DatabaseCorruptError,
     DatabaseError,
+    DatabaseUnavailableError,
     canonical_database_path,
     remove_interrupted_staging,
     retire_core_databases,
@@ -946,27 +948,42 @@ def bootstrap(runtime: Runtime) -> None:
         )
         if runtime._extensions is not None:
             runtime._extensions.apply_commands(runtime._command_dispatcher)
-        runtime._channel_service = ChannelService(
-            runtime._trigger_service,
-            runtime._chat_sessions,
-            agent_store=runtime._agents,
-            data_root=runtime._storage.data_dir,
-            credential_resolver=runtime.resolve_environment_credential,
-            attachment_store=runtime._attachment_store,
-            command_dispatcher=runtime._command_dispatcher,
-            interaction_dispatcher=runtime._dispatch_channel_interaction,
-            tool_catalog=lambda: runtime.tools.list_tools(include_session_scoped=True),
-        )
-        if runtime._extensions is not None:
-            runtime._extensions.apply_channels(runtime._channel_service)
-        runtime._trigger_service.set_completion_run_relay(
-            runtime._channel_service.relay_completion_run
-        )
-        runtime._goal_service.set_run_relay(runtime._channel_service.relay_completion_run)
+        try:
+            runtime._channel_service = ChannelService(
+                runtime._trigger_service,
+                runtime._chat_sessions,
+                agent_store=runtime._agents,
+                data_root=runtime._storage.data_dir,
+                credential_resolver=runtime.resolve_environment_credential,
+                attachment_store=runtime._attachment_store,
+                command_dispatcher=runtime._command_dispatcher,
+                interaction_dispatcher=runtime._dispatch_channel_interaction,
+                tool_catalog=lambda: runtime.tools.list_tools(include_session_scoped=True),
+            )
+        except (DatabaseUnavailableError, DatabaseCorruptError, OSError) as error:
+            if runtime.safe_startup_mode == "verification" or pending_rename is not None:
+                raise
+            runtime._channel_service_error = f"Channel state unavailable (channels.db): {error}"
+            runtime.logger.warning("%s", runtime._channel_service_error)
+            # A confined shell still withholds the custom token names from saved configs.
+            for channel in ChannelStorage(runtime._storage.data_dir).load_all():
+                runtime._resolved_credential_names.update(
+                    (channel.token_env_var, channel.app_token_env_var)
+                )
+        else:
+            if runtime._extensions is not None:
+                runtime._extensions.apply_channels(runtime._channel_service)
+            runtime._trigger_service.set_completion_run_relay(
+                runtime._channel_service.relay_completion_run
+            )
+            runtime._goal_service.set_run_relay(runtime._channel_service.relay_completion_run)
+            runtime._channel_service.set_mail_sink(runtime._cron_service)
+            runtime._channel_service._notify_tool_registration_changed_hook = (
+                runtime._reload_channel_tool_if_started
+            )
         runtime._cron_service.set_chat_delivery(
             runtime._channel_service, reference_lock=runtime._automation_references.lock
         )
-        runtime._channel_service.set_mail_sink(runtime._cron_service)
         runtime._watch_checks = WatchCheckRunner(
             launcher=pipe_launcher,
             agent_resolver=runtime._agent_resolver,
@@ -985,16 +1002,17 @@ def bootstrap(runtime: Runtime) -> None:
         )
         runtime._cron_service.set_watch_checks(runtime._watch_checks)
         runtime._cron_service.set_webhook_secrets(runtime._storage.secrets)
-        runtime._channel_service._notify_tool_registration_changed_hook = (
-            runtime._reload_channel_tool_if_started
-        )
         if pending_rename is not None:
             complete_pending_rename(runtime._agent_rename_services(), pending_rename)
         # Archive payloads are outside the update snapshot. Settle interrupted
         # operations after verification, before Channels, Cron and Runs start.
         if runtime.safe_startup_mode != "verification":
             runtime._archive.recover()
-        if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled":
+        if (
+            runtime.safe_startup_mode is None
+            and runtime._operational_producers == "enabled"
+            and runtime._channel_service is not None
+        ):
             runtime._start_channel_service()
         runtime._sync_channel_tool_registration()
         if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled":
@@ -1115,7 +1133,7 @@ def bootstrap(runtime: Runtime) -> None:
             runtime._storage,
             runtime._tools,
             cast(SkillPromptRegistry, runtime._skills),
-            channel_registry=cast(ChannelService, runtime._channel_service),
+            channel_registry=runtime._channel_service,
             vbot_version=str(runtime._config.get("VBOT_VERSION") or build.version),
             vbot_root=_VBOT_ROOT,
             data_root=runtime._storage.data_dir,

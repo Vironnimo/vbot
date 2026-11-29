@@ -780,15 +780,13 @@ class Runtime(RuntimeServiceGraph):
     def _sync_channel_tool_registration(self) -> None:
         if self._tools is None:
             raise RuntimeError("Tool service not available")
-        if self._channel_service is None:
-            raise RuntimeError("Channel service not available")
         if self._chat_sessions is None:
             raise RuntimeError("Chat session service not available")
         if self._attachment_store is None:
             raise RuntimeError("Attachment store not available")
 
         self._tools.unregister("channel_send")
-        if not self._channel_service.has_enabled_channels():
+        if self._channel_service is None or not self._channel_service.has_enabled_channels():
             return
 
         try:

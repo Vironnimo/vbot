@@ -28,7 +28,7 @@ from core.calendar import CalendarService
 from core.channels import ChannelService
 from core.chat import ChatLoop, CommandDispatcher
 from core.computers import ComputerRegistry
-from core.database import Database, SnapshotBarrier
+from core.database import Database, DatabaseUnavailableError, SnapshotBarrier
 from core.extensions import (
     ExtensionRegistry,
 )
@@ -172,6 +172,7 @@ class RuntimeServiceGraph:
         self._temporary_agents: TemporaryAgentRegistry | None = None
         self._recall: RecallIntegration | None = None
         self._channel_service: ChannelService | None = None
+        self._channel_service_error: str | None = None
         self._cron_service: CronService | None = None
         self._direct_inputs: DirectInputService | None = None
         self._calendar_service: CalendarService | None = None
@@ -442,9 +443,14 @@ class RuntimeServiceGraph:
         lambda runtime: runtime._librarian_service, "Librarian service not available"
     )
 
-    channel_service: _StartedService[ChannelService] = _StartedService(
-        lambda runtime: runtime._channel_service, "Channel service not available"
-    )
+    @property
+    def channel_service(self) -> ChannelService:
+        self._ensure_started()
+        if self._channel_service is None:
+            raise DatabaseUnavailableError(
+                self._channel_service_error or "Channel service not available"
+            )
+        return self._channel_service
 
     direct_inputs: _StartedService[DirectInputService] = _StartedService(
         lambda runtime: runtime._direct_inputs, "Task inputs not available"

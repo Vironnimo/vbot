@@ -80,6 +80,7 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
     previous_app_value = None
     app_written = False
     try:
+        channel_service = state.runtime.channel_service
         _validate_channel_agent_exists(state, config.agent_id)
         config.validate()
         if "app_token" in params:
@@ -87,7 +88,7 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
             _store_channel_token(state.runtime, app_key, _required_string(params, "app_token"))
             app_written = True
         if managed_token is None:
-            await state.runtime.channel_service.create_channel(config)
+            await channel_service.create_channel(config)
         else:
             previous_value = state.runtime.storage.load_environment().get(token_env_var)
             try:
@@ -96,7 +97,7 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
                     token_env_var,
                     managed_token,
                 )
-                await state.runtime.channel_service.create_channel(config)
+                await channel_service.create_channel(config)
             except Exception:
                 _restore_channel_token(state.runtime, token_env_var, previous_value)
                 raise
@@ -153,7 +154,11 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
     if "settings" in params:
         updates["settings"] = _channel_settings(params)
 
-    previous_config = await _channel_config_if_available(state.runtime.channel_service, channel_id)
+    try:
+        channel_service = state.runtime.channel_service
+    except DatabaseError as exc:
+        raise _map_expected_error(exc) from exc
+    previous_config = await _channel_config_if_available(channel_service, channel_id)
 
     if "agent_id" in updates or "email" in updates:
         try:
@@ -162,7 +167,7 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
                 # owner and current receiving-server trust in one operation.
                 if "agent_id" in updates:
                     _validate_channel_agent_exists(state, updates["agent_id"])
-                await state.runtime.channel_service.update_channel(channel_id, **updates)
+                await channel_service.update_channel(channel_id, **updates)
                 state.runtime.reload_channel_tool()
         except Exception as exc:
             raise _map_expected_error(exc) from exc
@@ -172,7 +177,7 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
         return saved_config.to_dict()
 
     try:
-        await state.runtime.channel_service.update_channel(channel_id, **updates)
+        await channel_service.update_channel(channel_id, **updates)
         state.runtime.reload_channel_tool()
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -239,8 +244,8 @@ async def _set_channel_token(state: Any, params: JsonObject) -> JsonObject:
 
     channel_id = _required_string(params, "id")
     token = _required_string(params, "token")
-    channel_service = state.runtime.channel_service
     try:
+        channel_service = state.runtime.channel_service
         config = await channel_service.get_channel(channel_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc

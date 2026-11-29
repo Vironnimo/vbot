@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -14,9 +14,15 @@ from core.channels.adapter import (
 )
 from core.chat.messages import MessageSender
 from core.tools.model_names import model_tool_name
+from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    import regex
+
     from core.channels.config import ChannelConfig
+
+_LOGGER = get_logger("channels")
+_MENTION_MATCH_SECONDS = 0.05
 
 
 class ChannelAccessPolicy:
@@ -31,9 +37,14 @@ class ChannelAccessPolicy:
         self._config = config
         self._access_registry = access_registry
         self._tool_catalog = tool_catalog
-        self._mention_patterns = tuple(
-            re.compile(pattern, re.IGNORECASE) for pattern in config.mention_patterns
-        )
+        self._mention_patterns: tuple[regex.Pattern[str], ...] = ()
+        if config.mention_patterns:
+            import regex
+
+            self._mention_patterns = tuple(
+                regex.compile(pattern, regex.IGNORECASE | regex.VERSION0)
+                for pattern in config.mention_patterns
+            )
 
     def should_respond(
         self,
@@ -56,12 +67,22 @@ class ChannelAccessPolicy:
         return self._matches_mention_patterns(gating_texts)
 
     def _matches_mention_patterns(self, gating_texts: Sequence[str | None]) -> bool:
+        if not self._mention_patterns:
+            return False
+        deadline = time.monotonic() + _MENTION_MATCH_SECONDS
         for text in gating_texts:
             if not isinstance(text, str):
                 continue
             for pattern in self._mention_patterns:
-                if pattern.search(text):
-                    return True
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    if pattern.search(text, timeout=remaining):
+                        return True
+                except TimeoutError:
+                    _LOGGER.debug(
+                        "Channel mention matching timed out (channel=%s)", self._config.id
+                    )
+                    return False
         return False
 
     def _command_sender_authorized(self, conversation: ConversationFacts) -> bool:

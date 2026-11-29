@@ -98,6 +98,20 @@ class ChannelConnections:
     def stopping(self, channel_id: str) -> asyncio.Task[None] | None:
         return self._adapter_stop_tasks.get(channel_id)
 
+    def supervises(self, channel_id: str) -> bool:
+        return (
+            channel_id in self._adapter_tasks
+            or channel_id in self._adapter_restart_tasks
+            or self.is_stopping(channel_id)
+        )
+
+    def resume_after_failed_change(self, channel_id: str) -> None:
+        """Recover from disk once the previous adapter has settled."""
+        if self.is_stopping(channel_id):
+            self._schedule_pending_start(channel_id, reset_backoff=False, config_override=None)
+        else:
+            self.schedule_restart(channel_id)
+
     def adapter(self, channel_id: str) -> ChannelAdapter | None:
         return self._adapters.get(channel_id)
 
@@ -629,7 +643,8 @@ class ChannelConnections:
         if outage is not None:
             outage.restarts += 1
         config = await self._get_channel(channel_id)
-        self.start_channel(channel_id, reset_backoff=False, config_override=config)
+        if config.enabled:
+            self.start_channel(channel_id, reset_backoff=False, config_override=config)
 
     def _restart_delay_seconds(self, attempt: int) -> float:
         # Cap the exponent before converting to float, even after years offline.
@@ -637,27 +652,11 @@ class ChannelConnections:
         return float(min(_ADAPTER_RESTART_MAX_DELAY_SECONDS, delay))
 
     def _can_restart_channel(self, channel_id: str) -> bool:
-        if not self._started:
-            return False
-
-        if self.is_running(channel_id):
-            return False
-
-        if self.is_stopping(channel_id):
-            return False
-
-        try:
-            config = self._storage.cached(channel_id)
-        except ChannelNotFoundError:
-            return False
-        except ChannelError:
-            _LOGGER.exception(
-                "Cannot load channel config while checking restart eligibility (channel=%s)",
-                channel_id,
-            )
-            return False
-
-        return config.enabled
+        # An earlier failed read may have removed the cached configuration.
+        # Only a fresh read can decide whether this Channel is still enabled.
+        return (
+            self._started and not self.is_running(channel_id) and not self.is_stopping(channel_id)
+        )
 
     def _cancel_restart_task(self, channel_id: str) -> None:
         task = self._adapter_restart_tasks.get(channel_id)

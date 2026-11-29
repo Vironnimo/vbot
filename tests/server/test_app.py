@@ -14,8 +14,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 
+from core.channels import ChannelConfig, ChannelStorage
+from core.channels.state import ChannelStateStore
 from core.chat import ChatLoop
-from core.database import write_bootstrap_marker
+from core.database import DatabaseError, write_bootstrap_marker
 from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.extensions import ExtensionUnavailableError
 from core.runs import ChatRunManager, Run
@@ -136,6 +138,61 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
     assert app.state.run_event_bridge_unsubscribe is None
     assert runtime.aclose_called is True
     on_stopped.assert_called_once_with(True)
+
+
+def test_unavailable_channel_database_leaves_other_server_accessors_operational(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    write_bootstrap_marker(data_dir)
+    ChannelStateStore.open(data_dir).close()
+    database = data_dir / "channels.db"
+    database.unlink()
+    channel = ChannelConfig(
+        id="remote", agent_id="main", platform="telegram", token_env_var="PRIVATE_REMOTE_NAME"
+    )
+    ChannelStorage(data_dir).save(channel)
+    config = Config(data_dir=data_dir)
+    with pytest.raises(DatabaseError):
+        Runtime(config, safe_startup_mode="verification").start()
+
+    runtime = Runtime(config)
+    with TestClient(create_app(runtime=runtime)) as client:
+        assert client.get("/health").json() == {"status": "ok"}
+        assert _rpc_result(client, "agent.list")["agents"]
+        assert "activities" in _rpc_result(client, "activity.list")
+        assert "general" in _rpc_result(client, "settings.get")
+        session = client.post(
+            "/api/rpc", json={"method": "session.create", "params": {"agent_id": "main"}}
+        )
+        assert session.json()["ok"], session.json()
+        assert (
+            _rpc_result(client, "data_store.status")["databases"]["channels"]["state"]
+            == "unavailable"
+        )
+        assert channel.token_env_var in runtime.environment_credential_names()
+        assert "channel_send" not in {tool.name for tool in runtime.tools.list_tools()}
+        for method, params in (
+            ("channel.list", {}),
+            ("channel.access.get", {"id": channel.id}),
+            (
+                "channel.create",
+                {
+                    "id": "another",
+                    "platform": "telegram",
+                    "agent_id": "main",
+                    "token": "test-token",
+                },
+            ),
+            ("channel.update", {"id": channel.id, "enabled": False}),
+            ("channel.set_token", {"id": channel.id, "token": "test-token"}),
+            ("data_store.snapshot_create", {}),
+        ):
+            response = client.post("/api/rpc", json={"method": method, "params": params}).json()
+            assert response["error"]["code"] == "domain_error", (method, response)
+    assert not database.exists()
+    assert ChannelStorage(data_dir).get(channel.id) == channel
 
 
 def test_real_runtime_serves_a_fresh_data_directory_and_stops_with_the_app(

@@ -7,10 +7,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from core.channels._member_tools import DEFAULT_MEMBER_TOOLS, normalize_member_tools
-from core.channels.config import ChannelNotFoundError
+from core.channels.config import ChannelConfigError, ChannelNotFoundError
 from core.chat.messages import GroupRole
 from core.config_validation import JsonObject
 from core.tools.availability import ToolAccess
+from core.utils.log_conditions import LoggedConditions
+from core.utils.logging import get_logger
+
+_LOGGER = get_logger("channels.state")
+_INVALID_POLICIES = LoggedConditions()
 
 
 @dataclass(frozen=True)
@@ -106,18 +111,31 @@ def _load_member_tools(
         + " ORDER BY p.access_scope_id, t.tool_name",
         parameters,
     )
-    values: dict[str, dict[str, object]] = {}
+    modes: dict[str, str] = {}
     names: dict[str, list[str]] = {}
     for scope, mode, name in rows:
-        values[scope] = {"mode": mode}
+        modes[scope] = mode
         if name is not None:
             names.setdefault(scope, []).append(name)
-    return {
-        scope: normalize_member_tools(
-            {**value, **({"allowed": names.get(scope, [])} if value["mode"] == "selected" else {})}
-        )
-        for scope, value in values.items()
-    }
+    policies = {}
+    for scope, mode in modes.items():
+        value: JsonObject = {"mode": mode}
+        if mode == "selected":
+            value["allowed"] = names.get(scope, [])
+        try:
+            policies[scope] = normalize_member_tools(value)
+        except ChannelConfigError:
+            # An unreadable ceiling must never fall back to a broader inherited one.
+            policies[scope] = ToolAccess(mode="none")
+            if _INVALID_POLICIES.started((channel_id, scope)):
+                _LOGGER.warning(
+                    "Invalid stored member Tool policy disabled member Tools (channel=%s)",
+                    channel_id,
+                )
+        else:
+            if _INVALID_POLICIES.ended((channel_id, scope)):
+                _LOGGER.info("Stored member Tool policy recovered (channel=%s)", channel_id)
+    return policies
 
 
 def _access_projection(

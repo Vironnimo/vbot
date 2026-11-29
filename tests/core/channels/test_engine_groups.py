@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.channels import _conversation_access
 from core.chat import MessageSender
 from core.runs import RunKind
 from core.sessions import SessionAddress
@@ -261,13 +262,20 @@ async def test_an_observed_message_on_a_known_conversation_writes_only_its_note(
 
 
 @pytest.mark.asyncio
-async def test_group_unaddressed_text_is_dropped_in_mention_mode(tmp_path: Path) -> None:
+@pytest.mark.parametrize("match_timed_out", [False, True])
+async def test_group_unaddressed_text_is_dropped_in_mention_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, match_timed_out: bool
+) -> None:
     command_dispatcher = make_command_dispatcher()
     engine, chat_sessions, trigger_mock, transport = make_engine(
-        tmp_path, command_dispatcher=command_dispatcher
+        tmp_path, command_dispatcher=command_dispatcher, mention_patterns=["hello"]
     )
+    text = "everyone"
+    if match_timed_out:
+        monkeypatch.setattr(_conversation_access, "_MENTION_MATCH_SECONDS", 0.0)
+        text = "hello everyone"
 
-    await engine.handle_inbound_text(make_conversation(kind="group"), "hello everyone")
+    await engine.handle_inbound_text(make_conversation(kind="group"), text)
     await drain(engine, 12345)
 
     trigger_mock.assert_not_awaited()
