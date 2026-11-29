@@ -1,6 +1,7 @@
 import { t } from '../i18n.js';
 import { mergeTimelineItems, mergeRunChildPage } from '../chatTimeline.js';
 import {
+  CHAT_STATUS_IDLE,
   ensureSessionState,
   supersedeRenamedSessionKey,
   isRecord,
@@ -305,7 +306,11 @@ export function createChatHistory({
     }
   }
 
-  async function loadHistoryForSession(agentId, sessionId) {
+  async function loadHistoryForSession(
+    agentId,
+    sessionId,
+    { background = false } = {},
+  ) {
     if (destroyed) return false;
     const sessionState = ensureSessionState(chatState, agentId, sessionId);
     let read;
@@ -325,7 +330,7 @@ export function createChatHistory({
     const startedDisplayed = isDisplayed();
     if (startedDisplayed) {
       displayedHistoryRequest = read;
-      chatState.loadingHistory = true;
+      chatState.loadingHistory = !background || !sessionState.historyLoaded;
       chatState.historyError = '';
       runStream.closeSubscriptionsExcept(sessionState.key);
     }
@@ -371,7 +376,8 @@ export function createChatHistory({
       sessionState.markReadFailedRunId = '';
       if (
         !history?.active_run &&
-        isRunActive(sessionState) &&
+        (isRunActive(sessionState) ||
+          sessionState.currentRun?.status === CHAT_STATUS_IDLE) &&
         sessionState.currentRun?.runId === staleRunId
       ) {
         resetStaleRun(sessionState);

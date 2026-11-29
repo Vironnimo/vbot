@@ -232,7 +232,8 @@ export function attachableHistoryRun(sessionState, activeRun) {
   const currentRun = sessionState?.currentRun;
   if (
     currentRun?.runId === activeRun.run_id &&
-    TERMINAL_RUN_STATUSES.has(currentRun.status)
+    (currentRun.status === CHAT_STATUS_IDLE ||
+      TERMINAL_RUN_STATUSES.has(currentRun.status))
   ) {
     return null;
   }
