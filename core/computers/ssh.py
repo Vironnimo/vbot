@@ -15,6 +15,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from ipaddress import IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -36,10 +37,7 @@ type SshShell = Literal["bash", "powershell"]
 
 # Host aliases can be expanded into commands by an operator's OpenSSH config.
 # Restrict both username and host to literal connection identifiers.
-_HOST = re.compile(
-    r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?"
-    r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\[?[0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?\]?)\Z"
-)
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _DRIVE = re.compile(r"^/?[A-Za-z]:[/\\]")
 _UNIX_NAMES = {
     b"Linux": "Linux",
@@ -132,16 +130,43 @@ def _ssh_options(host: str) -> list[str]:
     return [_ssh_executable(), *(arg for option in _OPTIONS for arg in ("-o", option))]
 
 
+def _valid_destination(value: str) -> bool:
+    if not isinstance(value, str) or len(value) > 255:
+        return False
+    login, separator, host = value.rpartition("@")
+    if separator:
+        # OpenSSH splits at the last @, including for a user principal name.
+        user, at, domain = login.partition("@")
+        if not _IDENTIFIER.fullmatch(user) or (at and not _IDENTIFIER.fullmatch(domain)):
+            return False
+    if _IDENTIFIER.fullmatch(host):
+        return True
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    address, percent, zone = host.partition("%")
+    if percent and not re.fullmatch(r"[A-Za-z0-9_.-]+", zone):
+        return False
+    try:
+        IPv6Address(address)
+    except ValueError:
+        return False
+    return True
+
+
 def _validate_path(path: str) -> None:
     if not isinstance(path, str) or not path or len(path) > 32768 or "\0" in path:
         raise ValueError("Enter a valid remote path.")
 
 
-def _absolute(path: str) -> str:
+def _absolute(path: str, *, windows: bool) -> str:
     _validate_path(path)
-    if re.fullmatch(r"/[A-Za-z]:/?", path):
-        return path.rstrip("/") + "/"
-    if _DRIVE.match(path):
+    if re.fullmatch(r"/[A-Za-z]:/", path):
+        return path
+    if windows and re.fullmatch(r"/[A-Za-z]:", path):
+        return path + "/"
+    # A native C:\path is unambiguous even before setup discovers the host OS.
+    # A leading slash already denotes an SFTP path, with literal POSIX backslashes.
+    if (windows or not path.startswith("/")) and _DRIVE.match(path):
         path = "/" + path.lstrip("/").replace("\\", "/")
         if len(path) == 4:
             return path
@@ -160,10 +185,11 @@ def _ps_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _login_shell_word(value: str) -> str:
-    # Fish interprets backslash-backslash inside single quotes. Emit quotes and
-    # backslashes outside the quoted runs, where POSIX shells and fish agree.
-    return "'" + re.sub(r"['\\]", lambda m: "'\"'\"'" if m[0] == "'" else "'\\\\'", value) + "'"
+def _bash_argument(value: str) -> str:
+    # The login shell sees one single-quoted line. Bash printf %b restores the
+    # few bytes with special meaning to csh, tcsh, fish or single quotes.
+    encoded = re.sub(r"['\\!\x00-\x1f\x7f]", lambda m: rf"\x{ord(m[0]):02x}", value)
+    return f"'{encoded}'"
 
 
 def _powershell(script: str, *, interactive: bool = False) -> str:
@@ -182,7 +208,7 @@ class SshDirectory:
     os_name: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.host, str) or len(self.host) > 255 or not _HOST.fullmatch(self.host):
+        if not _valid_destination(self.host):
             raise ValueError("Enter an SSH host or user@host. Configure its port in SSH config.")
         if self.platform not in ("linux", "windows"):
             raise ValueError("Unknown SSH host platform.")
@@ -192,7 +218,7 @@ class SshDirectory:
             object.__setattr__(self, "os_name", "POSIX")
         if not isinstance(self.path, str) or any(ord(c) < 32 or ord(c) == 127 for c in self.path):
             raise ValueError("Enter a remote directory without control characters.")
-        object.__setattr__(self, "path", _absolute(self.path))
+        object.__setattr__(self, "path", _absolute(self.path, windows=self.platform == "windows"))
 
     @classmethod
     def from_dict(cls, value: object) -> SshDirectory:
@@ -239,7 +265,7 @@ class SshDirectory:
         if self.platform == "windows":
             path = path.replace("\\", "/")
             if _DRIVE.match(path) or re.fullmatch(r"/[A-Za-z]:", path):
-                return _absolute(path)
+                return _absolute(path, windows=True)
             if path.startswith("/") or ntpath.splitdrive(path)[0]:
                 raise ValueError(
                     "Use an absolute remote drive path or a path in the SSH directory."
@@ -249,7 +275,8 @@ class SshDirectory:
         if path == "~" or path.startswith("~/"):
             if home is None:
                 return str(PurePosixPath(path))
-            return str(PurePosixPath(_absolute(home)) / path[1:].lstrip("/"))
+            absolute_home = _absolute(home, windows=self.platform == "windows")
+            return str(PurePosixPath(absolute_home) / path[1:].lstrip("/"))
         return str(PurePosixPath(posixpath.join(self.path, path)))
 
     def resolve_workdir(self, path: str) -> str:
@@ -305,16 +332,17 @@ class SshDirectory:
                 )
             remote = _powershell(script, interactive=command is None)
         else:
-            # bash parses the user command only after a successful cd. Keep the
-            # command separate from the setup script, including its comments or exits.
+            # Pass data as positional parameters. Only the target Bash parses
+            # the command, after entering the selected directory.
             launch = (
                 'exec "${SHELL:-/bin/bash}" -i'
                 if command is None
-                else ("exec bash -c " + shlex.quote(command))
+                else 'printf -v cmd %b "$2" && exec bash -c "$cmd"'
             )
-            remote = "bash -c " + _login_shell_word(
-                f"cd -P -- {shlex.quote(directory)} && {launch}"
-            )
+            setup = f'printf -v cwd %b "$1" && cd -P -- "$cwd" && {launch}'
+            remote = f"bash -c '{setup}' bash {_bash_argument(directory)}"
+            if command is not None:
+                remote += " " + _bash_argument(command)
         return [*self._argv(pty=pty), remote]
 
     def program_argv(
@@ -364,9 +392,9 @@ class SshDirectory:
         # The server's OS and the SSH account's actual command interpreter can
         # differ (e.g. an MSYS SSH server). Probe with fixed, data-free commands.
         marker = b"vbot-ssh-shell"
-        posix_probe = "VBOT_SSH_CHECK=vbot-ssh-shell bash -c " + _login_shell_word(
-            r'printf "%s\n" "$VBOT_SSH_CHECK"; uname -s 2>/dev/null || :'
-        )
+        # Quoting the command name works in POSIX shells, fish and csh. Native
+        # cmd and PowerShell must not accidentally select a PATH-provided Bash.
+        posix_probe = r"""'bash' -c 'printf "%s\n" vbot-ssh-shell; uname -s 2>/dev/null || :'"""
         reply = (probe_output([*self._argv(), posix_probe]) or b"").splitlines()
         if reply and reply[0] == marker:
             platform: SshPlatform = "linux"

@@ -5,6 +5,8 @@ directory and its verified shell family. The operator can bind it directly to
 a Session or configure it on a Project. Directory equality alone never identifies
 a Computer. The Computer id hashes the exact SSH target spelling, including login.
 A server-account SSH configuration change to an alias changes where it connects.
+OpenSSH splits the login at the last `@`, so `user@domain@host` preserves the
+full user principal name. IPv6 literals may use a matched pair of brackets.
 
 The vBot server account requires the system OpenSSH client, a known host key and
 noninteractive authentication. Configure the alias, port, user and keys in that account's
@@ -22,12 +24,16 @@ on the SSH host. vBot installs nothing there.
   never changes a Session grant, an input credential, or a Project's identity.
   A Windows SFTP drive path uses `/C:/repo`; both `/C:` and `C:/` identify
   the drive root. Root-relative and drive-relative Windows arguments are ambiguous.
+  Backslashes in slash-prefixed POSIX paths are literal filename characters.
   Agent-supplied relative paths retain symlink-sensitive `..` components until
   remote traversal. A home-relative file or workdir uses SFTP's canonical home.
 - All SSH launches use the server account's system client, home and a minimal
   environment. They verify known host keys, disable prompts, interactive SSH escape
   commands, proxies, multiplexing and forwarding, and send only the requested remote
   command or subsystem. Account SSH configuration and private keys stay on the server.
+  On Bash targets the login shell receives a single line. Bash decodes the
+  directory and command from positional arguments, including embedded newlines,
+  before starting the command in that directory.
   A missing directory ends a launch, including interactive Windows PowerShell.
 - A file operation uses one call-scoped SFTP subsystem connection. Paramiko supplies
   the binary SFTP protocol over system SSH stdin/stdout, including seekable read

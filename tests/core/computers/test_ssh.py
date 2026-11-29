@@ -5,9 +5,11 @@ import errno
 import io
 import os
 import shlex
+import shutil
 import stat
 from contextlib import nullcontext
-from subprocess import Popen
+from pathlib import Path
+from subprocess import Popen, check_output
 from unittest.mock import MagicMock
 
 import paramiko
@@ -32,6 +34,9 @@ def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
     assert root.resolve("link/../name") == "/srv/repo/link/../name"
     assert root.resolve(r"path\name") == r"/srv/repo/path\name"
     assert root.resolve("D:/notes") == "/srv/repo/D:/notes"
+    literal = SshDirectory.from_dict({"host": "dev", "path": r"/a:\b"})
+    assert literal.path == literal.display_path == r"/a:\b"
+    assert root.resolve("~/notes", home=literal.path) == r"/a:\b/notes"
     windows = SshDirectory("dev", r"C:\code\project", "windows")
     assert windows.path == "/C:/code/project"
     assert windows.resolve(r"D:\data\file") == "/D:/data/file"
@@ -50,7 +55,25 @@ def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
         with pytest.raises(ValueError):
             windows.resolve(ambiguous)
     assert SshDirectory("win", "C:/", "windows").path == "/C:/"
-    for host in ["-F", "dev host", "dev;bad", "user:password@dev", "dev\nname"]:
+    assert SshDirectory("win", r"/a:\b", "windows").path == "/a:/b"
+    assert SshDirectory("win", r"C:\pending").path == "/C:/pending"
+    for host in ["user@domain.example@dev", "user@[::1]", "fe80::2%eth0", "[::ffff:192.0.2.1]"]:
+        target = SshDirectory(host, root.path)
+        assert SshDirectory.from_dict(target.to_dict()).host == host
+    for host in [
+        "-F",
+        "dev host",
+        "dev;bad",
+        "user:password@dev",
+        "dev\nname",
+        "[::1",
+        "::1]",
+        "[dev]",
+        "::::",
+        "user@@dev",
+        "user@domain@-F",
+        "[::1%bad zone]",
+    ]:
         with pytest.raises(ValueError):
             SshDirectory(host, root.path)
     with pytest.raises(ValueError):
@@ -61,6 +84,7 @@ def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
 
 def test_shell_and_pty_use_a_verified_target_and_no_local_project_environment(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(ssh, "_ssh_executable", lambda: "/system/ssh")
     monkeypatch.setenv("VBOT_TEST_CREDENTIAL", "should-stay-local")
@@ -77,26 +101,24 @@ def test_shell_and_pty_use_a_verified_target_and_no_local_project_environment(
         "EscapeChar=none",
         "ControlPath=none",
     } <= set(argv)
-    assert shlex.split(shlex.split(argv[-1])[2]) == [
-        "cd",
-        "-P",
-        "--",
-        root.path,
-        "&&",
-        "exec",
-        "bash",
-        "-c",
-        command,
-    ]
     assert "VBOT_TEST_CREDENTIAL" not in ssh.ssh_client_env()
     assert "SSH_ASKPASS" not in ssh.ssh_client_env()
-    argument = r"O'Reilly\\folder"
+    argument = "O'Reilly\\\\folder!\nlast\n"
     login_command = root.program_argv("printf", ["%s", argument])[-1]
-    # A fish login shell reduces consecutive backslashes inside a single
-    # quoted word. Separate them from its data while preserving the Bash argv.
-    assert "Reilly\\\\folder" not in login_command
-    launch = shlex.split(shlex.split(login_command)[2])[-1]
-    assert shlex.split(launch) == ["exec", "printf", "%s", argument]
+    assert "\n" not in login_command
+    if os.name == "posix":
+        folder = tmp_path / "O'Reilly!"
+        folder.mkdir()
+        target = SshDirectory("dev", str(folder))
+        command = 'printf "%s\\n" "$PWD"\n' + "printf %s " + shlex.quote(argument)
+        for shell in ("sh", "bash", "fish", "csh", "tcsh"):
+            if login := shutil.which(shell):
+                output = check_output([login, "-c", target.shell_argv(command)[-1]])
+                assert output == f"{folder}\n{argument}".encode()
+                assert (
+                    check_output([login, "-c", target.program_argv("printf", ["%s", argument])[-1]])
+                    == argument.encode()
+                )
     windows = SshDirectory("win", "C:/O\u2019Neill", "windows")
     args = windows.program_argv("program.exe", ["", 'one"quote', "two three"])
     source = base64.b64decode(args[-1].split()[-1]).decode("utf-16le")
