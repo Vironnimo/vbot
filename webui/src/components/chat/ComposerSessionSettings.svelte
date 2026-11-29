@@ -40,6 +40,7 @@
   import {
     executionLabel,
     executionLeavesServer,
+    sshLocation,
     useComputers,
   } from '$lib/computers.svelte.js';
   import { tooltip } from '$lib/tooltip.js';
@@ -103,9 +104,7 @@
       projects.find((project) => project.project_id === projectValue)
         ?.ssh_directory,
   );
-  let remoteLabel = $derived(
-    remoteDirectory ? `${remoteDirectory.host}:${remoteDirectory.path}` : '',
-  );
+  let remoteLabel = $derived(sshLocation(remoteDirectory));
   function chooseProject(value) {
     if (value === sshChoice) {
       sshEditor = {
@@ -156,8 +155,7 @@
         value: project.project_id,
         label: project.display_name || project.project_id,
         secondaryLabel: [
-          project.ssh_directory &&
-            `${project.ssh_directory.host}:${project.ssh_directory.path}`,
+          sshLocation(project.ssh_directory),
           project.project_id === defaultValue && agentDefault,
         ]
           .filter(Boolean)

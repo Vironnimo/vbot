@@ -715,6 +715,8 @@ Agent create/update also expose delegation policy through `--subagent-allow <age
 
 For a new Identity Agent Session, open the Project picker and select **Choose SSH directory…**. When adding or re-pointing a Project, select **Use SSH**. Enter the SSH host name or alias known to the vBot server and the absolute directory on that host. The server account needs an OpenSSH client, a trusted host key, and a login that works without an interactive prompt. The remote account needs SFTP and shell access to the directory. vBot checks both during setup.
 
+The server must be able to reach the SSH host directly. vBot disables `ProxyCommand`, `ProxyJump`, SSH agent forwarding and port forwarding for these connections.
+
 Before starting a Run there, explicitly select **Full Access** for the Agent or Session. A restrictive permission ceiling inherited from a parent Session or automation still blocks the Run. Files, commands and the Terminal use the remote host with the SSH account's operating-system permissions.
 
 ```bash

@@ -389,12 +389,12 @@ describe('ProjectsView list and selection', () => {
   });
 
   it('keeps the chosen SSH target when re-point validation fails and retries with its corrected path', async () => {
-    const remote = { host: 'devbox', path: '/srv/shop' };
+    const remote = { host: 'devbox', path: '/C:/shop', platform: 'linux' };
     serveProject({ ssh_directory: remote, cwd: remote.path, cwd_exists: null });
     view.mount();
     await selectDemo();
     expect(document.querySelector('.detail-sub').textContent).toBe(
-      'devbox:/srv/shop',
+      'devbox:/C:/shop',
     );
     expect(buttonByTestId('project-toggle-demo').textContent).not.toContain(
       t('projects.rePoint.title'),

@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 import unicodedata
 from collections.abc import Sequence
+from contextlib import suppress
 from contextvars import ContextVar
 
 output_mode: ContextVar[str] = ContextVar("cli_output_mode", default="auto")
@@ -41,9 +42,16 @@ def record_fields(fields: Sequence[str], *, separator: str = " ") -> str:
 
 def ssh_location(directory: object) -> str:
     """Host-qualified working directory in an operator-facing location label."""
-    if isinstance(directory, dict) and directory.get("host") and directory.get("path"):
-        return f"{directory['host']}:{directory['path']}"
-    return ""
+    if not isinstance(directory, dict) or not directory.get("host") or not directory.get("path"):
+        return ""
+    path = directory["path"]
+    if directory.get("platform") == "windows":
+        from core.computers.ssh import SshDirectory
+
+        # An incomplete saved draft still needs a label in the recovery picker.
+        with suppress(ValueError):
+            path = SshDirectory.from_dict(directory).display_path
+    return f"{directory['host']}:{path}"
 
 
 def bool_text(value: object) -> str:
