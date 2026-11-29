@@ -1,19 +1,34 @@
-"""Coordinate a Project's Memory file operations with changes of its Anchor or grant."""
+"""Coordinate reads of a Project Anchor and its Memory with changes to that Project."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
-from threading import Condition
+from threading import Condition, RLock
 
 
 class ProjectMemoryAccess:
     def __init__(self) -> None:
         self._condition = Condition()
+        self._anchor_lock = RLock()
+        self._anchor_revision = 0
         self._active = False
         self._changes = 0
         self._waiters: set[asyncio.Future[None]] = set()
+
+    def anchor_revision(self) -> int:
+        """Wait out a publication, including rollback, before observing its revision."""
+        with self._anchor_lock:
+            return self._anchor_revision
+
+    @contextmanager
+    def publish_anchor(self) -> Iterator[None]:
+        with self._anchor_lock:
+            try:
+                yield
+            finally:
+                self._anchor_revision += 1
 
     @contextmanager
     def memory(self) -> Iterator[None]:
