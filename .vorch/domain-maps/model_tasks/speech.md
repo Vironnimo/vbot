@@ -460,10 +460,10 @@ With `on_audio`, the same speech POST is consumed as an HTTP byte stream (Mistra
 decoded SSE audio chunks) through
 `ProviderTaskClient.post_and_parse(consume=...)`; endpoint payloads, authentication, Usage and retry
 policy stay shared. `speech_audio.py` demuxes the selected format with PyAV on a
-worker, feeds the callback mono PCM16 at the source sample rate, and retains the
+dedicated two-worker pool, feeds the callback mono PCM16 at the source sample rate, and retains the
 original encoded bytes for the final artifact. Its input pipe is bounded to
 256 KiB; encoded and decoded audio are each bounded to 64 MiB. Cancellation
-closes the pipe/callback and joins the decoder. A transport or decoding failure
+closes the pipe/callback, drops a queued decoder and joins an admitted decoder. A transport or decoding failure
 never creates an artifact or automatically repeats a billed synthesis.
 
 Raw `audio/pcm` responses are wrapped in WAV for both streaming and ordinary
