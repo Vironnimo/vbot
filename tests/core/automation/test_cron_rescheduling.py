@@ -48,7 +48,7 @@ async def test_wall_clock_change_reprojects_a_fire_waiting_for_a_run_slot(tmp_pa
     monkeypatch.setattr(service, "_run_slots", GatedSlot())
     monkeypatch.setattr(cron_timing, "_sleep_until_utc", sleep_until)
     now = datetime(2030, 1, 7, 9, tzinfo=UTC)
-    service.start()
+    await service.start()
     try:
         await asyncio.wait_for(waiting.wait(), _ASYNC_COORDINATION_TIMEOUT_SECONDS)
         service.set_timezone("America/New_York")
@@ -124,7 +124,7 @@ async def test_rescheduling_keeps_live_run_waiter_and_global_slot(
 
     trigger.trigger_run.side_effect = start
     monkeypatch.setattr(cron_timing, "_sleep_until_utc", sleep_until)
-    service.start()
+    await service.start()
     try:
         await asyncio.wait_for((queued if phase == "queued" else running).wait(), 5)
         task = service._job_tasks[job.id]
@@ -188,7 +188,7 @@ async def test_failed_once_reschedule_keeps_a_fire_admitted_during_its_save(
         return SimpleNamespace(id="admitted-run", wait=wait)
 
     trigger.trigger_run.side_effect = start
-    service.start()
+    await service.start()
     try:
         await asyncio.wait_for(queued.wait(), 5)
         firing = service._job_tasks[job.id]
@@ -275,7 +275,7 @@ async def test_unadmitted_once_claim_is_withdrawn_before_restart(
         monkeypatch.setattr(cron_claims, "write", hold_written_state)
     else:
         monkeypatch.setattr(service, "_write_jobs", hold_written_state)
-    service.start()
+    await service.start()
     expected_run_at = job.run_at
     try:
         assert await asyncio.to_thread(entered.wait, _ASYNC_COORDINATION_TIMEOUT_SECONDS)
@@ -297,7 +297,7 @@ async def test_unadmitted_once_claim_is_withdrawn_before_restart(
         await service.aclose()
 
     restarted, restarted_trigger = make_service(tmp_path, tz="UTC")
-    restarted.start()
+    await restarted.start()
     try:
         restored = restarted.get_job(job.id)
         assert restored.status == ("paused" if change == "pause" else "active")

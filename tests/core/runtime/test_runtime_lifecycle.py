@@ -671,6 +671,7 @@ async def test_loop_started_runtime_survives_corrupt_agent_and_automation_state(
         runtime.activate_bootstrap()
         assert [agent.id for agent in runtime.agents.list()] == ["main-2"]
         # Only the once job with the unreadable claim is held; Cron stays available.
+        await runtime.cron_service.start()
         assert [job.id for job in runtime.cron_service.list_jobs()] == [once.id]
         assert runtime.bootstrap_service.list_jobs() == []
     finally:
@@ -689,6 +690,7 @@ async def test_loop_started_runtime_leaves_a_corrupt_cron_store_untouched(
     runtime.start()
     try:
         assert [agent.id for agent in runtime.agents.list()] == ["main"]
+        await runtime.cron_service.start()
         assert runtime.cron_service.list_jobs() == []
     finally:
         await runtime.aclose()

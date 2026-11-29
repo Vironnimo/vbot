@@ -47,6 +47,7 @@ class ExtensionTriggerHandlers:
 
     async def remove_uninstalled(self, installed: frozenset[str]) -> None:
         """Delete the triggers of every Extension that is no longer installed."""
+        await self._cron.load_projection()
         owners = {
             job.owner.extension
             for job in self._cron.list_all_owned_jobs()

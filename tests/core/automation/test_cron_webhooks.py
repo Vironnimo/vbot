@@ -130,7 +130,7 @@ async def test_a_request_with_the_secret_starts_a_run_with_its_payload_as_escape
     # The request is stored before the sender hears that it was accepted.
     assert _state(service, job_id)["requests"][0]["body"]["action"] == "opened"
 
-    service.start()
+    await service.start()
     try:
         await _until(service, lambda: service.get_job(job_id).last_outcome == "success")
     finally:
@@ -454,7 +454,7 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
 
     with monkeypatch.context() as blocked:
         blocked.setattr(Path, "read_text", read)
-        restarted.start()
+        await restarted.start()
         if read_failure:
             assert (
                 await restarted.receive_webhook(job_id, _bearer(secret), b"not-accepted")
@@ -496,7 +496,7 @@ async def test_waiting_cap_applies_again_when_a_batch_returns_to_the_inbox(
     trigger.trigger_run.side_effect = reject_admission
     monkeypatch.setattr(cron_timing, "_sleep", wait_for_retry)
     assert await service.receive_webhook(job_id, auth, b"oldest") == "accepted"
-    service.start()
+    await service.start()
     try:
         await asyncio.wait_for(taken.wait(), timeout=_TIMEOUT_SECONDS)
         for number in range(10):
@@ -519,7 +519,7 @@ async def test_waiting_cap_applies_again_when_a_batch_returns_to_the_inbox(
     path.write_bytes(interrupted_state)
     restarted, restarted_trigger = make_service(tmp_path, tz="UTC")
     scripted_runs(restarted_trigger, (RunStatus.COMPLETED, "[SILENT]"))
-    restarted.start()
+    await restarted.start()
     try:
         status = restarted.webhook_status(restarted.get_job(job_id))
         assert status is not None and (status.waiting, status.dropped) == (10, 1)
@@ -640,7 +640,7 @@ async def test_webhook_retries_remain_bounded_through_a_long_storage_outage(
 
     monkeypatch.setattr(service._webhooks, "waiting", unavailable)
     monkeypatch.setattr(cron_timing, "_sleep", record_delay)
-    service.start()
+    await service.start()
     try:
         await _until(service, lambda: service.get_job(job_id).last_outcome == "success")
         assert trigger.trigger_run.await_count == 1
@@ -825,7 +825,7 @@ async def test_the_secret_lives_in_the_secret_store_and_follows_the_job(
     store.remove_entry(WEBHOOK_SECRETS, other_id)
     reopened, _ = make_service(tmp_path)
     reopened.set_webhook_secrets(secret_store(tmp_path))
-    reopened.start()
+    await reopened.start()
     try:
         assert await reopened.receive_webhook(other_id, _bearer(other_secret), b"x") == "refused"
         with pytest.raises(CronStorageError, match="rotate it"):

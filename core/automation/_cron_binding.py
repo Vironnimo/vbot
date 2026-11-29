@@ -45,6 +45,7 @@ class CronEventBinding:
         Raises:
             EventJobTargetMissingError: naming each revived job and what it misses.
         """
+        await self._owner.load_projection()
         try:
             self._owner._ensure_jobs_loaded()
         except CronStorageError:

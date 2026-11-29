@@ -151,7 +151,7 @@ async def test_a_matching_mail_is_stored_once_and_starts_one_run_with_escaped_da
     assert service.email_status(service.get_job(paused_id)) is not None
     assert service.email_status(service.get_job(paused_id)).waiting == 0  # type: ignore[union-attr]
 
-    service.start()
+    await service.start()
     try:
         await _until(service, lambda: service.get_job(job_id).last_outcome == "success")
     finally:
@@ -273,7 +273,7 @@ async def test_waiting_mails_survive_a_restart_and_beyond_the_cap_the_oldest_dro
 
     restarted, restarted_trigger = _service(tmp_path)
     scripted_runs(restarted_trigger, (RunStatus.COMPLETED, "[SILENT]"))
-    restarted.start()
+    await restarted.start()
     try:
         await _until(restarted, lambda: restarted.get_job(job_id).last_outcome == "success")
     finally:
@@ -332,7 +332,7 @@ async def test_changing_email_channel_discards_old_mail_and_keeps_receiving(
 
     monkeypatch.setattr(service, "_save_edit", hold_edit)
     scripted_runs(trigger, (RunStatus.COMPLETED, "[SILENT]"))
-    service.start()
+    await service.start()
     edit = asyncio.create_task(service.update_job(job_id, email=CronEmailTrigger.parse("mail-new")))
     try:
         await asyncio.wait_for(saved.wait(), timeout=_TIMEOUT_SECONDS)
@@ -348,7 +348,7 @@ async def test_changing_email_channel_discards_old_mail_and_keeps_receiving(
                 FakeChats(owners={"mail-main": "agent-one", "mail-new": "agent-one"})
             )
             scripted_runs(restarted_trigger, (RunStatus.COMPLETED, "[SILENT]"))
-            restarted.start()
+            await restarted.start()
             try:
                 status = restarted.email_status(restarted.get_job(job_id))
                 assert status is not None and status.waiting == 0
@@ -480,7 +480,7 @@ async def test_email_channel_edit_preserves_a_run_finishing_during_its_checkpoin
 
     trigger.trigger_run.side_effect = admit
     monkeypatch.setattr(service._execution, "_trigger_job_run", tracked_fire)
-    service.start()
+    await service.start()
     if outcome == "failed":
         service._jobs[job_id].consecutive_failures = 4
     # Keep delivery pending so the edit must preserve its exact durable record.
@@ -587,7 +587,7 @@ async def test_returning_to_a_channel_after_interrupted_cleanup_retires_its_old_
         )
         status = restarted.email_status(restarted.get_job(job_id))
         assert status is not None and status.waiting == 0
-        restarted.start()
+        await restarted.start()
         await restarted.accept_mail(_mail(2))
         await _until(restarted, lambda: restarted.get_job(job_id).last_outcome == "success")
         assert trigger.trigger_run.await_count == 1

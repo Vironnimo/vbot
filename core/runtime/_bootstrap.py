@@ -1346,7 +1346,7 @@ def _summarize_startup(runtime: Runtime) -> RuntimeStartupSummary:
 
 
 class _LoopService(Protocol):
-    def start(self) -> None: ...
+    def start(self) -> object: ...
 
 
 def start_event_loop_service(service: _LoopService | None, unavailable: str) -> None:

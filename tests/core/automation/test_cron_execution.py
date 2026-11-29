@@ -83,7 +83,7 @@ async def test_start_creates_tasks_for_active_jobs_only(
     monkeypatch.setattr(service._scheduler, "_run_recurring_job", hold_cron_task)
 
     # Act
-    service.start()
+    await service.start()
     await asyncio.sleep(0)
 
     # Assert
@@ -120,7 +120,7 @@ async def test_cron_service_aclose_awaits_cancelled_job_tasks(
 
     monkeypatch.setattr(service._scheduler, "_run_recurring_job", hold_cron_task)
 
-    service.start()
+    await service.start()
     await asyncio.wait_for(started.wait(), timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
 
     await service.aclose()
@@ -159,7 +159,7 @@ async def test_unexpected_scheduler_task_failure_restarts_active_recurring_job(
     monkeypatch.setattr(service._scheduler, "_run_recurring_job", fail_scheduler_task)
 
     with caplog.at_level(logging.ERROR, logger="vbot.automation.cron"):
-        service.start()
+        await service.start()
         await asyncio.wait_for(restarted.wait(), timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
 
     recovered = service.get_job(job.id)
@@ -882,7 +882,7 @@ async def test_run_once_job_retries_completed_save_without_refiring(
     monkeypatch.setattr(
         restarted._scheduler, "_start_job_task", lambda item: scheduled.append(item.id)
     )
-    restarted.start()
+    await restarted.start()
     assert scheduled == ([job.id] if rearm else [])
     restarted_trigger.trigger_run.assert_not_awaited()
     assert restarted.get_job(job.id).status == (
@@ -916,6 +916,17 @@ async def test_start_completes_claimed_once_job_without_refiring(
 
     monkeypatch.setattr(restarted_service._scheduler, "_start_job_task", fail_if_once_task_starts)
 
+    loop = asyncio.get_running_loop()
+    writing = asyncio.Event()
+    release = threading.Event()
+    write_jobs = restarted_service._write_jobs
+
+    def wait_for_loop(snapshot: list[Any]) -> None:
+        loop.call_soon_threadsafe(writing.set)
+        assert release.wait(_ASYNC_COORDINATION_TIMEOUT_SECONDS)
+        write_jobs(snapshot)
+
+    monkeypatch.setattr(restarted_service, "_write_jobs", wait_for_loop)
     if unavailable:
         retry = asyncio.Event()
         recovered = asyncio.Event()
@@ -930,20 +941,45 @@ async def test_start_completes_claimed_once_job_without_refiring(
             outage.setattr(
                 cron_module, "_load_cron_jobs_payload", Mock(side_effect=CronStorageError("busy"))
             )
-            restarted_service.start()
+            await restarted_service.start()
             assert restarted_service.list_jobs() == []
             assert cron_claims.path_for(restarted_service._once_fire_claims_dir, job.id).exists()
         retry.set()
+    else:
+        # A closing caller does not own the scheduler's catalog operation.
+        restarted_service.start().cancel()
+
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
+        assert cron_claims.path_for(restarted_service._once_fire_claims_dir, job.id).exists()
+        edit = asyncio.create_task(
+            restarted_service.create_job(
+                agent_id="agent-one",
+                prompt="Another job",
+                schedule_type="interval",
+                interval_seconds=60,
+                status="paused",
+            ),
+            eager_start=True,
+        )
+        assert not edit.done()
+    finally:
+        release.set()
+    added = await edit
+    if unavailable:
         await asyncio.wait_for(recovered.wait(), timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
     else:
-        restarted_service.start()
+        await restarted_service.start()
 
     restarted_trigger_service.trigger_run.assert_not_called()
     updated = restarted_service.get_job(job.id)
     assert updated.status == "completed"
     assert updated.last_fired_at is not None
     persisted = json.loads((tmp_path / "cron" / "jobs.json").read_text(encoding="utf-8"))
-    assert persisted["jobs"][0]["status"] == "completed"
+    assert {item["id"]: item["status"] for item in persisted["jobs"]} == {
+        job.id: "completed",
+        added.id: "paused",
+    }
     assert not cron_claims.path_for(restarted_service._once_fire_claims_dir, job.id).exists()
     await restarted_service.aclose()
 
@@ -983,7 +1019,7 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
     monkeypatch.setattr(restarted_service._scheduler, "_start_job_task", start_job_task)
 
     with caplog.at_level(logging.WARNING, logger="vbot.automation.cron"):
-        restarted_service.start()
+        await restarted_service.start()
 
     # The possibly fired once job is held, never fired and never marked missed.
     assert [call.args[0].id for call in start_job_task.call_args_list] == [recurring.id]
@@ -1019,19 +1055,19 @@ async def test_start_keeps_cron_available_when_reconciliation_save_fails(
     restarted_service, restarted_trigger_service = make_service(tmp_path)
     start_job_task = Mock()
     monkeypatch.setattr(restarted_service._scheduler, "_start_job_task", start_job_task)
-    real_save = restarted_service._save_jobs
+    real_save = restarted_service._write_jobs
     monkeypatch.setattr(
-        restarted_service, "_save_jobs", Mock(side_effect=CronStorageError("disk busy"))
+        restarted_service, "_write_jobs", Mock(side_effect=CronStorageError("disk busy"))
     )
 
-    restarted_service.start()
+    await restarted_service.start()
 
     assert [call.args[0].id for call in start_job_task.call_args_list] == [recurring.id]
     assert restarted_service.get_job(claimed.id).status == "completed"
     # The claim survives until the reconciled state is durable.
     assert cron_claims.path_for(restarted_service._once_fire_claims_dir, claimed.id).exists()
     restarted_trigger_service.trigger_run.assert_not_called()
-    monkeypatch.setattr(restarted_service, "_save_jobs", real_save)
+    monkeypatch.setattr(restarted_service, "_write_jobs", real_save)
     await restarted_service.update_job(recurring.id, prompt="Saved later")
     persisted = json.loads((tmp_path / "cron" / "jobs.json").read_text(encoding="utf-8"))["jobs"]
     assert {job["id"]: job["status"] for job in persisted}[claimed.id] == "completed"
