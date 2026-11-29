@@ -30,8 +30,9 @@ def configured_value(app: ConversationApp, view: Conversation, field: str) -> An
         row = next((item for item in team if item.get("agent_id") == agent_id), None)
     else:
         row = next((item for item in app.navigation.agents if item.get("id") == view.agent), None)
-    value = ((row or {}).get("effective") or {}).get(field) or {}
-    return value.get("value")
+    effective = (row or {}).get("effective")
+    value = effective.get(field) if isinstance(effective, dict) else None
+    return value.get("value") if isinstance(value, dict) else None
 
 
 def effective_value(app: ConversationApp, view: Conversation, field: str) -> Any:

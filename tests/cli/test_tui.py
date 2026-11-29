@@ -38,15 +38,39 @@ async def test_agent_roster_hides_helpers_but_retains_explicit_conversation_targ
         {"id": "private", "placement": {"kind": "private", "owner_id": "main"}},
     ]
     app = SimpleNamespace(
-        client=SimpleNamespace(rpc=AsyncMock(side_effect=[{"agents": rows}, {"projects": []}])),
+        client=SimpleNamespace(
+            rpc=AsyncMock(
+                side_effect=[
+                    {
+                        "agents": [
+                            *rows,
+                            None,
+                            {"id": []},
+                            {"id": "unknown", "placement": "private"},
+                        ]
+                    },
+                    {
+                        "projects": [
+                            None,
+                            {},
+                            {"project_id": "empty", "scan": 7},
+                            {
+                                "project_id": "project",
+                                "scan": {"team": [None, {}, {"agent_id": "peer"}]},
+                            },
+                        ]
+                    },
+                ]
+            )
+        ),
         _header=lambda: None,
     )
     controller = conversation_module.ConversationController(
         cast(ConversationApp, app), agent="helper", session=None, project=None
     )
     await controller.load_roster()
-    assert controller.roster == [("Main · main", "main")]
-    assert controller.agents == rows
+    assert controller.roster == [("Main · main", "main"), ("peer · peer@project", "peer@project")]
+    assert controller.agents[: len(rows)] == rows
     assert controller.initial_agent == "helper"
 
 
@@ -256,6 +280,46 @@ def snapshot() -> JsonObject:
             }
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_chat_remains_available_when_optional_reads_fail() -> None:
+    class PartialServer(Server):
+        failed = {"setup.get", "agent.list", "project.list", "chat.queue_list"}
+        invalid_summary = True
+        reading_timeline = asyncio.Event()
+
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method in self.failed:
+                raise ClientError("Temporarily unavailable")
+            if method == "chat.timeline":
+                self.reading_timeline.set()
+            if method == "session.get" and self.invalid_summary:
+                return {"session": ["outdated"]}
+            return await super().rpc(method, params)
+
+    server = PartialServer()
+    server.items = [{"id": "msg-test", "type": "user", "content": "Existing message"}]
+    app = ConversationApp(server, setup_state={})
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        assert app.conversation is None
+        server.failed.remove("agent.list")
+        await server.bus.put({"type": "connection_ready"})
+        async with asyncio.timeout(5):
+            await server.reading_timeline.wait()
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None and view.session == "session-one"
+        assert [item["id"] for item in view.items] == ["msg-test"]
+        assert not app.navigation.roster_loaded
+        server.failed.clear()
+        server.invalid_summary = False
+        await app.navigation.load_roster()
+        assert app.navigation.roster_loaded
+        await app.navigation.refresh(view)
+        assert view.title == "Test conversation" and app.queue_items == server.queued
 
 
 @pytest.mark.asyncio
@@ -823,6 +887,10 @@ async def test_events_retry_only_when_an_access_refusal_can_recover(
         assert RefusingServer.attempts == expected_attempts
         assert waits == expected_waits
         assert not app.navigation.connected
+        if code == "access_denied":
+            await app.action_refresh().wait()
+            await pilot.pause()
+            assert RefusingServer.attempts == expected_attempts + 1
 
 
 @pytest.mark.asyncio

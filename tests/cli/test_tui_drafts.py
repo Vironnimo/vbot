@@ -11,11 +11,13 @@ from typing import override
 import pytest
 from textual.widgets import TextArea
 
+from cli.tui import run_tui
 from cli.tui.app import ConversationApp
 from cli.tui.drafts import DraftStore, draft_record, restore_draft, saved_input_record
 from cli.tui.state import Conversation, JsonObject
 from cli.tui.transport import ClientError
 from core.config_validation import JsonConfigValidationError
+from tests.cli.cli_test_support import make_instance
 from tests.cli.test_tui import Server
 
 
@@ -317,6 +319,29 @@ def test_unreadable_drafts_are_never_replaced(tmp_path: Path, invalid: str) -> N
     with pytest.raises(JsonConfigValidationError):
         reader.save({view.draft_id: record})
     assert store.path.read_text() == content
+
+
+@pytest.mark.asyncio
+async def test_invalid_local_draft_store_allows_the_tui_to_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli.tui import drafts
+
+    instance = make_instance(tmp_path)
+    store = DraftStore(instance.url, directory=tmp_path)
+    store.path.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(drafts, "DraftStore", lambda _url: store)
+    opened = False
+
+    async def inspect(app: ConversationApp) -> int:
+        nonlocal opened
+        opened = True
+        assert app.submissions.draft_store is store
+        return 0
+
+    monkeypatch.setattr(ConversationApp, "run_async", inspect)
+    assert await run_tui(target=instance) == 0
+    assert opened and store.path.read_text() == "{"
 
 
 @pytest.mark.asyncio

@@ -31,6 +31,14 @@ _sleep = asyncio.sleep
 _ACCESS_REFUSALS = frozenset({"auth_required", "access_denied"})
 
 
+def _identified_rows(value: object, key: str) -> list[JsonObject]:
+    if not isinstance(value, list):
+        return []
+    return [
+        row for row in value if isinstance(row, dict) and isinstance(row.get(key), str) and row[key]
+    ]
+
+
 class ConversationController:
     """Reconcile server reads with the selected conversation without replaying writes."""
 
@@ -58,6 +66,7 @@ class ConversationController:
         self.connected = False
         self.loading_views: set[int] = set()
         self.roster_loaded = False
+        self.retry_bootstrap = False
         self._roster_revision = 0
         self.history_cache: OrderedDict[int, Conversation] = OrderedDict()
         self.older_loading: set[int] = set()
@@ -65,10 +74,15 @@ class ConversationController:
         self.activity = SessionActivity()
 
     async def bootstrap(self) -> None:
+        self.retry_bootstrap = False
         if self.initial_agent and self.initial_session:
             self.app._start(self.load_roster, group="roster")
         else:
-            await self.load_roster()
+            try:
+                await self.load_roster()
+            except ClientError, OSError:
+                self.retry_bootstrap = True
+                raise
         agent = self.initial_agent
         if agent is None:
             available = (
@@ -84,7 +98,8 @@ class ConversationController:
             session = self.initial_session
             if session is None and self.initial_project is None and self.initial_ssh is None:
                 known = next((row for row in self.agents if row["id"] == agent), {})
-                session = known.get("current_session_id")
+                current = known.get("current_session_id")
+                session = current if isinstance(current, str) and current else None
             view = Conversation(
                 agent,
                 session=session,
@@ -95,36 +110,58 @@ class ConversationController:
             await self.open(view)
         self.app.query_one("#composer", TextArea).focus()
 
+    async def _optional_read(
+        self, label: str, method: str, params: JsonObject | None = None
+    ) -> JsonObject | None:
+        try:
+            return await self.app.client.rpc(method, params)
+        except (ClientError, OSError) as exc:
+            if isinstance(exc, ClientError) and exc.code in _ACCESS_REFUSALS:
+                raise
+            self.app._notice(f"{label} unavailable. {exc}", error=True)
+            return None
+
     async def load_roster(self) -> None:
         while not self.roster_loaded:
             revision = self._roster_revision
             agents, projects = await asyncio.gather(
-                self.app.client.rpc("agent.list"),
-                self.app.client.rpc("project.list", {"include_scan": True}),
+                self._optional_read("Agent list", "agent.list"),
+                self._optional_read("Project list", "project.list", {"include_scan": True}),
             )
             if revision == self._roster_revision and not self.roster_loaded:
-                self._replace_roster(agents, projects)
+                if agents is None and projects is None:
+                    raise ClientError("No Agent or Project list could be loaded.")
+                self._replace_roster(agents or {}, projects or {})
+                self.roster_loaded = agents is not None and projects is not None
+                return
 
     def invalidate_roster(self) -> None:
         self._roster_revision += 1
         self.roster_loaded = False
 
     def _replace_roster(self, agents: JsonObject, projects: JsonObject) -> None:
-        self.agents = agents.get("agents", [])
-        self.projects = projects.get("projects", [])
-        self.roster = [
-            (f"{row.get('name', row['id'])} · {row['id']}", row["id"])
-            for row in self.agents
-            if not row.get("builtin") and (row.get("placement") or {}).get("kind", "chat") == "chat"
-        ]
-        for project in self.projects:
-            for member in (project.get("scan") or {}).get("team", []):
+        self.agents = _identified_rows(agents.get("agents"), "id")
+        self.projects = []
+        self.roster = []
+        for row in self.agents:
+            placement = row.get("placement")
+            if not row.get("builtin") and (
+                placement is None
+                or isinstance(placement, dict)
+                and placement.get("kind", "chat") == "chat"
+            ):
+                self.roster.append((f"{row.get('name', row['id'])} · {row['id']}", row["id"]))
+        for project in _identified_rows(projects.get("projects"), "project_id"):
+            scan = project.get("scan")
+            scan = scan if isinstance(scan, dict) else {}
+            team = _identified_rows(scan.get("team"), "agent_id")
+            self.projects.append({**project, "scan": {**scan, "team": team}})
+            for member in team:
                 if member.get("available", True):
                     address = f"{member['agent_id']}@{project['project_id']}"
                     self.roster.append(
                         (f"{member.get('display_name', member['agent_id'])} · {address}", address)
                     )
-        self.roster_loaded = True
         self.app._header()
 
     def save_view(self) -> None:
@@ -258,8 +295,8 @@ class ConversationController:
         captured_sequence, captured_run = view.sequence, view.stream_run
         candidate, summary, queue = await asyncio.gather(
             self.read_timeline(view, revision),
-            self.app.client.rpc("session.get", view.params()),
-            self.app.client.rpc("chat.queue_list", view.params()),
+            self._optional_read("Session details", "session.get", view.params()),
+            self._optional_read("Queue", "chat.queue_list", view.params()),
         )
         if candidate is None or revision != view.refresh_revision or key != view.key:
             return
@@ -289,18 +326,27 @@ class ConversationController:
         self.cache_history(view)
         view.sequence, view.stream_run = candidate.sequence, candidate.stream_run
         view.next_before = candidate.next_before
-        session = summary.get("session") or {}
-        view.title = session.get("title") or session.get("auto_title") or ""
-        view.project = session.get("working_project_id")
-        view.ssh_directory = session.get("ssh_directory")
-        view.overrides = session.get("agent_overrides") or {}
-        view.parent = session.get("subagent_parent") or view.parent
-        view.local_unread_count = session.get("local_unread_count") or 0
-        view.completion_read_failed = None
+        session = summary.get("session") if summary is not None else None
+        if isinstance(session, dict):
+            title = session.get("title") or session.get("auto_title")
+            view.title = title if isinstance(title, str) else ""
+            project = session.get("working_project_id")
+            view.project = project if isinstance(project, str) else None
+            ssh = session.get("ssh_directory")
+            view.ssh_directory = ssh if isinstance(ssh, dict) else None
+            overrides = session.get("agent_overrides")
+            view.overrides = overrides if isinstance(overrides, dict) else {}
+            parent = session.get("subagent_parent")
+            if isinstance(parent, dict) and parent:
+                view.parent = parent
+            unread = session.get("local_unread_count")
+            view.local_unread_count = unread if isinstance(unread, int) and unread > 0 else 0
+            view.completion_read_failed = None
         self.app.submissions.changed(view)
         if self.app.conversation is not view:
             return
-        self.app.queue_items = queue.get("items", [])
+        if queue is not None:
+            self.app.queue_items = _identified_rows(queue.get("items"), "id")
         self.app.render_dirty = True
         active = response.get("active_run") or {}
         path = active.get("timeline_url")
@@ -500,7 +546,10 @@ class ConversationController:
 
     async def refresh_scheduled(self) -> None:
         self.refresh_pending = False
-        if self.app.conversation and (
+        if self.app.conversation is None and self.retry_bootstrap and self.connected:
+            self.retry_bootstrap = False
+            self.app._start(self.bootstrap, group="bootstrap", exclusive=True)
+        elif self.app.conversation and (
             self.app.conversation.session
             or (self.app.conversation.uncertain and self.app.conversation.pending_session_id)
         ):

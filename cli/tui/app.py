@@ -44,6 +44,7 @@ from cli.tui.suggestions import ComposerSuggestions
 from cli.tui.theme import DEFAULT_THEME, THEMES, VBOT_DARK, VBOT_LIGHT
 from cli.tui.transcript import Transcript
 from cli.tui.transport import ClientError, TerminalClient
+from core.config_validation import JsonConfigValidationError
 
 # Priority bindings that drive the suggestion popup; without it they belong to
 # the focused widget (see `ConversationApp.check_action`).
@@ -153,6 +154,7 @@ class ConversationApp(App[int]):
         draft_store: DraftStore | None = None,
         restored_drafts: dict[str, JsonObject] | None = None,
         setup_state: JsonObject | None = None,
+        draft_error: str | None = None,
     ) -> None:
         super().__init__()
         for theme in THEMES:
@@ -160,6 +162,7 @@ class ConversationApp(App[int]):
         self.theme = DEFAULT_THEME
         self.client = client
         self.setup_state = setup_state
+        self._draft_error = draft_error
         self.conversation: Conversation | None = None
         self.render_dirty = False
         self.rendering = False
@@ -215,13 +218,13 @@ class ConversationApp(App[int]):
         self._start(self._bootstrap)
 
     async def _bootstrap(self) -> None:
+        if self._draft_error:
+            self._notice(self._draft_error, error=True)
         if self.setup_state == {}:
             try:
                 self.setup_state = await self.client.rpc("setup.get")
-            except ClientError, OSError:
-                from cli.tui.setup import SetupScreen
-
-                await self.push_screen_wait(SetupScreen(self.client))
+            except (ClientError, OSError) as exc:
+                self._notice(f"Setup status unavailable. {exc}", error=True)
         if self.setup_state and self.setup_state.get("auto_show") is True:
             from cli.tui.setup import SetupScreen
 
@@ -268,7 +271,7 @@ class ConversationApp(App[int]):
     async def _guard(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
         try:
             return await coroutine
-        except (ClientError, OSError) as exc:
+        except (ClientError, JsonConfigValidationError, OSError) as exc:
             self._notice(str(exc), error=True)
         except Exception as exc:
             self._notice(
@@ -698,6 +701,8 @@ class ConversationApp(App[int]):
 
     @work(group="refresh", exclusive=True, exit_on_error=False)
     async def action_refresh(self) -> None:
+        if not self.navigation.connected:
+            self._start(self.navigation.events, group="events", exclusive=True)
         self.suggestions.invalidate()
         if self.conversation:
             await self._guard(self.navigation.refresh(self.conversation))
