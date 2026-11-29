@@ -336,8 +336,7 @@ class AgentSecrets:
             return SourceStatus("unavailable", "its Extension is not enabled")
         try:
             with secret_source_call():
-                status = source.status()
-                return SourceStatus(status.state, status.reason)
+                return SourceStatus.from_source(source.status())
         except SecretSourceError as error:
             return SourceStatus("unavailable", str(error))
 

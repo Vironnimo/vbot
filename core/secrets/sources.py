@@ -51,6 +51,16 @@ class SourceStatus:
     state: SourceState
     reason: str | None = None
 
+    @classmethod
+    def from_source(cls, status: SourceStatus) -> SourceStatus:
+        """Copy only the declared state and display text from an Extension."""
+        state, reason = status.state, status.reason
+        if not isinstance(state, str) or state not in ("available", "locked", "unavailable"):
+            raise TypeError("invalid Secret Source state")
+        if reason is not None and not isinstance(reason, str):
+            raise TypeError("invalid Secret Source reason")
+        return cls(state, reason)
+
 
 @dataclass(frozen=True)
 class SourceField:

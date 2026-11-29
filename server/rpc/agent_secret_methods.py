@@ -24,7 +24,13 @@ from core.secrets.agent_secrets import (
     SecretUseError,
     SourceBinding,
 )
-from core.secrets.sources import SecretSource, SecretSourceError, SourceStatus, secret_source_call
+from core.secrets.sources import (
+    SecretSource,
+    SecretSourceError,
+    SourceStatus,
+    UnlockField,
+    secret_source_call,
+)
 from core.sessions import SessionAddress
 from core.utils.workers import BoundedWorkerPool
 from server.access import current_principal
@@ -177,20 +183,24 @@ def _describe(secrets: AgentSecrets, secret: AgentSecret) -> JsonObject:
     return described
 
 
+def _unlock_field_payload(field: UnlockField) -> JsonObject:
+    name, label = field.name, field.label
+    concealed, required = field.concealed, field.required
+    if not isinstance(name, str) or not isinstance(label, str):
+        raise TypeError("invalid Secret Source unlock field text")
+    if not isinstance(concealed, bool) or not isinstance(required, bool):
+        raise TypeError("invalid Secret Source unlock field flags")
+    return {"name": name, "label": label, "concealed": concealed, "required": required}
+
+
 def _source_payload(secrets: AgentSecrets, name: str, source: SecretSource) -> JsonObject:
-    status = secrets.source_status(name)
     try:
         with secret_source_call():
+            status = SourceStatus.from_source(source.status())
             capabilities = sorted(source.capabilities)
-            fields = [
-                {
-                    "name": item.name,
-                    "label": item.label,
-                    "concealed": item.concealed,
-                    "required": item.required,
-                }
-                for item in source.unlock_fields
-            ]
+            if not all(isinstance(item, str) for item in capabilities):
+                raise TypeError("invalid Secret Source capability")
+            fields = [_unlock_field_payload(item) for item in source.unlock_fields]
     except SecretSourceError as error:
         status = SourceStatus("unavailable", str(error))
         capabilities, fields = [], []
@@ -420,7 +430,7 @@ def _unlock_source(state: Any, params: JsonObject) -> JsonObject:
     inputs = _values(params, "inputs") or {}
     try:
         with secret_source_call():
-            status = source.unlock(inputs).state
+            status = SourceStatus.from_source(source.unlock(inputs)).state
     except SecretSourceError as error:
         raise _invalid(f"{_secrets(state).source_label(name)} did not unlock: {error}") from None
     _LOGGER.info("Secret Source %s unlocked by the user (state=%s)", name, status)
