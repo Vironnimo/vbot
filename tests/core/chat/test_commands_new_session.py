@@ -232,7 +232,10 @@ async def test_a_creating_command_keeps_its_session_only_when_it_used_it(
         assert result.session_id == session_id
         address = SessionAddress(None, "coder", session_id)
         metadata = sessions.get_metadata(address)
-        assert metadata["agent_overrides"] == {"model": "openai/gpt-mini"}
+        assert metadata["agent_overrides"] == {
+            "model": "openai/gpt-mini",
+            "permission_profile": "full_access",
+        }
         assert metadata["working_project_id"] == "vbot"
         assert result.outcome.resource_changes[0].kind == "sessions"
         assert result.outcome.resource_changes[0].scope == {

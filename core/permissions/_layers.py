@@ -7,6 +7,7 @@ and command checkpoints persist.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections.abc import Mapping
@@ -105,6 +106,13 @@ class PermissionCeiling:
 
     def to_ceiling_dict(self) -> dict[str, object]:
         return {"layers": [layer.to_dict() for layer in self.layers]}
+
+    @property
+    def revision(self) -> str:
+        """Identify the stored limits an operator reviewed before lifting them."""
+        return hashlib.sha256(
+            json.dumps(self.to_ceiling_dict(), sort_keys=True).encode()
+        ).hexdigest()
 
     def joined(self, other: PermissionCeiling | None) -> PermissionCeiling:
         """This ceiling narrowed by ``other``: every layer of both, each once.

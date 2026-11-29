@@ -386,6 +386,14 @@ async def test_an_unrestricted_session_reports_full_access(tmp_path: Path) -> No
     state.runtime.agents.create("free", "Free", permission_rules=_FULL_ACCESS)
     state.runtime.chat_sessions.create("coder", session_id="s1")
 
+    preview = await rpc_result(state, "permissions.session", agent_id="coder", profile="restricted")
+    assert preview["restricted"] and preview["session_profile"] == "restricted"
+    assert preview["agent_profile"] == "full_access"
+    assert (
+        await rpc_error(
+            state, "permissions.session", agent_id="coder", session_id="s1", profile="restricted"
+        )
+    )["code"] == "invalid_request"
     for agent_id, params in (("coder", {"session_id": "s1"}), ("coder", {}), ("free", {})):
         result = await rpc_result(state, "permissions.session", agent_id=agent_id, **params)
 
@@ -399,6 +407,81 @@ async def test_an_unrestricted_session_reports_full_access(tmp_path: Path) -> No
             "session_rules": None,
             "session_grants": [],
         }
+
+
+@pytest.mark.asyncio
+async def test_changing_the_agent_profile_preserves_old_sessions_and_their_profile_reference(
+    tmp_path: Path,
+) -> None:
+    state = _state(tmp_path, {})
+    state.agent_delete_lock = asyncio.Lock()
+    state.runtime.models = _NoModels()
+    sessions = state.runtime.chat_sessions
+    with bound_principal(HOST):
+        await rpc_result(
+            state,
+            "permissions.save_profile",
+            name="Reviewer",
+            permission_rules={"write": "scratch"},
+        )
+        state.runtime.agents.create("coder", permission_profile="Reviewer")
+        old = sessions.create("coder").address
+        partial = sessions.create(
+            "coder",
+            metadata={
+                "agent_overrides": {
+                    "permission_rules": {"read": "anywhere"},
+                    "permission_grants": ["Read(notes)"],
+                }
+            },
+        ).address
+        first_run = sessions.create(
+            "coder", metadata={"agent_overrides": {"permission_rules": {"read": "anywhere"}}}
+        ).address
+        resolver = state.runtime.agent_resolver
+        agent = resolver.resolve_agent(
+            None, "coder", session_id=first_run.session_id, require_model=False
+        )
+        captured = resolver.capture_session_settings(first_run, agent)
+        assert (
+            captured.permission_rules is not None
+            and captured.permission_rules["write"] == "scratch"
+        )
+        archived = await sessions.archive(sessions.create("coder").address)
+        own = sessions.create(
+            "coder", metadata={"agent_overrides": {"permission_profile": "restricted"}}
+        ).address
+        await rpc_result(state, "agent.update", id="coder", permission_profile="full_access")
+        assert (await rpc_result(state, "permissions.session", agent_id="coder"))[
+            "restricted"
+        ] is False
+        assert sessions.archive_ledger.member_agent_overrides(archived.entry_key) == (
+            {"permission_profile": "Reviewer"},
+        )
+        assert (
+            state.runtime.agent_resolver.session_overrides(own).permission_profile == "restricted"
+        )
+        assert state.runtime.agent_resolver.session_overrides(old).permission_profile == "Reviewer"
+        partial_access = state.runtime.agent_resolver.session_overrides(partial)
+        assert partial_access.permission_rules is not None
+        assert partial_access.permission_rules["write"] == "scratch"
+        assert partial_access.permission_rules["read"] == "anywhere"
+        assert partial_access.permission_grants == ("Read(notes)",)
+        await rpc_result(
+            state,
+            "permissions.save_profile",
+            name="Reviewer",
+            permission_rules={"write": "work_area"},
+        )
+        restored = await rpc_result(
+            state, "permissions.session", agent_id="coder", session_id=old.session_id
+        )
+        assert restored["agent_profile"] == "full_access"
+        assert restored["session_profile"] == "Reviewer"
+        assert (
+            restored["restricted"]
+            and restored["layers"][0]["workdir"] in restored["layers"][0]["write"]
+        )
 
 
 @pytest.mark.asyncio
@@ -464,6 +547,7 @@ async def test_a_restricted_session_describes_its_rules_and_inherited_ceiling(
         agent_id=binding.address.agent_id,
         session_id=binding.address.session_id,
     )
+    assert temporary["session_only"] is True
     assert temporary["restricted"] is True
     assert temporary["layers"][0]["read"] == [root, "{scratch}"]
 
@@ -561,8 +645,21 @@ async def test_the_user_sets_a_sessions_own_access(tmp_path: Path) -> None:
             metadata.update(stored.session_metadata())
 
         state.runtime.chat_sessions.mutate_metadata(address, link)
+        conflict = await rpc_error(
+            state,
+            "permissions.set_session_rules",
+            **params,
+            profile="full_access",
+            expected_ceiling="",
+        )
+        assert conflict["code"] == "settings_conflict"
+        reviewed = await rpc_result(state, "permissions.session", **params)
         full = await rpc_result(
-            state, "permissions.set_session_rules", **params, profile="full_access"
+            state,
+            "permissions.set_session_rules",
+            **params,
+            profile="full_access",
+            expected_ceiling=reviewed["ceiling_revision"],
         )
         assert (full["session_profile"], full["session_rules"]) == ("full_access", None)
         assert full["ceiling_cleared"] is True
@@ -572,6 +669,7 @@ async def test_the_user_sets_a_sessions_own_access(tmp_path: Path) -> None:
             "stored_ceiling": False,
             "profiles": _BUILTIN_PROFILES,
             "agent_profile": None,
+            "agent_rules": reviewed["agent_rules"],
             "session_profile": "full_access",
             "session_rules": None,
             "session_grants": [],

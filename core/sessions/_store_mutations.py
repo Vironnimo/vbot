@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from core.chat.errors import ChatSessionError
+from core.permissions import PERMISSION_RULE_PARTS
 from core.sessions import (
     _store_accessor_inputs,
     _store_codec,
@@ -1017,6 +1018,49 @@ def retarget_identity_agent(
         (new_agent_id, old_agent_id),
     )
     return int(archived) + int(entries)
+
+
+# A Session with incomplete inline rules still inherits the missing parts.
+# Independently archived Sessions return to the same Agent on restore.
+_INHERITED_ACCESS = (
+    " FROM sessions s WHERE (s.state = 'live' OR (s.state = 'archived' AND EXISTS ("
+    "SELECT 1 FROM archive_entry_sessions m JOIN archive_entries e ON e.entry_key = m.entry_key "
+    "WHERE m.session_key = s.session_key AND e.kind = ?))) "
+    "AND NOT EXISTS (SELECT 1 FROM temporary_session_bindings t WHERE t.session_key = s.session_key) "
+    "AND json_extract(s.agent_overrides_json, '$.permission_profile') IS NULL AND ("
+    + " OR ".join(
+        f"json_extract(s.agent_overrides_json, '$.permission_rules.{part}') IS NULL"
+        for part in PERMISSION_RULE_PARTS
+    )
+    + ")"
+)
+
+
+def inherited_access_agents(connection: sqlite3.Connection) -> list[tuple[str | None, str]]:
+    return [
+        (project_id or None, agent_id)
+        for project_id, agent_id in connection.execute(
+            "SELECT DISTINCT s.project_id, s.agent_id" + _INHERITED_ACCESS, (ARCHIVE_KIND_SESSION,)
+        )
+    ]
+
+
+def capture_missing_access(
+    connection: sqlite3.Connection,
+    project_id: str | None,
+    agent_id: str,
+    bind: Callable[[JsonObject], None],
+) -> None:
+    rows = connection.execute(
+        "SELECT s.session_key" + _INHERITED_ACCESS + " AND s.project_id = ? AND s.agent_id = ?",
+        (ARCHIVE_KIND_SESSION, project_id or "", agent_id),
+    ).fetchall()
+
+    for (session_key,) in rows:
+        row = _store_values._metadata_row(connection, session_key)
+        _, _, storage = metadata_change(row, bind)
+        if storage is not None:
+            _store_values._write_metadata_storage(connection, session_key, storage)
 
 
 def retarget_metadata_value(

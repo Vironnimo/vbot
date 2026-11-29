@@ -153,7 +153,7 @@ export function validatePermissionRules(
 // in `workingProjectId` (undefined: the Agent's default Project; null: its
 // Workspace).
 export function getSessionPermissions(
-  { agentId, sessionId = '', workingProjectId } = {},
+  { agentId, sessionId = '', workingProjectId, profile } = {},
   options = {},
 ) {
   requireNonEmptyString(
@@ -165,6 +165,7 @@ export function getSessionPermissions(
   if (sessionId) params.session_id = sessionId;
   else if (workingProjectId !== undefined)
     params.working_project_id = workingProjectId;
+  if (!sessionId && profile) params.profile = profile;
   return rpc('permissions.session', params, options);
 }
 
@@ -193,7 +194,7 @@ export function clearSessionCeiling({ agentId, sessionId } = {}, options = {}) {
 // Full access also removes the limits the Session inherited
 // (`ceiling_cleared`).
 export function setSessionPermissions(
-  { agentId, sessionId, profile = null } = {},
+  { agentId, sessionId, profile = null, expectedCeiling, rules } = {},
   options = {},
 ) {
   requireNonEmptyString(
@@ -208,7 +209,8 @@ export function setSessionPermissions(
   );
   const params = { agent_id: agentId, session_id: sessionId };
   if (profile) params.profile = profile;
-  else params.permission_rules = null;
+  else params.permission_rules = rules ?? null;
+  if (expectedCeiling !== undefined) params.expected_ceiling = expectedCeiling;
   return rpc('permissions.set_session_rules', params, options);
 }
 

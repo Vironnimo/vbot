@@ -248,7 +248,11 @@ async def test_a_new_session_starts_with_its_agent_overrides_and_keeps_them(
     request = adapter.requests[0]
     assert (request["model_id"], request["kwargs"]["thinking_effort"]) == ("gpt-mini", "high")
     metadata = runtime.chat_sessions.get_metadata(session_address("coder", run.session_id))
-    assert metadata["agent_overrides"] == {"model": "openai/gpt-mini", "thinking_effort": "high"}
+    assert metadata["agent_overrides"] == {
+        "model": "openai/gpt-mini",
+        "thinking_effort": "high",
+        "permission_profile": "full_access",
+    }
 
 
 @pytest.mark.asyncio

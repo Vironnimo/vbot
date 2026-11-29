@@ -146,15 +146,17 @@ export default Object.freeze({
   'permissions.session.access': 'Access in this Session',
   'permissions.session.accessHelp':
     'Applies to this Session only. A reply in progress uses it from its next Tool call, and the Agent is told about the change.',
-  'permissions.session.agentDefault': 'Agent default · {profile}',
-  'permissions.session.agentRules': 'its own rules',
   'permissions.session.customRules': 'Custom rules',
   'permissions.session.fullAccessHint': 'No limits',
   'permissions.session.restrictedHint':
     'Reads anywhere, changes the work area, asks for more',
   'permissions.session.customProfileHint': 'Your profile',
-  'permissions.session.draftHint':
-    'You can choose another access once the Session has started.',
+  'permissions.session.useAgentRules': 'Use Agent rules',
+  'permissions.session.defaultHint': '{hint} · Agent default',
+  'permissions.session.only': 'Only this Session',
+  'permissions.session.agentAccess': 'Access for {agent}',
+  'permissions.session.agentAccessHelp':
+    'Use this profile in this Session and as the starting profile for new Sessions of this Agent.',
   'permissions.session.details': 'Rules and limits',
   'permissions.session.detailsWithGrants':
     'Rules and limits · {count} allowed while approving',

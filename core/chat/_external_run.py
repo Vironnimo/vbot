@@ -44,7 +44,7 @@ from core.chat.messages import (
 from core.chat.tool_dispatch import ToolDispatchContext, ToolRound
 from core.computers.policy import working_directory_execution
 from core.permissions import PermissionBoundary
-from core.projects import resolve_skill_scope
+from core.projects import AgentOverrides, resolve_skill_scope
 from core.providers.adapter import normalize_tool_call_candidate
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
@@ -564,7 +564,11 @@ async def start_external_run(
         session = await dependencies.sessions.create_async(
             agent_id,
             run_kind=run_kind,
-            metadata={"auto_title": title, "auto_title_initialized": True},
+            metadata={
+                **AgentOverrides().capture_access(agent).session_metadata(),
+                "auto_title": title,
+                "auto_title_initialized": True,
+            },
             working_project_id=working_project_id,
         )
         session.begin_defer_notes()

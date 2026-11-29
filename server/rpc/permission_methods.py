@@ -14,7 +14,7 @@ Agent reads.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -191,9 +191,12 @@ async def _session_permissions(state: Any, params: JsonObject) -> JsonObject:
     agent_id, project_id = _required_agent_address(params, "agent_id")
     session_id = _optional_string(params, "session_id")
     requested = _draft_working_project(params, project_id, session_id)
+    profile = _required_string(params, "profile") if "profile" in params else None
+    if profile is not None and session_id is not None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "profile previews require a new Session.")
     try:
         summary: JsonObject = await state.runtime.chat_sessions.run_async(
-            _session_summary, state, agent_id, project_id, session_id, requested
+            _session_summary, state, agent_id, project_id, session_id, requested, profile
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -206,16 +209,27 @@ def _session_summary(
     project_id: str | None,
     session_id: str | None,
     requested: WorkingProjectChoice,
+    profile: str | None,
 ) -> JsonObject:
     runtime = state.runtime
     resolver = runtime.agent_resolver
     overrides = (
         resolver.session_overrides(SessionAddress(project_id, agent_id, session_id))
         if session_id is not None
-        else AgentOverrides()
+        else AgentOverrides(permission_profile=profile)
     )
     ceiling = overrides.ceiling()
     own = _access_choice(state, agent_id, project_id, overrides)
+    if ceiling is not None:
+        own["ceiling_revision"] = ceiling.revision
+    if (
+        session_id is not None
+        and runtime.chat_sessions.temporary_binding(
+            SessionAddress(project_id, agent_id, session_id)
+        )
+        is not None
+    ):
+        own["session_only"] = True
     try:
         agent: RuntimeAgent = resolver.resolve_agent(
             project_id,
@@ -223,6 +237,7 @@ def _session_summary(
             session_id=session_id,
             require_model=False,
             include_temporary=session_id is not None,
+            new_session_overrides=overrides if profile is not None else None,
         )
     except AgentResolutionError as error:
         if overrides.permission_profile is None or overrides.permission_profile in {
@@ -294,9 +309,20 @@ def _access_choice(
         agent_profile = (
             selected
             if isinstance(selected, str) and selected in profiles
-            else _matching_profile(agent.permission_rules, profiles)
+            else _matching_profile(agent.permission_rules, BUILTIN_PERMISSION_PROFILES)
         )
+    draft_access = (
+        AgentOverrides().capture_access(agent).session_metadata().get("agent_overrides", {})
+        if agent is not None and agent_profile is None
+        else {}
+    )
     return {
+        **(
+            {"agent_rules": draft_access["permission_rules"]}
+            if "permission_rules" in draft_access
+            else {}
+        ),
+        **({"session_only": True} if agent is None or getattr(agent, "builtin", None) else {}),
         "profiles": [
             {
                 "name": name,
@@ -311,7 +337,7 @@ def _access_choice(
 
 
 def _matching_profile(
-    rules: PermissionRules | None, profiles: dict[str, PermissionRules]
+    rules: PermissionRules | None, profiles: Mapping[str, PermissionRules]
 ) -> str | None:
     """The profile whose complete rules equal *rules*; the built-ins come first."""
     if rules is None or not rules.restricts:
@@ -354,11 +380,14 @@ async def _set_session_rules(state: Any, params: JsonObject) -> JsonObject:
     """
     _reject_unsupported(
         params,
-        {"agent_id", "session_id", "permission_rules", "profile"},
+        {"agent_id", "session_id", "permission_rules", "profile", "expected_ceiling"},
         "permissions.set_session_rules",
     )
     if current_principal() is None:
         raise RpcError("access_denied", "Only the user can change a Session's permission rules.")
+    expected_ceiling = params.get("expected_ceiling")
+    if "expected_ceiling" in params and not isinstance(expected_ceiling, str):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.expected_ceiling must be a string")
     if ("permission_rules" in params) == ("profile" in params):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params needs either permission_rules or profile")
     address = _required_session_address(params)
@@ -379,7 +408,9 @@ async def _set_session_rules(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
     try:
         overrides, cleared = await state.runtime.chat_sessions.run_async(
-            lambda: resolver.set_session_permission_rules(address, rules, profile=profile)
+            lambda: resolver.set_session_permission_rules(
+                address, rules, profile=profile, expected_ceiling=expected_ceiling
+            )
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc

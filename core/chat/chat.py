@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, ReflectionNotifier, SessionTitleNotifier
     from core.compaction import CompactionService
     from core.computers.ssh import SshDirectory
+    from core.projects import RuntimeAgent
 
 _LOGGER = get_logger("chat")
 
@@ -108,7 +109,10 @@ class _NewSession:
     def metadata(self, agent: Any, permission_ceiling: PermissionCeiling | None) -> JsonObject:
         """The metadata the Session is created with."""
         metadata = (
-            self.agent_overrides.with_ceiling(permission_ceiling).capture(agent).session_metadata()
+            self.agent_overrides.with_ceiling(permission_ceiling)
+            .capture(agent)
+            .capture_access(agent)
+            .session_metadata()
         )
         if self.fast_mode:
             metadata["fast_mode"] = True
@@ -955,6 +959,7 @@ class ChatLoop:
                     create_missing=create_missing,
                     project_id=project_id,
                     working_project_id=_stored_working_project(project_id, working_project_id),
+                    initial_agent=session_agent,
                 )
             if new_session is None:
                 await self._dependencies.sessions.run_async(
@@ -1235,6 +1240,7 @@ class ChatLoop:
         create_missing: bool,
         project_id: str | None = None,
         working_project_id: str | None = None,
+        initial_agent: RuntimeAgent | None = None,
     ) -> ChatSession:
         """Return the Session, creating a missing one in *working_project_id* on request."""
         session_manager = self._dependencies.sessions
@@ -1252,6 +1258,9 @@ class ChatLoop:
                 session_id=session_id,
                 project_id=project_id,
                 working_project_id=working_project_id,
+                metadata=AgentOverrides().capture_access(initial_agent).session_metadata()
+                if initial_agent is not None
+                else None,
             )
 
     async def preview_tool_definitions(

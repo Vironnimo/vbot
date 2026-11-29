@@ -21,7 +21,7 @@ from core.chat._run_state import RequestBuildInputs
 from core.computers.ssh import SshDirectory
 from core.database import write_bootstrap_marker
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
-from core.permissions import PermissionCeiling, PermissionRules
+from core.permissions import PermissionCeiling, PermissionRules, resolve_permission_profile
 from core.projects import (
     AgentOverrides,
     AgentResolutionError,
@@ -403,7 +403,9 @@ class StubAgentResolver:
             overrides = self.session_overrides(address)
         changes = overrides.agent_changes()
         if overrides.changes_permission_rules and getattr(agent, "builtin", None) is None:
-            changes["permission_rules"] = overrides.rules_over(agent.permission_rules)
+            changes["permission_rules"] = overrides.with_profile_rules(
+                lambda name: resolve_permission_profile(name, {})
+            ).rules_over(agent.permission_rules)
         return replace(agent, **changes) if changes else agent
 
     def _working_projects(self) -> AgentResolver:

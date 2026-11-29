@@ -35,7 +35,9 @@ class FakeResolver:
 
     def resolve_agent(self, project_id: str | None, agent_id: str, **options: Any) -> Any:
         self.resolved.append((project_id, agent_id))
-        return SimpleNamespace(id=agent_id, model="stub/model", thinking_effort=None)
+        return SimpleNamespace(
+            id=agent_id, model="stub/model", thinking_effort=None, permission_rules=None
+        )
 
     async def resolve_agent_async(
         self, project_id: str | None, agent_id: str, **options: Any

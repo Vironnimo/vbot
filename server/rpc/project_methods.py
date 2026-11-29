@@ -500,6 +500,12 @@ def _set_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, bo
             _check_reviewed_override(
                 state, params, current_project, member, field, value, clear=False
             )
+        if field in {"permission_profile", "permission_rules"} and previous_value != value:
+            _agent_resolver(state).preserve_agent_access(
+                project_id,
+                agent_id,
+                current_project.overrides.get(agent_id, {}).get("permission_profile"),
+            )
         project = _projects(state).set_override(
             project_id, agent_id, field, value, require_no_permission_profile=unbound
         )
@@ -574,6 +580,10 @@ def _clear_override_record(state: Any, params: JsonObject) -> tuple[JsonObject, 
             )
         if had_override and field in {"model", "thinking_effort"}:
             _agent_resolver(state).preserve_agent_sessions(project_id, agent_id)
+        if had_override and field in {"permission_profile", "permission_rules"}:
+            _agent_resolver(state).preserve_agent_access(
+                project_id, agent_id, current_project.overrides[agent_id].get("permission_profile")
+            )
         project = _projects(state).clear_override(project_id, agent_id, field)
     except Exception as exc:
         raise _map_expected_error(exc) from exc

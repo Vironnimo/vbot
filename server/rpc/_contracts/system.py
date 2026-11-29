@@ -385,7 +385,13 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "permissions.session",
         "query",
         params(
-            {"agent_id": _ID, "session_id": _ID, "working_project_id": nullable(_ID)}, ("agent_id",)
+            {
+                "agent_id": _ID,
+                "session_id": _ID,
+                "working_project_id": nullable(_ID),
+                "profile": _ID,
+            },
+            ("agent_id",),
         ),
         ("sessions", "agents", "settings"),
         "Describe a Session's effective rules, inherited ceilings and stored grants.",

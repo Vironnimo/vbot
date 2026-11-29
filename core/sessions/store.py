@@ -530,6 +530,19 @@ class SessionStore:
             )
         )
 
+    def inherited_access_agents(self) -> list[tuple[str | None, str]]:
+        return self._read(_store_mutations.inherited_access_agents)
+
+    def capture_missing_access(
+        self, project_id: str | None, agent_id: str, bind: Callable[[JsonObject], None]
+    ) -> None:
+        """Bind inherited access for live and individually archived Sessions."""
+        self._execute_write(
+            lambda connection: _store_mutations.capture_missing_access(
+                connection, project_id, agent_id, bind
+            )
+        )
+
     def retarget_metadata_value(
         self,
         agent_id: str,

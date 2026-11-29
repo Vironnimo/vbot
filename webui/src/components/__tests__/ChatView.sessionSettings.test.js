@@ -9,6 +9,7 @@ import {
   findNewSessionButton,
   flushSync,
   getSessionMock,
+  getSessionPermissionsMock,
   handledCommand,
   listedSessions,
   openSessionList,
@@ -156,6 +157,135 @@ describe('ChatView Session settings', () => {
     fast_mode: true,
     wire_profiles: { subscription: { fast_mode: true } },
   };
+
+  it.each([false, true])(
+    'uses the chosen access from the first send (Session only: %s)',
+    async (sessionOnly) => {
+      const agent = createAgent({
+        current_session_id: '',
+        permission_profile: 'restricted',
+      });
+      const base = settingsRpcMock({
+        agents: [agent],
+        streamHandler: () => ({
+          ...runningRun('first-run'),
+          session_id: 'first-session',
+        }),
+      });
+      const write = Promise.withResolvers();
+      getSessionPermissionsMock.mockImplementation(async (params) => ({
+        profiles: [
+          { name: 'restricted', restricted: true },
+          { name: 'full_access', restricted: false },
+        ],
+        agent_profile: agent.permission_profile,
+        session_profile: params.profile ?? null,
+        restricted:
+          (params.profile ?? agent.permission_profile) === 'restricted',
+      }));
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === 'agent.update') await write.promise;
+        return base(method, params);
+      });
+      await chat.mountChat({}, { ready: null });
+      const full = '[data-access-choice="profile:full_access"]';
+      await waitForCondition(() => document.querySelector(full));
+      if (sessionOnly)
+        document
+          .querySelector('.session-permissions-card__scope input')
+          .click();
+      document.querySelector(full).click();
+      flushSync();
+      sendComposerMessage('First');
+      await settle();
+      if (!sessionOnly) expect(rpcCalls('chat.stream')).toEqual([]);
+      write.resolve();
+      await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+      expect(rpcCalls('chat.stream')[0].new_session.permission_profile).toBe(
+        'full_access',
+      );
+      expect(agent.permission_profile).toBe(
+        sessionOnly ? 'restricted' : 'full_access',
+      );
+      expect(rpcCalls('permissions.set_session_rules')).toEqual([]);
+      await waitForCondition(() => readOnlyProject() !== null);
+      findNewSessionButton().click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          document
+            .querySelector('[data-session-permissions]')
+            ?.getAttribute('data-session-permissions') ===
+          (sessionOnly ? 'restricted' : 'full'),
+      );
+      sendComposerMessage('Next');
+      await waitForCondition(() => rpcCalls('chat.stream').length === 2);
+      expect(rpcCalls('chat.stream')[1].new_session.permission_profile).toBe(
+        sessionOnly ? 'restricted' : 'full_access',
+      );
+    },
+  );
+
+  it('waits for the new draft access before submitting after an Agent change', async () => {
+    const fresh = Promise.withResolvers();
+    const agents = [createAgent({ current_session_id: '' })];
+    let current = { agent_profile: 'full_access' };
+    getSessionPermissionsMock.mockImplementation(() =>
+      Promise.resolve(current),
+    );
+    rpcMock.mockImplementation(
+      settingsRpcMock({
+        agents,
+        streamHandler: () => ({
+          ...runningRun('run-first'),
+          session_id: 'first',
+        }),
+      }),
+    );
+    await chat.mountChat({}, { ready: null });
+    await waitForCondition(() =>
+      document.querySelector('[data-session-permissions="full"]'),
+    );
+    sendComposerMessage('First');
+    await waitForCondition(() => readOnlyProject() !== null);
+    current = fresh.promise;
+    findNewSessionButton().click();
+    flushSync();
+    sendComposerMessage('After the external change');
+    await settle();
+    expect(rpcCalls('chat.stream')).toHaveLength(1);
+    fresh.resolve({ agent_profile: 'restricted', restricted: true });
+    await waitForCondition(() => rpcCalls('chat.stream').length === 2);
+    expect(rpcCalls('chat.stream')[1].new_session.permission_profile).toBe(
+      'restricted',
+    );
+  });
+
+  it('retries a failed Agent write without applying the Session choice a second time', async () => {
+    const base = settingsRpcMock();
+    let fail = true;
+    getSessionPermissionsMock.mockResolvedValue({
+      profiles: [{ name: 'full_access', restricted: false }],
+      agent_profile: 'restricted',
+    });
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'permissions.set_session_rules') return {};
+      if (method === 'agent.update' && fail)
+        throw new Error('Agent write failed');
+      return base(method, params);
+    });
+    await chat.mountChat({});
+    const full = '[data-access-choice="profile:full_access"]';
+    await waitForCondition(() => document.querySelector(full));
+    document.querySelector(full).click();
+    await waitForCondition(() => rpcCalls('agent.update').length === 1);
+    expect(rpcCalls('permissions.set_session_rules')).toHaveLength(1);
+    fail = false;
+    sendComposerMessage('Retry the remaining setting');
+    await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+    expect(rpcCalls('agent.update')).toHaveLength(2);
+    expect(rpcCalls('permissions.set_session_rules')).toHaveLength(1);
+  });
 
   it('starts a new chat in Standard and submits Fast only for the chosen draft', async () => {
     rpcMock.mockImplementation(
@@ -522,8 +652,13 @@ describe('ChatView Session settings', () => {
       'creates its Session from the submitted choices for %s',
       async (_case, projectLabel, projectId, editWhilePending) => {
         const listing = Promise.withResolvers();
+        const alpha = draftAgent({ permission_profile: 'restricted' });
+        getSessionPermissionsMock.mockImplementation(async () => ({
+          profiles: [{ name: 'full_access', restricted: false }],
+          agent_profile: alpha.permission_profile,
+        }));
         const base = settingsRpcMock({
-          agents: [draftAgent(), draftAgent({ id: 'beta', name: 'Beta' })],
+          agents: [alpha, draftAgent({ id: 'beta', name: 'Beta' })],
           streamHandler: ({ content }) => ({
             ...runningRun('run-first'),
             session_id:
@@ -558,6 +693,9 @@ describe('ChatView Session settings', () => {
         if (editWhilePending) {
           await waitForCondition(() => rpcCalls('files.list').length > 0);
           expect(rpcCalls('chat.stream')).toEqual([]);
+          document
+            .querySelector('[data-access-choice="profile:full_access"]')
+            .click();
           await choose('Project', 'vBot');
           await choose('Model', SONNET);
           expect(pickerText('Thinking effort')).toBe('high');
@@ -587,6 +725,7 @@ describe('ChatView Session settings', () => {
             agent_id: 'alpha',
             new_session: {
               working_project_id: projectId,
+              permission_profile: 'restricted',
               agent_overrides: { model: R1, thinking_effort: 'max' },
             },
           }),
@@ -617,6 +756,7 @@ describe('ChatView Session settings', () => {
           await waitForCondition(() => rpcCalls('chat.stream').length === 2);
           expect(rpcCalls('chat.stream')[1].new_session).toEqual({
             working_project_id: 'vbot',
+            permission_profile: 'full_access',
             agent_overrides: { model: SONNET, thinking_effort: 'high' },
           });
         }
