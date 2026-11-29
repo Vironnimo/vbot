@@ -9,8 +9,9 @@ import json
 import sys
 import threading
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -359,13 +360,16 @@ def _await_pending_registers(pending: list[tuple[ExtensionRecord, Any]]) -> None
     for record, coro in pending:
         try:
             _run_coroutine_to_completion(
-                _finish_registration(record.name, coro), _ASYNC_REGISTER_TIMEOUT_SECONDS
+                _finish_registration(record.name, coro, private_loop=True),
+                _ASYNC_REGISTER_TIMEOUT_SECONDS,
+                registration_name=record.name,
             )
         except _AsyncRegisterTimeoutError as exc:
             _LOGGER.error("Extension %r %s", record.name, exc)
             record.status = "failed"
             record.error = str(exc)
         except (Exception, asyncio.CancelledError) as exc:
+            coro.close()
             _LOGGER.error(
                 "Extension %r async register() raised: %s", record.name, exc, exc_info=True
             )
@@ -373,28 +377,40 @@ def _await_pending_registers(pending: list[tuple[ExtensionRecord, Any]]) -> None
             record.error = f"async register() raised: {str(exc) or type(exc).__name__}"
 
 
-async def _finish_registration(name: str, coro: Any) -> None:
-    # asyncio propagates SystemExit out of a Task's step before a waiter can
-    # inspect its result. Translate it inside the Extension's own Task.
+@contextmanager
+def _async_registration(name: str | None) -> Iterator[None]:
+    if name is None:
+        yield
+        return
     with _registering_lock:
         if name in _async_registering:
-            coro.close()
             raise RuntimeError("A previous registration is still running")
         _async_registering.add(name)
     try:
-        with extension_task_context(name):
-            await coro
-    except SystemExit as exc:
-        raise RuntimeError("Extension registration called sys.exit()") from exc
+        yield
     finally:
         with _registering_lock:
             _async_registering.discard(name)
 
 
-def _detach_register_task(task: asyncio.Task[None], record: ExtensionRecord) -> None:
+async def _finish_registration(name: str, coro: Any, *, private_loop: bool = False) -> None:
+    try:
+        # A private loop holds the owner through asyncio.run's shutdown as well.
+        with _async_registration(None if private_loop else name), extension_task_context(name):
+            await coro
+    except SystemExit as exc:
+        raise RuntimeError("Extension registration called sys.exit()") from exc
+    finally:
+        if inspect.getcoroutinestate(coro) == inspect.CORO_CREATED:
+            coro.close()
+
+
+def _detach_register_task(task: asyncio.Task[None], record: ExtensionRecord, coro: Any) -> None:
     """Request cancellation of abandoned registration work and keep it observable."""
     detach_extension_task(task, extension_name=record.name, description="register()")
     task.cancel()
+    if inspect.getcoroutinestate(coro) == inspect.CORO_CREATED:
+        coro.close()
 
 
 async def _await_pending_registers_async(pending: list[tuple[ExtensionRecord, Any]]) -> None:
@@ -415,7 +431,7 @@ async def _await_pending_registers_async(pending: list[tuple[ExtensionRecord, An
         try:
             done, _ = await asyncio.wait({task}, timeout=_ASYNC_REGISTER_TIMEOUT_SECONDS)
         except asyncio.CancelledError:
-            _detach_register_task(task, record)
+            _detach_register_task(task, record, coro)
             for _, unstarted in pending[index + 1 :]:
                 unstarted.close()
             raise
@@ -424,7 +440,7 @@ async def _await_pending_registers_async(pending: list[tuple[ExtensionRecord, An
             _LOGGER.error("Extension %r %s", record.name, message)
             record.status = "failed"
             record.error = message
-            _detach_register_task(task, record)
+            _detach_register_task(task, record, coro)
             continue
         try:
             # The child is complete: its cancellation is a registration failure,
@@ -438,7 +454,9 @@ async def _await_pending_registers_async(pending: list[tuple[ExtensionRecord, An
             record.error = f"async register() raised: {str(exc) or type(exc).__name__}"
 
 
-def _run_coroutine_to_completion(coro: Any, timeout_seconds: float | None = None) -> None:
+def _run_coroutine_to_completion(
+    coro: Any, timeout_seconds: float | None = None, *, registration_name: str | None = None
+) -> None:
     """Run *coro* on a private loop, enforcing a hard deadline when supplied.
 
     A timed daemon worker is required even when this thread has no running loop:
@@ -468,8 +486,10 @@ def _run_coroutine_to_completion(coro: Any, timeout_seconds: float | None = None
 
     def _runner() -> None:
         try:
-            asyncio.run(_drive_coroutine())
+            with _async_registration(registration_name):
+                asyncio.run(_drive_coroutine())
         except BaseException as exc:  # surfaced to the caller's thread
+            coro.close()
             error.append(exc)
 
     thread = threading.Thread(
@@ -477,7 +497,11 @@ def _run_coroutine_to_completion(coro: Any, timeout_seconds: float | None = None
         name="vbot-extension-async",
         daemon=timeout_seconds is not None,
     )
-    thread.start()
+    try:
+        thread.start()
+    except BaseException:
+        coro.close()
+        raise
     thread.join(timeout_seconds)
     if thread.is_alive():
         with worker_state_lock:

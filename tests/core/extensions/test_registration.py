@@ -90,14 +90,24 @@ async def test_async_register_completes_before_declarations_apply(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("loader", _LOADERS)
+@pytest.mark.parametrize(
+    ("loader", "waiting_in_cleanup"),
+    [("load", False), ("aload", False), ("load", True)],
+)
 async def test_register_timeout_fails_only_that_extension_and_detaches_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str, waiting_in_cleanup: bool
 ) -> None:
     monkeypatch.setattr(extension_loading, "_ASYNC_REGISTER_TIMEOUT_SECONDS", 0.05)
     root = tmp_path / "extensions"
     marker = tmp_path / "marker.txt"
-    write_extension(root, "hanging", _HANGING_SOURCE)
+    source = _HANGING_SOURCE
+    if waiting_in_cleanup:
+        source = source.replace("async def register(api):", "async def background():") + (
+            "async def register(api):\n"
+            "    asyncio.create_task(background())\n"
+            "    await asyncio.sleep(0)\n"
+        )
+    write_extension(root, "hanging", source)
     write_extension(root, "healthy", marker_source(marker, "healthy"))
 
     registry = await _load(loader, root)
