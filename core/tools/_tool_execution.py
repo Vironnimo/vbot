@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import weakref
 from collections.abc import Awaitable, Sequence
 from functools import partial
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from core.computers import normalize_execution
 from core.tools._tool_context import (
@@ -32,29 +31,22 @@ if TYPE_CHECKING:
 DEFAULT_TOOL_CONCURRENCY_LIMIT = 500
 
 
-class _ExecutionSlots:
-    """Release both Tool slots while waiting for an operator decision."""
+class _BatchSlot:
+    """Let a sibling in this batch run while a Tool waits for an operator decision."""
 
-    def __init__(self, per_run: asyncio.Semaphore, global_slot: asyncio.Semaphore | None) -> None:
-        self._per_run = per_run
-        self._global = global_slot
+    def __init__(self, semaphore: asyncio.Semaphore) -> None:
+        self._semaphore = semaphore
         self._held = False
         self._closed = False
         self._waiters = 0
         self._resuming: asyncio.Task[None] | None = None
 
-    async def __aenter__(self) -> _ExecutionSlots:
+    async def __aenter__(self) -> _BatchSlot:
         await self._acquire()
         return self
 
     async def _acquire(self) -> None:
-        await self._per_run.acquire()
-        try:
-            if self._global is not None:
-                await self._global.acquire()
-        except BaseException:
-            self._per_run.release()
-            raise
+        await self._semaphore.acquire()
         self._held = True
 
     async def __aexit__(self, *args: object) -> None:
@@ -67,9 +59,7 @@ class _ExecutionSlots:
 
     def _release(self) -> None:
         if self._held:
-            if self._global is not None:
-                self._global.release()
-            self._per_run.release()
+            self._semaphore.release()
             self._held = False
 
     async def wait[T](self, pending: Awaitable[T]) -> T:
@@ -103,25 +93,17 @@ class _ExecutionSlots:
 class ToolExecutor:
     """Schedule concurrent Tool groups around explicit serial barriers."""
 
-    _global_semaphores: ClassVar[
-        weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]]
-    ] = weakref.WeakKeyDictionary()
-
     def __init__(
         self,
         registry: ToolRegistry,
         *,
         per_run_limit: int = DEFAULT_TOOL_CONCURRENCY_LIMIT,
-        global_limit: int = DEFAULT_TOOL_CONCURRENCY_LIMIT,
     ) -> None:
         if per_run_limit < 1:
             raise ValueError("Per-run tool concurrency limit must be at least 1")
-        if global_limit < 1:
-            raise ValueError("Global tool concurrency limit must be at least 1")
 
         self._registry = registry
         self._per_run_limit = per_run_limit
-        self._global_limit = global_limit
 
     async def execute_many(
         self,
@@ -154,10 +136,7 @@ class ToolExecutor:
         config: ToolExecutionConfig,
         per_run_semaphore: asyncio.Semaphore,
     ) -> JsonObject:
-        needs_slot = self._registry.requires_execution_slot(tool_call.name)
-        global_slot = self._get_global_semaphore() if needs_slot else None
-        slots = _ExecutionSlots(per_run_semaphore, global_slot)
-        async with slots:
+        async with _BatchSlot(per_run_semaphore) as slot:
             # Per-call cancel hooks close over tool_call.id so concurrent sibling
             # tool calls in one execution group each register/inspect their own id.
             cancel_registration_hook, cancel_check_hook = _build_per_call_cancel_hooks(
@@ -203,7 +182,7 @@ class ToolExecutor:
                 permissions=config.permissions,
                 approval_hook=config.approval_hook,
                 approval_refresh_hook=config.approval_refresh_hook,
-                approval_wait_hook=slots.wait,
+                approval_wait_hook=slot.wait,
                 execution=normalize_execution(config.execution),
                 reply_surface=config.reply_surface,
                 emit_hook=config.emit_hook,
@@ -241,15 +220,6 @@ class ToolExecutor:
                 change_tracker=config.change_tracker,
             )
             return await self._dispatch_with_envelope(context, tool_call, config.allowed_tools)
-
-    def _get_global_semaphore(self) -> asyncio.Semaphore:
-        loop = asyncio.get_running_loop()
-        loop_semaphores = self._global_semaphores.setdefault(loop, {})
-        semaphore = loop_semaphores.get(self._global_limit)
-        if semaphore is None:
-            semaphore = asyncio.Semaphore(self._global_limit)
-            loop_semaphores[self._global_limit] = semaphore
-        return semaphore
 
     async def _dispatch_with_envelope(
         self,

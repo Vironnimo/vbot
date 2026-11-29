@@ -46,6 +46,10 @@ the host supplies private wiring. Other declared constructors remain callable.
 
 ## Version contract and migration from API 31
 
+Tool batches have independent execution capacity. The host accepts the legacy
+`Tool.execution_slot_required` field for compatibility. Its value has no effect
+on scheduling.
+
 The SDK version is `43.0.0`, and `API_VERSION` describes the SDK's server contract.
 Declare `"api_version": 43` in `extension.json` for Extensions using the new
 contract; the host refuses newer requirements before registration. Existing API

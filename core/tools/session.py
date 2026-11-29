@@ -161,7 +161,6 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
         SESSION_TOOL_PARAMETERS,
         handle,
         summary="Coordinate with Sessions in your Working Project.",
-        execution_slot_required=False,
         open_input_schema=True,
         argument_normalizer=_normalize,
         result_schema={"type": "object"},

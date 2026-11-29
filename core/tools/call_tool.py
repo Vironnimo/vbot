@@ -91,7 +91,6 @@ def register_call_tool(registry: ToolRegistry) -> None:
         internal=True,
         parallel_safe=False,
         scheduling_target=_target_name,
-        execution_slot_required=False,
         display=ToolDisplay(summary_builder=lambda arguments: str(arguments.get("name", ""))),
         open_input_schema=True,
         argument_normalizer=_normalized,

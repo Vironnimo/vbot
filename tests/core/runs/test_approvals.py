@@ -86,7 +86,7 @@ async def test_waiting_approval_releases_execution_slots() -> None:
         preflight=preflight,
     )
     config = make_execution_config(approval_hook=approval)
-    batch = ToolExecutor(registry, per_run_limit=1, global_limit=1).start_batch(config)
+    batch = ToolExecutor(registry, per_run_limit=1).start_batch(config)
     batch.add(ToolCall(id="one", name="probe", arguments={"wait": True}))
     await started.wait()
     batch.add(ToolCall(id="two", name="probe", arguments={"wait": False}))
@@ -123,10 +123,9 @@ async def test_background_approval_outlives_the_shells_execution_slot(handoff: s
         return True
 
     registry.register("probe", "Probe.", {"type": "object"}, handler)
-    executor = ToolExecutor(registry, per_run_limit=1, global_limit=1)
+    executor = ToolExecutor(registry, per_run_limit=1)
     config = make_execution_config()
     shell = executor.start_batch(config)
-    sibling = executor.start_batch(config)
     shell.add(ToolCall(id="shell", name="probe", arguments={}))
     context = await shell_context
     if handoff == "before_review":
@@ -135,12 +134,12 @@ async def test_background_approval_outlives_the_shells_execution_slot(handoff: s
     review = asyncio.create_task(context.approval_wait_hook(decision()))
     try:
         await requested.wait()
-        sibling.add(ToolCall(id="occupy", name="probe", arguments={}))
+        shell.add(ToolCall(id="occupy", name="probe", arguments={}))
         await asyncio.wait_for(sibling_started.wait(), timeout=1)
         if handoff == "while_resuming":
             answer.set()
             await answered.wait()
-            # The decision is ready but the sibling still owns the only global slot.
+            # The decision is ready but the sibling still owns the batch's only slot.
             await asyncio.sleep(0)
             assert not review.done()
         shell_exits.set()
@@ -153,9 +152,8 @@ async def test_background_approval_outlives_the_shells_execution_slot(handoff: s
         review.cancel()
         await asyncio.gather(review, return_exceptions=True)
         await shell.aclose()
-        await sibling.aclose()
     shell.add(ToolCall(id="next", name="probe", arguments={}))
-    assert (await asyncio.wait_for(shell.result(1), timeout=1))["ok"]
+    assert (await asyncio.wait_for(shell.result(2), timeout=1))["ok"]
 
 
 @pytest.mark.asyncio
@@ -405,7 +403,7 @@ async def test_cancellation_while_approved_call_reacquires_slot_is_local() -> No
         tool_call_cancel_registrar=run.register_tool_cancel,
         tool_call_cancel_check=run.tool_call_cancelled,
     )
-    batch = ToolExecutor(registry, per_run_limit=1, global_limit=1).start_batch(config)
+    batch = ToolExecutor(registry, per_run_limit=1).start_batch(config)
     run.begin_tool_call("one")
     run.begin_tool_call("two")
     batch.add(ToolCall(id="one", name="probe", arguments={"wait": True}))

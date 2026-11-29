@@ -6,7 +6,7 @@ Runs a fresh Python program that calls the current Run's allowed Tools and proce
 
 `core/tools/execute_code.py` owns the Tool definition, argument reading, process admission and result/display projection. `_code_process.py` owns one child process, its authenticated loopback bridge, bounded output and cleanup; `_code_worker.py` is the standard-library child; `_code_client.py` is copied beside each program as the importable `vbot_tools.py` client. The child imports no vBot runtime. Chat's `core/chat/_programmatic_tools.py` owns nested dispatch and durable child activity; its shared contract lives in `tools/registry-dispatch.md` -> ToolContext.
 
-The Tool follows `bash` activation (the Model name is `powershell` on Windows), belongs to the execution family, and also checks that the current Run can call that shell Tool. Its definition follows the ordinary On-demand Tool policy; there is no separate catalog or System Prompt block. The outer call is a scheduling barrier and holds no execution slot while its children use normal slots, avoiding a parent waiting for capacity it occupies itself.
+The Tool follows `bash` activation (the Model name is `powershell` on Windows), belongs to the execution family, and also checks that the current Run can call that shell Tool. Its definition follows the ordinary On-demand Tool policy; there is no separate catalog or System Prompt block. The outer call is a scheduling barrier in its batch. Chat dispatches its children in a separate batch so they can run while their parent waits.
 
 ## Program and client contract
 

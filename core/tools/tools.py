@@ -429,7 +429,6 @@ class ToolRegistry:
         result_schema: JsonObject | None = None,
         parallel_safe: bool = True,
         scheduling_target: Callable[[Any], str | None] | None = None,
-        execution_slot_required: bool = True,
         open_input_schema: bool = False,
         unadvertised_parameters: JsonObject | None = None,
         handler_validates_arguments: bool = False,
@@ -503,7 +502,6 @@ class ToolRegistry:
             extension=extension,
             parallel_safe=parallel_safe,
             scheduling_target=scheduling_target,
-            execution_slot_required=execution_slot_required,
             open_input_schema=open_input_schema,
             unadvertised_parameters=unadvertised_parameters,
             handler_validates_arguments=handler_validates_arguments,
@@ -649,11 +647,6 @@ class ToolRegistry:
             else self._tools.get(called_tool_name(target_name, self._tools, registered=self._tools))
         )
         return target is not None and target.scheduling_target is None and target.parallel_safe
-
-    def requires_execution_slot(self, name: str) -> bool:
-        """Keep child-Run coordinators outside the leaf execution semaphore."""
-        tool = self._tools.get(name)
-        return tool is None or tool.execution_slot_required
 
     def schema_fingerprint(self, name: str) -> str:
         """Return the deterministic canonical schema fingerprint for a Tool."""
