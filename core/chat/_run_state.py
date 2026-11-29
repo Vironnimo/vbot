@@ -317,7 +317,7 @@ def report_subagent_user_input(
     if dependencies.subagent_reply_to_user is not None:
         try:
             dependencies.subagent_reply_to_user(session.address, message_id, session.generation_id)
-        except Exception:
+        except Exception, asyncio.CancelledError:
             _LOGGER.warning(
                 "Sub-Agent reply destination report failed for %s", session.address, exc_info=True
             )

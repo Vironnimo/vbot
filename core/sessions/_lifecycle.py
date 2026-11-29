@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -333,7 +334,7 @@ class SessionLifecycle:
         for callback in list(callbacks):
             try:
                 callback(address, *args)
-            except Exception:
+            except Exception, asyncio.CancelledError:
                 _LOGGER.exception(
                     "Session callback failed (event=%s agent=%s%s session=%s)",
                     event,

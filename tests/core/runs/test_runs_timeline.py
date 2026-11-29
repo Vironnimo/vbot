@@ -472,6 +472,11 @@ def test_terminal_status_settles_only_unfinished_calls(status: str, expected: st
     assert [item["status"] for item in run["items"]] == ["success", expected]
     assert not any(item.get("streaming") for item in run["items"])
 
+    # An optional timing projection from a different executor may be unreadable.
+    replay = RunTimeline("run")
+    emit(replay, f"run_{status}", {"status": status, "timing": "unavailable"})
+    assert block(replay)["status"] == status
+
 
 def test_interruption_preserves_partial_reasoning_and_drops_unexecuted_tool_preview() -> None:
     timeline = RunTimeline("run")

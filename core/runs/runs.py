@@ -1291,7 +1291,7 @@ class ChatRunManager:
                     queue_item_id=item.item_id,
                     admission=item.admission,
                 )
-            except Exception as error:
+            except (Exception, asyncio.CancelledError) as error:
                 if not isinstance(error, RunAdmissionBlockedError):
                     _LOGGER.exception(
                         "Queued Run could not start (agent=%s session=%s item=%s)",
@@ -1303,7 +1303,7 @@ class ChatRunManager:
                 if item.admission.accessor_input_id is not None and withdraw is not None:
                     try:
                         await withdraw(address, item.admission.accessor_input_id)
-                    except Exception:
+                    except Exception, asyncio.CancelledError:
                         _LOGGER.exception(
                             "Queue receipt withdrawal failed (agent=%s session=%s item=%s)",
                             address.agent_id,

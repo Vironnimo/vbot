@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from core.database.errors import DatabaseUnavailableError
 from core.runs import RunStatus
 from core.sessions._types import (
     JsonObject,
@@ -14,6 +15,7 @@ from core.sessions._types import (
 )
 from core.sessions.store import SessionStore
 from core.utils.logging import get_logger
+from core.utils.retry import sleep_for_retry
 
 if TYPE_CHECKING:
     from core.runs import Run
@@ -77,7 +79,14 @@ class SessionRunPersistence:
             ),
             history_edit=run.history_edit,
         )
-        await self._store.run_async(self._admit, address, admission)
+        try:
+            await self._store.run_async(self._admit, address, admission)
+        except DatabaseUnavailableError:
+            # Re-admitting this exact Run and receipt is idempotent, even after
+            # a lost acknowledgement. No executor has run yet.
+            _LOGGER.warning("Retrying Session admission after storage failure (run=%s)", run.id)
+            await sleep_for_retry(0)
+            await self._store.run_async(self._admit, address, admission)
 
     def _admit(self, address: SessionAddress, admission: SessionRunAdmission) -> None:
         for run_id in self._store.execution.admit_run(address, admission):

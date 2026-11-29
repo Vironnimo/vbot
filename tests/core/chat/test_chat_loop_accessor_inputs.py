@@ -16,6 +16,7 @@ from core.chat.errors import ChatError, QueueItemSteeringError
 from core.chat.messages import ChatMessage, ReplySurface
 from core.chat.session_peers import SessionPeers
 from core.computers.ssh import SshDirectory
+from core.database.errors import DatabaseUnavailableError
 from core.projects import AgentOverrides, ProjectStore
 from core.runs import ChatRunManager, RunAdmission, RunCancelledError, RunKind
 from core.sessions import ChatSession
@@ -64,6 +65,7 @@ async def _harness(data_dir, adapter):
     runtime.chat_runs = ChatRunManager(
         persistence=runtime.chat_sessions,
         input_withdrawer=runtime.chat_sessions.remove_accessor_input_async,
+        unadmitted_input_withdrawer=runtime.chat_sessions.withdraw_unadmitted_accessor_input,
     )
     runtime.chat_run_manager = runtime.chat_runs
     runtime.timelines = RunTimelines(runtime.chat_runs)
@@ -148,6 +150,73 @@ async def test_retried_new_session_input_reuses_the_session_and_run(tmp_path):
         assert len([message for message in history if message.role == "user"]) == 1
         assert "sent snapshot" in str(history)
         assert len(adapter.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["lost-ack", "still-unavailable"])
+async def test_storage_admission_retry_preserves_input_and_allows_other_sessions(
+    tmp_path, monkeypatch, failure
+):
+    async with _harness(tmp_path, StubAdapter([{"content": "done"}] * 2)) as (runtime, loop):
+        sessions = runtime.chat_sessions
+        waiting = sessions.create("coder")
+        other = sessions.create("coder")
+        admit = sessions._store.execution.admit_run
+        attempted = []
+        retrying, release = asyncio.Event(), asyncio.Event()
+
+        def failing_admit(address, admission):
+            if address == waiting.address:
+                attempted.append(admission.run_id)
+                if failure == "still-unavailable":
+                    raise DatabaseUnavailableError("write unavailable")
+                if len(attempted) == 1:
+                    admit(address, admission)
+                    raise DatabaseUnavailableError("acknowledgement lost")
+            return admit(address, admission)
+
+        async def hold_retry(_attempt):
+            retrying.set()
+            await release.wait()
+
+        monkeypatch.setattr(sessions._store.execution, "admit_run", failing_admit)
+        monkeypatch.setattr("core.sessions._run_persistence.sleep_for_retry", hold_retry)
+        pending = asyncio.create_task(_submit(loop, "saved", "original", session_id=waiting.id))
+        try:
+            await asyncio.wait_for(retrying.wait(), 1)
+            independent = await asyncio.wait_for(
+                _submit(loop, "other", "unrelated", session_id=other.id), 1
+            )
+            await independent.run.wait()
+        finally:
+            release.set()
+        if failure == "still-unavailable":
+            with pytest.raises(DatabaseUnavailableError):
+                await pending
+            with sqlite3.connect(sessions._store.path) as db:
+                [(data, carrier)] = db.execute(
+                    "SELECT p.payload_json, c.message_json FROM session_accessor_inputs i "
+                    "JOIN session_accessor_input_payloads p USING(input_key) "
+                    "JOIN session_accessor_input_carriers c USING(input_key) "
+                    "WHERE i.input_id='saved'"
+                )
+                assert (
+                    json.loads(data)["message"]["content"]
+                    == json.loads(carrier)["content"]
+                    == "original"
+                )
+            assert not waiting.run_records()
+        else:
+            first = await pending
+            await first.run.wait()
+            assert [message.content for message in waiting.load() if message.role == "user"] == [
+                "original"
+            ]
+        retry = await _submit(loop, "saved", "original", session_id=waiting.id)
+        assert retry.record.state == (
+            "unavailable" if failure == "still-unavailable" else "started"
+        )
+        assert len(attempted) == 2 and attempted[0] == attempted[1]
 
 
 @pytest.mark.asyncio

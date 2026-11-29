@@ -20,6 +20,8 @@ The bounded migration `sessions.0009_tool_invocations` imports only existing lin
 
 ## Admission and settlement
 
+If Session storage is temporarily unavailable during admission, Sessions retries once with the same Run id, owner and input receipt before the executor starts. This also covers a lost acknowledgement after the original commit.
+
 History Edit admission sets `runs.history_edit` to true. The column defaults to false for older rows. Sessions uses the flag in the fork transaction (`sessions/lineage.md` -> Fork).
 
 - Run admission (`admit_run`, via `ChatSessionManager.start_run(run)`) commits in one transaction: it requires the named live generation when `SessionRunAdmission.expected_generation_id` is set; without that expectation it may create a missing live Session, which works in `SessionRunAdmission.working_project_id` (the Run's working Project; none for a Project Session). It then inserts the running row at the current `next_seq`, records the Run kind in `session_run_kinds`, and inserts the execution owner (`run_execution_owners`, `sessions/owned-execution.md`) when the Run has one. Re-admitting a running Run with the same owner and input is a no-op; a settled or inherited Run is rejected. `create(..., run_kind=...)` and `fork(..., run_kind=...)` record the Session's Run kind in its creating write, so it is classified before its Run starts. Admission and these creation labels are the only ways a Session gains a Run kind.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,7 @@ from core.chat.messages import (
 from core.projects.projects import SshProjectAccessError
 from core.runs import USER_MESSAGE_EVENT, QueuedRunItem, Run, RunKind
 from core.sessions import SessionAddress
+from core.utils.logging import get_logger
 from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
 
 if TYPE_CHECKING:
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.sessions import TemporarySessionBinding
 
+
+_LOGGER = get_logger("chat")
 
 STEERING_SYSTEM_REMINDER = (
     "The following user message was added to your current task. "
@@ -166,7 +170,15 @@ async def persist_steering_input(
         input_origin=request.input_origin,
         sender=request.sender,
     )
-    # The answer destination commits with the input, even if cancellation races.
+    active_request = replace(
+        context.request,
+        reply_surface=request.reply_surface or context.request.reply_surface,
+        **ssh_scope_fields(
+            joined_input_authority(context.request.ssh_authority, request.ssh_authority)
+        ),
+    )
+    # Resolve the execution authority before this commit. Once it succeeds the
+    # Queue must acknowledge this input even if a downstream observer fails.
     await session.append_many_async(
         [*session.take_deferred_notes(), message],
         subagent_reply_target=reply_target,
@@ -174,13 +186,7 @@ async def persist_steering_input(
         if item.admission.accessor_input_id is not None
         else (),
     )
-    context.request = replace(
-        context.request,
-        reply_surface=request.reply_surface or context.request.reply_surface,
-        **ssh_scope_fields(
-            joined_input_authority(context.request.ssh_authority, request.ssh_authority)
-        ),
-    )
+    context.request = active_request
     if (
         not request.internal
         and not request.parent_agent_input
@@ -191,14 +197,19 @@ async def persist_steering_input(
         context.direct_user_input = True
     if reply_to_user:
         report_subagent_user_input(dependencies, session, message.id)
-    context.run.emit(
-        USER_MESSAGE_EVENT,
-        {
-            "message": _visible_message_payload(message),
-            "queue_item_id": item.item_id,
-        },
-        allow_after_cancel=True,
-    )
+    try:
+        context.run.emit(
+            USER_MESSAGE_EVENT,
+            {
+                "message": _visible_message_payload(message),
+                "queue_item_id": item.item_id,
+            },
+            allow_after_cancel=True,
+        )
+    except Exception, asyncio.CancelledError:
+        _LOGGER.warning(
+            "Steering notification failed after commit (run=%s)", context.run.id, exc_info=True
+        )
 
 
 async def rebuild_after_steering(

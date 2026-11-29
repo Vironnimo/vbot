@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from core.agents import app_chat_profile
 from core.chat._queued_input import QueuedChatInput
@@ -57,7 +58,10 @@ class AccessorInputs:
 
     def __init__(self, loop: ChatLoop) -> None:
         self.loop = loop
-        self._lock = asyncio.Lock()
+        self._input_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._session_locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._restore_lock = asyncio.Lock()
         self._restored = False
 
@@ -119,7 +123,16 @@ class AccessorInputs:
         await self.restore()
         # Once mutation begins, cancellation waits for both durable acceptance
         # and installation of its live projection. A lost response remains retryable.
-        async with self._lock:
+        # Keep exact retries atomic even if they name another Session. Different
+        # inputs to the same Session retain their admission order.
+        async with (
+            self._input_locks.setdefault(input_id, asyncio.Lock()),
+            self._session_locks.setdefault(
+                SessionAddress(project_id, agent_id, session_id), asyncio.Lock()
+            )
+            if session_id is not None
+            else nullcontext(),
+        ):
             return await settle_before_cancelling(
                 self._submit(
                     agent_id,
