@@ -42,6 +42,7 @@ MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_PENDING_CALLS = 64
 MAX_REMEMBERED_CALLS = 4096
 RETIREMENT_TIMEOUT = 10.0
+_WRITE_TIMEOUT = 15.0
 _wait_for_retirement = asyncio.wait
 _ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,79}")
 
@@ -121,6 +122,7 @@ class _Scope:
     seen: set[str] = field(default_factory=set)
     seen_order: deque[str] = field(default_factory=deque)
     connection: int = 0
+    closing: bool = False
 
 
 class ComputerSharing:
@@ -692,18 +694,19 @@ class ComputerSharing:
                         for name, allowed in grants.items()
                         if allowed and self._available[name]
                     }
-                if self._scope is not None and self._scope.origin != origin:
-                    await self._close_scope()
-                if not origin or not enabled:
-                    await self._close_scope()
-                    with self._lock:
-                        self._reloading = False
-                    self._set_connection(False, None)
-                    self._report()
-                    await self._changed.wait()
-                    continue
                 welcomes = self._welcomes
                 try:
+                    if self._scope is not None and (
+                        self._scope.closing or self._scope.origin != origin or not enabled
+                    ):
+                        await self._close_scope()
+                    if not origin or not enabled:
+                        with self._lock:
+                            self._reloading = False
+                        self._set_connection(False, None)
+                        self._report()
+                        await self._changed.wait()
+                        continue
                     identity = self._identities.computer_identity(origin, create=True)
                     assert identity is not None
                     if self._scope is not None and self._scope.identity != identity:
@@ -717,7 +720,7 @@ class ComputerSharing:
                     )
                     retry_seconds = 1.0
                 except _ServerRestartedError:
-                    await self._close_scope()
+                    scope.closing = True
                     continue
                 except Exception as error:
                     self._set_connection(False, _connection_error(error))
@@ -730,11 +733,13 @@ class ComputerSharing:
                 except TimeoutError:
                     retry_seconds = min(30.0, retry_seconds * 2)
         finally:
-            await self._close_scope()
-            self._set_connection(False, None)
-            with self._lock:
-                self._loop = None
-                self._changed = None
+            try:
+                await self._close_scope()
+            finally:
+                self._set_connection(False, None)
+                with self._lock:
+                    self._loop = None
+                    self._changed = None
 
     async def _run_connection(self, scope: _Scope, server_url: str, name: str) -> None:
         """Refresh native handlers without breaking another handler's admitted calls."""
@@ -821,17 +826,7 @@ class ComputerSharing:
             if name not in enabled
             or scope.declarations[name].identity != declarations[name].identity
         }
-        for capability in retired:
-            scope.ready.discard(capability)
-            scope.retiring[capability] = (
-                scope.handlers.pop(capability),
-                scope.declarations.pop(capability),
-            )
-        for capability, (removed, _declaration) in tuple(scope.retiring.items()):
-            if capability not in scope.retirement_tasks:
-                scope.retirement_tasks[capability] = asyncio.create_task(
-                    self._retire_handler(scope, capability, removed)
-                )
+        self._start_retirements(scope, retired)
         if scope.retirement_tasks:
             # One budget covers the entire batch. A timed-out close or admitted
             # call remains owned and quarantined; cancelling its await could hide
@@ -887,11 +882,12 @@ class ComputerSharing:
             failed = scope.handlers.pop(capability, None)
             scope.ready.discard(capability)
             scope.declarations.pop(capability, None)
-            if failed is not None:
+            if failed is not None and callable(getattr(failed, "close", None)):
                 try:
                     await failed.close()
                 except (Exception, SystemExit) as error:
                     errors[capability] += f"; close: {type(error).__name__}"
+                    scope.retiring[capability] = failed, declarations[capability]
         with self._lock:
             self._capability_errors = errors
             scope.catalog_revision = revision
@@ -902,6 +898,19 @@ class ComputerSharing:
             raise SharingError(
                 "computer_capability_unavailable", "The shared capabilities are unavailable"
             )
+
+    def _start_retirements(self, scope: _Scope, retired: set[str]) -> None:
+        for capability in retired:
+            scope.ready.discard(capability)
+            scope.retiring[capability] = (
+                scope.handlers.pop(capability),
+                scope.declarations.pop(capability),
+            )
+        for capability, (handler, _declaration) in scope.retiring.items():
+            if capability not in scope.retirement_tasks:
+                scope.retirement_tasks[capability] = asyncio.create_task(
+                    self._retire_handler(scope, capability, handler)
+                )
 
     async def _retire_handler(
         self, scope: _Scope, capability: str, handler: ExecutionHandler
@@ -918,20 +927,21 @@ class ComputerSharing:
         try:
             async with self._connector(server_url, header) as socket:
                 offered_revision = scope.catalog_revision
-                await socket.send(
-                    json.dumps(
-                        {
-                            "type": "hello",
-                            "protocol": 1,
-                            "computer_id": scope.identity.computer_id,
-                            "key": scope.identity.key,
-                            "instance_id": scope.instance_id,
-                            "name": name,
-                            "platform": sys.platform,
-                            "capabilities": sorted(scope.handlers),
-                        }
+                async with asyncio.timeout(_WRITE_TIMEOUT):
+                    await socket.send(
+                        json.dumps(
+                            {
+                                "type": "hello",
+                                "protocol": 1,
+                                "computer_id": scope.identity.computer_id,
+                                "key": scope.identity.key,
+                                "instance_id": scope.instance_id,
+                                "name": name,
+                                "platform": sys.platform,
+                                "capabilities": sorted(scope.handlers),
+                            }
+                        )
                     )
-                )
                 welcome = _message(await asyncio.wait_for(socket.recv(), timeout=10))
                 if welcome.get("type") == "error":
                     raise _refusal(welcome)
@@ -1128,9 +1138,14 @@ class ComputerSharing:
         encoded = json.dumps(message)
         if len(encoded.encode("utf-8")) > MAX_MESSAGE_BYTES:
             raise ValueError("Computer response exceeds transport limit")
-        # The receive loop reports a lost connection; a reply is never replayed.
-        with contextlib.suppress(Exception):
-            await socket.send(encoded)
+        try:
+            async with asyncio.timeout(_WRITE_TIMEOUT):
+                await socket.send(encoded)
+        except Exception:
+            # A stalled writer may still receive. End its link so the receive
+            # loop reconnects, without redirecting this reply to a new socket.
+            with contextlib.suppress(Exception):
+                await socket.close()
 
     async def _failure(self, socket: Socket, call_id: str, code: str, message: str) -> None:
         await self._send(
@@ -1182,26 +1197,29 @@ class ComputerSharing:
             return
         self._socket = None
         scope.connection += 1
-        disconnects = await asyncio.gather(
-            *(_cleanup_capability(handler.disconnected) for handler in scope.handlers.values()),
-            return_exceptions=True,
-        )
-        closed = await asyncio.gather(
-            *(_cleanup_capability(handler.close) for handler in scope.handlers.values()),
-            *(
-                scope.retirement_tasks[capability]
-                if capability in scope.retirement_tasks
-                else _cleanup_capability(handler.close)
-                for capability, (handler, _declaration) in scope.retiring.items()
-            ),
-            return_exceptions=True,
-        )
+        scope.closing = True
+        await self._disconnect_handlers(scope)
+        self._start_retirements(scope, set(scope.handlers))
+        tasks = tuple(scope.retirement_tasks.items())
+        closed = await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
+        for (capability, _), result in zip(tasks, closed, strict=True):
+            scope.retirement_tasks.pop(capability)
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "Desktop capability close failed (capability=%s error_type=%s)",
+                    capability,
+                    type(result).__name__,
+                )
+            else:
+                scope.retiring.pop(capability)
+        if scope.retiring:
+            raise SharingError(
+                "computer_capability_unavailable",
+                "Could not close the previous computer capabilities",
+            )
         if scope.calls:
             await asyncio.gather(*tuple(scope.calls), return_exceptions=True)
         self._scope = None
-        for result in (*disconnects, *closed):
-            if isinstance(result, BaseException):
-                raise result
 
     def _set_connection(self, connected: bool, error_code: str | None) -> None:
         with self._lock:

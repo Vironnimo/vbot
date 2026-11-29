@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import suppress
 from typing import Any
 
 from core.computers import ComputerError, ComputerRegistry
@@ -12,17 +13,33 @@ from core.utils.workers import cancel_and_wait, settle_before_cancelling
 from server._http_dependencies import WebSocketDisconnect
 from server.access import scope_principal
 
+_WRITE_TIMEOUT = 15.0
+
+
+async def _write(websocket: Any, message: dict[str, Any]) -> None:
+    async with asyncio.timeout(_WRITE_TIMEOUT):
+        await websocket.send_json(message)
+
+
+async def _close(websocket: Any, code: int, reason: str = "") -> None:
+    with suppress(TimeoutError):
+        async with asyncio.timeout(_WRITE_TIMEOUT):
+            await websocket.close(code=code, reason=reason)
+
 
 async def serve_computer_socket(websocket: Any, computers: ComputerRegistry) -> None:
     """Only native clients register; the existing access guard owns server admission."""
     principal = scope_principal(websocket.scope)
     if principal is None or websocket.headers.get("origin"):
-        await websocket.close(code=4403, reason="Native Desktop connection required")
+        await _close(websocket, 4403, "Native Desktop connection required")
         return
     await websocket.accept()
     try:
-        async with asyncio.timeout(10):
-            hello = await _receive(websocket)
+        try:
+            async with asyncio.timeout(10):
+                hello = await _receive(websocket)
+        except TimeoutError as error:
+            raise ValueError("Computer registration timed out") from error
         if not isinstance(hello, dict):
             raise ComputerError("computer_protocol", "Computer registration must be an object.")
         connection = await computers.connect(hello, actor=principal.actor)
@@ -43,14 +60,18 @@ async def serve_computer_socket(websocket: Any, computers: ComputerRegistry) -> 
             ended.cancel()
             await settle_before_cancelling(asyncio.gather(link, ended, return_exceptions=True))
         if close_requested:
-            await websocket.close(code=1000, reason="Computer connection closed")
+            await _close(websocket, 1000, "Computer connection closed")
     except ComputerError as error:
-        await websocket.send_json(
-            {"type": "error", "error": {"code": error.code, "message": error.message}}
-        )
-        await websocket.close(code=4403 if error.code == "computer_identity_conflict" else 1008)
-    except TimeoutError, ValueError, json.JSONDecodeError:
-        await websocket.close(code=1008, reason="Invalid computer connection message")
+        with suppress(TimeoutError):
+            await _write(
+                websocket,
+                {"type": "error", "error": {"code": error.code, "message": error.message}},
+            )
+        await _close(websocket, 4403 if error.code == "computer_identity_conflict" else 1008)
+    except TimeoutError:
+        await _close(websocket, 1011, "Computer connection write timed out")
+    except ValueError:
+        await _close(websocket, 1008, "Invalid computer connection message")
 
 
 async def _exchange(
@@ -59,7 +80,8 @@ async def _exchange(
     connection: ComputerConnection,
     registration_id: str,
 ) -> None:
-    await websocket.send_json(
+    await _write(
+        websocket,
         {
             "type": "welcome",
             "protocol": 1,
@@ -68,7 +90,7 @@ async def _exchange(
             "instance_id": connection.info.instance_id,
             "server_instance": computers.server_instance,
             "capability_updates": 1,
-        }
+        },
     )
     sender = asyncio.create_task(
         _send(websocket, connection), name=f"computer-link:{connection.info.id}"
@@ -114,4 +136,4 @@ async def _send(websocket: Any, connection: ComputerConnection) -> None:
         future = connection.pending.get(message["id"])
         if future is None or future.cancelled():
             continue
-        await websocket.send_json(message)
+        await _write(websocket, message)

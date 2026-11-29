@@ -15,6 +15,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from core.computers import ComputerError, ComputerRegistry
+from server import _computer_socket
 from server._app_lifecycle import _register_computer_change_bridge
 from server._computer_socket import serve_computer_socket
 from server.access import Principal
@@ -223,17 +224,28 @@ async def test_link_correlates_replies_to_the_computer_that_received_the_request
 
 
 @pytest.mark.asyncio
-async def test_disconnect_marks_computer_offline_and_does_not_replay_uncertain_input() -> None:
+@pytest.mark.parametrize("stalled_write", [False, True])
+async def test_disconnect_marks_computer_offline_and_does_not_replay_uncertain_input(
+    monkeypatch: pytest.MonkeyPatch, stalled_write: bool
+) -> None:
     registry = ComputerRegistry()
     try:
         async with _connected(registry) as (socket, serving):
+            if stalled_write:
+                monkeypatch.setattr(_computer_socket, "_WRITE_TIMEOUT", 0)
+                socket.call_send_gate.clear()
             call = asyncio.create_task(
                 registry.call(socket.computer_id, "terminal", "write", {"text": "one input"})
             )
-            request = await _output(socket, serving)
-            socket.incoming.put_nowait({"type": "websocket.disconnect", "code": 1006})
-            with pytest.raises(WebSocketDisconnect):
-                await serving
+            if stalled_write:
+                request = await socket.send_started.get()
+                await asyncio.wait_for(serving, timeout=2)
+                assert socket.close_codes == [1011]
+            else:
+                request = await _output(socket, serving)
+                socket.incoming.put_nowait({"type": "websocket.disconnect", "code": 1006})
+                with pytest.raises(WebSocketDisconnect):
+                    await serving
             with pytest.raises(ComputerError) as failure:
                 await call
             assert failure.value.code == "computer_connection_lost"

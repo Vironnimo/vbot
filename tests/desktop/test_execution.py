@@ -375,6 +375,50 @@ async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
 
 
 @pytest.mark.asyncio
+async def test_server_switch_retries_failed_cleanup_before_allocating_new_handlers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sharing, connections, handlers = make_sharing(tmp_path, "printer")
+    first_url, second_url = "https://one.example/", "https://two.example/"
+    sharing.set_server_url(first_url)
+    sharing.update({"printer": True}, expected_server=first_url)
+    first, second = await connections.add(), await connections.add()
+    running = asyncio.create_task(sharing.run())
+    try:
+        await asyncio.wait_for(first.outgoing.get(), timeout=2)
+        assert (await first.call("old", "status", "printer"))["ok"]
+        failed = asyncio.Event()
+        close = handlers[0].close
+
+        async def close_once_recovered() -> None:
+            if not failed.is_set():
+                failed.set()
+                raise OSError("native resource still in use")
+            await close()
+
+        async def failed_disconnect() -> None:
+            raise OSError("native connection already closed")
+
+        monkeypatch.setattr(handlers[0], "disconnected", failed_disconnect)
+        monkeypatch.setattr(handlers[0], "close", close_once_recovered)
+        sharing.set_server_url(second_url)
+        sharing.update({"printer": True}, expected_server=second_url)
+        await asyncio.wait_for(failed.wait(), timeout=2)
+        assert not handlers[0].closed
+        assert len(handlers) == 1 and second.outgoing.empty()
+        # Wake the retry backoff through a normal settings change.
+        sharing.update({"name": "New laptop name"}, expected_server=second_url)
+        assert (await asyncio.wait_for(second.outgoing.get(), timeout=2))[
+            "name"
+        ] == "New laptop name"
+        assert handlers[0].closed and len(handlers) == 2
+        assert (await second.call("new", "status", "printer"))["ok"]
+    finally:
+        sharing.close()
+        await asyncio.wait_for(running, timeout=2)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [None, RuntimeError, SystemExit])
 async def test_reconnect_waits_for_every_disconnected_handler(
     tmp_path: Path, failure: type[BaseException] | None
@@ -565,8 +609,11 @@ async def test_a_server_refusal_reports_the_servers_reason(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stalled_reply", [False, True])
 async def test_a_disconnected_call_settles_without_sending_its_reply_to_another_connection(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stalled_reply: bool,
 ) -> None:
     sharing, connections, handlers = make_sharing(tmp_path)
     url = "https://one.example/"
@@ -587,6 +634,22 @@ async def test_a_disconnected_call_settles_without_sending_its_reply_to_another_
         )
         await asyncio.wait_for(handlers[0].entered.wait(), timeout=2)
         second = await connections.add()
+        if stalled_reply:
+            closed = asyncio.Event()
+
+            async def stalled_send(_message: str) -> None:
+                await asyncio.Event().wait()
+
+            async def close_link() -> None:
+                first.incoming.put_nowait(EOFError("connection closed"))
+                first.closed = True
+                closed.set()
+
+            monkeypatch.setattr(first, "send", stalled_send)
+            monkeypatch.setattr(first, "close", close_link)
+            monkeypatch.setattr(execution, "_WRITE_TIMEOUT", 0)
+            handlers[0].release.set()
+            await asyncio.wait_for(closed.wait(), timeout=2)
         sharing.update({"name": "Reconnected"}, expected_server=url)
         await asyncio.wait_for(second.outgoing.get(), timeout=2)
         handlers[0].release.set()
@@ -883,15 +946,15 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
 
         @override
         async def close(self) -> None:
-            await super().close()
             if broken and failure == "cleanup":
                 raise OSError("private cleanup details")
+            await super().close()
 
     def custom_factory(_emit: Any) -> execution.ExecutionHandler:
         if broken and failure == "factory":
             raise ModuleNotFoundError("private import details")
         if broken and failure == "invalid_handler":
-            return cast(execution.ExecutionHandler, None)
+            return cast(execution.ExecutionHandler, object())
         handler = UnreadyCapability()
         attempted.append(handler)
         return handler
@@ -930,7 +993,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         assert status["available"] == {"terminal": True, "z_custom": False}
         assert status["capability_errors"] == {"z_custom": expected}
         assert any(state["capability_errors"] == {"z_custom": expected} for state in published)
-        assert all(handler.closed for handler in attempted)
+        assert all(handler.closed == (failure != "cleanup") for handler in attempted)
         assert not healthy.closed
 
         broken = False
@@ -940,6 +1003,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         sharing.update({"z_custom": True}, expected_server=url)
         hello = await asyncio.wait_for(recovered.outgoing.get(), timeout=2)
         assert hello["capabilities"] == ["terminal", "z_custom"]
+        assert all(handler.closed for handler in attempted[:-1])
         assert (await recovered.call("recovered", "status", "z_custom"))["ok"] is True
         assert (await recovered.call("still_retained", "status"))["result"]["count"] == 1
         assert sharing.status()["capability_errors"] == {}
