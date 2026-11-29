@@ -10,11 +10,14 @@ import sys
 import threading
 import types
 from collections.abc import Callable
+from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from core.extensions._api import ExtensionAPI
+from core.extensions._callback_tasks import extension_task_context
 from core.extensions._callbacks import detach_extension_task
 from core.extensions._declarations import (
     API_VERSION,
@@ -33,6 +36,10 @@ _LOGGER = get_logger("extensions")
 _EXTENSION_PARENT_PACKAGE = "vbot_ext"
 _MANIFEST_FILENAME = "extension.json"
 _ASYNC_REGISTER_TIMEOUT_SECONDS = 10.0
+_SYNC_REGISTER_TIMEOUT_SECONDS = 10.0
+_registering: dict[str, Future[tuple[ExtensionRecord, Any]]] = {}
+_async_registering: set[str] = set()
+_registering_lock = threading.Lock()
 
 
 class _ManifestError(Exception):
@@ -180,6 +187,99 @@ def _register_extension(
             manifest=manifest,
         )
 
+    record = ExtensionRecord(
+        name=name,
+        root_path=discovered.root_path,
+        entry_path=discovered.entry_path,
+        status="loaded",
+        manifest=manifest,
+    )
+
+    def collect() -> tuple[ExtensionRecord, Any]:
+        return _collect_declarations(
+            discovered, record, config_map, config_provider, credential_resolver
+        )
+
+    if discovered.entry_path.name == _MANIFEST_FILENAME:
+        result_record, coroutine = collect()
+    else:
+        try:
+            result_record, coroutine = _bounded_registration(name, collect)
+        except Exception as exc:
+            _LOGGER.error("Cannot register Extension %r: %s", name, exc, exc_info=True)
+            return _failed_record(discovered, str(exc) or type(exc).__name__, manifest=manifest)
+    if coroutine is not None:
+        pending.append((result_record, coroutine))
+    return result_record
+
+
+def _bounded_registration(
+    name: str, collect: Callable[[], tuple[ExtensionRecord, Any]]
+) -> tuple[ExtensionRecord, Any]:
+    """Run user import and registration off-thread with at most one outstanding copy per name."""
+    future: Future[tuple[ExtensionRecord, Any]] = Future()
+    with _registering_lock:
+        previous = _registering.get(name)
+        if name in _async_registering or (previous is not None and not previous.done()):
+            raise RuntimeError("A previous import or registration is still running")
+        _registering[name] = future
+
+    def forget() -> None:
+        with _registering_lock:
+            if _registering.get(name) is future:
+                del _registering[name]
+
+    def run() -> None:
+        try:
+            future.set_result(collect())
+        except Exception as exc:
+            future.set_exception(exc)
+        except BaseException as exc:
+            # This exception was raised in the Extension thread, not by a host signal.
+            future.set_exception(
+                RuntimeError(f"Extension registration raised {type(exc).__name__}")
+            )
+        finally:
+            forget()
+
+    def discard_late_registration(completed: Future[tuple[ExtensionRecord, Any]]) -> None:
+        if completed.exception() is None:
+            _, coroutine = completed.result()
+            if coroutine is not None:
+                coroutine.close()
+
+    context = copy_context()
+    worker = threading.Thread(
+        target=context.run, args=(run,), name=f"extension-register:{name}", daemon=True
+    )
+    try:
+        worker.start()
+    except BaseException:
+        forget()
+        raise
+    try:
+        return future.result(timeout=_SYNC_REGISTER_TIMEOUT_SECONDS)
+    except TimeoutError:
+        if future.done():
+            return future.result()
+        future.add_done_callback(discard_late_registration)
+        raise TimeoutError(
+            f"Import or register() timed out after {_SYNC_REGISTER_TIMEOUT_SECONDS:g} seconds"
+        ) from None
+    except BaseException:
+        future.add_done_callback(discard_late_registration)
+        raise
+
+
+def _collect_declarations(
+    discovered: _DiscoveredExtension,
+    record: ExtensionRecord,
+    config_map: dict[str, dict[str, Any]],
+    config_provider: Callable[[str], dict[str, Any]] | None,
+    credential_resolver: Callable[[str], str] | None,
+) -> tuple[ExtensionRecord, Any]:
+    name = discovered.name
+    manifest = record.manifest
     try:
         module = (
             _import_extension_module(discovered)
@@ -194,15 +294,7 @@ def _register_extension(
             exc,
             exc_info=True,
         )
-        return _failed_record(discovered, f"import failed: {exc}", manifest=manifest)
-
-    record = ExtensionRecord(
-        name=name,
-        root_path=discovered.root_path,
-        entry_path=discovered.entry_path,
-        status="loaded",
-        manifest=manifest,
-    )
+        return _failed_record(discovered, f"import failed: {exc}", manifest=manifest), None
 
     bound_config_provider = (lambda: config_provider(name)) if config_provider is not None else None
     api = ExtensionAPI(
@@ -227,11 +319,8 @@ def _register_extension(
         _LOGGER.error("Extension %r register() raised: %s", name, exc, exc_info=True)
         record.status = "failed"
         record.error = f"register() raised: {str(exc) or type(exc).__name__}"
-        return record
-
-    if inspect.iscoroutine(result):
-        pending.append((record, result))
-    return record
+        return record, None
+    return record, result if inspect.iscoroutine(result) else None
 
 
 def _failed_record(
@@ -270,7 +359,7 @@ def _await_pending_registers(pending: list[tuple[ExtensionRecord, Any]]) -> None
     for record, coro in pending:
         try:
             _run_coroutine_to_completion(
-                _finish_registration(coro), _ASYNC_REGISTER_TIMEOUT_SECONDS
+                _finish_registration(record.name, coro), _ASYNC_REGISTER_TIMEOUT_SECONDS
             )
         except _AsyncRegisterTimeoutError as exc:
             _LOGGER.error("Extension %r %s", record.name, exc)
@@ -284,13 +373,22 @@ def _await_pending_registers(pending: list[tuple[ExtensionRecord, Any]]) -> None
             record.error = f"async register() raised: {str(exc) or type(exc).__name__}"
 
 
-async def _finish_registration(coro: Any) -> None:
+async def _finish_registration(name: str, coro: Any) -> None:
     # asyncio propagates SystemExit out of a Task's step before a waiter can
     # inspect its result. Translate it inside the Extension's own Task.
+    with _registering_lock:
+        if name in _async_registering:
+            coro.close()
+            raise RuntimeError("A previous registration is still running")
+        _async_registering.add(name)
     try:
-        await coro
+        with extension_task_context(name):
+            await coro
     except SystemExit as exc:
         raise RuntimeError("Extension registration called sys.exit()") from exc
+    finally:
+        with _registering_lock:
+            _async_registering.discard(name)
 
 
 def _detach_register_task(task: asyncio.Task[None], record: ExtensionRecord) -> None:
@@ -312,7 +410,7 @@ async def _await_pending_registers_async(pending: list[tuple[ExtensionRecord, An
     loop = asyncio.get_running_loop()
     for index, (record, coro) in enumerate(pending):
         task = loop.create_task(
-            _finish_registration(coro), name=f"extension-register:{record.name}"
+            _finish_registration(record.name, coro), name=f"extension-register:{record.name}"
         )
         try:
             done, _ = await asyncio.wait({task}, timeout=_ASYNC_REGISTER_TIMEOUT_SECONDS)
@@ -560,7 +658,7 @@ def purge_extension_modules() -> None:
     prefix = f"{_EXTENSION_PARENT_PACKAGE}."
     for module_name in list(sys.modules):
         if module_name == _EXTENSION_PARENT_PACKAGE or module_name.startswith(prefix):
-            del sys.modules[module_name]
+            sys.modules.pop(module_name, None)
 
 
 def _import_extension_module(discovered: _DiscoveredExtension) -> types.ModuleType:
@@ -585,14 +683,15 @@ def _import_extension_module(discovered: _DiscoveredExtension) -> types.ModuleTy
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        if previous_module is None:
-            sys.modules.pop(module_name, None)
-        else:
-            sys.modules[module_name] = previous_module
+        if sys.modules.get(module_name) is module:
+            if previous_module is None:
+                sys.modules.pop(module_name, None)
+            else:
+                sys.modules[module_name] = previous_module
         raise
 
     parent_module = sys.modules.get(_EXTENSION_PARENT_PACKAGE)
-    if parent_module is not None:
+    if parent_module is not None and sys.modules.get(module_name) is module:
         setattr(parent_module, name, module)
     return module
 

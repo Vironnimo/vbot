@@ -110,11 +110,63 @@ async def test_register_timeout_fails_only_that_extension_and_detaches_it(
         # running detached instead of holding the load.
         assert await asyncio.to_thread(module.cancelled.wait, 1)
         assert not module.finished.is_set()
+        again = await _load(loader, root)
+        assert record(again, "hanging").status == "failed"
+        assert sys.modules["vbot_ext.hanging"] is module
         await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
         assert marker_lines(marker) == ["healthy"]
     finally:
         module.release.set()
     assert await asyncio.to_thread(module.finished.wait, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("loader", "phase"), [("load", "import"), ("aload", "register")])
+async def test_stalled_sync_registration_releases_loader_and_can_be_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str, phase: str
+) -> None:
+    monkeypatch.setattr(extension_loading, "_SYNC_REGISTER_TIMEOUT_SECONDS", 0.1)
+    root = tmp_path / "extensions"
+    release = threading.Event()
+    workers: list[threading.Thread] = []
+    bridge = ModuleType("sync_registration_probe")
+
+    def block(at: str) -> None:
+        if at == phase:
+            workers.append(threading.current_thread())
+            release.wait()
+
+    bridge.__dict__["block"] = block
+    monkeypatch.setitem(sys.modules, bridge.__name__, bridge)
+    write_extension(
+        root,
+        "a_slow",
+        "from sync_registration_probe import block\n"
+        "block('import')\n"
+        "def register(api):\n    block('register')\n    return late()\n"
+        "async def late():\n    raise AssertionError('abandoned registration ran')\n",
+    )
+    marker = tmp_path / "healthy.txt"
+    write_extension(root, "z_healthy", marker_source(marker, "healthy"))
+    try:
+        registry = await _load(loader, root)
+        assert record(registry, "a_slow").status == "failed"
+        await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
+        assert marker_lines(marker) == ["healthy"]
+        extension_loading.purge_extension_modules()
+        again = await _load(loader, root)
+        assert record(again, "a_slow").status == "failed"
+        assert len(workers) == 1
+    finally:
+        release.set()
+        for worker in workers:
+            await asyncio.to_thread(worker.join, 2)
+    assert not workers[0].is_alive()
+    write_extension(root, "a_slow", marker_source(marker, "repaired"))
+    repaired = await _load(loader, root)
+    assert record(repaired, "a_slow").status == "loaded"
+    await repaired.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
+    assert marker_lines(marker) == ["healthy", "repaired", "healthy"]
 
 
 @pytest.mark.asyncio
