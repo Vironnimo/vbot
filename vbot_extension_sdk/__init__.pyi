@@ -445,7 +445,11 @@ class Database:
     def writer(self) -> sqlite3.Connection: ...
     def read(self) -> contextlib.AbstractContextManager[sqlite3.Connection]: ...
     def write[Result](
-        self, operation: Callable[[sqlite3.Connection], Result], *, patience_s: float = 20.0
+        self,
+        operation: Callable[[sqlite3.Connection], Result],
+        *,
+        patience_s: float = 20.0,
+        transaction_finished: Callable[[bool], None] | None = None,
     ) -> Result: ...
     async def run_async[Result](
         self, function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any
