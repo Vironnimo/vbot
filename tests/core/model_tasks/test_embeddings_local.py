@@ -109,14 +109,19 @@ async def test_documents_yield_to_a_waiting_query_after_each_text(tmp_path: Path
         )
         assert await asyncio.to_thread(started.wait, 5)
         query = asyncio.create_task(executor.embed(GRANITE.id, ["q?"], query=True, options={}))
-        await asyncio.sleep(0)
+        next_query = asyncio.create_task(
+            executor.embed(GRANITE.id, ["q2?"], query=True, options={})
+        )
+        async with asyncio.timeout(2):
+            while len(executor._turns._queries) < 2:
+                await asyncio.sleep(0)
         assert executor.memory_status()["models"][0]["busy"]
         proceed.set()
 
-        embedded, asked = await documents, await query
+        embedded, asked, _ = await asyncio.gather(documents, query, next_query)
 
         # The query runs as soon as the running document finishes, before the rest.
-        assert FakeChild.events[1:] == [["doc one"], ["q?"], ["doc two"], ["doc three"]]
+        assert FakeChild.events[1:] == [["doc one"], ["q?"], ["doc two"], ["q2?"], ["doc three"]]
         assert FakeChild.events[0][:2] == ("load", "model_quint8_avx2.onnx")
         assert embedded.vectors == ([7.0, 1.0], [7.0, 1.0], [9.0, 1.0])
         assert (embedded.tokens, asked.tokens) == ((7, 7, 9), (2,))

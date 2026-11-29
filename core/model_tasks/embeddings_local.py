@@ -356,16 +356,18 @@ ChildFactory = Callable[[Path, Mapping[str, Any], int], _Child]
 
 
 class _Turns:
-    """Grant one exchange at a time; waiting queries go before waiting documents."""
+    """Grant one exchange at a time, alternating queued queries and document texts."""
 
     def __init__(self) -> None:
         self._busy = False
+        self._last_query = False
         self._queries: deque[asyncio.Future[None]] = deque()
         self._documents: deque[asyncio.Future[None]] = deque()
 
     async def acquire(self, *, query: bool) -> None:
         if not self._busy and not self._queries and (query or not self._documents):
             self._busy = True
+            self._last_query = query
             return
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         waiters = self._queries if query else self._documents
@@ -382,10 +384,12 @@ class _Turns:
             raise
 
     def release(self) -> None:
-        for waiters in (self._queries, self._documents):
+        for query in (not self._last_query, self._last_query):
+            waiters = self._queries if query else self._documents
             while waiters:
                 waiter = waiters.popleft()
                 if not waiter.done():
+                    self._last_query = query
                     waiter.set_result(None)
                     return
         self._busy = False
