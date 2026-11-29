@@ -247,7 +247,7 @@ class StubProjects:
     def exists(self, project_id: str) -> bool:
         return project_id in self._projects
 
-    def list(self) -> list[StubProject]:
+    def list(self, *, allow_partial: bool = False) -> list[StubProject]:
         return [self._projects[project_id] for project_id in sorted(self._projects)]
 
     def memory_workspace(self, project_id: str) -> Path:

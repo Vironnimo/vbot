@@ -261,7 +261,7 @@ async def _list_projects(state: Any, params: JsonObject) -> JsonObject:
 
 def _project_list_response(state: Any, include_scan: bool, show_ssh: bool) -> JsonObject:
     try:
-        listing = _projects(state).list_with_order()
+        listing = _projects(state).list_with_order(allow_partial=True)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return _ordered_projects_payload(state, listing, include_scan, show_ssh=show_ssh)

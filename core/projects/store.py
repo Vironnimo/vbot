@@ -339,25 +339,25 @@ class ProjectStore:
                 return False
             return True
 
-    def list(self) -> list[Project]:
+    def list(self, *, allow_partial: bool = False) -> list[Project]:
         """Return all persisted projects in the user's order (:meth:`list_with_order`)."""
-        return builtins.list(self.list_with_order().projects)
+        return builtins.list(self.list_with_order(allow_partial=allow_partial).projects)
 
-    def list_with_order(self) -> ProjectListResult:
+    def list_with_order(self, *, allow_partial: bool = False) -> ProjectListResult:
         """Return all persisted projects in the user's order, with that order's revision.
 
         Projects the stored order does not name follow in id order; without an
         order, or with an invalid one (reported by ``doctor config``), the whole
         list is in id order. A single corrupt ``project.json`` is skipped with a
         logged warning rather than aborting the whole listing. Storage failures
-        propagate so callers can distinguish an unavailable catalog from an
-        empty one.
+        propagate unless a read-only caller accepts a partial list and another
+        Anchor can be read. An unavailable catalog still fails as such.
         """
         with self._write_lock:
             order = self._load_order()
             return ProjectListResult(
                 projects=apply_order(
-                    self._list_by_id(),
+                    self._list_by_id(allow_partial=allow_partial),
                     order.project_ids if order is not None else (),
                     item_id=lambda project: project.project_id,
                 ),
@@ -414,7 +414,7 @@ class ProjectStore:
                 order_changed=True,
             )
 
-    def _list_by_id(self) -> builtins.list[Project]:
+    def _list_by_id(self, *, allow_partial: bool) -> builtins.list[Project]:
         """Every readable Project sorted by id."""
         with self._write_lock:
             projects_dir = self._data_dir / _PROJECTS_DIRNAME
@@ -422,20 +422,24 @@ class ProjectStore:
                 return []
 
             projects: list[Project] = []
+            unavailable: OSError | ProjectError | None = None
             for project_dir in sorted(projects_dir.iterdir()):
-                if not is_dir_strict(project_dir):
-                    continue
                 config_path = project_dir / _PROJECT_CONFIG_FILENAME
-                if not is_file_strict(config_path):
-                    continue
                 try:
+                    if not is_dir_strict(project_dir) or not is_file_strict(config_path):
+                        continue
                     projects.append(self._read_project(config_path))
-                except ProjectError as error:
-                    if isinstance(error.__cause__, JsonConfigValidationError) and isinstance(
-                        error.__cause__.__cause__, OSError
+                except (OSError, ProjectError) as error:
+                    if isinstance(error, OSError) or (
+                        isinstance(error.__cause__, JsonConfigValidationError)
+                        and isinstance(error.__cause__.__cause__, OSError)
                     ):
-                        raise
+                        if not allow_partial:
+                            raise
+                        unavailable = error
                     _LOGGER.warning("Skipping invalid project config %s: %s", config_path, error)
+            if unavailable is not None and not projects:
+                raise unavailable
             return sorted(projects, key=lambda project: project.project_id)
 
     def find_by_cwd(
@@ -721,7 +725,7 @@ class ProjectStore:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return ArchivedProjectPayload(None, "payload_missing")
-        except OSError, ValueError:
+        except OSError, ValueError, RecursionError:
             return ArchivedProjectPayload(None, "payload_invalid")
         version = document_version_state(raw, PROJECT_FORMAT_VERSION)
         recorded = raw.get("format_version") if isinstance(raw, dict) else None
@@ -759,7 +763,7 @@ class ProjectStore:
             try:
                 archived_document = source_config.read_bytes()
                 raw = json.loads(archived_document.decode("utf-8"))
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, RecursionError) as error:
                 raise ProjectError(f"Project restore failed: {error}") from error
             project, converted = _read_restore_config(source_config, raw)
             if project.ssh_directory is not None:
@@ -801,7 +805,7 @@ class ProjectStore:
             config = self._project_dir(target_id) / _PROJECT_CONFIG_FILENAME
             try:
                 raw = json.loads(config.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, RecursionError) as error:
                 raise ProjectError(f"Project restore failed: {error}") from error
             project, converted = _read_restore_config(config, raw)
             if project.project_id not in (source_id, target_id):

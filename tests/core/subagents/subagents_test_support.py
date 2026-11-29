@@ -328,7 +328,7 @@ class SubAgentHarness:
         self.runtime = SimpleNamespace(
             agents=agents,
             agent_resolver=self.resolver,
-            projects=SimpleNamespace(list=list, get=self.resolver.project),
+            projects=SimpleNamespace(list=lambda **_options: [], get=self.resolver.project),
             chat_sessions=self.sessions,
             chat_run_manager=self.manager,
             storage=self.storage,
