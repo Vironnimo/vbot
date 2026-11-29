@@ -18,7 +18,15 @@ from core.external_history.records import SOURCES, ExternalSession
 from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 
 _DATABASE_SUFFIXES = {".db", ".sqlite"}
-_SOURCE_READ_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError)
+_SOURCE_READ_ERRORS = (
+    OSError,
+    sqlite3.Error,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    RecursionError,
+)
 _OPENCLAW_DATABASE = "openclaw-agent.sqlite"
 
 
@@ -140,7 +148,7 @@ def _scan_sessions(source: str, root: Path) -> tuple[list[dict[str, Any]], list[
     for candidate in _transcripts(source, root, problems):
         try:
             if candidate.suffix.lower() in _DATABASE_SUFFIXES:
-                rows.extend(list_database(source, candidate))
+                rows.extend(list_database(source, candidate, problems))
             else:
                 rows.append(read_session(source, candidate).summary())
         except (ExternalHistoryError, *_SOURCE_READ_ERRORS) as exc:
