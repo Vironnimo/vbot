@@ -6,6 +6,7 @@ import {
   buildAddProjectPayload,
   normalizeDetectResult,
   buildRePointPayload,
+  hasProjectLocation,
   normalizeProject,
 } from './presentation.js';
 
@@ -25,6 +26,8 @@ export function createProjectDialogs({
   flushPendingProjects,
   loadProjects,
 }) {
+  let addSshDraft;
+  let rePointSshDraft;
   let detectTimer = null;
   let detectGeneration = 0;
 
@@ -61,6 +64,7 @@ export function createProjectDialogs({
 
   function openAdd() {
     clearDetect();
+    addSshDraft = { host: '', path: '' };
     state.addForm = createProjectAddForm();
     state.addError = '';
     state.addDetect = null;
@@ -75,6 +79,17 @@ export function createProjectDialogs({
     state.addError = '';
     clearDetect();
     flushPendingProjects();
+  }
+
+  function toggleAddSsh(enabled) {
+    if (state.addForm.ssh_directory) addSshDraft = state.addForm.ssh_directory;
+    updateAddField('ssh_directory', enabled ? addSshDraft : null);
+  }
+
+  function toggleRePointSsh(enabled) {
+    if (state.rePointSshDirectory) rePointSshDraft = state.rePointSshDirectory;
+    state.rePointSshDirectory = enabled ? rePointSshDraft : null;
+    state.rePointError = '';
   }
 
   function updateAddField(field, value) {
@@ -98,8 +113,10 @@ export function createProjectDialogs({
   }
 
   async function submitAdd() {
-    if (!state.addForm.ssh_directory && state.addForm.cwd.trim().length === 0) {
-      state.addError = t('projects.add.missingCwd');
+    if (!hasProjectLocation(state.addForm.cwd, state.addForm.ssh_directory)) {
+      state.addError = state.addForm.ssh_directory
+        ? t('computers.missingSshLocation')
+        : t('projects.add.missingCwd');
       return;
     }
     state.addingProject = true;
@@ -237,6 +254,7 @@ export function createProjectDialogs({
 
   function openRePoint(project) {
     state.rePointProject = project;
+    rePointSshDraft = { host: '', path: '' };
     state.rePointCwd = '';
     state.rePointSshDirectory = project.ssh_directory
       ? { ...project.ssh_directory }
@@ -257,8 +275,10 @@ export function createProjectDialogs({
     if (!state.rePointProject) {
       return;
     }
-    if (!state.rePointSshDirectory && state.rePointCwd.trim().length === 0) {
-      state.rePointError = t('projects.rePoint.missingCwd');
+    if (!hasProjectLocation(state.rePointCwd, state.rePointSshDirectory)) {
+      state.rePointError = state.rePointSshDirectory
+        ? t('computers.missingSshLocation')
+        : t('projects.rePoint.missingCwd');
       return;
     }
     state.rePointing = true;
@@ -296,6 +316,8 @@ export function createProjectDialogs({
     openAdd,
     closeAdd,
     updateAddField,
+    toggleAddSsh,
+    toggleRePointSsh,
     submitAdd,
     openRemove,
     cancelRemove,

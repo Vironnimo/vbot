@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from textual.widgets import TextArea
 
+from cli.formatting import ssh_location
 from cli.tui import agent_secrets
 from cli.tui.dialogs import Picker, TextDialog
 from cli.tui.drafts import (
@@ -122,14 +123,24 @@ class SubmissionController:
     async def restore(self) -> None:
         self.app.navigation.save_view()
         choices: list[tuple[str, tuple[str, str]]] = []
+        project_locations = {
+            row["project_id"]: ssh_location(row.get("ssh_directory"))
+            for row in self.app.navigation.projects
+        }
+
+        def label(record: JsonObject) -> str:
+            target = ssh_location(record.get("ssh_directory")) or project_locations.get(
+                record.get("project") or ""
+            )
+            parts = [record["agent"], record.get("session") or "New conversation"]
+            if target:
+                parts.append(target)
+            parts.append(record["draft"][:100])
+            return " · ".join(parts)
+
         for view in self.app.navigation.views.values():
-            if draft_record(view) is not None:
-                choices.append(
-                    (
-                        f"{view.agent} · {view.session or 'New conversation'} · {view.draft[:100]}",
-                        ("view", view.draft_id),
-                    )
-                )
+            if record := draft_record(view):
+                choices.append((label(record), ("view", view.draft_id)))
         records = dict(self.recovered_drafts)
         records.update(
             {
@@ -140,8 +151,7 @@ class SubmissionController:
         )
         choices.extend(
             (
-                f"{record['agent']} · {record.get('session') or 'New conversation'} · "
-                f"{record['draft'][:100]}",
+                label(record),
                 ("saved", identifier),
             )
             for identifier, record in records.items()

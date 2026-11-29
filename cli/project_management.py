@@ -28,7 +28,7 @@ from cli.archive_management import (
 )
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import format_string_list as _format_string_list
-from cli.formatting import record_fields
+from cli.formatting import record_fields, ssh_location
 from cli.formatting import string_or_default as _string_or_default
 from cli.permission_notes import permission_notes, with_notes
 from cli.rpc_client import rpc_call as _rpc_call
@@ -348,10 +348,7 @@ def _auto_instructions_text(project: dict[str, Any]) -> str:
 
 
 def _project_directory(project: Mapping[str, Any]) -> str:
-    ssh = project.get("ssh_directory")
-    if isinstance(ssh, dict):
-        return f"{ssh['host']}:{ssh['path']}"
-    return _string_or_default(project.get("cwd"), "-")
+    return ssh_location(project.get("ssh_directory")) or _string_or_default(project.get("cwd"), "-")
 
 
 def _project_config_lines(project: object) -> list[str]:

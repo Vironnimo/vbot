@@ -8,6 +8,7 @@ export {
   projectTeamToolNames,
   buildSkillToggleSections,
   hasManageChanges,
+  hasProjectLocation,
   buildDefaultAgentOptions,
   needsRePoint,
   projectTeam,

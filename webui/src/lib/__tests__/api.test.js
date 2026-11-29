@@ -1031,6 +1031,11 @@ describe('RPC wrappers', () => {
       'project.add',
     ],
     [
+      'an SSH Project with a blank directory',
+      () => api.addProject({ ssh_directory: { host: 'devbox', path: '  ' } }),
+      'project.add',
+    ],
+    [
       'an archive purge without entries',
       () => api.purgeArchiveEntries({ entryIds: [] }),
       'archive.purge',

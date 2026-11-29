@@ -443,6 +443,12 @@ export function needsRePoint(project) {
   return project?.cwd_exists === false;
 }
 
+export function hasProjectLocation(cwd, sshDirectory) {
+  return sshDirectory
+    ? Boolean(sshDirectory.host?.trim() && sshDirectory.path?.trim())
+    : Boolean(cwd?.trim());
+}
+
 export function buildRePointPayload(cwd, sshDirectory = null) {
   if (sshDirectory) {
     return {
@@ -507,7 +513,7 @@ export function normalizeProject(project) {
     display_name: asText(project?.display_name),
     cwd: asText(project?.cwd),
     ...(project?.ssh_directory ? { ssh_directory: project.ssh_directory } : {}),
-    cwd_exists: project?.cwd_exists === true,
+    cwd_exists: project?.cwd_exists ?? null,
     default_agent: asText(project?.default_agent),
     default_model: asText(project?.default_model),
     default_temperature: numberOrNull(project?.default_temperature),

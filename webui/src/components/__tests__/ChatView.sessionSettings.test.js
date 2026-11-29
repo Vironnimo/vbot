@@ -327,9 +327,23 @@ describe('ChatView Session settings', () => {
         }),
       );
       getSessionMock.mockResolvedValue({
-        session: { id: 'created-ssh', ssh_directory: sshDirectory },
+        session: {
+          id: 'created-ssh',
+          ssh_directory: sshDirectory,
+          execution: {
+            computer_id: 'ssh_test',
+            allowed_computer_ids: ['ssh_test'],
+          },
+        },
       });
-      await chat.mountChat({ projects: PROJECTS }, { ready: null });
+      const props = reactiveProps({ projects: PROJECTS, active: true });
+      await chat.mountChat(props, { ready: null });
+      await choose('Project', 'Choose SSH directory…');
+      props.active = false;
+      await waitForCondition(
+        () => !document.querySelector('[role="dialog"] form'),
+      );
+      props.active = true;
       await choose('Project', 'Choose SSH directory…');
       const form = document.querySelector('[role="dialog"] form');
       const [host, path] = form.querySelectorAll('input');
@@ -344,6 +358,7 @@ describe('ChatView Session settings', () => {
       await waitForCondition(() =>
         readOnlyProject()?.textContent.includes('devbox:/srv/shop'),
       );
+      expect(document.querySelector('[data-more-changed]')).toBeNull();
       expect(rpcCalls('chat.stream')[0].new_session).toEqual({
         ssh_directory: sshDirectory,
         agent_overrides: { model: SONNET, thinking_effort: 'medium' },

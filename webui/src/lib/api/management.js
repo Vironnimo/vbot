@@ -605,7 +605,18 @@ export function addProject(params = {}, options = {}) {
     'project.add',
   );
 
-  if (!Object.hasOwn(params, 'ssh_directory')) {
+  if (Object.hasOwn(params, 'ssh_directory')) {
+    requireNonEmptyString(
+      params.ssh_directory?.host?.trim?.(),
+      'SSH host must be a non-empty string',
+      'project.add',
+    );
+    requireNonEmptyString(
+      params.ssh_directory?.path?.trim?.(),
+      'SSH directory must be a non-empty string',
+      'project.add',
+    );
+  } else {
     requireNonEmptyString(
       params.cwd,
       'Project cwd must be a non-empty string',

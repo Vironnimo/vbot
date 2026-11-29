@@ -22,6 +22,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from cli._server_target import ServerInstance
+from cli.rpc_client import rpc_timeout
 from cli.server_client import (
     DEVICES_UNAVAILABLE,
     WEBSOCKET_REFUSALS,
@@ -109,7 +110,9 @@ class TerminalClient:
     async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
         try:
             response = await self.http.post(
-                "/api/rpc", json={"method": method, "params": params or {}}
+                "/api/rpc",
+                json={"method": method, "params": params or {}},
+                timeout=rpc_timeout(method, params or {}, read_seconds=30),
             )
         except httpx.RequestError as exc:
             state: Literal["not_sent", "unknown"] = (

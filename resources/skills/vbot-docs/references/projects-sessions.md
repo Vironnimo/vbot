@@ -10,14 +10,14 @@ A Project points vBot at a repository directory (its `cwd`) and exposes the Agen
 vbot project add (<path> | --ssh <host> <absolute-path>) [--name <display-name>] [--sources <json-array>] [--model-mappings <json-object>] [--default-agent <agent-id>] [--default-model <provider/model-id>] [--default-temperature <0..2>] [--default-top-p <0..1>] [--default-thinking-effort <effort>] [--auto-instructions on|off] [--folder-instructions on|off] [--auto-load <file>...] [capability flags]
 vbot project list
 vbot project show <project-id>
-vbot project set <project-id> [--cwd <path>] [add flags] [--clear-default-agent] [--clear-default-model] [--clear-default-temperature] [--clear-default-top-p] [--clear-default-thinking-effort] [--context-commands <command>...]
+vbot project set <project-id> [--cwd <path> | --ssh <host> <absolute-path>] [add flags] [--clear-default-agent] [--clear-default-model] [--clear-default-temperature] [--clear-default-top-p] [--clear-default-thinking-effort] [--context-commands <command>...]
 vbot project override set <project-id> <agent-id> model|temperature|top_p|thinking_effort|compaction_policy|tool_access|tool_loading|permission_rules <value>
 vbot project override clear <project-id> <agent-id> model|temperature|top_p|thinking_effort|compaction_policy|tool_access|tool_loading|permission_rules
-vbot project detect [<path>]
+vbot project detect [<path> | --ssh <host> <absolute-path>]
 vbot project remove <project-id> [--copy-rooted-agent-files] [--permanent --yes]
 ```
 
-- Paths are on the server's computer; use absolute paths when the CLI runs elsewhere. `detect` without a path inspects the server's working directory.
+- Local paths are on the server's computer; use absolute paths when the CLI runs elsewhere. `detect` without a path inspects the server's working directory.
 - The operator can use `--ssh <host> <absolute-path>` with `project add`, `project detect` or `project set <project-id>` for a repository on the SSH host. vBot connects from the server account. Running an Agent in the SSH directory requires an explicit Full Access choice for the Agent or Session and an unrestricted inherited permission ceiling.
 - Add a Project with `project add <path> [--name ...]`; vBot detects the repository's Agent and Skill Sources itself. An empty folder is a valid Project with an empty Team. `add`, `show` and `set --cwd` scan the repository and print the Team with a report of anything unclean: a bad or unconfigured Model, a name collision, a name that gives no usable id.
 - `--sources` replaces the complete ordered list, for example `[{"id":"claude.agents","enabled":true},{"id":"shared.skills","enabled":true}]`. Copy Source ids from `project detect <path>` or `project show`. Earlier enabled Sources win name collisions; shadowed definitions stay in the report. Newly detected Sources are enabled unless they collide with an enabled Source. A Source entry can carry `agent_paths`, which limits it to those Agent definitions; keep the field when you change switches or order, and remove it to include every detected definition.

@@ -69,6 +69,10 @@ def test_rpc_call_posts_to_an_ipv6_safe_url_with_a_bounded_timeout_and_no_proxie
 @pytest.mark.parametrize(
     ("method", "params"),
     [
+        ("project.show", {"project_id": "remote"}),
+        ("project.set", {"project_id": "remote", "display_name": "Remote"}),
+        ("project.detect", {"ssh_directory": {"host": "devbox", "path": "/repo"}}),
+        ("session.create", {"agent_id": "worker@remote"}),
         ("model.refresh_db", {}),
         ("provider.connect", {"provider_id": "claude-agent"}),
         ("provider.disconnect", {"provider_id": "claude-agent"}),

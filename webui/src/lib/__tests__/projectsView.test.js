@@ -105,7 +105,7 @@ describe('Projects controller loading', () => {
     expect(state.projects[1]).toMatchObject({
       project_id: 'bare',
       display_name: '',
-      cwd_exists: false,
+      cwd_exists: null,
       default_temperature: null,
       default_top_p: null,
       default_thinking_effort: null,

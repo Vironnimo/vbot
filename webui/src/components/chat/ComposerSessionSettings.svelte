@@ -58,6 +58,7 @@
 
   let {
     view,
+    active = true,
     uiContext = {},
     commands = {},
     // The Session's newest measured `usage.speed`; null hides it.
@@ -84,7 +85,18 @@
   // --- Project ---------------------------------------------------------
 
   const sshChoice = ':ssh';
-  let sshForm = $state(null);
+  let sshEditor = $state(null);
+  let sshForm = $derived(
+    active &&
+      sshEditor &&
+      sshEditor.agent === view.agentAddress &&
+      view.kind === 'draft'
+      ? sshEditor.directory
+      : null,
+  );
+  $effect(() => {
+    if (sshEditor && !sshForm) sshEditor = null;
+  });
   let projectValue = $derived(view.project.value ?? null);
   let remoteDirectory = $derived(
     view.sshDirectory ??
@@ -96,7 +108,10 @@
   );
   function chooseProject(value) {
     if (value === sshChoice) {
-      sshForm = { ...(view.sshDirectory ?? { host: '', path: '' }) };
+      sshEditor = {
+        agent: view.agentAddress,
+        directory: { ...(view.sshDirectory ?? { host: '', path: '' }) },
+      };
     } else {
       onSelectProject(value);
     }
@@ -106,7 +121,7 @@
     event.preventDefault();
     if (!sshForm?.host.trim() || !sshForm.path.trim()) return;
     onSelectSshDirectory(sshForm);
-    sshForm = null;
+    sshEditor = null;
   }
   let projectListed = $derived(
     !projectValue ||
@@ -437,10 +452,19 @@
   let computerLabel = $derived(
     executionLabel(view.execution, computers?.computers ?? []),
   );
-  let moreChanged = $derived(executionLeavesServer(view.execution));
+  const sshSelected = $derived(
+    Boolean(remoteDirectory) || view.execution?.computer_id?.startsWith('ssh_'),
+  );
+  let moreChanged = $derived(
+    !sshSelected && executionLeavesServer(view.execution),
+  );
   let moreTooltip = $derived({
     title: t('chat.sessionSettings.more'),
-    text: moreChanged ? computerLabel : '',
+    text: sshSelected
+      ? remoteLabel || t('computers.sshDirectory')
+      : moreChanged
+        ? computerLabel
+        : '',
     placement: 'top',
   });
 
@@ -452,8 +476,10 @@
         {
           id: 'computers',
           label: t('computers.label'),
-          hint: remoteLabel || computerLabel,
-          disabled: Boolean(remoteDirectory),
+          hint: sshSelected
+            ? remoteLabel || t('computers.sshDirectory')
+            : computerLabel,
+          disabled: sshSelected,
           onSelect: () => {
             computersOpen = true;
             void computers?.refresh();
@@ -776,18 +802,18 @@
   <Modal
     title={t('computers.sshDirectory')}
     size="sm"
-    onClose={() => (sshForm = null)}
+    onClose={() => (sshEditor = null)}
   >
     {#snippet body()}
       <form onsubmit={useSsh}>
         <div class="modal-body">
           <SshDirectoryFields
             value={sshForm}
-            onChange={(next) => (sshForm = next)}
+            onChange={(next) => (sshEditor.directory = next)}
           />
         </div>
         <div class="modal-footer">
-          <Button variant="secondary" onClick={() => (sshForm = null)}
+          <Button variant="secondary" onClick={() => (sshEditor = null)}
             >{t('common.cancel')}</Button
           >
           <Button

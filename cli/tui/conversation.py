@@ -16,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import TextArea
 from textual.worker import Worker
 
+from cli.formatting import ssh_location
 from cli.tui import agent_secrets
 from cli.tui.activity import SessionActivity, session_mark
 from cli.tui.dialogs import Picker
@@ -652,6 +653,9 @@ class ConversationController:
         if not addresses:
             self.app._notice("No Agents are configured. Create one with vbot agent create.")
             return
+        project_locations = {
+            row["project_id"]: ssh_location(row.get("ssh_directory")) for row in self.projects
+        }
         batches = [addresses[index : index + 100] for index in range(0, len(addresses), 100)]
         cursors: list[Any] = [None] * len(batches)
         first_page = True
@@ -676,6 +680,12 @@ class ConversationController:
                     project = row.get("working_project_id")
                     if project:
                         label += f" · {project}"
+                    ssh = ssh_location(row.get("ssh_directory"))
+                    if not ssh:
+                        project_id = project or row["agent_address"].partition("@")[2]
+                        ssh = project_locations.get(project_id, "")
+                    if ssh:
+                        label += f" · {ssh}"
                     collected.append((label, row))
                 cursors[index] = response.get("next_cursor")
             first_page = False
@@ -721,14 +731,13 @@ class ConversationController:
             ]
             choices.extend(
                 (
-                    f"{row['display_name']} · {row['project_id']} · {row['cwd']}",
+                    f"{row['display_name']} · {row['project_id']} · "
+                    f"{ssh_location(row.get('ssh_directory')) or row['cwd']}",
                     (True, row["project_id"]),
                 )
                 for row in self.projects
             )
-            choice = await self.app.push_screen_wait(
-                Picker("Working Project · server filesystem", choices)
-            )
+            choice = await self.app.push_screen_wait(Picker("Working Project", choices))
             if choice is None or self.app.conversation is not origin:
                 return
             selected, project = choice
