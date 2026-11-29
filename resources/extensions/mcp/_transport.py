@@ -112,7 +112,7 @@ class _ObservedReadStream:
     async def receive(self) -> Any:
         try:
             return await self._inner.receive()
-        except anyio.EndOfStream, anyio.ClosedResourceError:
+        except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError, OSError:
             self._ended()
             raise
 
@@ -122,7 +122,13 @@ class _ObservedReadStream:
     async def __anext__(self) -> Any:
         try:
             return await self._inner.__anext__()
-        except StopAsyncIteration, anyio.ClosedResourceError:
+        except (
+            StopAsyncIteration,
+            anyio.EndOfStream,
+            anyio.ClosedResourceError,
+            anyio.BrokenResourceError,
+            OSError,
+        ):
             self._ended()
             raise
 

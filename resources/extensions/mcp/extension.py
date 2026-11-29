@@ -19,7 +19,7 @@ import copy
 import importlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from http import HTTPStatus
 from types import EllipsisType
@@ -203,14 +203,23 @@ class MCPService:
         if self._changes:
             await asyncio.gather(*self._changes, return_exceptions=True)
         self._closed = True
-        if self.background is not None:
-            await self.background.close()
-        if self.recovery is not None:
-            await self.recovery.close()
-        await self.jobs.close()
-        await asyncio.gather(*(runner.close() for runner in self.runners.values()))
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(self.catalogs.close)
+            cleanup.push_async_callback(self._close_runners)
+            cleanup.push_async_callback(self.jobs.close)
+            if self.recovery is not None:
+                cleanup.push_async_callback(self.recovery.close)
+            if self.background is not None:
+                await self.background.close()
+
+    async def _close_runners(self) -> None:
+        results = await asyncio.gather(
+            *(runner.close() for runner in self.runners.values()), return_exceptions=True
+        )
         self.runners.clear()
-        await self.catalogs.close()
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     def _inputs_changed(self, request_id: str) -> None:
         """Tell accessors that the pending inputs gained or lost *request_id*."""
@@ -1079,20 +1088,23 @@ class MCPService:
 
     async def _stop(self, identifier: str) -> None:
         runner = self.runners.pop(identifier, None)
-        if self.background is not None:
-            await self.background.stop_connection(identifier)
-        if self.recovery is not None:
-            await self.recovery.stop_connection(identifier, runner=runner)
         try:
-            if runner is not None:
-                await runner.close()
-        finally:
-            try:
+            async with AsyncExitStack() as cleanup:
                 if self.recovery is not None and identifier not in self.connections:
-                    await self.recovery.stop_connection(identifier, remove=True)
-            finally:
-                if not self._closing:
-                    self.api.operations.replace_tools(identifier, [])
+                    cleanup.push_async_callback(
+                        self.recovery.stop_connection, identifier, remove=True
+                    )
+                if runner is not None:
+                    cleanup.push_async_callback(runner.close)
+                if self.recovery is not None:
+                    cleanup.push_async_callback(
+                        self.recovery.stop_connection, identifier, runner=runner
+                    )
+                if self.background is not None:
+                    await self.background.stop_connection(identifier)
+        finally:
+            if not self._closing:
+                self.api.operations.replace_tools(identifier, [])
 
 
 def _without_description(config: dict[str, Any]) -> dict[str, Any]:

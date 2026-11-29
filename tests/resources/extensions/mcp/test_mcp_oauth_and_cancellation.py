@@ -810,7 +810,8 @@ async def test_cancelled_oauth_does_not_leave_a_pending_request(host):
 
 
 @pytest.mark.asyncio
-async def test_cancelled_mutation_is_not_replayed(host, server, monkeypatch):
+@pytest.mark.parametrize("cancelled_by", ["caller", "request"])
+async def test_cancelled_mutation_is_not_replayed(host, server, monkeypatch, cancelled_by):
     entered = asyncio.Event()
     calls = []
 
@@ -822,14 +823,29 @@ async def test_cancelled_mutation_is_not_replayed(host, server, monkeypatch):
         return "unreachable"
 
     runner = runner_for(host, server, monkeypatch)
+    if cancelled_by == "request":
+        perform = runner._protocol._perform
+
+        async def cancelled_request(operation, arguments, ctx):
+            if operation == "tools/call":
+                calls.append("mutated")
+                raise asyncio.CancelledError
+            return await perform(operation, arguments, ctx)
+
+        monkeypatch.setattr(runner._protocol, "_perform", cancelled_request)
     try:
         task = asyncio.create_task(runner.invoke("tools/call", {"name": "mutate"}, context(host)))
-        await asyncio.wait_for(entered.wait(), 10)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        if cancelled_by == "caller":
+            await asyncio.wait_for(entered.wait(), 10)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(ValueError, match="CancelledError"):
+                await asyncio.wait_for(task, 5)
         await asyncio.wait_for(runner.invoke("ping", {}), 5)
         assert calls == ["mutated"]
+        assert all(call.operation != "tools/call" for call in runner._calls)
     finally:
         await runner.close()
 

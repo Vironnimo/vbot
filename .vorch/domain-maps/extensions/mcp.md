@@ -46,6 +46,8 @@ and recovery storage, so an old save cannot land after the replacement service l
 During that drain the retiring service accepts no new Tool call or catalog publication.
 Coverage: `test_admitted_connection_changes_settle_before_cancellation_and_shutdown`.
 
+An EOF or broken read also interrupts admission while it waits for a concurrency slot or for asynchronous authorization. The next call can open a fresh connection. A protocol request that cancels independently settles its own caller using the transport's delivery evidence. Teardown attempts each remaining cleanup even when an earlier cleanup fails.
+
 An invocation retains its known remote input schema before connection and queue
 waits. Immediately before sending `tools/call`, after any roots notification, the
 protocol compares it with the current catalog; a changed or removed schema returns
