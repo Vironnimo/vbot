@@ -19,11 +19,12 @@ The duplicate-cwd guard lives here: two projects may not point at the same repo
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import os
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -86,9 +87,11 @@ from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
 from core.utils.timestamps import parse_timestamp, utc_now_timestamp
 from core.utils.tree_move import move_tree
 from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
@@ -168,6 +171,22 @@ class _CatalogSnapshot:
     order: ProjectOrder | None
     documents: list[tuple[Path, JsonObject]]
     unavailable: OSError | ProjectError | None = None
+
+
+type RepositoryBinding = tuple[str, SshDirectory | None]
+
+
+class ProjectRepositoryChangedError(Exception):
+    """The submitted operation needs admission on a different repository."""
+
+
+_CATALOG_READS = BoundedWorkerPool(name="project-catalog", max_workers=2, daemon=True)
+_LEGACY_SOURCES = OwnerWorkerPools[str](name="project-legacy-sources", max_workers=1)
+
+
+def _repository_binding(document: JsonObject) -> RepositoryBinding:
+    remote = document.get("ssh_directory")
+    return document["cwd"], SshDirectory.from_dict(remote) if remote is not None else None
 
 
 class ProjectStore:
@@ -289,12 +308,24 @@ class ProjectStore:
             require_source_access(project.ssh_directory)
         return project
 
+    def repository_binding(self, project_id: str) -> RepositoryBinding:
+        """Read the exact Anchor's repository selection without consulting that repository."""
+        binding = _repository_binding(self._get_document(project_id))
+        require_source_access(binding[1])
+        return binding
+
     def read_projection[Result](
-        self, project_id: str, render: Callable[[Project], Result]
+        self,
+        project_id: str,
+        render: Callable[[Project], Result],
+        *,
+        binding: RepositoryBinding | None = None,
     ) -> Result:
         """Render outside the Store lock and discard a view whose Anchor changed during I/O."""
         while True:
             before = self._get_document(project_id)
+            if binding is not None and _repository_binding(before) != binding:
+                raise ProjectRepositoryChangedError
             project = self._project_from_document(before)
             if project.ssh_directory is not None:
                 require_source_access(project.ssh_directory)
@@ -337,12 +368,20 @@ class ProjectStore:
             with document_change(path.parent):
                 yield path.parent, document.get("memory_enabled", True)
 
-    def refresh_sources(self, project_id: str, *, skill_scan: SkillScan | None = None) -> Project:
+    def refresh_sources(
+        self,
+        project_id: str,
+        *,
+        skill_scan: SkillScan | None = None,
+        binding: RepositoryBinding | None = None,
+    ) -> Project:
         """Scan the repository independently and publish against the Anchor that selected it."""
         from core.projects.sources import detect_sources, refresh_sources
 
         while True:
             before = self._get_document(project_id)
+            if binding is not None and _repository_binding(before) != binding:
+                raise ProjectRepositoryChangedError
             project = self._project_from_document(before)
             root = project.repository_root(refresh=True)
             detected = detect_sources(root, skill_scan=skill_scan, selections=project.sources)

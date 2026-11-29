@@ -32,6 +32,7 @@ automation references and default-Project updates (``RPC_ERROR_PROJECT_IN_USE``)
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -61,6 +62,7 @@ from core.projects.sources import (
     detect_sources,
     normalize_sources,
 )
+from core.projects.store import ProjectRepositoryChangedError, RepositoryBinding
 from core.runs import RunAdmissionBlockedError
 from core.settings import (
     SettingsValidationError,
@@ -74,7 +76,12 @@ from core.tools.tool_loading import normalize_tool_loading
 from core.utils.context_commands import NEW_PROJECT_CONTEXT_COMMANDS, normalize_context_commands
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
+from core.utils.ssh_authority import (
+    matches_working_directory,
+    ssh_work_allowed,
+    ssh_work_authority,
+    ssh_work_scope,
+)
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 from server.events import RESOURCE_KIND_AGENTS, RESOURCE_KIND_PROJECTS, RESOURCE_KIND_SKILLS
 from server.rpc._mutations import MutationHandler, serialized_mutation
@@ -108,10 +115,10 @@ from server.rpc.validation import (
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("server.rpc.projects")
 _MISSING = object()
-# Project requests read and write Project anchors and re-scan repos here, never
-# on the Event Loop: pickers open one show per Project, and a write may wait for
-# a data snapshot.
-_PROJECT_WORKERS = BoundedWorkerPool(name="project", max_workers=2)
+_PROJECT_ORDER = BoundedWorkerPool(name="project-order", max_workers=1, daemon=True)
+_ANCHOR_READS = OwnerWorkerPools[str](name="project-anchor-rpc", max_workers=1)
+_REPOSITORY_READS = OwnerWorkerPools[tuple[str, str]](name="project-repository-rpc", max_workers=1)
+_PROJECT_STATUS = OwnerWorkerPools[RepositoryBinding](name="project-status", max_workers=1)
 _PROJECT_WRITES = OwnerWorkerPools[str](name="project-write", max_workers=1)
 _PROJECT_SCANS = OwnerWorkerPools[tuple[str, str, SshDirectory | None]](
     name="project-preview", max_workers=1
@@ -265,37 +272,56 @@ def _add_project_record(state: Any, params: JsonObject) -> Project:
 async def _list_projects(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("project.list"), "project.list")
     include_scan = _optional_bool(params, "include_scan", default=False)
-    return await _PROJECT_WORKERS.run(
-        _project_list_response, state, include_scan, ssh_work_allowed()
-    )
-
-
-def _project_list_response(state: Any, include_scan: bool, show_ssh: bool) -> JsonObject:
     try:
-        listing = _projects(state).list_with_order(allow_partial=True)
+        result: JsonObject = await _projects(state).read_catalog_projection(
+            partial(_ordered_projects_payload, state, include_scan=include_scan), allow_partial=True
+        )
+        return result
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return _ordered_projects_payload(state, listing, include_scan, show_ssh=show_ssh)
 
 
-def _ordered_projects_payload(
-    state: Any, listing: Any, include_scan: bool, *, show_ssh: bool = True
-) -> JsonObject:
-    """The Projects in the user's order plus the revision a reorder must name."""
-    projects = []
-    for project in listing.projects:
-        if project.ssh_directory is not None:
-            if not show_ssh:
-                continue
-            # Hold the snapshot through both response and Team rendering. Eviction
-            # of the latest revision must never turn a listing into an SSH fetch.
-            project = replace(project, source_snapshot=project.cached_repository_root)
-        row = _project_response(project)
+def _repository_workers(cwd: str, remote: SshDirectory | None) -> BoundedWorkerPool:
+    # A raw detect path may precede registration. Key it without a filesystem
+    # lookup on the Event Loop; registered local paths are already canonical.
+    owner = (
+        ("ssh", remote.host)
+        if remote
+        else ("local", os.path.normcase(os.path.normpath(os.path.join(os.getcwd(), cwd))))
+    )
+    return _REPOSITORY_READS.for_owner(owner)
+
+
+def _listed_project(project: Project) -> tuple[Project, JsonObject]:
+    if project.ssh_directory is not None:
+        project = replace(project, source_snapshot=project.cached_repository_root)
+    return project, _project_response(project)
+
+
+async def _ordered_projects_payload(state: Any, listing: Any, include_scan: bool) -> JsonObject:
+    """Project quick status does not queue behind a full scan of the same repository."""
+
+    async def row(project: Project) -> JsonObject:
+        binding = (project.cwd, project.ssh_directory)
+        pinned, payload = await _PROJECT_STATUS.for_owner(binding).run(_listed_project, project)
         if include_scan:
-            can_scan = project.ssh_directory is None or project.source_snapshot is not None
-            row["scan"] = _cached_scan_preview(state, project) if can_scan else None
-        projects.append(row)
-    return {"projects": projects, "order_revision": listing.order_revision}
+            can_scan = pinned.ssh_directory is None or pinned.source_snapshot is not None
+            payload["scan"] = (
+                await _repository_workers(*binding).run(_cached_scan_preview, state, pinned)
+                if can_scan
+                else None
+            )
+        return payload
+
+    authority = ssh_work_authority()
+    rows = await asyncio.gather(
+        *(
+            row(project)
+            for project in listing.projects
+            if matches_working_directory(authority, project.ssh_directory)
+        )
+    )
+    return {"projects": rows, "order_revision": listing.order_revision}
 
 
 async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:
@@ -318,7 +344,7 @@ async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:
             "params.expected_revision must be a non-negative integer",
         )
     try:
-        listing = await _PROJECT_WORKERS.run(
+        listing = await _PROJECT_ORDER.run(
             _projects(state).reorder, project_ids, expected_revision=expected_revision
         )
     except Exception as exc:
@@ -326,9 +352,7 @@ async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:
     if listing.order_changed:
         publish_resource_changed(state, RESOURCE_KIND_PROJECTS)
         _LOGGER.debug("Project order updated (projects=%s)", ",".join(project_ids))
-    return await _PROJECT_WORKERS.run(
-        _ordered_projects_payload, state, listing, False, show_ssh=ssh_work_allowed()
-    )
+    return await _ordered_projects_payload(state, listing, False)
 
 
 def _cached_scan_preview(state: Any, project: Project) -> JsonObject | None:
@@ -369,15 +393,39 @@ async def _show_project(state: Any, params: JsonObject) -> JsonObject:
         if callable(reload_skills)
         else None
     )
+    store = _projects(state)
     try:
-        project = await _PROJECT_WORKERS.run(_projects(state).refresh_sources, project_id)
+        while True:
+            binding = await _ANCHOR_READS.for_owner(project_id).run(
+                store.repository_binding, project_id
+            )
+            workers = _repository_workers(*binding)
+            try:
+                project = await workers.run(store.refresh_sources, project_id, binding=binding)
+                if reloading is not None:
+                    await reloading
+                _agent_resolver(state).invalidate_team_cache(project_id)
+                return await workers.run(
+                    store.read_projection,
+                    project_id,
+                    partial(_show_refreshed, state, project),
+                    binding=binding,
+                )
+            except ProjectRepositoryChangedError:
+                continue
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     finally:
         if reloading is not None:
             await reloading
-    _agent_resolver(state).invalidate_team_cache(project_id)
-    return await _PROJECT_WORKERS.run(_project_show_response, state, project)
+
+
+def _show_refreshed(state: Any, refreshed: Project, current: Project) -> JsonObject:
+    if (current.auto_load, current.sources) != (refreshed.auto_load, refreshed.sources):
+        raise ProjectRepositoryChangedError
+    return _project_show_response(
+        state, replace(current, source_snapshot=refreshed.source_snapshot)
+    )
 
 
 def _project_show_response(state: Any, project: Project) -> JsonObject:
@@ -968,9 +1016,17 @@ def _validated_model_mappings(state: Any, value: Any) -> dict[str, str]:
 async def _detect_project(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("project.detect"), "project.detect")
     if "ssh_directory" in params:
-        return await _PROJECT_WORKERS.run(_detect_ssh_sources, state, params)
+        try:
+            directory = SshDirectory.from_dict(params["ssh_directory"])
+        except ValueError as error:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH working directory: {error}") from error
+        return await _repository_workers(directory.path, directory).run(
+            _detect_ssh_sources, state, params
+        )
     cwd = _optional_string(params, "cwd")
-    return await _PROJECT_WORKERS.run(_detect_project_sources, cwd)
+    if not cwd:
+        return {"cwd_exists": False, "sources": []}
+    return await _repository_workers(cwd, None).run(_detect_project_sources, cwd)
 
 
 def _guard_ssh_selection(params: JsonObject) -> None:
@@ -1201,13 +1257,22 @@ def _with_saved_view(
     async def run(state: Any, params: JsonObject) -> JsonObject:
         saved = await commit(state, params)
         project = saved["project"]
-        scans = _PROJECT_SCANS.for_owner((project.project_id, project.cwd, project.ssh_directory))
+        binding = (project.cwd, project.ssh_directory)
+        store = _projects(state)
         try:
-            return await scans.run(
-                _projects(state).read_projection,
-                project.project_id,
-                partial(_saved_project_view, state),
-            )
+            while True:
+                scans = _PROJECT_SCANS.for_owner((project.project_id, *binding))
+                try:
+                    return await scans.run(
+                        store.read_projection,
+                        project.project_id,
+                        partial(_saved_project_view, state),
+                        binding=binding,
+                    )
+                except ProjectRepositoryChangedError:
+                    binding = await _ANCHOR_READS.for_owner(project.project_id).run(
+                        store.repository_binding, project.project_id
+                    )
         except Exception as exc:
             raise _map_expected_error(exc) from exc
 
