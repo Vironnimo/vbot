@@ -100,6 +100,7 @@ from core.tools._tool_execution import (
 from core.tools._tool_execution import ToolBatch as ToolBatch
 from core.tools._tool_execution import ToolExecutor as ToolExecutor
 from core.tools._tool_prompt_blocks import ToolPromptBlockRegistry as ToolPromptBlockRegistry
+from core.tools._tool_readiness import current_sync_readiness, ready_tools, tool_is_ready_async
 from core.tools._tool_results import (
     READ_MEDIA_ARTIFACT_KIND,
     TOOL_EXECUTION_ERROR_CODE,
@@ -114,7 +115,6 @@ from core.tools._tool_workers import DEFAULT_TOOL_WORKER_LIMIT as DEFAULT_TOOL_W
 from core.tools._tool_workers import (
     _invoke_sync_tool_handler,
     _OffloadedToolHandler,
-    run_tool_worker_guarded,
 )
 from core.tools._tool_workers import offload_tool_handler as offload_tool_handler
 from core.tools._tool_workers import run_tool_worker as run_tool_worker
@@ -392,7 +392,7 @@ class ToolRegistry:
             return EMPTY_MASKER
         if self._secrets is None:
             raise SecretStoreUnavailableError("Secret storage is unavailable.")
-        references = await run_tool_worker(
+        references = await self._secrets.run_async(
             self._secrets.capture_api_keys,
             SessionAddress(context.project_id, context.agent_id, context.session_id),
             candidates,
@@ -717,7 +717,7 @@ class ToolRegistry:
             tools = [tool for tool in tools if tool.catalog_visible]
 
         if ready_only:
-            tools = [tool for tool in tools if tool_is_ready(tool)]
+            tools = ready_tools(tools)
 
         return sorted(tools, key=lambda tool: tool.name)
 
@@ -860,7 +860,7 @@ class ToolRegistry:
         # not-ready tool. Re-evaluate live and return a clean failure envelope
         # instead of running the handler (no exception, so the model just gets a
         # normal failed result naming the cause).
-        if unavailable := self._readiness_failure(tool, context):
+        if unavailable := await self._authorize_prepared(context, tool, arguments, allowed_tools):
             return unavailable
         normalized_arguments, ignored = _checked_arguments(
             tool, context.input_contract or tool.contract, arguments, context
@@ -869,15 +869,24 @@ class ToolRegistry:
         note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
 
         def recheck_authority() -> None:
-            unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
+            self._require_current(context, tool, arguments, allowed_tools)
+            if not current_sync_readiness(tool):
+                raise ToolAuthorityUnavailableError(self._readiness_failure(tool, context))
+            self._require_current(context, tool, arguments, allowed_tools)
+
+        async def recheck_authority_async() -> None:
+            unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
             if unavailable is not None:
                 raise ToolAuthorityUnavailableError(unavailable)
 
         object.__setattr__(context, "authority_recheck", recheck_authority)
+        object.__setattr__(context, "_async_authority_recheck", recheck_authority_async)
         object.__setattr__(context, "_output_secret_masker", self.secret_masker_for)
         if tool.preflight is not None:
             await tool.preflight(context, normalized_arguments)
-            if unavailable := self._authorize_prepared(context, tool, arguments, allowed_tools):
+            if unavailable := await self._authorize_prepared(
+                context, tool, arguments, allowed_tools
+            ):
                 return unavailable
         if tool.secret_sinks and self._secrets is not None:
             try:
@@ -910,13 +919,12 @@ class ToolRegistry:
             nonlocal entered
             # Blocking handlers may wait for worker admission after preparation.
             # Check on that worker before entering their actual implementation.
-            unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
-            if unavailable is not None:
-                return unavailable
             if offloaded or worker_owner is not None:
-                asyncio.run_coroutine_threadsafe(
-                    context.revalidate_permissions(enforce_cancel=False), loop
-                ).result()
+                if worker_owner is None:
+                    asyncio.run_coroutine_threadsafe(
+                        context.revalidate_permissions(enforce_cancel=False), loop
+                    ).result()
+                self._require_current(context, tool, arguments, allowed_tools)
             entered = True
             with extension_task_context(tool.extension):
                 return _invoke_sync_tool_handler(handler, context, normalized_arguments)
@@ -929,11 +937,19 @@ class ToolRegistry:
                 if worker_owner is not None:
                     from core.extensions._callbacks import (
                         ExtensionCallbackBusyError,
-                        invoke_extension_handler,
+                        invoke_isolated_handler,
                     )
 
                     try:
-                        result = await invoke_extension_handler(invoke, extension_name=worker_owner)
+                        result = await invoke_isolated_handler(
+                            invoke,
+                            extension_name=worker_owner,
+                            description="Tool handler",
+                            settle_on_cancel=True,
+                            before_sync_handler=partial(
+                                context.revalidate_permissions, enforce_cancel=False
+                            ),
+                        )
                     except ExtensionCallbackBusyError as error:
                         if entered:
                             raise
@@ -949,6 +965,10 @@ class ToolRegistry:
                     result = invoke()
                 if inspect.isawaitable(result):
                     result = await result
+        except ToolAuthorityUnavailableError as error:
+            if entered:
+                raise
+            return error.result
         except (SystemExit, ExtensionTaskExitError) as error:
             # A library using sys.exit() fails this call even on the serving loop.
             raise RuntimeError("SystemExit") from error
@@ -959,21 +979,31 @@ class ToolRegistry:
         result = self.validate_result(context.tool_name, result, contract=tool.contract)
         return result if note is None else with_call_note(result, note)
 
-    def _authorize_prepared(
+    def _require_current(
+        self,
+        context: ToolContext,
+        tool: Tool,
+        arguments: JsonObject,
+        allowed_tools: Sequence[str] | None,
+    ) -> None:
+        if self.authorize(context, arguments, allowed_tools) is not tool:
+            raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
+
+    async def _authorize_prepared(
         self,
         context: ToolContext,
         tool: Tool,
         arguments: JsonObject,
         allowed_tools: Sequence[str] | None,
     ) -> JsonObject | None:
-        if self.authorize(context, arguments, allowed_tools) is not tool:
-            raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
-        return self._readiness_failure(tool, context)
+        self._require_current(context, tool, arguments, allowed_tools)
+        if not await tool_is_ready_async(tool, fresh=True):
+            return self._readiness_failure(tool, context)
+        self._require_current(context, tool, arguments, allowed_tools)
+        return None
 
     @staticmethod
-    def _readiness_failure(tool: Tool, context: ToolContext) -> JsonObject | None:
-        if tool_is_ready(tool):
-            return None
+    def _readiness_failure(tool: Tool, context: ToolContext) -> JsonObject:
         return tool_failure(
             "tool_not_ready",
             tool.readiness_hint
@@ -1028,9 +1058,12 @@ class ToolRegistry:
 
         def commit_preparation() -> JsonObject | None:
             # Refused preparation must not spend a one-time grant.
-            if unavailable := self._authorize_prepared(context, tool, arguments, allowed_tools):
-                return unavailable
-            if not tool.defer_secret_consumption:
+            self._require_current(context, tool, arguments, allowed_tools)
+            if uses and not tool.defer_secret_consumption:
+                if context.is_cancelled():
+                    raise asyncio.CancelledError
+                if context.was_cancelled_by_user():
+                    raise ToolApprovalCancelledError
                 secrets.consume(
                     SessionAddress(context.project_id, context.agent_id, context.session_id),
                     uses,
@@ -1038,7 +1071,15 @@ class ToolRegistry:
                 )
             return None
 
-        unavailable = await run_tool_worker(commit_preparation)
+        if uses and not tool.defer_secret_consumption:
+            try:
+                unavailable = await secrets.run_guarded(
+                    context.revalidate_permissions, commit_preparation
+                )
+            except ToolAuthorityUnavailableError as error:
+                return changed, error.result
+        else:
+            unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
         if unavailable is not None:
             return changed, unavailable
         if external_literals:
@@ -1056,9 +1097,7 @@ class ToolRegistry:
                         raise asyncio.CancelledError
                     if context.was_cancelled_by_user():
                         raise ToolApprovalCancelledError
-                    unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
-                    if unavailable is not None:
-                        raise ToolAuthorityUnavailableError(unavailable)
+                    self._require_current(context, tool, arguments, allowed_tools)
                     secrets.consume(
                         SessionAddress(context.project_id, context.agent_id, context.session_id),
                         uses,
@@ -1070,7 +1109,7 @@ class ToolRegistry:
                     await secrets.validate_prepared_values_async(uses)
                     # Recheck after worker admission as well: Rules, Computer,
                     # prompt state and cancellation may change during either wait.
-                    await run_tool_worker_guarded(context.revalidate_permissions, consume)
+                    await secrets.run_guarded(context.revalidate_permissions, consume)
                 except SecretUseError as error:
                     raise ToolSecretCommitError(str(error)) from error
                 context.record_secret_uses(describe_uses(uses))
@@ -1150,10 +1189,8 @@ class ToolRegistry:
                     continue
             elif not self._is_allowed(tool.name, allowed_tools):
                 continue
-            if ready_only and not tool_is_ready(tool):
-                continue
             tools.append(tool)
-        return sorted(tools, key=lambda tool: tool.name)
+        return sorted(ready_tools(tools) if ready_only else tools, key=lambda tool: tool.name)
 
     @staticmethod
     def _validate_tool(

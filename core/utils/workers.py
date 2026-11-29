@@ -119,6 +119,36 @@ class BoundedWorkerPool:
         """Return the maximum number of admitted worker calls."""
         return self._max_workers
 
+    def submit_observation[T](self, function: Callable[[], T]) -> Future[T]:
+        """Queue a shared read on this executor. The caller must coalesce observations."""
+        entered = perf_counter()
+        self._occupancy.count_waiting(1)
+
+        def observe() -> T:
+            self._occupancy.count_waiting(-1)
+            self._occupancy.count_active(1)
+            try:
+                record_span(
+                    self._wait_metric,
+                    entered,
+                    track=self._track,
+                    name="wait",
+                    min_span_ms=_WAIT_SPAN_MIN_MS,
+                )
+                return function()
+            finally:
+                self._occupancy.count_active(-1)
+
+        try:
+            future = self._submit_admitted(observe, (), {})
+        except BaseException:
+            self._occupancy.count_waiting(-1)
+            raise
+        future.add_done_callback(
+            lambda done: self._occupancy.count_waiting(-1) if done.cancelled() else None
+        )
+        return future
+
     async def run[WorkerResult](
         self,
         function: Callable[..., WorkerResult],

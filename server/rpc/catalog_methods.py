@@ -17,6 +17,7 @@ from core.projects import (
     resolve_skill_scope,
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
+from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.availability import activation_sources
 from core.tools.on_demand import always_loaded_tools
 from core.utils.workers import OwnerWorkerPools
@@ -31,7 +32,6 @@ from server.rpc.payloads import (
     _invalid_skill_response,
     _skill_response,
     _tool_response,
-    catalog_tool_ready,
 )
 from server.rpc.validation import (
     _chat_reply_surface,
@@ -63,7 +63,7 @@ async def _list_tools(state: Any, params: JsonObject) -> JsonObject:
             registry = state.runtime.tools
             revision = getattr(registry, "revision", None)
             tools = registry.list_tools(include_session_scoped=True, include_catalog_hidden=False)
-            ready = await asyncio.gather(*(catalog_tool_ready(state, tool) for tool in tools))
+            ready = await asyncio.gather(*(tool_is_ready_async(tool) for tool in tools))
             result = await _CATALOG_WORKERS.for_owner(("tools", "")).run(
                 _project_tool_catalog, tools, ready
             )

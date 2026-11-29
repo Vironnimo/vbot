@@ -56,6 +56,7 @@ from core.runs import (
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSession, SessionAddress
 from core.tools import called_tool_name, tool_failure
+from core.tools._tool_readiness import tool_is_ready_async
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work, ssh_work_authority, ssh_work_scope
@@ -547,12 +548,23 @@ async def start_external_run(
         offered = {str(definition.get("name")) for definition in definitions}
         extra = [name for name in dict.fromkeys(extra_tools) if name not in offered]
         if extra:
+            candidates = dependencies.tools.provider_definitions(extra, ready_only=False)
+            registered = [dependencies.tools.get(str(item["name"])) for item in candidates]
+            ready = await asyncio.gather(*(tool_is_ready_async(tool) for tool in registered))
+            current = {
+                tool.name: tool
+                for tool in dependencies.tools.list_tools(extra, include_internal=True)
+            }
             definitions = [
                 *definitions,
                 *(
                     definition
-                    for definition in dependencies.tools.provider_definitions(extra)
-                    if definition.get("name") in extra
+                    for definition, tool, available in zip(
+                        candidates, registered, ready, strict=True
+                    )
+                    if available
+                    and current.get(tool.name) is tool
+                    and definition.get("name") in extra
                     and (
                         not prompt_project
                         or not prompt_project.ssh_directory

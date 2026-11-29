@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 import time
 import weakref
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
+from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -31,6 +33,7 @@ _LIFECYCLE_HANDLER_TIMEOUT_SECONDS = 30.0
 # Observers and transformations run on the critical path of every participating Run.
 _HOOK_HANDLER_TIMEOUT_SECONDS = 30.0
 _EXTENSION_WORKERS = OwnerWorkerPools[str](name="extension", max_workers=_OWNER_WORKER_LIMIT)
+_worker = threading.local()
 _detached_tasks: set[asyncio.Task[Any]] = set()
 _wait = asyncio.wait
 
@@ -58,6 +61,32 @@ def _forget_owner(extension_name: str, state: _OwnerCallbacks) -> None:
 
 class ExtensionCallbackBusyError(ExtensionUnavailableError):
     """A previous callback has yet to release this owner's admission."""
+
+
+def on_extension_worker(owner: str) -> bool:
+    return getattr(_worker, "owner", None) == owner
+
+
+def _on_worker[T](owner: str, callback: Callable[[], T]) -> T:
+    _worker.owner = owner
+    try:
+        return callback()
+    finally:
+        del _worker.owner
+
+
+def submit_extension_observation[T](owner: str, callback: Callable[[], T]) -> Future[T]:
+    """Submit a coalesced read to the same physical workers as this owner's callbacks."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        _check_owner_available(_owner_state(owner))
+    with extension_task_context(owner):
+        return _EXTENSION_WORKERS.for_owner(owner).submit_observation(
+            partial(copy_context().run, _on_worker, owner, callback)
+        )
 
 
 def _check_owner_available(state: _OwnerCallbacks) -> None:
@@ -89,6 +118,7 @@ async def _run_extension_handler(
     *arguments: Any,
     extension_name: str,
     settle_on_cancel: bool,
+    before_sync_handler: Callable[[], Awaitable[None]] | None,
     **keyword_arguments: Any,
 ) -> Any:
     """Invoke one sync or async Extension callback without loop-blocking sync work."""
@@ -103,6 +133,9 @@ async def _run_extension_handler(
 
                 async def require_owner_available() -> None:
                     _check_owner_available(state)
+                    if before_sync_handler is not None:
+                        await before_sync_handler()
+                        _check_owner_available(state)
 
                 def invoke_sync() -> Any:
                     try:
@@ -116,7 +149,11 @@ async def _run_extension_handler(
                 # rechecks quarantine, and the thread holds capacity until it exits.
                 workers = _EXTENSION_WORKERS.for_owner(extension_name)
                 worker = await workers.submit_guarded(
-                    require_owner_available, copy_context().run, invoke_sync
+                    require_owner_available,
+                    copy_context().run,
+                    _on_worker,
+                    extension_name,
+                    invoke_sync,
                 )
                 if settle_on_cancel:
                     try:
@@ -182,6 +219,7 @@ async def invoke_isolated_handler(
     timeout_seconds: float | None = None,
     cancel_on_timeout: bool = True,
     settle_on_cancel: bool = False,
+    before_sync_handler: Callable[[], Awaitable[None]] | None = None,
     **keyword_arguments: Any,
 ) -> Any:
     """Keep callback self-cancellation separate from cancellation of its caller."""
@@ -191,6 +229,7 @@ async def invoke_isolated_handler(
             *arguments,
             extension_name=extension_name,
             settle_on_cancel=settle_on_cancel,
+            before_sync_handler=before_sync_handler,
             **keyword_arguments,
         )
     )

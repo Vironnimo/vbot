@@ -98,13 +98,13 @@ class _ToolRegistry:
     def __init__(
         self, ready: dict[str, Any] | None = None, *, owner: str = "homeassistant"
     ) -> None:
-        self._ready = ready or {}
-        self._owner = owner
+        self._tools = {
+            name: SimpleNamespace(name=name, ready=predicate, extension=owner)
+            for name, predicate in (ready or {}).items()
+        }
 
     def get(self, name: str) -> Any:
-        if name not in self._ready:
-            raise KeyError(name)
-        return SimpleNamespace(name=name, ready=self._ready[name], extension=self._owner)
+        return self._tools[name]
 
 
 class _CommandDispatcher:

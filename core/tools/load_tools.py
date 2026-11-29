@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import Any
 
+from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.model_names import called_tool_name, model_tool_name
@@ -33,7 +34,6 @@ from core.tools.tools import (
     ToolPromptBlockRegistry,
     ToolRegistry,
     tool_failure,
-    tool_is_ready,
     tool_success,
 )
 
@@ -136,8 +136,8 @@ def register_load_tools_tool(
             requires_generated=ON_DEMAND_TOOL_LIST_PRODUCER,
         )
 
-    def load_tools(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        return _load_tools(registry, context, arguments)
+    async def load_tools(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        return await _load_tools(registry, context, arguments)
 
     registry.register(
         LOAD_TOOLS_TOOL_NAME,
@@ -152,7 +152,9 @@ def register_load_tools_tool(
     )
 
 
-def _load_tools(registry: ToolRegistry, context: ToolContext, arguments: JsonObject) -> JsonObject:
+async def _load_tools(
+    registry: ToolRegistry, context: ToolContext, arguments: JsonObject
+) -> JsonObject:
     """Return the definitions of the requested On-demand Tools as readable text.
 
     A listed On-demand Tool that cannot be loaded now (not ready, not offered on
@@ -196,7 +198,7 @@ def _load_tools(registry: ToolRegistry, context: ToolContext, arguments: JsonObj
             lines.append(_LOADED.format(name=display_name(name)))
         elif name in unavailable:
             seen.add(name)
-            lines.append(_unavailable_line(registry, name, display_name(name)))
+            lines.append(await _unavailable_line(registry, name, display_name(name)))
         elif name in shown:
             seen.add(name)
             usable = True
@@ -237,7 +239,7 @@ def _section(name: str, definition: Mapping[str, Any]) -> str:
     )
 
 
-def _unavailable_line(registry: ToolRegistry, name: str, display_name: str) -> str:
+async def _unavailable_line(registry: ToolRegistry, name: str, display_name: str) -> str:
     """Report a listed Tool that cannot be loaded now, with its readiness hint if it has one."""
 
     try:
@@ -246,7 +248,7 @@ def _unavailable_line(registry: ToolRegistry, name: str, display_name: str) -> s
         tool = None
     hint = (
         " ".join(tool.readiness_hint.split()).rstrip(".")
-        if tool is not None and tool.readiness_hint and not tool_is_ready(tool)
+        if tool is not None and tool.readiness_hint and not await tool_is_ready_async(tool)
         else ""
     )
     if hint:

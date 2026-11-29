@@ -10,6 +10,7 @@ from core.chat import latest_session_context_usage
 from core.extensions import ExtensionRecord, ExtensionRegistrationIdentity, SettingsFieldDeclaration
 from core.extensions.operations import ExtensionOperationError
 from core.runs import Run
+from core.tools._tool_readiness import tool_is_ready_async
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server.events import (
@@ -24,7 +25,6 @@ from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.payloads import (
-    catalog_tool_ready,
     history_message,
     projected_file_urls,
     remove_opaque_provider_metadata,
@@ -127,7 +127,7 @@ async def _extensions_payload(state: Any) -> JsonObject:
         # The registry, its Tools, command ownership and secret indicators were
         # captured together. Only their potentially blocking live predicates remain.
         await asyncio.gather(
-            *(_fill_readiness(state, row, required, tools) for row, required, tools in readiness)
+            *(_fill_readiness(row, required, tools) for row, required, tools in readiness)
         )
         async with state_read_lock(state, "_settings_mutation_lock"):
             if state.runtime.extensions is registry and revision == mutation_revision(
@@ -136,10 +136,8 @@ async def _extensions_payload(state: Any) -> JsonObject:
                 return {"extensions": rows, "settings": settings}
 
 
-async def _fill_readiness(
-    state: Any, row: JsonObject, required: list[str], tools: dict[str, Any]
-) -> None:
-    checks = await asyncio.gather(*(catalog_tool_ready(state, tool) for tool in tools.values()))
+async def _fill_readiness(row: JsonObject, required: list[str], tools: dict[str, Any]) -> None:
+    checks = await asyncio.gather(*(tool_is_ready_async(tool) for tool in tools.values()))
     ready = dict(zip(tools, checks, strict=True))
     for item in row["capabilities"]["tools"]:
         item["ready"] = ready.get(item["name"], False)

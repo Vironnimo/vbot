@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import logging
 import re
@@ -14,11 +13,6 @@ from typing import Any, cast
 from core.chat import ChatMessage
 from core.chat.model_resolution import resolve_agent_context_window
 from core.compaction import effective_compaction_policy
-from core.extensions._callbacks import (
-    ExtensionCallbackBusyError,
-    ExtensionHandlerTimeoutError,
-    invoke_lifecycle_handler,
-)
 from core.permissions import PermissionRules, permission_rules_to_dict
 from core.providers.providers import (
     model_is_local,
@@ -27,13 +21,9 @@ from core.providers.providers import (
 from core.providers.wire_observations import EXCLUSIVE_GROUP_SEPARATOR
 from core.runs import QueuedRunItem, Run
 from core.settings import AgentDefaults
-from core.tools import tool_is_ready
-from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
+from core.utils.workers import OwnerWorkerPools
 
 JsonObject = dict[str, Any]
-_BUILTIN_READINESS_WORKERS = BoundedWorkerPool(
-    name="builtin-catalog-readiness", max_workers=4, daemon=True
-)
 RUN_PROJECTION_WORKERS = OwnerWorkerPools[str](name="run-projection", max_workers=2)
 _FILE_URL_PATTERN = re.compile(r"/api/files/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _LOGGER = logging.getLogger("vbot.server.rpc.payloads")
@@ -507,52 +497,6 @@ def _effective_context_window_field(
         model_key=f"{provider_id}/{model.model_id}",
         local_context_windows=local_context_windows,
     )
-
-
-async def catalog_tool_ready(state: Any, tool: Any) -> bool:
-    """Share a pending predicate between both operator catalogs, on its actual owner."""
-    if tool.ready is None:
-        return True
-    owner = getattr(tool, "extension", None)
-    pending: dict[tuple[str | None, str, int], asyncio.Task[bool]] | None = getattr(
-        state, "_catalog_readiness", None
-    )
-    if pending is None:
-        pending = state._catalog_readiness = {}
-    key = owner, tool.name, id(tool.ready)
-    task = pending.get(key)
-    if task is None or task.done():
-
-        async def probe() -> bool:
-            if owner is None:
-                work = await _BUILTIN_READINESS_WORKERS.submit_guarded(None, tool_is_ready, tool)
-                # This observer can stop while an OS availability check is still blocked.
-                return await asyncio.shield(work)
-            try:
-                # Same physical slots and deadline as this owner's bounded callbacks.
-                return bool(
-                    await invoke_lifecycle_handler(
-                        partial(tool_is_ready, tool),
-                        extension_name=owner,
-                        description="Tool readiness",
-                        cancel_on_timeout=True,
-                    )
-                )
-            except ExtensionCallbackBusyError, ExtensionHandlerTimeoutError:
-                return False
-
-        task = asyncio.create_task(probe(), name="catalog-tool-readiness")
-        pending[key] = task
-        probes = pending
-
-        def forget(done: asyncio.Task[bool]) -> None:
-            if probes.get(key) is done:
-                probes.pop(key)
-            if not done.cancelled():
-                done.exception()
-
-        task.add_done_callback(forget)
-    return await asyncio.shield(task)
 
 
 def _tool_response(tool: Any, *, ready: bool) -> JsonObject:

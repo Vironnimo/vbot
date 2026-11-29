@@ -667,6 +667,71 @@ async def test_stalled_secret_source_does_not_consume_another_tools_workers(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deferred", [False, True], ids=["immediate", "deferred"])
+async def test_one_time_store_write_leaves_a_tool_worker_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deferred: bool
+) -> None:
+    store = SecretStore(
+        data_directory(tmp_path), protections=(KeyFileProtection(directories=(tmp_path / "keys",)),)
+    )
+    secrets = AgentSecrets(store, clock=Clock())
+    context = make_context("spend")
+    secret = secrets.create(
+        name="api",
+        kind="token",
+        values={"value": "grant"},
+        actor="user",
+        agents=[context.agent_id],
+        lifetime="once",
+        session_id=context.session_id,
+    )
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    persist = store.update
+
+    def blocked_write(*args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return persist(*args, **kwargs)
+
+    async def spend(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        if deferred:
+            await context.commit_prepared_secrets()
+        return tool_success({})
+
+    def healthy(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        return tool_success({})
+
+    # A single free general worker must still accept unrelated Tool work.
+    monkeypatch.setattr(
+        worker_module, "_TOOL_WORKERS", BoundedWorkerPool(name="test-tool", max_workers=1)
+    )
+    monkeypatch.setattr(store, "update", blocked_write)
+    registry = ToolRegistry()
+    registry.set_secrets(secrets)
+    registry.register(
+        "spend",
+        "Spend",
+        {"type": "object"},
+        spend,
+        open_input_schema=True,
+        secret_sinks={"content": "files"},
+        defer_secret_consumption=deferred,
+    )
+    registry.register("other", "Other", {"type": "object"}, offload_tool_handler(healthy))
+    spending = asyncio.create_task(registry.dispatch(context, {"content": "{{secret:API}}"}))
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            assert (await registry.dispatch(make_context("other"), {}))["ok"]
+    finally:
+        release.set()
+        result = await spending
+    assert result["ok"] and secrets.get(secret.id) is None
+
+
+@pytest.mark.asyncio
 async def test_parallel_dispatch_spends_a_once_secret_in_only_one_call(tmp_path: Path) -> None:
     barrier = threading.Barrier(2, timeout=5)
 
@@ -880,11 +945,11 @@ async def test_deferred_secret_stop_during_refresh_or_commit_admission_preserves
                 await asyncio.to_thread(release.wait, 5)
             return await super().run_guarded(guard, function, *args, **kwargs)
 
-    monkeypatch.setattr(worker_module, "_TOOL_WORKERS", Pool(name="approval-test", max_workers=2))
     store = SecretStore(
         data_directory(tmp_path), protections=(KeyFileProtection(directories=(tmp_path / "keys",)),)
     )
     secrets = AgentSecrets(store, clock=lambda: datetime.now(UTC))
+    monkeypatch.setattr(secrets, "_store_workers", Pool(name="approval-test", max_workers=1))
     secrets.replace_sources([Source({"value": "prepared-credential"})])
     secret = secrets.create(
         name="api",
@@ -1062,7 +1127,7 @@ async def test_secret_preparation_cannot_outlive_the_tools_dispatch_authority(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed", ["denial", "removed", "replaced", "readiness"])
+@pytest.mark.parametrize("changed", ["unchanged", "denial", "removed", "replaced", "readiness"])
 @pytest.mark.parametrize("offloaded", [False, True], ids=["extension", "builtin"])
 async def test_tool_worker_admission_rechecks_authority_and_readiness(
     monkeypatch: pytest.MonkeyPatch, changed: str, offloaded: bool
@@ -1079,7 +1144,10 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
     class Pool(BoundedWorkerPool):
         @override
         async def submit_guarded(self, guard, function, /, *arguments, **keywords):
-            if occupied.is_set():
+            nonlocal blocker
+            if function is not occupy and blocker is None:
+                blocker = asyncio.create_task(self.run(occupy))
+                await occupied.wait()
                 queued.set()
             return await super().submit_guarded(guard, function, *arguments, **keywords)
 
@@ -1107,27 +1175,30 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
         )
 
     register("original")
-    blocker = asyncio.create_task(pool.run(occupy))
-    await occupied.wait()
+    blocker: asyncio.Task[None] | None = None
     context = make_context(
         "fixture", tool_denial_resolver=lambda _name: "test-revoked" if denied else None
     )
     pending = asyncio.create_task(dispatch_as_executor(registry, context, {}))
     try:
-        await queued.wait()
+        await asyncio.wait_for(queued.wait(), 2)
         if changed == "denial":
             denied = True
         elif changed == "readiness":
             ready = False
-        else:
+        elif changed in {"removed", "replaced"}:
             registry.unregister("fixture")
             if changed == "replaced":
                 register("replacement")
     finally:
         release.set()
-        await blocker
+        if blocker is not None:
+            await blocker
     try:
         result = await pending
+        if changed == "unchanged":
+            assert result["ok"] and called == ["original"]
+            return
         expected = {"removed": "tool_not_found", "readiness": "tool_not_ready"}
         assert result["error"]["code"] == expected.get(changed, "tool_not_allowed")
         if changed == "readiness":

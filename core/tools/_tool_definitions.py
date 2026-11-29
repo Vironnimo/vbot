@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -15,6 +14,7 @@ from jsonschema import Draft202012Validator
 from core.secrets.agent_secrets import SINK_CLASSES
 from core.tools._tool_context import ToolContext, ToolHandler, ToolPreflight
 from core.tools._tool_display import ToolDisplay
+from core.tools._tool_readiness import tool_is_ready as tool_is_ready
 from core.tools.availability import (
     TOOL_ACTIVATION_CONFIGURABLE,
     TOOL_ACTIVATION_FOLLOWS,
@@ -22,9 +22,7 @@ from core.tools.availability import (
 )
 from core.tools.contracts import JsonObject, ToolContract, compile_tool_contract
 from core.utils.errors import VBotError
-from core.utils.logging import get_logger
 
-_LOGGER = get_logger("tools")
 ToolReadinessPredicate = Callable[[], bool]
 # What a Tool's ``announce_changes`` can name: its description, any part of its
 # parameters, or one parameter as ``parameters.<name>``.
@@ -370,20 +368,3 @@ def first_sentence_summary(description: str) -> str:
     if len(text) > MAX_TOOL_SUMMARY_LENGTH:
         text = text[: MAX_TOOL_SUMMARY_LENGTH - 1].rstrip() + "…"
     return text
-
-
-def tool_is_ready(tool: Tool) -> bool:
-    """Return whether *tool* is ready to be offered right now.
-
-    A tool with no predicate is always ready. A predicate that raises is logged
-    once at ``warning`` and treated as **not ready** — a broken predicate must
-    never take a prompt/tool-definition build down or make a tool spuriously
-    available.
-    """
-    if tool.ready is None:
-        return True
-    try:
-        return bool(tool.ready())
-    except (Exception, SystemExit, asyncio.CancelledError) as error:
-        _LOGGER.warning("Tool %s readiness predicate raised: %s", tool.name, error)
-        return False

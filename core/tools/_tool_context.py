@@ -274,6 +274,9 @@ class ToolContext:
     authority_recheck: Callable[[], None] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+    _async_authority_recheck: Callable[[], Awaitable[None]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     approval_rejected: bool = field(default=False, init=False, repr=False, compare=False)
     _approval_waited: bool = field(default=False, init=False, repr=False, compare=False)
     _approved_invocations: set[str] = field(
@@ -608,15 +611,17 @@ class ToolContext:
         self._permission_rechecks.append(callback)
 
     async def revalidate_permissions(
-        self, *, enforce_cancel: bool = True, force_refresh: bool = False
+        self,
+        *,
+        enforce_cancel: bool = True,
+        force_refresh: bool = False,
     ) -> None:
         """Recheck live authority and each prepared access without asking again."""
         if enforce_cancel and self.is_cancelled():
             raise asyncio.CancelledError
         if enforce_cancel and self.was_cancelled_by_user():
             raise ToolApprovalCancelledError
-        if self.authority_recheck is not None:
-            self.authority_recheck()
+        await self._recheck_authority()
         # A Tool round can outlive its SSH Project binding or Full Access grant.
         # This also runs on worker admission and for each programmatic child call.
         force_refresh = force_refresh or self._approval_waited
@@ -639,7 +644,12 @@ class ToolContext:
             raise asyncio.CancelledError
         if enforce_cancel and self.was_cancelled_by_user():
             raise ToolApprovalCancelledError
-        if self.authority_recheck is not None:
+        await self._recheck_authority()
+
+    async def _recheck_authority(self) -> None:
+        if self._async_authority_recheck is not None:
+            await self._async_authority_recheck()
+        elif self.authority_recheck is not None:
             self.authority_recheck()
 
     async def authorize(

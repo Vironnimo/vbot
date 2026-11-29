@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from pathlib import Path
@@ -23,6 +24,7 @@ from core.tools import (
     ToolAccess,
     ToolContext,
     ToolRegistry,
+    _tool_readiness,
     model_names,
     model_tool_name,
     register_apply_patch_tool,
@@ -553,6 +555,66 @@ async def test_readiness_never_removes_a_listed_tool_and_a_tool_ready_later_is_a
     assert _announced(runtime) == [("added", "late")]
     assert "late" not in _offered(runtime.adapter.requests[0])
     assert _tools_sent(runtime) == [_tools_sent(runtime)[0]] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["slow", None], ids=["extension", "builtin"])
+async def test_stalled_readiness_leaves_other_chats_tools_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str | None
+) -> None:
+    tools, dispatched = _name_recording_tools("healthy")
+    entered, returned = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    serving = asyncio.get_running_loop()
+    calls = 0
+
+    def ready() -> bool:
+        nonlocal calls
+        calls += 1
+        assert threading.get_ident() != serving_thread
+        serving.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        serving.call_soon_threadsafe(returned.set)
+        return True
+
+    serving_thread = threading.get_ident()
+    tools.register(
+        "slow",
+        "May wait.",
+        {"type": "object"},
+        _recording_handler(dispatched),
+        extension=owner,
+        ready=ready,
+    )
+    runtime = tool_runtime(tmp_path, tools, [final("done")])
+    chat = build_chat_loop(runtime)
+    agent = runtime.agents.get("coder")
+    monkeypatch.setattr(_tool_readiness, "_READINESS_TIMEOUT", 0.15)
+    queries = [asyncio.create_task(chat.preview_tool_definitions(agent)) for _ in range(4)]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        for offered in await asyncio.wait_for(asyncio.gather(*queries), 2):
+            assert {item["name"] for item in offered}.intersection({"healthy", "slow"}) == {
+                "healthy"
+            }
+        assert calls == 1
+        # An already stalled predicate returns unavailable immediately while
+        # its original worker stays occupied, even with a longer new deadline.
+        monkeypatch.setattr(_tool_readiness, "_READINESS_TIMEOUT", 5)
+        offered = await asyncio.wait_for(chat.preview_tool_definitions(agent), 1)
+        assert "slow" not in {item["name"] for item in offered}
+        await asyncio.wait_for(chat.send("coder", "Hello", session_id="other-chat"), 2)
+        assert "healthy" in _offered(runtime.adapter.requests[-1])
+        assert "slow" not in _offered(runtime.adapter.requests[-1])
+        assert calls == 1
+    finally:
+        release.set()
+        await asyncio.gather(*queries, return_exceptions=True)
+    await asyncio.wait_for(returned.wait(), 1)
+    async with asyncio.timeout(2):
+        while "slow" not in {item["name"] for item in await chat.preview_tool_definitions(agent)}:
+            await asyncio.sleep(0)
+    assert calls >= 2
 
 
 @pytest.mark.asyncio
