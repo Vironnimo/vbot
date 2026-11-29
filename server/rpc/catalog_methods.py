@@ -264,7 +264,9 @@ async def _list_files(state: Any, params: JsonObject) -> JsonObject:
             return result
         shown_root = f"{root.host}:{root.path}" if isinstance(root, SshDirectory) else str(root)
         if directory is not None:
-            listed = await list_mention_directory(root, directory)
+            listed = await list_mention_directory(
+                root, directory, ssh_draft=ssh_directory is not None
+            )
             return {
                 "root": shown_root,
                 "files": [],
@@ -275,7 +277,7 @@ async def _list_files(state: Any, params: JsonObject) -> JsonObject:
                     for entry in listed.entries
                 ],
             }
-        index = await list_mention_files(root)
+        index = await list_mention_files(root, ssh_draft=ssh_directory is not None)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {

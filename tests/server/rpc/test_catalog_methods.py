@@ -788,6 +788,85 @@ def _files_state(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bound", "case_sensitive", "parent_truncated"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (False, False, True),
+    ],
+    ids=["windows-draft", "windows-session", "posix-draft", "posix-session", "unproven-draft"],
+)
+async def test_files_list_confines_ssh_navigation_before_and_after_setup(
+    tmp_path, monkeypatch, bound, case_sensitive, parent_truncated
+) -> None:
+    import stat
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from core.computers._sftp import SftpClient, SftpStat
+    from core.computers.ssh import SshDirectory
+    from server.access import bound_principal
+    from server.access._principal import HOST
+
+    base, variant = "/C:/Repo", "/C:/repo"
+    state = _files_state(project_cwd="", workspace="", data_dir=str(tmp_path))
+    regular = SftpStat(1, stat.S_IFREG, 0)
+    folder = SftpStat(0, stat.S_IFDIR, 0)
+    link = SftpStat(0, stat.S_IFLNK, 0)
+    client = Mock(spec=SftpClient)
+
+    def canonical(path):
+        if path == base + "/link":
+            return variant + "/note"
+        if path == base + "/src" and not case_sensitive:
+            return variant + "/src"
+        return path
+
+    def scan(path, *, limit):
+        if path in (base + "/src", variant + "/src"):
+            return [("main", regular)], False
+        if path == base:
+            return [("note", regular), ("src", folder), ("link", link)], False
+        assert path == "/C:"
+        assert limit <= 5000
+        return (
+            [("Repo", folder), ("repo", folder)] if case_sensitive else [("Repo", folder)]
+        ), parent_truncated
+
+    def info(path, **_):
+        if path in (base, variant):
+            return folder
+        if path == base + "/link":
+            return regular
+        raise FileNotFoundError(path)
+
+    client.realpath.side_effect = canonical
+    client.scandir.side_effect = scan
+    client.stat.side_effect = info
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self, *, timeout: nullcontext(client))
+    params: dict[str, Any]
+    if bound:
+        params = {"agent_id": "builder", "session_id": "chat"}
+        directory = SshDirectory("lab", base, "linux" if case_sensitive else "windows")
+        state.runtime.chat_sessions.working_project = lambda _: SessionWorkingProject(
+            None, ssh_directory=directory
+        )
+    else:
+        params = {"agent_id": "builder", "ssh_directory": {"host": "lab", "path": base}}
+    with bound_principal(HOST):
+        index = await _list_files(state, params)
+        listing = await _list_files(state, {**params, "directory": ""})
+    found = {item["name"] for item in listing["entries"]}
+    assert ("link" in found) == (not case_sensitive and not parent_truncated)
+    assert ("src/main" in index["files"]) == (not parent_truncated)
+    parent_scans = [call for call in client.scandir.call_args_list if call.args == ("/C:",)]
+    assert len(parent_scans) <= (0 if bound else 2)
+
+
+@pytest.mark.asyncio
 async def test_files_list_returns_project_repo_files(tmp_path) -> None:
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
