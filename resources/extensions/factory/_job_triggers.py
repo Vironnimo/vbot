@@ -9,13 +9,15 @@ can read it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
-from core.automation.cron import CronJobNotFoundError
+from core.automation.cron import CronJobNotFoundError, CronJobValidationError, CronStorageError
+from core.database import DatabaseUnavailableError
 from core.utils.logging import get_logger
 
-from ._jobs_store import MAX_WEBHOOK_RUNS
+from ._jobs_store import MAX_WEBHOOK_RUNS, _validate_triggers
 from .store import FactoryError
 
 if TYPE_CHECKING:
@@ -25,6 +27,8 @@ type Json = dict[str, Any]
 _LOGGER = get_logger("extensions.factory")
 _MAX_COMMITS = 20
 _TEXT_LIMIT = 4000
+_UNAVAILABLE = (CronStorageError, DatabaseUnavailableError, OSError)
+_wait_for_retry = asyncio.sleep
 
 
 def trigger_key(factory_id: str, job_id: str, trigger_id: str) -> str:
@@ -104,11 +108,41 @@ def _parse_key(key: str) -> tuple[str, str, str] | None:
     return parts[1], parts[2], parts[3]
 
 
+def _stored_triggers(job: Json) -> tuple[list[Json], bool]:
+    """Return usable triggers and whether their inventory is complete enough for deletion."""
+    items = job.get("triggers", [])
+    if not isinstance(items, list):
+        return [], False
+    found: dict[str, Json] = {}
+    ambiguous: set[str] = set()
+    complete = True
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("id"), str)
+            or not item["id"].strip()
+        ):
+            complete = False
+            continue
+        try:
+            (normalized,) = _validate_triggers([item])
+        except FactoryError, TypeError:
+            complete = False
+            continue
+        key = normalized["id"]
+        if key in found:
+            ambiguous.add(key)
+            complete = False
+        found[key] = {**item, **normalized}
+    return [item for key, item in found.items() if key not in ambiguous], complete
+
+
 class FactoryJobTriggers:
     """Keeps host triggers in sync with saved Factory Jobs and handles trigger fires."""
 
     def __init__(self, service: FactoryExtension) -> None:
         self.service = service
+        self._retry_task: asyncio.Task[Any] | None = None
 
     @property
     def host_triggers(self) -> Any:
@@ -144,16 +178,41 @@ class FactoryJobTriggers:
             )
 
     async def sync(self, jobs: list[Json] | None = None) -> None:
-        """Reconcile host triggers to match all saved Jobs, deleting obsolete ones."""
+        """Keep saved Jobs available while a temporarily unreadable host catalog recovers."""
+        try:
+            await self._sync(jobs)
+        except _UNAVAILABLE as error:
+            if self._retry_task is None or self._retry_task.done():
+                _LOGGER.warning("Factory trigger sync deferred (cause=%s)", type(error).__name__)
+                self._retry_task = self.service.spawn(self._retry_sync())
+
+    async def _retry_sync(self) -> None:
+        while True:
+            await _wait_for_retry(30)
+            async with self.service.lock:
+                try:
+                    await self._sync(None)
+                except _UNAVAILABLE:
+                    continue
+                _LOGGER.info("Factory trigger sync recovered")
+                return
+
+    async def _sync(self, jobs: list[Json] | None) -> None:
+        """Reconcile a complete host inventory before pruning any delivery receipts."""
         triggers = self.host_triggers
         if triggers is None:
             return
         if jobs is None:
             jobs = await self.service.records().jobs.list_all_jobs()
         wanted: dict[str, Json] = {}
+        incomplete_jobs: set[tuple[str, str]] = set()
         for job in jobs:
+            usable, complete = _stored_triggers(job)
+            if not complete:
+                incomplete_jobs.add((job["factory_id"], job["id"]))
+                _LOGGER.warning("Factory Job trigger inventory incomplete (job=%s)", job["id"])
             active_job = job.get("factory_state") != "archived" and bool(job["enabled"])
-            for trigger in job.get("triggers") or []:
+            for trigger in usable:
                 key = trigger_key(job["factory_id"], job["id"], trigger["id"])
                 title = trigger.get("title") or trigger["type"]
                 wanted[key] = {
@@ -163,7 +222,8 @@ class FactoryJobTriggers:
                 }
         existing = {item["key"]: item for item in triggers.list()}
         for key, item in existing.items():
-            if key not in wanted:
+            bound = _parse_key(key)
+            if key not in wanted and (bound is None or bound[:2] not in incomplete_jobs):
                 await triggers.delete(item["id"])
         for key, values in wanted.items():
             current = existing.get(key)
@@ -193,24 +253,29 @@ class FactoryJobTriggers:
                         # the trigger explicitly to retry it.
                         updates.pop("enabled")
                     await triggers.update(current["id"], **updates)
-            except ValueError, LookupError:
+            except ValueError, LookupError, CronJobValidationError, CronJobNotFoundError:
                 _LOGGER.warning("Factory job trigger could not be synced (trigger=%s)", key)
 
         await self.service.records().jobs.prune_trigger_receipts(
             [item["id"] for item in triggers.list()]
         )
 
-    def _host_by_key(self) -> dict[str, Json]:
+    def _host_by_key(self, *, for_display: bool = False) -> dict[str, Json]:
         triggers = self.host_triggers
         if triggers is None:
             return {}
-        return {item["key"]: item for item in triggers.list()}
+        try:
+            return {item["key"]: item for item in triggers.list()}
+        except _UNAVAILABLE:
+            if for_display:
+                return {}
+            raise
 
     def enrich_job(self, job: Json) -> Json:
         """Return a copy of ``job`` with live host trigger status attached to each trigger."""
-        by_key = self._host_by_key()
+        by_key = self._host_by_key(for_display=True)
         enriched_triggers: list[Json] = []
-        for trigger in job.get("triggers") or []:
+        for trigger in _stored_triggers(job)[0]:
             key = trigger_key(job["factory_id"], job["id"], trigger["id"])
             item = by_key.get(key)
             webhook = item.get("webhook") if item is not None else None
@@ -231,13 +296,13 @@ class FactoryJobTriggers:
         """Return upcoming scheduled triggers for ``factory_id`` sorted by ``next_fire``."""
         if self.host_triggers is None or limit <= 0:
             return []
-        by_key = self._host_by_key()
+        by_key = self._host_by_key(for_display=True)
         jobs = await self.service.records().jobs.list_all_jobs()
         items: list[Json] = []
         for job in jobs:
             if job["factory_id"] != factory_id or not job["enabled"]:
                 continue
-            for trigger in job.get("triggers") or []:
+            for trigger in _stored_triggers(job)[0]:
                 if trigger["type"] != "schedule" or not trigger["enabled"]:
                     continue
                 host_item = by_key.get(trigger_key(factory_id, job["id"], trigger["id"]))
@@ -313,13 +378,14 @@ class FactoryJobTriggers:
                     raise
                 _LOGGER.warning("Factory job trigger fired for a deleted Job (key=%s)", key)
                 return
-            if job["factory_id"] != factory_id:
+            if job["factory_id"] != factory_id or not job["enabled"]:
                 return
-            trigger = next(
-                (item for item in (job.get("triggers") or []) if item["id"] == trigger_id),
-                None,
-            )
-            if trigger is None or not job["enabled"] or not trigger["enabled"]:
+            candidates, complete = _stored_triggers(job)
+            trigger = next((item for item in candidates if item["id"] == trigger_id), None)
+            if trigger is None and not complete:
+                # A webhook receipt may be acknowledged only once its target is known.
+                raise ValueError("Factory job trigger data is unreadable")
+            if trigger is None or not trigger["enabled"]:
                 return
             requests = fire_event.get("requests") or []
             base = {

@@ -594,7 +594,8 @@ class CronService:
         Without ``owner`` these are the user's jobs; with it, the jobs of that
         Extension. Neither sees the other's.
         """
-        self._ensure_jobs_loaded(allow_degraded=True)
+        # Extensions reconcile this inventory against durable work and delivery receipts.
+        self._ensure_jobs_loaded(allow_degraded=owner is None)
         if event_id is not None:
             self._event_binding._require_event(event_id)
         ordered = sorted(self._jobs.values(), key=lambda value: (value.created_at, value.id))

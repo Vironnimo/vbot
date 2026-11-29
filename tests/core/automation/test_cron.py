@@ -559,6 +559,8 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
     start = datetime(2030, 1, 1, tzinfo=UTC)
     assert service.project_occurrences(start, start + timedelta(days=1)).incomplete
     with pytest.raises(CronStorageError, match=message):
+        service.list_jobs(owner="factory")
+    with pytest.raises(CronStorageError, match=message):
         await service.create_job(
             agent_id="agent-one",
             prompt="Must not overwrite",

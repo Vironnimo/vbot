@@ -7,6 +7,7 @@ import contextlib
 from collections.abc import Coroutine
 from typing import Any, cast
 
+from core.database import DatabaseUnavailableError
 from core.extensions import ExtensionAPI
 from core.extensions.operations import ExtensionHost
 from core.tools import ToolContext, tool_failure
@@ -23,6 +24,7 @@ from .store import (
 
 type Json = dict[str, Any]
 _LOGGER = get_logger("extensions.factory")
+_wait_for_scheduler = asyncio.sleep
 
 
 class FactoryExtension:
@@ -123,9 +125,19 @@ class FactoryExtension:
             self._scheduler_task = self.spawn(self._run_schedule())
 
     async def _run_schedule(self) -> None:
+        retrying = False
         while self._schedule_requested and not self._closing:
             self._schedule_requested = False
-            await self.schedule()
+            try:
+                await self.schedule()
+            except (DatabaseUnavailableError, OSError) as error:
+                if not retrying:
+                    _LOGGER.warning("Factory scheduling deferred (cause=%s)", type(error).__name__)
+                retrying = True
+                self._schedule_requested = True
+                await _wait_for_scheduler(30)
+            else:
+                retrying = False
 
     def wip_limit(self) -> int | None:
         config = self.api.get_config()

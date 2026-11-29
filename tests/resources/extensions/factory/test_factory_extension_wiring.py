@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from core.database import open_offline_database
+from core.automation.cron import CronStorageError
+from core.database import DatabaseUnavailableError, open_offline_database
 from core.extensions import ExtensionAPI, SessionRequestContext
 from core.extensions.databases import extension_database_spec
 from core.extensions.extensions import ExtensionDeclarations
@@ -232,7 +234,9 @@ def test_registration_surfaces() -> None:
 
 
 @pytest.mark.asyncio
-async def test_startup_archives_legacy_groups_and_syncs_triggers(tmp_path: Path) -> None:
+async def test_startup_archives_legacy_groups_and_syncs_triggers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     api, _decl, service = _build_service()
     host = _FakeIdentitiesHost(
         tmp_path,
@@ -265,17 +269,55 @@ async def test_startup_archives_legacy_groups_and_syncs_triggers(tmp_path: Path)
         prompt="Run checks",
         triggers=[{"id": "trg1", "type": "schedule", "schedule": "0 9 * * *", "enabled": True}],
     )
+    broken = await store.jobs.create_job(fac["id"], name="Broken record", prompt="Keep")
+    await store.jobs.database.write_async(
+        lambda conn: conn.execute(
+            "UPDATE factory_jobs SET body_json=? WHERE id=?", ("[]", broken["id"])
+        )
+    )
     db.close()
 
-    # Re-open via start()
+    # The optional scheduler may still be recovering when the Factory starts.
+    assert isinstance(host.triggers, FakeTriggers)
+    retained_key = f"job:{fac['id']}:{broken['id']}:retained"
+    await host.triggers.create(retained_key, name="Retained", schedule="webhook", enabled=True)
+    list_triggers = host.triggers.list
+    available = asyncio.Event()
+    waiting = asyncio.Event()
+
+    def inventory() -> list[Json]:
+        if not available.is_set():
+            raise CronStorageError("Cron storage is unreadable")
+        return list_triggers()
+
+    async def wait_for_repair(delay: float) -> None:
+        assert delay > 0
+        waiting.set()
+        await available.wait()
+
+    monkeypatch.setattr(host.triggers, "list", inventory)
+    monkeypatch.setattr(
+        "resources.extensions.factory._job_triggers._wait_for_retry", wait_for_repair
+    )
     await service.start(cast(ExtensionHost, host))
     try:
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert (await api.operations.invoke("job.get", {"job_id": job["id"]}))["job"][
+            "name"
+        ] == "Nightly"
+        assert host.triggers.handler == service.job_triggers.fire
+        assert list(host.triggers.items) == [retained_key]
+        available.set()
+        retry = service.job_triggers._retry_task
+        assert retry is not None
+        await asyncio.wait_for(retry, timeout=5)
         assert "card-legacy-1" in host.temporary_agents.archived
         assert "fjob.run-1" not in host.temporary_agents.archived
         assert "native.exec-active" not in host.temporary_agents.archived
         assert isinstance(host.triggers, FakeTriggers)
         assert host.triggers.handler == service.job_triggers.fire
         assert f"job:{fac['id']}:{job['id']}:trg1" in host.triggers.items
+        assert retained_key in host.triggers.items
         assert host.badges[-1] == ("board", 0)
 
         catalog_res = await api.operations.invoke("catalog", {})
@@ -374,7 +416,9 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_paused_factory_keeps_automatic_fires_until_resumed(tmp_path: Path) -> None:
+async def test_paused_factory_keeps_automatic_fires_until_resumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     api, _, service = _build_service()
     host = _FakeIdentitiesHost(tmp_path)
     await service.start(cast(ExtensionHost, host))
@@ -421,12 +465,29 @@ async def test_paused_factory_keeps_automatic_fires_until_resumed(tmp_path: Path
         assert {r["origin"] for r in runs} == {"schedule", "webhook"}
         assert {r["state"] for r in runs} == {"queued"}
         assert not host.temporary_agents.started
+
+        job_store = service.records().jobs
+        read_queue = job_store.queued_run_ids
+        waiting = asyncio.Event()
+
+        async def busy_once() -> list[str]:
+            monkeypatch.setattr(job_store, "queued_run_ids", read_queue)
+            raise DatabaseUnavailableError("Factory database temporarily busy")
+
+        async def retry(delay: float) -> None:
+            assert delay > 0
+            waiting.set()
+
+        monkeypatch.setattr(job_store, "queued_run_ids", busy_once)
+        monkeypatch.setattr("resources.extensions.factory.extension._wait_for_scheduler", retry)
         await api.operations.invoke(
             "factory.update",
             {"id": factory["id"], "expected_revision": paused["revision"], "state": "active"},
         )
         while tasks := [t for t in service._tasks if not t.done()]:
             await tasks[0]
+        assert waiting.is_set()
+        assert len(host.temporary_agents.started) == len(runs)
         assert {group for group, _, _ in host.temporary_agents.started} == {
             r["group_id"] for r in runs
         }
