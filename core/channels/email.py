@@ -5,7 +5,7 @@ and that no machine sent, enters that correspondent's conversation; every other
 mail goes to the bound ``InboundMailSink`` (Cron's email jobs). The Channel
 never changes the mailbox: folders open read-only, mails are fetched with
 ``BODY.PEEK`` and a per-folder UID watermark in ``channels.db`` marks what was
-handled. Blocking IMAP and SMTP work runs on the ``channel-email-io`` pool.
+handled. Each adapter owns separate workers for its mailbox and SMTP transactions.
 """
 
 from __future__ import annotations
@@ -65,7 +65,6 @@ from core.utils.timestamps import utc_now_timestamp
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 _LOGGER = get_logger("channels.email")
-_IO_POOL = BoundedWorkerPool(name="channel-email-io", max_workers=8)
 # Servers end an IDLE after about 30 minutes; renewing earlier keeps it alive.
 IDLE_SECONDS = 9 * 60
 # Without IDLE, or with several folders to watch, the Channel checks this often.
@@ -133,11 +132,13 @@ class EmailChannelAdapter(ChannelAdapter):
         self._connected = False
         self._retries = 0
         self._idle = _idle_health.setdefault(engine, _IdleHealth())
-        # Each mailbox can spend minutes in IDLE; it cannot occupy a shared
-        # parser/SMTP worker or prevent another Channel from connecting.
+        # IMAP (including IDLE) and outbound SMTP use independent connections.
         self._mailbox_pool = BoundedWorkerPool(
-            name=f"channel-email-mailbox-{config.id}", max_workers=1
+            name="channel-email-mailbox", max_workers=1, daemon=True
         )
+        self._smtp_pool = BoundedWorkerPool(name="channel-email-smtp", max_workers=1, daemon=True)
+        self._smtp_transaction = asyncio.Lock()
+        self._stopping = False
 
     # -- Connection -------------------------------------------------------------------
 
@@ -173,19 +174,31 @@ class EmailChannelAdapter(ChannelAdapter):
         except OSError, imaplib.IMAP4.error:
             raise ChannelError("Email connection lost", retryable=True) from None
         finally:
+            self._stopping = True
             self._connected = False
             self._mailbox = None
-            if mailbox is not None:
-                with contextlib.suppress(Exception):
-                    await settle_before_cancelling(self._mailbox_pool.run(mailbox.close))
-            self._mailbox_pool.shutdown(wait=False)
+            try:
+                if mailbox is not None:
+                    with contextlib.suppress(Exception):
+                        await settle_before_cancelling(self._mailbox_pool.run(mailbox.close))
+            finally:
+                self._mailbox_pool.shutdown(wait=False)
+                await settle_before_cancelling(self._close_smtp())
 
     @override
     async def stop(self) -> None:
+        self._stopping = True
         self._connected = False
         mailbox = self._mailbox
         if mailbox is not None:
             mailbox.interrupt()
+        await settle_before_cancelling(self._close_smtp())
+
+    async def _close_smtp(self) -> None:
+        # A replacement adapter must not reuse this account before its last
+        # accepted SMTP message has been recorded (or its failure reported).
+        async with self._smtp_transaction:
+            self._smtp_pool.shutdown(wait=False)
 
     def connection_status(self) -> dict[str, Any]:
         return {"connected": self._connected}
@@ -300,7 +313,7 @@ class EmailChannelAdapter(ChannelAdapter):
     ) -> bool:
         """Route one mail; False when its triggers could not take it yet."""
         folder_key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:12]
-        mail: ParsedMail = await _IO_POOL.run(
+        mail: ParsedMail = await self._mailbox_pool.run(
             parse_mail,
             raw,
             fallback_message_id=f"<{uid_validity}.{uid}.{folder_key}@{self._config.id}.vbot.invalid>",
@@ -427,6 +440,18 @@ class EmailChannelAdapter(ChannelAdapter):
         if not message and not files:
             raise ChannelConfigError("Provide a message or files")
         recipient = _recipient(platform_target)
+        async with self._smtp_transaction:
+            if self._stopping:
+                raise ChannelError("Email connection is closing", retryable=True)
+            await self._send_transaction(message, recipient, files, thread_id)
+
+    async def _send_transaction(
+        self,
+        message: str | None,
+        recipient: str,
+        files: list[FileData] | None,
+        thread_id: str | None,
+    ) -> None:
         database = self._mail_state.database
         thread = (
             await database.run_async(self._mail_state.thread, self._config.id, thread_id)
@@ -437,34 +462,42 @@ class EmailChannelAdapter(ChannelAdapter):
             reply_subject(thread.subject) if thread is not None else subject_from_text(message)
         )
         references = thread.references if thread is not None else ()
-        mail = build_mail(
-            sender=self._settings.address,
-            recipient=recipient,
-            subject=subject,
-            text=message,
-            files=files,
-            in_reply_to=thread_id or None,
-            references=references,
-        )
-        await _IO_POOL.run(self._send_mail, self._settings, self._password, mail)
-        try:
-            await database.run_async(
-                self._mail_state.record_message,
-                self._config.id,
-                str(mail["Message-ID"]),
-                MailThread(
-                    subject=subject,
-                    references=(*references, thread_id) if thread_id else (),
-                ),
-                outbound=True,
+
+        def deliver() -> str:
+            mail = build_mail(
+                sender=self._settings.address,
+                recipient=recipient,
+                subject=subject,
+                text=message,
+                files=files,
+                in_reply_to=thread_id or None,
+                references=references,
             )
-        except Exception:
-            # The mail went out; failing the send now would only invite a duplicate.
-            _LOGGER.warning(
-                "Sent email not recorded; a reply to it may not thread (channel=%s)",
-                self._config.id,
-                exc_info=True,
-            )
+            self._send_mail(self._settings, self._password, mail)
+            return str(mail["Message-ID"])
+
+        async def deliver_and_record() -> None:
+            message_id = await self._smtp_pool.run(deliver)
+            try:
+                await database.run_async(
+                    self._mail_state.record_message,
+                    self._config.id,
+                    message_id,
+                    MailThread(
+                        subject=subject,
+                        references=(*references, thread_id) if thread_id else (),
+                    ),
+                    outbound=True,
+                )
+            except Exception:
+                # The mail went out; failing the send now would only invite a duplicate.
+                _LOGGER.warning(
+                    "Sent email not recorded; a reply to it may not thread (channel=%s)",
+                    self._config.id,
+                    exc_info=True,
+                )
+
+        await settle_before_cancelling(deliver_and_record())
 
     @override
     async def ensure_outbound_session(
