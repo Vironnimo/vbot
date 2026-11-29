@@ -22,10 +22,10 @@ from core.automation._cron_jobs import (
     CronDelivery,
     CronJob,
     CronJobValidationError,
-    CronStorageError,
 )
 from core.automation._cron_notification_model import CronNotification
 from core.channels import ChannelError, ChannelNotFoundError
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
@@ -56,6 +56,7 @@ class CronNotifications:
         self._task: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
+        self._delivery_errors = LoggedConditions()
 
     def stage(self, job: CronJob, text: str, *, session_id: str | None = None) -> None:
         delivery = job.delivery
@@ -224,11 +225,27 @@ class CronNotifications:
                     if item is None:
                         # Given up meanwhile with the other messages for a missing Channel.
                         continue
-                    if item.state == "sending":
-                        await self._update(key, replace(item, state="uncertain", error=_UNCERTAIN))
-                        await self._alert(key)
-                    elif item.state == "pending" and item.due(_timing._utc_now()):
-                        await self._send(key, item)
+                    failure_key = (key, item.id)
+                    try:
+                        if item.state == "sending":
+                            await self._update(
+                                key, replace(item, state="uncertain", error=_UNCERTAIN)
+                            )
+                            await self._alert(key)
+                        elif item.state == "pending" and item.due(_timing._utc_now()):
+                            await self._send(key, item)
+                    except Exception as error:
+                        # Preserve the last delivery marker. Other conversations can proceed.
+                        if self._delivery_errors.started(failure_key, type(error).__name__):
+                            _LOGGER.error(
+                                "Cron notification failed (job=%s notification=%s cause=%s)",
+                                key,
+                                item.id,
+                                type(error).__name__,
+                            )
+                        held.add(conversation)
+                        continue
+                    self._delivery_errors.ended(failure_key)
                     latest = self._owner._jobs.get(key)
                     if latest is None:
                         break
@@ -264,9 +281,12 @@ class CronNotifications:
             return True
         try:
             await settle_before_cancelling(self._owner._save_jobs_async())
-        except CronStorageError:
+        except Exception as error:
             _LOGGER.error(
-                "Cron notification state not saved (job=%s notification=%s)", job_id, item.id
+                "Cron notification state not saved (job=%s notification=%s cause=%s)",
+                job_id,
+                item.id,
+                type(error).__name__,
             )
             return False
         finally:
@@ -317,7 +337,12 @@ class CronNotifications:
             # before any transport send has started.
             return
         drops = job.dropped_notifications
-        text = self._owner._secret_masker().mask(item.text)
+        try:
+            text = self._owner._secret_masker().mask(item.text)
+        except Exception:
+            # Nothing reached the transport. Restore the known-unsent state for a later pass.
+            await self._update(job_id, item)
+            raise
         if drops:
             text = f"{dropped_messages_line(drops)}\n\n{text}"
         try:
@@ -360,7 +385,12 @@ class CronNotifications:
 
     async def _defer(self, job_id: str, item: CronNotification, error: Exception) -> None:
         message = self._owner._secret_masker().mask(str(error) or type(error).__name__)[:500]
-        delay = max(_RETRY_SECONDS, min(float(getattr(error, "retry_after", 0) or 0), 86400))
+        hint = getattr(error, "retry_after", None)
+        delay = (
+            max(_RETRY_SECONDS, min(hint, 86400))
+            if isinstance(hint, (int, float))
+            else _RETRY_SECONDS
+        )
         if item.error != message:
             _LOGGER.warning(
                 "Cron notification waiting for delivery (job=%s channel=%s)",

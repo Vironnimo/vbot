@@ -893,9 +893,11 @@ async def test_run_once_job_retries_completed_save_without_refiring(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", [False, True], ids=["at-startup", "after-recovery"])
 async def test_start_completes_claimed_once_job_without_refiring(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    unavailable: bool,
 ) -> None:
     # Arrange
     service, _trigger_service = make_service(tmp_path)
@@ -914,10 +916,28 @@ async def test_start_completes_claimed_once_job_without_refiring(
 
     monkeypatch.setattr(restarted_service._scheduler, "_start_job_task", fail_if_once_task_starts)
 
-    # Act
-    restarted_service.start()
+    if unavailable:
+        retry = asyncio.Event()
+        recovered = asyncio.Event()
+        restarted_service.add_changed_callback(recovered.set)
 
-    # Assert
+        async def wait_for_repair(delay: float) -> None:
+            assert delay > 0
+            await retry.wait()
+
+        monkeypatch.setattr(cron_timing, "_sleep", wait_for_repair)
+        with monkeypatch.context() as outage:
+            outage.setattr(
+                cron_module, "_load_cron_jobs_payload", Mock(side_effect=CronStorageError("busy"))
+            )
+            restarted_service.start()
+            assert restarted_service.list_jobs() == []
+            assert cron_claims.path_for(restarted_service._once_fire_claims_dir, job.id).exists()
+        retry.set()
+        await asyncio.wait_for(recovered.wait(), timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
+    else:
+        restarted_service.start()
+
     restarted_trigger_service.trigger_run.assert_not_called()
     updated = restarted_service.get_job(job.id)
     assert updated.status == "completed"
@@ -925,6 +945,7 @@ async def test_start_completes_claimed_once_job_without_refiring(
     persisted = json.loads((tmp_path / "cron" / "jobs.json").read_text(encoding="utf-8"))
     assert persisted["jobs"][0]["status"] == "completed"
     assert not cron_claims.path_for(restarted_service._once_fire_claims_dir, job.id).exists()
+    await restarted_service.aclose()
 
 
 @pytest.mark.asyncio

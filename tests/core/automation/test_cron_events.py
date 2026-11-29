@@ -23,7 +23,13 @@ from core.automation.cron import (
     CronService,
     CronStorageError,
 )
-from core.calendar import BoundJob, CalendarService, EventJobTargetMissingError
+from core.calendar import (
+    BoundJob,
+    CalendarService,
+    CalendarStorageError,
+    EventJobTargetMissingError,
+)
+from core.calendar import service as calendar_module
 from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoundError
 from core.runs import RunKind, WaitingWorkLimitError
 from core.sessions import SessionAddress
@@ -140,6 +146,34 @@ async def test_each_occurrence_runs_the_prompt_once_with_the_event_as_context(
     )
     assert f"occurrence {event.id}_20300114T0900" in _notes(services)[1]
     assert services.cron.get_job(job.id).last_fired_at == _local("2030-01-14T08:30").isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_temporarily_unreadable_calendar_recovers_without_an_event_edit(
+    tmp_path: Path, services: _Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = services.calendar.create_event(title="Meeting", start="2030-01-07T09:00")
+    job = await _event_job(services, event.id)
+    calendar = CalendarService(tmp_path, tz=_ZONE)
+    cron, trigger = make_service(tmp_path, tz=_ZONE, calendar=calendar)
+    services = _Services(calendar, cron, trigger, services.clock)
+    services.clock.now = _local("2030-01-07T09:00")
+    monkeypatch.setattr(calendar_module, "monotonic", lambda: services.clock.now.timestamp())
+    with monkeypatch.context() as outage:
+
+        def unreadable(*_args: Any) -> None:
+            raise CalendarStorageError("Calendar storage temporarily unavailable")
+
+        outage.setattr(calendar_module, "_load_events_document", unreadable)
+        await calendar.load(allow_degraded=True)
+    waits = _let_time_pass(services, job.id, monkeypatch, until=_local("2030-01-07T09:05"))
+
+    await cron._scheduler._run_event_job(cron.get_job(job.id))
+
+    assert waits[0] == _local("2030-01-07T09:01")
+    assert len(_notes(services)) == 1
+    assert "Meeting" in _notes(services)[0]
+    assert calendar.get_event(event.id).id == event.id
 
 
 _SINGLE = {"title": "Review", "start": "2030-01-10T15:00", "end": "2030-01-10T16:00"}

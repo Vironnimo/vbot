@@ -62,6 +62,10 @@ class EventCalendarRead(Protocol):
 class EventCalendar(EventCalendarRead, Protocol):
     """Live event catalog with change subscriptions."""
 
+    async def load(self, *, allow_degraded: bool = False) -> None:
+        """Load or recover the live event catalog off the Event Loop."""
+        ...
+
     def add_changed_callback(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call ``callback`` after every calendar change; return an unsubscribe function."""
         ...
