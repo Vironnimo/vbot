@@ -199,7 +199,10 @@ def test_window_presence_roster_follows_connects_and_disconnects(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_websocket_disconnect_during_hello_unregisters_client(tmp_path: Path) -> None:
+@pytest.mark.parametrize("blocked_send", [False, True])
+async def test_websocket_disconnect_during_hello_unregisters_client(
+    tmp_path: Path, blocked_send: bool
+) -> None:
     app = create_app(runtime=cast(Any, StubRuntime(tmp_path, StubAdapter())))
     endpoint = next(
         cast(Any, route).endpoint for route in app.routes if getattr(route, "path", None) == "/ws"
@@ -214,15 +217,26 @@ async def test_websocket_disconnect_during_hello_unregisters_client(tmp_path: Pa
             }
             self.headers: dict[str, str] = {}
             self.scope: dict[str, Any] = {}
+            self.sending_hello = asyncio.Event()
 
         async def accept(self) -> None:
             return None
 
         async def send_text(self, _text: str) -> None:
+            self.sending_hello.set()
+            if blocked_send:
+                await asyncio.Future[None]()
             raise WebSocketDisconnect(code=1001)
 
+        async def receive(self) -> dict[str, Any]:
+            await self.sending_hello.wait()
+            if not blocked_send:
+                await asyncio.Future[None]()
+            return {"type": "websocket.disconnect"}
+
     with TestClient(app):
-        await endpoint(DisconnectingWebSocket())
+        async with asyncio.timeout(2):
+            await endpoint(DisconnectingWebSocket())
         assert app.state.client_registry.list() == []
 
 

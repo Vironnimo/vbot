@@ -237,6 +237,68 @@ async def test_snapshot_survives_replay_eviction_and_patches_only_new_text(
 
 
 @pytest.mark.asyncio
+async def test_timeline_reports_settled_run_after_terminal_projection_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    active = run()
+
+    class EmptySession:
+        async def load_run_messages_async(self, run_id: str) -> list[ChatMessage]:
+            return []
+
+    async def get_session(address: SessionAddress) -> EmptySession:
+        return EmptySession()
+
+    state = SimpleNamespace(
+        file_delivery=None,
+        runtime=SimpleNamespace(chat_sessions=SimpleNamespace(get_async=get_session)),
+    )
+    async with aclosing(sse_timeline(state, active, batch_interval_seconds=0)) as stream:
+        initial = data(await anext(stream))
+        assert initial["terminal"] is False
+
+        def unavailable(*args: Any) -> None:
+            raise ValueError("test-owned terminal projection failure")
+
+        monkeypatch.setattr(timeline.RunTimeline, "apply", unavailable)
+        active.mark_completed(None)
+        terminal = data(await anext(stream))
+        assert terminal["sequence"] == active.last_sequence
+        assert terminal["terminal"] and terminal["run"]["status"] == "completed"
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+    async with aclosing(sse_timeline(state, active)) as reconnected:
+        snapshot = data(await anext(reconnected))
+        assert snapshot["terminal"] and snapshot["items"][0]["status"] == "completed"
+        with pytest.raises(StopAsyncIteration):
+            await anext(reconnected)
+
+
+@pytest.mark.asyncio
+async def test_timeline_preserves_tool_data_resembling_an_assistant_node() -> None:
+    active = run()
+    state = SimpleNamespace(file_delivery=None)
+    arguments = {"type": "assistant_output", "messages": ["from a document"]}
+    async with aclosing(sse_timeline(state, active, batch_interval_seconds=0)) as stream:
+        await anext(stream)
+        active.emit(
+            "tool_call_started",
+            {
+                "tool_call": {
+                    "id": "call",
+                    "name": "inspect",
+                    "arguments": arguments,
+                }
+            },
+        )
+        patch = data(await anext(stream))
+        assert patch["children"][0]["arguments"] == arguments
+    async with aclosing(sse_timeline(state, active)) as reconnected:
+        snapshot = data(await anext(reconnected))
+        assert snapshot["items"][0]["items"][0]["arguments"] == arguments
+
+
+@pytest.mark.asyncio
 async def test_timeline_delivers_after_idle_and_batches_a_burst(monkeypatch) -> None:
     active = run()
     now = 0.0

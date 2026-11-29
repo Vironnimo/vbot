@@ -90,16 +90,15 @@ from server._streams import (
     _bus_last_sequence,
     _close_log_stream,
     _connection_replay_status,
-    _contiguous_server_events,
     _parse_after_sequence,
     _parse_query_string,
     _queues_snapshot,
     _register_ws_client,
     _replay_after_sequence,
     _RunStreamingResponse,
-    _send_websocket_json,
     _server_identity,
     _session_activity_snapshot,
+    _shared_socket_frames,
     _sse_run_events,
     _stream_websocket_events,
     _unregister_ws_client,
@@ -670,19 +669,18 @@ def create_app(
                 "session_activity": _session_activity_snapshot(websocket.app.state),
                 "server": websocket.app.state.server_identity,
             }
-            await _send_websocket_json(
-                websocket, file_delivery.bind_payload(hello_frame, _file_actor(websocket.scope))
-            )
             if replay_status == REPLAY_STATUS_RESUMED:
                 subscribe_after_sequence = client_after_sequence
             else:
                 subscribe_after_sequence = last_sequence_at_hello
             async with aclosing(
-                _contiguous_server_events(event_bus, after_sequence=subscribe_after_sequence)
-            ) as contiguous:
+                _shared_socket_frames(
+                    event_bus, hello_frame, after_sequence=subscribe_after_sequence
+                )
+            ) as frames:
                 await _stream_websocket_events(
                     websocket,
-                    contiguous,
+                    frames,
                     file_delivery=file_delivery,
                     file_actor=_file_actor(websocket.scope),
                 )
