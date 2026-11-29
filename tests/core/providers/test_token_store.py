@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,6 +33,37 @@ def _tamper(store_path: Path, token_id: str) -> None:
     sealed[-1] ^= 0x01
     document[OAUTH_TOKENS][token_id] = base64.b64encode(bytes(sealed)).decode("ascii")
     store_path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_token_store_leaves_another_store_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = SecretStore(tmp_path / "first")
+    first = TokenStore(secrets)
+    independent = TokenStore(SecretStore(tmp_path / "second"))
+    account = Account("example", "oauth")
+    release = threading.Event()
+    entered = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    read = secrets.entry
+
+    def blocked_read(*args: Any) -> str | None:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return read(*args)
+
+    monkeypatch.setattr(secrets, "entry", blocked_read)
+    readers = [asyncio.create_task(first.load_async(account)) for _ in range(8)]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert await asyncio.wait_for(independent.load_async(account), 2) is None
+        assert not any(reader.done() for reader in readers)
+    finally:
+        release.set()
+        await asyncio.gather(*readers)
+        first.close()
+        independent.close()
 
 
 @pytest.mark.parametrize("mutation", ["save", "delete", "refresh", "retire"])
