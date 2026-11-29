@@ -33,6 +33,9 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.paths import model_path
+from core.utils.workers import OwnerWorkerPools
+
+_SPEECH_ARTIFACT = OwnerWorkerPools[Path](name="speech_artifact", max_workers=1)
 
 GENERATE_SPEECH_TOOL_NAME = "generate_speech"
 GENERATE_SPEECH_TOOL_DESCRIPTION = (
@@ -149,7 +152,9 @@ def make_generate_speech_handler(speech_service: Any):
         if context.permissions.restricted:
             # The shared audio store is no place a restricted Session may read.
             owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
-            audio = await asyncio.to_thread(_session_audio, audio, context.data_root, owner)
+            audio = await _SPEECH_ARTIFACT.for_owner(audio).run(
+                _session_audio, audio, context.data_root, owner
+            )
         file_path = model_path(audio)
         return tool_success(
             {"artifact": {**artifact_payload, "path": file_path}},

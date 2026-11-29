@@ -50,6 +50,9 @@ from core.utils.processes import (
     subprocess_creation_flags,
     wait_for_exit,
 )
+from core.utils.workers import OwnerWorkerPools
+
+_BROWSER_PROFILE = OwnerWorkerPools[Path](name="browser_profile", max_workers=1)
 
 _LOGGER = get_logger("tools.web_fetch.browser")
 
@@ -493,7 +496,7 @@ class PageBrowser:
         from websockets.exceptions import WebSocketException
 
         profile = self._profile_root / new_id("brw")
-        await asyncio.to_thread(_prepare_profile, self._profile_root, profile)
+        await _BROWSER_PROFILE.for_owner(profile).run(_prepare_profile, self._profile_root, profile)
         proxy = _GuardProxy()
         await proxy.start()
         process: asyncio.subprocess.Process | None = None
@@ -509,7 +512,7 @@ class PageBrowser:
             if process is not None and process.returncode is None:
                 with contextlib.suppress(OSError, ProcessLookupError):
                     await kill_process_tree_async(process)
-            await asyncio.to_thread(shutil.rmtree, profile, True)
+            await _BROWSER_PROFILE.for_owner(profile).run(shutil.rmtree, profile, True)
             if isinstance(error, (OSError, TimeoutError, _DevToolsError, WebSocketException)):
                 _LOGGER.warning("Local browser %s did not start: %s", browser.name, error)
                 raise BrowserFetchError(f"{browser.name} did not start ({error})") from error
@@ -531,7 +534,7 @@ class PageBrowser:
             with contextlib.suppress(OSError, ProcessLookupError):
                 await kill_process_tree_async(running.process)
         await running.proxy.aclose()
-        await asyncio.to_thread(shutil.rmtree, running.profile, True)
+        await _BROWSER_PROFILE.for_owner(running.profile).run(shutil.rmtree, running.profile, True)
         _LOGGER.debug("Local browser stopped")
 
 
@@ -596,7 +599,9 @@ async def _connect(process: asyncio.subprocess.Process, profile: Path) -> _DevTo
             if process.returncode is not None:
                 raise OSError(f"the browser exited with code {process.returncode}")
             with contextlib.suppress(OSError):
-                lines = (await asyncio.to_thread(port_file.read_text, "utf-8")).splitlines()
+                lines = (
+                    await _BROWSER_PROFILE.for_owner(profile).run(port_file.read_text, "utf-8")
+                ).splitlines()
                 if len(lines) >= 2 and lines[0].strip().isdigit():
                     break
             await asyncio.sleep(0.05)

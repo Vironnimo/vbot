@@ -77,7 +77,7 @@ class CommandLog:
 
     def __init__(self, fd: int, run_blocking: Callable[..., Awaitable[Any]]) -> None:
         self._fd: int | None = fd
-        self._run_blocking = run_blocking
+        self._run_blocking: Callable[..., Awaitable[Any]] | None = run_blocking
         self._writing: asyncio.Task[None] | None = None
         self._closing = False
         self._kept_bytes = 0
@@ -115,6 +115,7 @@ class CommandLog:
             self._close_file()
 
     async def _write(self, fd: int, data: bytes) -> None:
+        assert self._run_blocking is not None
         written, error = await self._run_blocking(_write_all, fd, data)
         self._kept_bytes += written
         self._kept_lines += data.count(b"\n", 0, written)
@@ -130,6 +131,7 @@ class CommandLog:
             self._close_file()
 
     def _close_file(self) -> None:
+        self._run_blocking = None
         fd, self._fd = self._fd, None
         if fd is not None:
             with contextlib.suppress(OSError):

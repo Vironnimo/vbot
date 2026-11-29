@@ -17,10 +17,10 @@ fields (``_shell_results``).
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from core.permissions import PermissionBoundary
@@ -79,6 +79,9 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.paths import model_path
+from core.utils.workers import OwnerWorkerPools
+
+_COMMAND_LOG_READ = OwnerWorkerPools[Path](name="command_log_read", max_workers=1)
 
 if TYPE_CHECKING:
     # Imported for annotations only: ``core.subagents`` imports the Tool package.
@@ -354,7 +357,7 @@ class BackgroundTasksTool:
             window = normalize_read_arguments(
                 {k: arguments[k] for k in ("offset", "limit") if k in arguments}
             )
-            page = await asyncio.to_thread(
+            page = await _COMMAND_LOG_READ.for_owner(report.log_path).run(
                 render_text_path, report.log_path, window, command_log=True
             )
         except ValueError as error:
