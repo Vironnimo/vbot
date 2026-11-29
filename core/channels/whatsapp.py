@@ -8,8 +8,9 @@ import json
 import time
 from typing import Any, override
 
-from core.channels._network_adapter import NetworkChannelAdapter, channel_io
+from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._whatsapp_setup import (
+    BRIDGE_WORKERS,
     bridge_directory,
     bridge_ready,
     child_options,
@@ -35,11 +36,12 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
 
     @override
     async def _listen(self) -> None:
-        if not await channel_io(bridge_ready, self._state_dir):
+        directory_worker = BRIDGE_WORKERS.for_owner(self._state_dir)
+        if not await directory_worker.run(bridge_ready, self._state_dir):
             raise ChannelError("Install WhatsApp support from Channel settings before connecting")
         limit = self._attachment_store.max_size_bytes if self._attachment_store else 20_971_520
         self._process = await asyncio.create_subprocess_exec(
-            node_executable(),
+            await directory_worker.run(node_executable),
             str(bridge_directory(self._state_dir) / "bridge.js"),
             str(self._state_dir / "whatsapp"),
             str(limit),

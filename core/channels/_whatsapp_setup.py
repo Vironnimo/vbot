@@ -10,10 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core.channels._network_adapter import channel_io
 from core.channels.config import ChannelError
 from core.utils.ids import new_id
+from core.utils.workers import OwnerWorkerPools
 
+BRIDGE_WORKERS = OwnerWorkerPools[Path](name="channel-whatsapp-bridge", max_workers=1)
 BRIDGE_SOURCE = Path(__file__).with_name("whatsapp_bridge")
 BRIDGE_FILES = ("package.json", "package-lock.json", "bridge.js", "gate.js")
 
@@ -42,9 +43,11 @@ def bridge_digest() -> str:
 def bridge_ready(state_dir: Path) -> bool:
     target = bridge_directory(state_dir)
     try:
-        return (target / ".ready").read_text() == bridge_digest() and (
-            target / "node_modules/@whiskeysockets/baileys/package.json"
-        ).is_file()
+        with (target / ".ready").open("rb") as marker:
+            expected = bridge_digest().encode("ascii")
+            if marker.read(len(expected) + 1) != expected:
+                return False
+        return (target / "node_modules/@whiskeysockets/baileys/package.json").is_file()
     except OSError:
         return False
 
@@ -65,7 +68,7 @@ def reset_pairing(state_dir: Path) -> None:
         auth.rename(archive)
 
 
-async def install_bridge(state_dir: Path) -> None:
+def _setup_executables() -> tuple[str, Path]:
     node = node_executable()
     npm = shutil.which("npm")
     npm_cli = Path(npm).resolve().parent / "node_modules/npm/bin/npm-cli.js" if npm else Path()
@@ -74,6 +77,12 @@ async def install_bridge(state_dir: Path) -> None:
         npm_cli = Path(npm).resolve()
     if not npm_cli.is_file():
         raise ChannelError("WhatsApp setup needs npm alongside Node.js on the server")
+    return node, npm_cli
+
+
+async def install_bridge(state_dir: Path) -> None:
+    worker = BRIDGE_WORKERS.for_owner(state_dir)
+    node, npm_cli = await worker.run(_setup_executables)
     process = await asyncio.create_subprocess_exec(
         node,
         "--version",
@@ -98,7 +107,7 @@ async def install_bridge(state_dir: Path) -> None:
         for name in BRIDGE_FILES:
             shutil.copyfile(BRIDGE_SOURCE / name, target / name)
 
-    await channel_io(prepare)
+    await worker.run(prepare)
     process = await asyncio.create_subprocess_exec(
         node,
         str(npm_cli),
@@ -138,7 +147,11 @@ async def install_bridge(state_dir: Path) -> None:
             if verify.returncode is None:
                 verify.kill()
                 await verify.wait()
-        await channel_io((target / ".ready").write_text, bridge_digest())
+
+        def mark_ready() -> None:
+            (target / ".ready").write_text(bridge_digest())
+
+        await worker.run(mark_ready)
     finally:
         if process.returncode is None:
             process.kill()
