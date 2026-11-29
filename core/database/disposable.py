@@ -9,9 +9,8 @@ next :meth:`DisposableDatabase.get` creates the projection empty. The same
 failure discards at most once per process: when it comes back after the
 rebuild, rebuilding cannot cure it, and the owner fails the operation instead.
 
-A disposable database keeps one bounded worker pool for its whole life: its
-own asynchronous operations and every handle it opens run on it, so a rebuild
-never adds a pool and closing it ends all of them.
+A disposable database owns its read and write workers for its whole life.
+Every handle reuses them across rebuilds and closing the owner releases them.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.database._connections import classify_write_error, is_busy_error
-from core.database.database import Database, _discard, _open_disposable, database_worker_pool
+from core.database.database import Database, DatabaseWorkers, _discard, _open_disposable
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseFormatError,
@@ -103,7 +102,7 @@ class DisposableDatabase:
         self._lock = threading.Lock()
         self._database: Database | None = None
         self._closed = False
-        self._workers = database_worker_pool(spec)
+        self._workers = DatabaseWorkers(spec)
         # The failures that already discarded this database in this process.
         self._discarded_for: set[tuple[str, ...]] = set()
 
@@ -134,7 +133,7 @@ class DisposableDatabase:
         if self._closed:
             raise DatabaseUnavailableError(f"{self.spec.name} is closed")
         try:
-            return await self._workers.run(function, *arguments, **keyword_arguments)
+            return await self._workers.general.run(function, *arguments, **keyword_arguments)
         except RuntimeError as exc:
             if self._closed:
                 raise DatabaseUnavailableError(f"{self.spec.name} is closed") from exc
@@ -184,7 +183,7 @@ class DisposableDatabase:
         with self._lock:
             self._closed = True
             self._release()
-        self._workers.shutdown(wait=False)
+        self._workers.close()
 
     def _discard_locked(self) -> None:
         self._release()

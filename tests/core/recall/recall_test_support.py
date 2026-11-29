@@ -245,7 +245,11 @@ def forbid_database_calls_on_loop(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 asyncio.get_running_loop()
             except RuntimeError:
                 thread = threading.current_thread().name
-                if not thread.startswith(f"vbot-db-{self.name}_"):
+                general = f"vbot-db-{self.name}_"
+                writer = f"vbot-db-{self.name}-writer_"
+                if not (
+                    thread.startswith(general) or _name == "write" and thread.startswith(writer)
+                ):
                     raise AssertionError(
                         f"{self.name}.{_name} ran on {thread}, not on the database's worker pool"
                     ) from None
