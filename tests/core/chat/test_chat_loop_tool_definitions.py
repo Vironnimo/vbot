@@ -558,6 +558,53 @@ async def test_readiness_never_removes_a_listed_tool_and_a_tool_ready_later_is_a
 
 
 @pytest.mark.asyncio
+async def test_blocked_extension_normalizer_leaves_other_chats_running(tmp_path: Path) -> None:
+    tools, effects = _name_recording_tools()
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+
+    def repair(arguments):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return arguments
+
+    async def preflight(_context, _arguments):
+        effects.append("preflight")
+
+    tools.register(
+        "slow",
+        "Wait.",
+        {"type": "object"},
+        _recording_handler(effects),
+        extension="slow_owner",
+        argument_normalizer=repair,
+        preflight=preflight,
+    )
+    runtime = tool_runtime(
+        tmp_path, tools, [tool_turn(("call", "slow")), final("independent"), final("finished")]
+    )
+    chat = build_chat_loop(runtime)
+    busy = asyncio.create_task(chat.send("coder", "Use slow", session_id="busy"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(chat.send("coder", "Hello", session_id="independent"), 2)
+        assert any(message.content == "independent" for message in history(runtime, "independent"))
+        tools.unregister("slow")
+        tools.register(
+            "slow",
+            "Replacement.",
+            {"type": "object"},
+            _recording_handler(effects),
+            extension="slow_owner",
+        )
+    finally:
+        release.set()
+        await busy
+    assert effects == []
+    assert tool_results(history(runtime, "busy"))[0]["error"]["code"] == "tool_not_allowed"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("owner", ["slow", None], ids=["extension", "builtin"])
 async def test_stalled_readiness_leaves_other_chats_tools_available(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str | None

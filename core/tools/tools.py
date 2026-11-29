@@ -299,7 +299,9 @@ def _checked_arguments(
         if isinstance(error, ToolContractError):
             raise
         raise ToolContractError(str(error)) from error
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit, asyncio.CancelledError) as error:
+        if isinstance(error, asyncio.CancelledError) and tool.extension is None:
+            raise
         _LOGGER.error("Tool %s argument repair crashed unexpectedly", tool.name, exc_info=error)
         cause = str(error).strip() or type(error).__name__
         raise ToolContractError(f"{display_name} was not run: {cause}") from error
@@ -935,11 +937,6 @@ class ToolRegistry:
         # normal failed result naming the cause).
         if unavailable := await self._authorize_prepared(context, tool, arguments, allowed_tools):
             return unavailable
-        normalized_arguments, ignored = _checked_arguments(
-            tool, context.input_contract or tool.contract, arguments, context
-        )
-        object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
-        note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
 
         def recheck_authority() -> None:
             self._require_current(context, tool, arguments, allowed_tools)
@@ -951,6 +948,46 @@ class ToolRegistry:
             unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
             if unavailable is not None:
                 raise ToolAuthorityUnavailableError(unavailable)
+
+        contract = context.input_contract or tool.contract
+        if tool.extension is not None and (
+            tool.argument_normalizer is not None or tool.contextual_argument_normalizer is not None
+        ):
+            from core.extensions._callbacks import (
+                ExtensionCallbackBusyError,
+                invoke_isolated_handler,
+                on_extension_worker,
+            )
+
+            def normalize_if_current() -> tuple[Any, tuple[str, ...]]:
+                self._require_current(context, tool, arguments, allowed_tools)
+                return _checked_arguments(tool, contract, arguments, context)
+
+            try:
+                if on_extension_worker(tool.extension):
+                    normalized_arguments, ignored = normalize_if_current()
+                else:
+                    normalized_arguments, ignored = await invoke_isolated_handler(
+                        normalize_if_current,
+                        extension_name=tool.extension,
+                        description="Tool argument normalizer",
+                        before_sync_handler=recheck_authority_async,
+                        # A contextual normalizer may retain or update the real ToolContext.
+                        settle_on_cancel=tool.contextual_argument_normalizer is not None,
+                    )
+                await recheck_authority_async()
+            except ExtensionCallbackBusyError as error:
+                return tool_failure(
+                    "tool_not_ready",
+                    f"{context.model_tool_name()} was not run: {error}.",
+                    retryable=True,
+                )
+            except ToolAuthorityUnavailableError as error:
+                return error.result
+        else:
+            normalized_arguments, ignored = _checked_arguments(tool, contract, arguments, context)
+        object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
+        note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
 
         object.__setattr__(context, "authority_recheck", recheck_authority)
         object.__setattr__(context, "_async_authority_recheck", recheck_authority_async)

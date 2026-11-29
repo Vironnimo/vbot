@@ -8,7 +8,7 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -527,6 +527,13 @@ def _unknown_state(cause: str) -> str:
             id="argument-repair-defect",
         ),
         pytest.param(
+            "extension-normalizer",
+            asyncio.CancelledError(),
+            tool_failure("invalid_arguments", "probe was not run: CancelledError"),
+            True,
+            id="extension-argument-repair-cancelled-itself",
+        ),
+        pytest.param(
             "handler",
             ToolContractError("probe was not run: mode must be fast or slow."),
             tool_failure("invalid_arguments", "probe was not run: mode must be fast or slow."),
@@ -619,7 +626,7 @@ async def test_failure_code_follows_the_phase_that_raised(
     effects: list[str] = []
 
     def normalizer(arguments: JsonObject) -> JsonObject:
-        if raised_by == "normalizer":
+        if raised_by in {"normalizer", "extension-normalizer"}:
             raise error
         return arguments
 
@@ -653,7 +660,11 @@ async def test_failure_code_follows_the_phase_that_raised(
         unfinished.set_result(None)
 
     assert result == failure
-    assert effects == ([] if raised_by in {"normalizer", "extension-admission"} else ["sent"])
+    assert effects == (
+        []
+        if raised_by in {"normalizer", "extension-normalizer", "extension-admission"}
+        else ["sent"]
+    )
     crashes = [record for record in caplog.records if "crashed unexpectedly" in record.getMessage()]
     assert bool(crashes) is logged
     assert all(record.exc_info is not None for record in crashes)
@@ -1019,7 +1030,6 @@ async def test_semaphore_queues_overflow_with_lowered_limits() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_owner", [False, True], ids=["one-owner", "two-owners"])
 async def test_500_calls_to_a_blocked_extension_leave_another_chat_free(second_owner: bool) -> None:
-    registry = ToolRegistry()
     loop = asyncio.get_running_loop()
     batch_sizes = {"first": 500}
     if second_owner:
@@ -1030,12 +1040,18 @@ async def test_500_calls_to_a_blocked_extension_leave_another_chat_free(second_o
     started = dict.fromkeys(batch_sizes, 0)
     dispatched = 0
 
-    def observe_dispatch(arguments: JsonObject) -> JsonObject:
-        nonlocal dispatched
-        dispatched += 1
-        if dispatched == sum(batch_sizes.values()):
-            all_dispatched.set()
-        return arguments
+    class ObservedRegistry(ToolRegistry):
+        @override
+        async def dispatch(self, context, arguments, allowed_tools=None):
+            nonlocal dispatched
+            if context.tool_name in batch_sizes:
+                # ToolExecutor has admitted this call to its batch before dispatch.
+                dispatched += 1
+                if dispatched == sum(batch_sizes.values()):
+                    all_dispatched.set()
+            return await super().dispatch(context, arguments, allowed_tools)
+
+    registry = ObservedRegistry()
 
     def entered(name: str) -> None:
         started[name] += 1
@@ -1060,7 +1076,6 @@ async def test_500_calls_to_a_blocked_extension_leave_another_chat_free(second_o
             {"type": "object"},
             blocked,
             extension=owner,
-            argument_normalizer=observe_dispatch,
         )
         batch = ToolExecutor(registry).start_batch(
             make_execution_config(allowed_tools=["*"], session_id=owner, run_id=owner)

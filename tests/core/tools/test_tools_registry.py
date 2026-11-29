@@ -28,9 +28,10 @@ from core.tools import (
     tool_success,
     tool_summary,
 )
+from core.tools import _tool_readiness as readiness_module
 from core.tools import _tool_workers as worker_module
 from core.tools.tools import offload_tool_handler
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from tests.core.secrets.secrets_test_support import data_directory
 from tests.core.secrets.test_agent_secrets import TOTP_SEED, Clock, FakeSource
 from tests.core.tools.tools_test_support import (
@@ -655,6 +656,80 @@ async def test_domain_argument_repair_precedes_schema_and_preserves_input() -> N
     with pytest.raises(ToolNotAllowedError):
         await registry.dispatch(context, original, [])
     assert calls == ["repair", {"count": 3}, "repair"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_extension_normalizer_keeps_its_worker_until_it_returns() -> None:
+    registry = ToolRegistry()
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    effects: list[str] = []
+
+    def repair(arguments):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return arguments
+
+    async def handle(_context, _arguments):
+        effects.append("ran")
+        return tool_success({})
+
+    registry.register(
+        "probe",
+        "Probe.",
+        {"type": "object"},
+        handle,
+        extension="slow_repair",
+        argument_normalizer=repair,
+    )
+    pending = asyncio.create_task(registry.dispatch(make_context("probe"), {}))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending, 1)
+        refused = await asyncio.wait_for(registry.dispatch(make_context("probe"), {}), 1)
+        assert refused["error"]["code"] == "tool_not_ready"
+    finally:
+        release.set()
+        await callback_module.wait_for_extension_callbacks("slow_repair")
+    assert effects == []
+    assert (await registry.dispatch(make_context("probe"), {}))["ok"]
+    assert effects == ["ran"]
+
+
+@pytest.mark.asyncio
+async def test_reentrant_argument_normalization_keeps_its_existing_worker(monkeypatch) -> None:
+    pools = OwnerWorkerPools[str](name="reentrant-repair", max_workers=1)
+    monkeypatch.setattr(callback_module, "_EXTENSION_WORKERS", pools)
+    registry = ToolRegistry()
+    threads: list[int] = []
+
+    def normalize(arguments):
+        threads.append(threading.get_ident())
+        return arguments
+
+    async def handle(_context, arguments):
+        return tool_success(arguments)
+
+    registry.register(
+        "nested",
+        "Nested.",
+        {"type": "object"},
+        handle,
+        extension="nested",
+        argument_normalizer=normalize,
+    )
+
+    def dispatch_from_worker():
+        threads.append(threading.get_ident())
+        return asyncio.run(asyncio.wait_for(registry.dispatch(make_context("nested"), {}), 1))
+
+    result = await callback_module.invoke_extension_handler(
+        dispatch_from_worker, extension_name="nested"
+    )
+    assert result["ok"]
+    assert len(threads) == 2 and threads[0] == threads[1]
 
 
 @pytest.mark.asyncio
