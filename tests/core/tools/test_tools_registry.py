@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, override
@@ -473,6 +476,162 @@ async def test_current_catalog_observes_a_change_during_a_previous_read(initial:
         )
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("observer", ["sync", "sync_on_loop", "async"])
+@pytest.mark.parametrize(
+    ("start", "finish", "visible"),
+    [(0.010, 0.020, True), (0.010, 0.065, False), (0.065, 0.070, False)],
+)
+def test_catalog_deadline_measures_worker_completion_instead_of_delivery(
+    monkeypatch: pytest.MonkeyPatch, observer: str, start: float, finish: float, visible: bool
+) -> None:
+    now = 0.0
+    calls = 0
+    registry = ToolRegistry()
+
+    def ready() -> bool:
+        nonlocal now, calls
+        calls += 1
+        now = finish
+        return True
+
+    def submit[T](_owner: str, check: Callable[[], T]) -> Future[T]:
+        future: Future[T] = Future()
+
+        def worker() -> None:
+            nonlocal now
+            now = start
+            measured = check()
+            now = 0.090
+            future.set_result(measured)
+
+        if observer == "async":
+            asyncio.get_running_loop().call_soon(worker)
+        else:
+            worker()
+        return future
+
+    monkeypatch.setattr(readiness_module, "monotonic", lambda: now)
+    monkeypatch.setattr(readiness_module, "_READINESS_TIMEOUT", 0.025)
+    monkeypatch.setattr(callback_module, "submit_extension_observation", submit)
+    tool = registry.register(
+        "gate", "Gated Tool", READ_FILE_SCHEMA, read_file_handler, extension="test", ready=ready
+    )
+
+    async def on_loop() -> list[Tool]:
+        if observer == "sync_on_loop":
+            return registry.list_tools(ready_only=True)
+        return await registry.list_ready_tools()
+
+    listed = registry.list_tools(ready_only=True) if observer == "sync" else asyncio.run(on_loop())
+    assert listed == ([tool] if visible else [])
+    assert calls == int(start < 0.025)
+
+
+@pytest.mark.asyncio
+async def test_fresh_catalog_recheck_uses_the_callers_original_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+    registry = ToolRegistry()
+    finish_first: list[Callable[[], None]] = []
+    submissions = 0
+
+    def submit[T](_owner: str, check: Callable[[], T]) -> Future[T]:
+        nonlocal submissions
+        future: Future[T] = Future()
+        submissions += 1
+
+        def finish(at: float) -> None:
+            nonlocal now
+            now = at
+            future.set_result(check())
+
+        if submissions == 1:
+            finish_first.append(lambda: finish(0.019))
+        else:
+            finish(0.030)
+        return future
+
+    monkeypatch.setattr(readiness_module, "monotonic", lambda: now)
+    monkeypatch.setattr(readiness_module, "_READINESS_TIMEOUT", 0.025)
+    monkeypatch.setattr(callback_module, "submit_extension_observation", submit)
+    tool = registry.register(
+        "gate",
+        "Gated Tool",
+        READ_FILE_SCHEMA,
+        read_file_handler,
+        extension="test",
+        ready=lambda: True,
+    )
+
+    assert registry.list_tools(ready_only=True) == []
+    now = 0.001
+    # This caller joins the earlier observation, which finishes before its 0.026 deadline.
+    check = asyncio.create_task(readiness_module.tool_is_ready_async(tool, fresh=True))
+    asyncio.get_running_loop().call_soon(finish_first[0])
+    assert not await check
+    assert submissions == 2
+    # A later, independent caller has its own budget.
+    assert await registry.list_ready_tools() == [tool]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["unregister", "replace"])
+async def test_retiring_a_queued_extension_predicate_prevents_it_from_starting(
+    monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    registry = ToolRegistry()
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    old_invoked = threading.Event()
+    entered = [asyncio.Event() for _ in range(4)]
+    monkeypatch.setattr(readiness_module, "_READINESS_TIMEOUT", 5)
+    for index, event in enumerate(entered):
+
+        def busy(entered: asyncio.Event = event) -> bool:
+            loop.call_soon_threadsafe(entered.set)
+            return release.wait(5)
+
+        registry.register(
+            f"gate_{index}",
+            "Busy",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            extension="test_slots",
+            ready=busy,
+        )
+
+    def retired() -> bool:
+        old_invoked.set()
+        return True
+
+    old = registry.register(
+        "z_gate", "Old", READ_FILE_SCHEMA, read_file_handler, extension="test_slots", ready=retired
+    )
+    previous_catalog = asyncio.create_task(registry.list_ready_tools())
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), timeout=2)
+        if mutation == "unregister":
+            registry.unregister(old.name)
+            new = registry.register(
+                old.name,
+                "New",
+                READ_FILE_SCHEMA,
+                read_file_handler,
+                extension="test_slots",
+                ready=lambda: True,
+            )
+        else:
+            new = replace(old, ready=lambda: True)
+            registry.replace_owned_tools([old], [new])
+    finally:
+        release.set()
+
+    assert old not in await previous_catalog
+    assert await registry.list_ready_tools([new.name]) == [new]
+    assert not old_invoked.is_set()
 
 
 def test_registry_changes_during_a_listing_leave_that_listing_intact() -> None:

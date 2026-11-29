@@ -104,6 +104,7 @@ from core.tools._tool_readiness import (
     current_ready_tools,
     current_sync_readiness,
     ready_tools,
+    retire_tool_readiness,
     tool_is_ready_async,
 )
 from core.tools._tool_results import (
@@ -620,16 +621,19 @@ class ToolRegistry:
             if existing is not None:
                 tool._continue_publication(existing)
         tools = dict(self._tools)
+        replacements = {tool.name: tool for tool in candidates}
         for name, tool in owned.items():
             if tools.get(name) is tool:
+                retire_tool_readiness(tool, replacements.get(name))
                 del tools[name]
-        tools.update({tool.name: tool for tool in candidates})
+        tools.update(replacements)
         self._tools = tools
         self.revision += 1
 
     def unregister(self, name: str) -> None:
         """Remove a registered tool when it exists."""
         if name in self._tools:
+            retire_tool_readiness(self._tools[name])
             self._tools = {key: tool for key, tool in self._tools.items() if key != name}
             self.revision += 1
 
