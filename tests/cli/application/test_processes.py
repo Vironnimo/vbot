@@ -275,7 +275,7 @@ def test_a_systemd_unit_owns_the_normal_server_but_never_verification(
 
 
 def test_systemd_server_start_timeout_reports_failed_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recovery_reports: list[tuple[Path, str]]
 ) -> None:
     install = _install(tmp_path)
     commands: list[list[str]] = []
@@ -296,6 +296,8 @@ def test_systemd_server_start_timeout_reports_failed_cleanup(
     assert result.ok is False
     assert "user manager unavailable" in result.message
     assert "service can still restart" in result.message
+    assert recovery_reports == [(result.instance.data_dir, "server_start")]
+    assert result.recovery_report is not None
     assert commands == [
         ["systemctl", "--user", "start", "vbot.service"],
         ["systemctl", "--user", "stop", "vbot.service"],

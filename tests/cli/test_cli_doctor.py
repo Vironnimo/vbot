@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 from cli import main as cli_main
+from cli import server_management
+from cli.recovery_report import write_recovery_report
+from cli.server_management import HealthProbeResult
 
 
 def _doctor(capsys: pytest.CaptureFixture[str], command: str, data_dir: Path) -> tuple[int, str]:
@@ -236,3 +239,58 @@ def test_doctor_rejects_invalid_options(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         cli_main.run(["doctor", "config", *arguments])
     assert stopped.value.code == 2
+
+
+_FAILED_ATTEMPT_LOG = """\
+2026-11-28 09:00:00 [ERROR] vbot.core - Provider request failed earlier
+2026-11-28 09:00:01 [INFO] vbot.server - Server started (version=1.0 mode=normal)
+2026-11-28 09:30:00 [INFO] vbot.server - Server stopped (reason=control uptime=30m)
+2026-11-28 10:00:04 [ERROR] vbot.core - Runtime startup failed
+Traceback (most recent call last):
+  File "core/sessions/store.py", line 114, in __init__
+core.database.errors.DatabaseCorruptError: sessions (sessions.db) cannot be opened safely
+2026-11-28 10:00:05 [WARN] vbot.server - Server stopped (reason=startup_failed uptime=3s)
+"""
+
+
+def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cli.recovery_report as recovery_report
+
+    monkeypatch.setattr(recovery_report, "write_recovery_report", write_recovery_report)
+    closed = HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError")
+    monkeypatch.setattr(server_management, "probe_health", lambda _instance: closed)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "2026-11-28.log").write_text(_FAILED_ATTEMPT_LOG, encoding="utf-8")
+    reports = tmp_path / "recovery-reports"
+    reports.mkdir()
+    for day in range(10, 20):
+        (reports / f"202611{day}T000000Z.md").write_text("old", encoding="utf-8")
+
+    code, out = _doctor(capsys, "report", tmp_path)
+
+    lines = out.splitlines()
+    [written] = sorted(reports.glob("2026*.md"))[-1:]
+    assert code == 0
+    assert lines[0] == f"Recovery report written to {written}."
+    assert (
+        "last_server_start: failed at 2026-11-28 10:00:05: core.database.errors."
+        "DatabaseCorruptError: sessions (sessions.db) cannot be opened safely"
+    ) in lines
+    assert "Read the file" in lines[-1]
+    # The newest ten reports stay; the oldest one gave way to the new report.
+    assert len(list(reports.iterdir())) == 10
+    assert not (reports / "20261110T000000Z.md").exists()
+    text = written.read_text(encoding="utf-8")
+    sections = text.split("\n## ")
+    attempt = next(section for section in sections if section.startswith("Last server start"))
+    recent = next(section for section in sections if section.startswith("Recent warnings"))
+    assert "## Instructions for the assistant" in text
+    assert "Runtime startup failed" in attempt and "Traceback" in attempt
+    # Only the newest attempt counts as the start; earlier errors are listed apart.
+    assert "Provider request failed earlier" not in attempt
+    assert "Provider request failed earlier" in recent
+    assert any(section.startswith("Data store") for section in sections)
+    assert any(section.startswith("Configuration check") for section in sections)

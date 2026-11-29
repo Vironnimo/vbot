@@ -258,6 +258,29 @@ def _add_doctor_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
             default=0,
             help="Skip this many findings (errors first); omit to start at the first finding",
         )
+    report_parser = doctor_subparsers.add_parser(
+        "report",
+        help=DOCTOR_HELP["report"],
+        description=(
+            DOCTOR_HELP["report"] + ". No server needed. Writes one Markdown file with the "
+            "newest server start attempt and its errors, the data-store status, the "
+            "configuration check, recent log warnings and repair steps for the assistant. "
+            "A failed server start writes one automatically. Prints the file path and a "
+            "summary. Exit 0: report written; 1: no directory accepted the file; "
+            "2: invalid arguments."
+        ),
+    )
+    report_parser.add_argument(
+        "--data-dir",
+        action=_TargetArgument,
+        help="Target vBot data directory; defaults to VBOT_DATA_DIR, worktree marker, or ~/.vbot",
+    )
+    report_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="Print the path and summary as one JSON object; omit for text",
+    )
 
 
 def _doctor_limit(value: str) -> int:

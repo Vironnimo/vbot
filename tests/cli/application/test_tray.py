@@ -109,6 +109,10 @@ class Actions(TrayActions):
         self._call("open_server_logs")
 
     @override
+    def open_recovery_report(self) -> None:
+        self._call("open_recovery_report")
+
+    @override
     def restart(self) -> None:
         self._call("restart")
 
@@ -337,6 +341,7 @@ def test_status_window_lists_details_activity_and_recovery_actions():
             activity=("12:00:00  Server stopped from the tray",),
             details=(("Server", "http://127.0.0.1:8420"),),
             error="Startup failed: port is occupied",
+            recovery_report="C:/data/recovery-reports/report.md",
         )
     )
     controller = TrayController(actions)
@@ -354,6 +359,7 @@ def test_status_window_lists_details_activity_and_recovery_actions():
         "start_server",
         "check_for_updates",
         "open_logs",
+        "open_recovery_report",
     ]
 
     actions.current = TrayState(
@@ -361,6 +367,7 @@ def test_status_window_lists_details_activity_and_recovery_actions():
     )
     controller._poll_state()
     assert controller.presentation().status.headline.startswith("Server running since ")
+    assert "Open recovery report" not in _labels(controller)
 
 
 @pytest.mark.parametrize(

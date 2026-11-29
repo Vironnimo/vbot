@@ -1,4 +1,4 @@
-"""Read-only local configuration checks and actionable Doctor reports."""
+"""Local configuration checks, actionable Doctor reports and recovery reports."""
 
 from __future__ import annotations
 
@@ -80,6 +80,62 @@ def doctor_config(
 ) -> CommandResult:
     """Validate the durable JSON bundle, including Extension-owned documents."""
     return _doctor("config", data_dir, json_output=json_output, limit=limit, offset=offset)
+
+
+def doctor_report(
+    data_dir: str | Path | None = None, *, json_output: bool = False
+) -> CommandResult:
+    """Write a recovery report for the target data directory and summarize it."""
+    from cli.recovery_report import write_recovery_report
+
+    root = _resolve_data_dir_without_loading_settings(data_dir)
+    instance = _report_instance(root)
+    try:
+        report = write_recovery_report(instance, trigger="manual")
+    except OSError as error:
+        message = (
+            f"The recovery report could not be written: {error}. Nothing was changed. "
+            "Free disk space or restore write access to the data directory or the temporary "
+            "folder, then run the command again."
+        )
+        if json_output:
+            message = json.dumps({"ok": False, "error": message}, ensure_ascii=True)
+        return CommandResult(ok=False, message=message, instance=instance)
+    payload = {
+        "ok": True,
+        "path": str(report.path),
+        "characters": report.characters,
+        "last_server_start": report.last_start,
+        "data_store": report.data_store,
+        "configuration": report.configuration,
+    }
+    if json_output:
+        message = json.dumps(payload, ensure_ascii=True)
+    else:
+        message = "\n".join(
+            [
+                f"Recovery report written to {inline_text(str(report.path))}.",
+                f"size: {report.characters} characters",
+                f"last_server_start: {inline_text(report.last_start)}",
+                f"data_store: {inline_text(report.data_store)}",
+                f"configuration: {inline_text(report.configuration)}",
+                "Note: The report holds paths, versions, configuration findings and log lines; "
+                "it holds no API keys, passwords or conversation content.",
+                "Read the file for the complete diagnosis and the repair steps.",
+            ]
+        )
+    return CommandResult(ok=True, message=message, instance=instance, recovery_report=report.path)
+
+
+def _report_instance(root: Path) -> ServerInstance:
+    """The server target of *root*, from its settings when they still load."""
+    from cli._server_target import resolve_instance
+
+    try:
+        return resolve_instance(data_dir=root)
+    except Exception:
+        # Broken settings are part of what the report diagnoses.
+        return _doctor_instance(root)
 
 
 def _doctor(

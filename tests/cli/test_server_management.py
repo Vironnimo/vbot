@@ -511,6 +511,7 @@ def test_start_server_cleans_up_a_child_that_never_became_ready(
     child: dict[str, Any],
     message: str,
     calls: list[Any],
+    recovery_reports: list[tuple[Path, str]],
 ) -> None:
     process = FakeProcess(
         pid=654,
@@ -538,6 +539,12 @@ def test_start_server_cleans_up_a_child_that_never_became_ready(
     assert result.instance is instance
     assert result.log_path == instance.log_path
     assert process.calls == ([("kill_tree", 654)] if sys.platform == "win32" and calls else calls)
+    # A server that failed on its own gets a report; a port held by another does not.
+    failed = message in {"server readiness timed out", "server process exited before readiness"}
+    assert recovery_reports == ([(instance.data_dir, "server_start")] if failed else [])
+    assert result.recovery_report == (
+        instance.data_dir / "recovery-reports" / "report.md" if failed else None
+    )
     if message == "server readiness timed out":
         # The failure names the child it stops, so the log shows which process ended.
         log_lines = instance.log_path.read_text(encoding="utf-8").splitlines()

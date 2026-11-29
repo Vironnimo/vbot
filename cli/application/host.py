@@ -94,6 +94,8 @@ class ApplicationFacade:
         )
         self._successor_notice = ""
         self._status_error = ""
+        # The report a failed tray start wrote, until a later start succeeds.
+        self._recovery_report: Path | None = None
         self._active_version_id = ""
         self._display_version = ""
         self._active_release = False
@@ -170,6 +172,7 @@ class ApplicationFacade:
             crashed_server=self._server_exit.take_crash()
             if self._server_exit is not None
             else None,
+            recovery_report=str(self._recovery_report) if self._recovery_report else "",
         )
         # A failed status read must leave an accepted request for the next poll.
         self._server_request = None
@@ -239,6 +242,7 @@ class ApplicationFacade:
         ):
             result = processes.start(load_installation(self._install.root))
             self._require_success(result)
+        self._recovery_report = None
         self._clear_status_error()
         self._reconnect()
         return result
@@ -273,6 +277,7 @@ class ApplicationFacade:
             )
             self._activity.expect_start()
             self._require_success(processes.start(install))
+        self._recovery_report = None
         self._clear_status_error()
         self._reconnect()
 
@@ -301,6 +306,7 @@ class ApplicationFacade:
             self._require_success(processes.stop(install, initiator="tray_restart"))
             result = processes.start(install)
             self._require_success(result)
+        self._recovery_report = None
         self._clear_status_error()
         self._reconnect()
         return result
@@ -318,7 +324,11 @@ class ApplicationFacade:
             )
         except Exception as error:
             operations.answer_server_request(
-                self._install, request, ok=False, message=str(error) or type(error).__name__
+                self._install,
+                request,
+                ok=False,
+                message=str(error) or type(error).__name__,
+                recovery_report=self._recovery_report,
             )
             raise
         operations.answer_server_request(
@@ -447,6 +457,15 @@ class ApplicationFacade:
         path.mkdir(parents=True, exist_ok=True)
         _open_folder(path)
 
+    def open_recovery_report(self) -> None:
+        """Show the report of the failed start, selected in its folder on Windows."""
+        report = self._recovery_report
+        if report is None:
+            raise ApplicationError("No recovery report was written since the tray started")
+        if not report.exists():
+            raise ApplicationError(f"The recovery report no longer exists: {report}")
+        _reveal_file(report)
+
     def restart(self) -> None:
         """Start a successor tray on the active version; the server keeps running.
 
@@ -496,9 +515,11 @@ class ApplicationFacade:
         if not self._install.owns_server:
             raise ApplicationError("This Desktop Client installation has no local server")
 
-    @staticmethod
-    def _require_success(result: object) -> None:
+    def _require_success(self, result: object) -> None:
         if getattr(result, "ok", False) is not True:
+            report = getattr(result, "recovery_report", None)
+            if report is not None:
+                self._recovery_report = report
             raise ApplicationError(str(getattr(result, "message", "Application action failed")))
 
     def _clear_status_error(self) -> None:
@@ -951,6 +972,14 @@ def _open_folder(path: Path) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+def _reveal_file(path: Path) -> None:
+    if os.name == "nt":
+        # Selected in Explorer, the file is ready to drag into an assistant's chat.
+        subprocess.Popen(f'explorer /select,"{path}"')
+        return
+    _open_folder(path)
 
 
 def _valid_exit_request(root: Path) -> bool:

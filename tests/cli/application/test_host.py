@@ -446,14 +446,20 @@ def test_tray_runs_a_handed_server_request_once_and_reports_its_result(
     answer = json.loads(result_file.read_text(encoding="utf-8"))
     assert (answer["state"], answer["ok"], answer["process_id"]) == ("done", True, 55)
 
+    report = tmp_path / "data" / "recovery-reports" / "report.md"
     monkeypatch.setattr(
-        host.processes, "start", lambda _install: SimpleNamespace(ok=False, message="occupied")
+        host.processes,
+        "start",
+        lambda _install: SimpleNamespace(ok=False, message="occupied", recovery_report=report),
     )
     with pytest.raises(ApplicationError, match="occupied"):
         facade.answer_server_request(request)
     answer = json.loads(result_file.read_text(encoding="utf-8"))
     assert (answer["state"], answer["ok"]) == ("done", False)
     assert "occupied" in answer["message"]
+    # The requester and the tray menu both point the user at the failed start's report.
+    assert answer["recovery_report"] == str(report)
+    assert facade.state().recovery_report == str(report)
 
 
 def test_tray_initiated_stop_never_counts_as_an_unexpected_server_stop(

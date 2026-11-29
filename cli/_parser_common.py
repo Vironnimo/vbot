@@ -149,7 +149,7 @@ AREA_HELP = {
     "config": "Inspect and update public Settings paths",
     "debug": "Inspect debug mode state and stored traces",
     "performance": "Inspect server performance metrics and record Perfetto timelines",
-    "doctor": "Run local configuration health checks",
+    "doctor": "Run local configuration health checks and write recovery reports",
 }
 
 
@@ -461,6 +461,7 @@ PERFORMANCE_HELP = {
 DOCTOR_HELP = {
     "settings": "Validate the target data-dir settings.json",
     "config": "Validate registered JSON documents and ignored credential files in the data-dir",
+    "report": "Write a recovery report that the user can give to any AI assistant",
 }
 
 
