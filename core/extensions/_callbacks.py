@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
-from core.extensions._callback_tasks import extension_task_context
+from core.extensions._callback_tasks import ExtensionTaskExitError, extension_task_context
 from core.extensions._callback_workers import CallbackExecutor
 from core.extensions._declarations import (
     Deny,
@@ -64,13 +64,13 @@ def _forget_owner(extension_name: str, state: _OwnerCallbacks) -> None:
         _owner_callbacks[asyncio.get_running_loop()].pop(extension_name, None)
 
 
-class _OwnerCallbackBusyError(ExtensionUnavailableError):
+class ExtensionCallbackBusyError(ExtensionUnavailableError):
     """A previous callback has yet to release this owner's admission."""
 
 
 def _check_owner_available(state: _OwnerCallbacks) -> None:
     if any(not task.done() for task in state.detached):
-        raise _OwnerCallbackBusyError("An earlier Extension callback is still running")
+        raise ExtensionCallbackBusyError("An earlier Extension callback is still running")
 
 
 class ExtensionHandlerTimeoutError(TimeoutError):
@@ -117,7 +117,9 @@ async def _run_extension_handler(
                         with extension_task_context(extension_name):
                             return handler(*arguments, **keyword_arguments)
                     except SystemExit as exc:
-                        raise RuntimeError("Extension callback called sys.exit()") from exc
+                        raise ExtensionTaskExitError(
+                            "Extension callback called sys.exit()"
+                        ) from exc
 
                 # One owner cannot occupy the whole shared pool. Keep its permit
                 # until an admitted worker really settles, including cancellation.
@@ -156,7 +158,7 @@ async def _run_extension_handler(
     except SystemExit as exc:
         # A library can call sys.exit() on a missing dependency or option.
         # Let the callback owner handle it before it escapes an asyncio Task.
-        raise RuntimeError("Extension callback called sys.exit()") from exc
+        raise ExtensionTaskExitError("Extension callback called sys.exit()") from exc
     finally:
         state.users -= 1
         _forget_owner(extension_name, state)
@@ -419,7 +421,7 @@ async def invoke_hook_fail_open(
         if previous is not None:
             retry_after.pop(key, None)
         return result
-    except _OwnerCallbackBusyError:
+    except ExtensionCallbackBusyError:
         if event == "tool_call":
             return Deny(
                 "An earlier callback is still running, so this Extension "

@@ -12,6 +12,7 @@ from typing import Any, override
 import pytest
 
 from core.computers.ssh import SshDirectory
+from core.extensions import _callbacks as callback_module
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets, SourceBinding
 from core.tools import (
@@ -28,7 +29,6 @@ from core.tools import (
     tool_summary,
 )
 from core.tools import _tool_workers as worker_module
-from core.tools import tools as registry_module
 from core.tools.tools import offload_tool_handler
 from core.utils.workers import BoundedWorkerPool
 from tests.core.secrets.secrets_test_support import data_directory
@@ -871,6 +871,54 @@ async def test_deferred_secret_stop_during_refresh_or_commit_admission_preserves
 
 
 @pytest.mark.asyncio
+async def test_waiting_extension_tools_leave_workers_for_other_owners_and_builtins() -> None:
+    registry = ToolRegistry()
+    release = threading.Event()
+    first_wave = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    entered = 0
+
+    def admitted() -> None:
+        nonlocal entered
+        entered += 1
+        if entered == callback_module._OWNER_WORKER_LIMIT:
+            first_wave.set()
+
+    def blocked(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        loop.call_soon_threadsafe(admitted)
+        assert release.wait(5)
+        return tool_success({})
+
+    def healthy(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        return tool_success({})
+
+    schema = {"type": "object"}
+    registry.register("blocked", "Wait.", schema, blocked, extension="waiting")
+    registry.register("other", "Read.", schema, healthy, extension="other")
+    registry.register("builtin", "Read.", schema, offload_tool_handler(healthy))
+    pending = [
+        asyncio.create_task(registry.dispatch(make_context("blocked"), {}))
+        for _ in range(worker_module.DEFAULT_TOOL_WORKER_LIMIT)
+    ]
+    try:
+        await asyncio.wait_for(first_wave.wait(), timeout=2)
+        for name in ("builtin", "other"):
+            assert (await asyncio.wait_for(registry.dispatch(make_context(name), {}), 2))["ok"]
+        assert entered == callback_module._OWNER_WORKER_LIMIT
+        pending[-1].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending[-1]
+        pending[0].cancel()
+        await asyncio.sleep(0)
+        assert not pending[0].done()
+    finally:
+        release.set()
+        outcomes = await asyncio.gather(*pending, return_exceptions=True)
+    assert isinstance(outcomes[0], asyncio.CancelledError)
+    assert entered == len(pending) - 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("changed", ["denial", "removed", "replaced", "readiness"])
 async def test_secret_preparation_cannot_outlive_the_tools_dispatch_authority(
     tmp_path: Path, changed: str
@@ -959,7 +1007,6 @@ async def test_secret_preparation_cannot_outlive_the_tools_dispatch_authority(
 async def test_tool_worker_admission_rechecks_authority_and_readiness(
     monkeypatch: pytest.MonkeyPatch, changed: str, offloaded: bool
 ) -> None:
-    pool = BoundedWorkerPool(name="test-tool-admission", max_workers=1)
     occupied = asyncio.Event()
     queued = asyncio.Event()
     release = threading.Event()
@@ -969,12 +1016,16 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
         loop.call_soon_threadsafe(occupied.set)
         assert release.wait(5)
 
-    async def on_worker(function, *arguments, **keywords):
-        queued.set()
-        return await pool.run(function, *arguments, **keywords)
+    class Pool(BoundedWorkerPool):
+        @override
+        async def submit_guarded(self, guard, function, /, *arguments, **keywords):
+            if occupied.is_set():
+                queued.set()
+            return await super().submit_guarded(guard, function, *arguments, **keywords)
 
-    monkeypatch.setattr(registry_module, "run_tool_worker", on_worker)
-    monkeypatch.setattr(worker_module, "run_tool_worker", on_worker)
+    pool = Pool(name="test-tool-admission", max_workers=1)
+    monkeypatch.setattr(callback_module, "_EXTENSION_WORKERS", pool)
+    monkeypatch.setattr(worker_module, "_TOOL_WORKERS", pool)
     registry = ToolRegistry()
     called: list[str] = []
     ready = True

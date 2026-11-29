@@ -908,19 +908,23 @@ class ToolRegistry:
             handler = handler.__wrapped__
 
         loop = asyncio.get_running_loop()
+        worker_owner = (
+            tool.extension if offloaded or not inspect.iscoroutinefunction(handler) else None
+        )
+        entered = False
 
         def invoke() -> Any:
+            nonlocal entered
             # Blocking handlers may wait for worker admission after preparation.
             # Check on that worker before entering their actual implementation.
             unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
             if unavailable is not None:
                 return unavailable
-            if offloaded or (
-                tool.extension is not None and not inspect.iscoroutinefunction(handler)
-            ):
+            if offloaded or worker_owner is not None:
                 asyncio.run_coroutine_threadsafe(
                     context.revalidate_permissions(enforce_cancel=False), loop
                 ).result()
+            entered = True
             with extension_task_context(tool.extension):
                 return _invoke_sync_tool_handler(handler, context, normalized_arguments)
 
@@ -929,9 +933,23 @@ class ToolRegistry:
         # effects unknown (``tool_failure_for_exception``).
         try:
             with extension_task_context(tool.extension):
-                if offloaded or (
-                    tool.extension is not None and not inspect.iscoroutinefunction(handler)
-                ):
+                if worker_owner is not None:
+                    from core.extensions._callbacks import (
+                        ExtensionCallbackBusyError,
+                        invoke_extension_handler,
+                    )
+
+                    try:
+                        result = await invoke_extension_handler(invoke, extension_name=worker_owner)
+                    except ExtensionCallbackBusyError as error:
+                        if entered:
+                            raise
+                        return tool_failure(
+                            "tool_not_ready",
+                            f"{context.model_tool_name()} was not run: {error}.",
+                            retryable=True,
+                        )
+                elif offloaded:
                     result = await run_tool_worker(invoke)
                 else:
                     await context.revalidate_permissions(enforce_cancel=False)
