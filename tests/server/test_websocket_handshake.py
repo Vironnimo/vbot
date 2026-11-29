@@ -35,13 +35,24 @@ def _stub_app(tmp_path: Path) -> Any:
     return app
 
 
+@pytest.mark.parametrize("creation_time_available", [True, False])
 def test_websocket_handshake_sends_connection_ready_frame_with_no_pre_connect_replay(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    creation_time_available: bool,
 ) -> None:
     """A fresh /ws connect receives a connection_ready hello first; pre-connect
     bus events are *not* re-delivered afterwards. Live events published after
     the connect still flow to the client."""
     app = _stub_app(tmp_path)
+    if not creation_time_available:
+
+        def unavailable() -> None:
+            raise PermissionError("creation time unavailable")
+
+        monkeypatch.setattr(
+            "server._streams.psutil", SimpleNamespace(Process=unavailable, Error=OSError)
+        )
 
     with TestClient(app) as client:
         bus = app.state.event_bus
@@ -73,7 +84,10 @@ def test_websocket_handshake_sends_connection_ready_frame_with_no_pre_connect_re
     }
     # The hello names the running server, so a late client knows since when it runs.
     assert set(server) == {"version", "started_at"}
-    assert is_canonical_timestamp(server["started_at"])
+    if creation_time_available:
+        assert is_canonical_timestamp(server["started_at"])
+    else:
+        assert server["started_at"] == ""
     # No "sequence" field on the hello: it must not feed the client's
     # lastSequence bookkeeping.
     assert "sequence" not in hello
