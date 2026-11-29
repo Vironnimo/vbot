@@ -543,6 +543,12 @@ class ChatSessionManager:
     async def queued_accessor_inputs_async(self) -> tuple[AccessorInputRecord, ...]:
         return await self._store.run_async(self.queued_accessor_inputs)
 
+    def recover_accessor_inputs[T](
+        self, prepare: Callable[[AccessorInputRecord], T]
+    ) -> list[tuple[AccessorInputRecord, T]]:
+        """Recover executable inputs and hold unreadable receipts in the same transaction."""
+        return self._store.execution.recover_accessor_inputs(prepare)
+
     async def update_accessor_input_async(
         self,
         address: SessionAddress,

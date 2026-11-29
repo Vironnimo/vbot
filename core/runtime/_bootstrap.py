@@ -1151,9 +1151,7 @@ def bootstrap(runtime: Runtime) -> None:
             else:
                 # No task has run since synchronous bootstrap began. Install
                 # accepted inputs before Cron/Channel tasks receive their first turn.
-                runtime._chat_loop.prepare_accessor_inputs(
-                    runtime._chat_sessions.queued_accessor_inputs()
-                )
+                runtime._chat_loop.prepare_accessor_inputs()
                 runtime._subagent_coordinator.start_answer_recovery()
     except Exception as error:
         _log_startup_failure(runtime)

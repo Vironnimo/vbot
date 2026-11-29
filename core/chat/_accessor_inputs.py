@@ -390,25 +390,20 @@ class AccessorInputs:
     async def restore(self) -> None:
         async with self._restore_lock:
             if not self._restored:
-                self.prepare(await self.loop._dependencies.sessions.queued_accessor_inputs_async())
+                sessions = self.loop._dependencies.sessions
+                self._install(await sessions.run_async(self._recover))
 
-    def prepare(self, records: Sequence[AccessorInputRecord]) -> None:
+    def prepare(self) -> None:
+        if not self._restored:
+            self._install(self._recover())
+
+    def _recover(self) -> list[tuple[AccessorInputRecord, _RunRequest]]:
+        return self.loop._dependencies.sessions.recover_accessor_inputs(_request)
+
+    def _install(self, prepared: list[tuple[AccessorInputRecord, _RunRequest]]) -> None:
         if self._restored:
             return
         event_loop = asyncio.get_running_loop()
-        # Decode every payload before starting any task: malformed durable data
-        # fails recovery without dropping accepted work or partially admitting it.
-        prepared = [
-            (
-                record,
-                _request(
-                    record.payload,
-                    fallback_notes=record.fallback_notes,
-                    task_input=record.task_input,
-                ),
-            )
-            for record in records
-        ]
         prepared.sort(key=lambda pair: not bool(pair[0].payload.get("steering")))
         inputs: list[tuple[SessionAddress, QueuedRunItem]] = []
         for record, request in prepared:
@@ -608,11 +603,17 @@ def _payload(request: _RunRequest, working_project_id: str | None) -> dict[str, 
     }
 
 
-def _request(
-    payload: dict[str, Any], *, fallback_notes: Sequence[ChatMessage] = (), task_input: bool = False
-) -> _RunRequest:
-    if payload.get("format_version") != 1:
+def _request(record: AccessorInputRecord) -> _RunRequest:
+    payload = record.payload
+    version = payload.get("format_version")
+    if type(version) is not int or version != 1:
         raise ChatError("unsupported accepted-input payload version")
+    for flag in ("steering", "allow_ssh", "extension_app_chat"):
+        if flag in payload and not isinstance(payload[flag], bool):
+            raise ChatError(f"accepted input has an invalid {flag} flag")
+    working = payload.get("working_project_id")
+    if working is not None and not isinstance(working, str):
+        raise ChatError("accepted input has an invalid Working Project")
     message = ChatMessage.from_dict(payload["message"])
     if message.role != "user":
         raise ChatError("accepted input must contain a User message")
@@ -623,13 +624,22 @@ def _request(
     if isinstance(note, str):
         # Older accepted inputs kept text here and the prepared Note only in
         # their canonical fallback. Reuse that identity when restoring them.
-        note = next((saved for saved in fallback_notes if saved.content == note), note)
+        note = next((saved for saved in record.fallback_notes if saved.content == note), note)
+    elif isinstance(note, dict):
+        note = ChatMessage.from_dict(note)
+        if note.role != "note":
+            raise ChatError("accepted input has an invalid context Note")
+    elif note is not None:
+        raise ChatError("accepted input has an invalid context Note")
+    app_view = ChatMessage.from_dict(payload["app_view"]) if "app_view" in payload else None
+    if app_view is not None and app_view.role != "note":
+        raise ChatError("accepted input has an invalid app view Note")
     return _RunRequest(
         content=message.content,
         # Older Task input receipts could record an unrestricted caller. A program
         # may resume remote work only with an explicitly captured directory.
         allow_ssh=payload.get("allow_ssh") is True
-        and (not task_input or payload.get("ssh_target") is not None),
+        and (not record.task_input or payload.get("ssh_target") is not None),
         ssh_target=SshDirectory.from_dict(payload["ssh_target"])
         if payload.get("ssh_target") is not None
         else None,
@@ -640,8 +650,8 @@ def _request(
         sender=message.sender,
         input_origin=message.input_origin,
         reply_surface=ReplySurface(kind=surface) if surface is not None else None,
-        context_note=ChatMessage.from_dict(note) if isinstance(note, dict) else note,
-        app_view=ChatMessage.from_dict(payload["app_view"]) if "app_view" in payload else None,
+        context_note=note,
+        app_view=app_view,
     )
 
 

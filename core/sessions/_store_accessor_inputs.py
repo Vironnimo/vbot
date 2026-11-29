@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
-from core.chat.errors import ChatMessageValidationError, ChatSessionError
+from core.chat.errors import ChatError, ChatMessageValidationError, ChatSessionError
 from core.sessions import _store_queries, _store_values, _takeovers
 from core.sessions._types import AccessorInputRecord, JsonObject, SessionAddress
 from core.sessions.errors import (
@@ -20,11 +20,14 @@ from core.sessions.errors import (
     SessionStoreCorruptError,
 )
 from core.utils.ids import is_safe_id
+from core.utils.logging import get_logger
 from core.utils.surrogates import without_lone_surrogates
 from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+
+_LOGGER = get_logger("sessions")
 
 _COLUMNS = (
     "i.input_key, i.input_id, i.request_hash, i.queue_id, i.state AS input_state, "
@@ -37,7 +40,7 @@ _COLUMNS = (
 )
 _FROM = (
     "FROM session_accessor_inputs AS i "
-    "JOIN session_accessor_input_payloads AS p ON p.input_key = i.input_key "
+    "LEFT JOIN session_accessor_input_payloads AS p ON p.input_key = i.input_key "
     "JOIN sessions AS s ON s.session_key = i.session_key "
     "LEFT JOIN runs AS r ON r.run_key = i.run_key "
     "LEFT JOIN session_accessor_input_carriers AS c ON c.input_key = i.input_key "
@@ -73,12 +76,16 @@ def lookup(
 
 
 def decode(row: sqlite3.Row) -> AccessorInputRecord:
-    try:
-        payload = json.loads(str(row["payload_json"]))
-    except (TypeError, ValueError) as exc:
-        raise SessionStoreCorruptError("Stored Accessor input payload is invalid") from exc
-    if not isinstance(payload, dict):
-        raise SessionStoreCorruptError("Stored Accessor input payload is not an object")
+    payload = {}
+    notes: tuple[ChatMessage, ...] = ()
+    if row["input_state"] != "unavailable":
+        try:
+            payload = json.loads(str(row["payload_json"]))
+        except (TypeError, ValueError) as exc:
+            raise SessionStoreCorruptError("Stored Accessor input payload is invalid") from exc
+        if not isinstance(payload, dict):
+            raise SessionStoreCorruptError("Stored Accessor input payload is not an object")
+        notes = _decode_notes(row["fallback_notes_json"])
     return AccessorInputRecord(
         input_id=str(row["input_id"]),
         address=_store_values._address(row),
@@ -92,7 +99,7 @@ def decode(row: sqlite3.Row) -> AccessorInputRecord:
         live=row["session_state"] == "live",
         run_status=None if row["run_status"] is None else str(row["run_status"]),
         attachment_ids=tuple(sorted(json.loads(str(row["attachment_ids_json"])))),
-        fallback_notes=_decode_notes(row["fallback_notes_json"]),
+        fallback_notes=notes,
         task_input=isinstance(row["input_source_id"], str)
         and str(row["input_id"]).startswith(row["input_source_id"] + ":"),
     )
@@ -204,6 +211,41 @@ def queued(connection: sqlite3.Connection) -> tuple[sqlite3.Row, ...]:
             "WHERE i.state = 'queued' AND s.state = 'live' ORDER BY i.input_key"
         ).fetchall()
     )
+
+
+def recover[T](
+    connection: sqlite3.Connection, prepare: Callable[[AccessorInputRecord], T]
+) -> list[tuple[AccessorInputRecord, T]]:
+    """Prepare pending work before publication and retain receipts that cannot run."""
+    ready = []
+    for row in queued(connection):
+        try:
+            record = decode(row)
+            request = prepare(record)
+        except (
+            ChatError,
+            SessionStoreCorruptError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RecursionError,
+            OverflowError,
+        ) as exc:
+            # Keep all accepted content and blob roots. A later upgrade must not
+            # execute this input out of order after its successors have run.
+            connection.execute(
+                "UPDATE session_accessor_inputs SET state = 'unavailable' WHERE input_key = ?",
+                (row["input_key"],),
+            )
+            _LOGGER.warning(
+                "Queued input unavailable on restart (queue=%s error=%s)",
+                row["queue_id"],
+                type(exc).__name__,
+            )
+        else:
+            ready.append((record, request))
+    return ready
 
 
 def _queued_row(

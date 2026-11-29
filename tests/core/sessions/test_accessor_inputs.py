@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from core.chat import ChatMessage
@@ -240,3 +242,34 @@ async def test_restart_preserves_accepted_carrier_before_its_first_user_append(m
     assert (await manager.lookup_accessor_input_async("input")).attachment_ids == ()
     assert (await manager.lookup_accessor_input_async("input")).payload == {}
     assert await manager.queued_accessor_inputs_async() == ()
+
+
+@pytest.mark.asyncio
+async def test_restart_defers_only_the_run_with_an_unreadable_draft(manager):
+    session = manager.create("coder")
+    await manager.accept_accessor_input_async(
+        session.address,
+        "saved",
+        request_hash="original",
+        queue_id="queue-saved",
+        payload={"accepted": True},
+        fallback_input=ChatMessage.user("original input"),
+    )
+    await manager.start_run(_run(session.address, "damaged", "saved"))
+    await session.for_run("damaged").append_stream_draft_async(
+        model="test",
+        content_delta="partial",
+        reasoning_delta="",
+        tool_calls=[{"id": "call", "arguments": {}}],
+    )
+    other = manager.create("coder").start_run("recoverable")
+    manager.recover_interrupted_runs()
+    assert other.find_run_summary(run_id="recoverable").completion_reason == "process_restart"
+    assert session.load() == []
+    assert (await manager.lookup_accessor_input_async("saved")).payload == {"accepted": True}
+    with sqlite3.connect(manager._store.path) as connection:
+        [(draft,)] = connection.execute("SELECT content_delta FROM run_stream_drafts")
+        assert draft == "partial"
+        connection.execute("UPDATE run_stream_drafts SET tool_calls_json = NULL")
+    manager.recover_interrupted_runs()
+    assert [entry.role for entry in session.load()] == ["user", "assistant", "run_summary"]
