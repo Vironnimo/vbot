@@ -1023,3 +1023,71 @@ def test_extension_documents_validate_without_running_the_extension(
     assert "secret-validator-value" not in repr(reports)
     if validator in {"validate:check", "failed:check"}:
         assert any(item.file_path == nested and not item.ok for item in reports)
+
+
+def test_doctor_continues_after_a_validator_exits_hangs_or_returns_invalid_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from core.extensions import config_validation
+
+    validators = {
+        "first": {
+            "exited.json": "exited:check",
+            "invalid.json": "invalid:check",
+            "waiting*.json": "hung:check",
+            "same-validator.json": "hung:check",
+            "works.json": "healthy:check",
+        },
+        "second": {"*.json": "healthy:check"},
+    }
+    for owner, declarations in validators.items():
+        extension = tmp_path / "extensions" / owner
+        extension.mkdir(parents=True)
+        (extension / "__init__.py").touch()
+        (extension / "extension.json").write_text(json.dumps({"config_documents": declarations}))
+        (extension / "healthy.py").write_text(
+            "from core.config_validation import JsonValidationReport\n"
+            "def check(path):\n"
+            "    assert path.is_absolute()\n"
+            "    return JsonValidationReport(path, True)\n"
+        )
+    first = tmp_path / "extensions" / "first"
+    (first / "exited.py").write_text(
+        "import os\nos.write(1, b'secret-validator-value')\nos._exit(0)\n"
+    )
+    (first / "invalid.py").write_text(
+        "from core.config_validation import JsonDiagnostic, JsonValidationReport\n"
+        "def check(path):\n"
+        "    return JsonValidationReport(path, True, "
+        "(JsonDiagnostic('error', '$', ['secret-validator-value']),))\n"
+    )
+    (first / "hung.py").write_text("import time\ndef check(path):\n    time.sleep(120)\n")
+    for owner, names in (
+        ("first", ["exited", "invalid", "waiting1", "waiting2", "same-validator", "works"]),
+        ("second", ["works1", "works2"]),
+    ):
+        state = tmp_path / "extension-data" / owner
+        state.mkdir(parents=True)
+        for name in names:
+            (state / f"{name}.json").write_text("{}")
+
+    run = config_validation.subprocess.run
+
+    def run_validator(argv: list[str], **kwargs: Any) -> Any:
+        if "hung:check" in argv:
+            kwargs["timeout"] = 0.2
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(config_validation.subprocess, "run", run_validator)
+    reports = {
+        r.file_path.stem: r
+        for r in validate_data_dir_config(tmp_path)
+        if r.file_path.parent.name in validators
+    }
+    assert reports["works"].ok and reports["works1"].ok and reports["works2"].ok
+    assert reports["exited"].diagnostics[0].code == "extension_validation_failed"
+    assert reports["invalid"].diagnostics[0].code == "extension_validation_failed"
+    assert reports["waiting1"].diagnostics[0].message == "Extension validator timed out"
+    for name in ["waiting2", "same-validator"]:
+        assert reports[name].diagnostics[0].message == "Extension validator timed out earlier"
+    assert "secret-validator-value" not in repr((reports, capfd.readouterr()))
