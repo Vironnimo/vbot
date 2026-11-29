@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from functools import cache, partial
 from typing import Any
@@ -853,24 +854,30 @@ def _page_projection(registry: Any, delivery: Any) -> list[JsonObject]:
     return pages
 
 
-def _extension_requests(state: Any, params: JsonObject) -> JsonObject:
+async def _extension_requests(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, set(), "extensions.requests")
     registry = state.runtime.extensions
-    requests = []
-    if registry is not None:
-        for record in registry.records():
-            operations = record.declarations.operations
-            if record.status != "loaded" or operations is None or operations.pending_inputs is None:
-                continue
-            for request in operations.pending_inputs():
-                requests.append(
-                    {
-                        **request,
-                        "extension": record.name,
-                        "response_operation": operations.input_response_operation,
-                    }
-                )
-    return {"requests": requests}
+    if registry is None:
+        return {"requests": []}
+    owners = [
+        (record, operations)
+        for record in registry.records()
+        if record.status == "loaded"
+        and (operations := record.declarations.operations) is not None
+        and operations.pending_inputs is not None
+    ]
+    batches = await asyncio.gather(*(operations.list_pending_inputs() for _, operations in owners))
+    if state.runtime.extensions is not registry:
+        return {"requests": []}
+    return {
+        "requests": [
+            request
+            for (record, operations), batch in zip(owners, batches, strict=True)
+            if record.declarations.operations is operations
+            and operations.pending_inputs is not None
+            for request in batch
+        ]
+    }
 
 
 def method_handlers() -> dict[str, RpcMethodHandler]:

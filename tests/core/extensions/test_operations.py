@@ -1,5 +1,7 @@
 """Live Extension Tool catalogs and management operations."""
 
+import asyncio
+
 import pytest
 
 from core.extensions.operations import ExtensionOperations
@@ -122,16 +124,27 @@ async def test_management_validation_does_not_disclose_secret_values():
 
 
 @pytest.mark.asyncio
-async def test_management_handler_exit_fails_only_its_operation():
+async def test_management_handler_failure_leaves_its_catalog_usable():
     operations = ExtensionOperations("example")
 
     async def handler(arguments):
         if arguments.get("exit"):
             raise SystemExit(2)
+        if arguments.get("cancel"):
+            raise asyncio.CancelledError
+        if arguments.get("malformed"):
+            return {"nested": [object()]}
         return {"available": True}
 
     operations.register("status", "Status", {"type": "object"}, handler)
     with pytest.raises(RuntimeError) as error:
         await operations.invoke("status", {"exit": True})
     assert isinstance(error.value.__cause__, SystemExit)
+    with pytest.raises(RuntimeError):
+        await operations.invoke("status", {"cancel": True})
+    with pytest.raises(TypeError):
+        await operations.invoke("status", {"malformed": True})
+    with pytest.raises(ValueError):
+        operations.register("bad", "Bad", {"type": "object", "default": object()}, handler)
+    assert [row["name"] for row in operations.describe()] == ["status"]
     assert await operations.invoke("status", {}) == {"available": True}

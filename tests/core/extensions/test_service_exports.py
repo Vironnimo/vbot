@@ -47,7 +47,7 @@ def register(api):
     api.register_service("read", "query", schema, read, resources=["items"])
     api.register_service("read_async", "query", schema, read_async)
     api.register_service("missing", "query", schema, read, resources=["not_declared"])
-    api.register_resource("items", description="Changed items", scope_schema=schema)
+    api.register_resource("items", description="Changed " + chr(0xDCFF), scope_schema=schema)
     schema["additionalProperties"] = True
     schema["properties"]["id"]["type"] = "integer"
 """
@@ -87,6 +87,7 @@ async def test_export_declarations_resolve_late_resources_and_detach_schema_and_
     read["parameters"]["properties"]["id"]["type"] = "number"
     assert services.describe()["services"][0]["parameters"]["properties"]["id"]["type"] == "string"
     assert description["resource_definitions"][0]["scope_schema"]["additionalProperties"] is False
+    assert description["resource_definitions"][0]["description"] == "Changed \ufffd"
 
     name = "extension:provider:read_async" if asynchronous else "extension:provider:read"
     arguments = {"id": "fixture"}
@@ -235,6 +236,7 @@ async def test_old_epoch_release_and_builtin_rebinding_preserve_current_exports(
     catalog = ExtensionServiceCatalog()
     catalog.install_exports(old_registry)
     old_services = _owner(catalog, old_registry, "provider")
+    write_extension(tmp_path, "other", _EXPORT_SOURCE)
     new_registry = await ExtensionRegistry.aload(tmp_path)
     catalog.install_exports(new_registry)
     new_services = _owner(catalog, new_registry, "provider")
@@ -258,8 +260,27 @@ async def test_old_epoch_release_and_builtin_rebinding_preserve_current_exports(
     assert "replacement" not in description["resources"]
     assert "extension:provider:items" in description["resources"]
     assert (await new_services.query("extension:provider:read", {"id": "after"}))["id"] == "after"
-    await catalog.release_owner(new_registry.registration_identity("provider"))
-    assert new_services.describe()["available"] is False
+    entered = asyncio.Event()
+
+    async def observe(_event: dict[str, Any]) -> None:
+        entered.set()
+        await asyncio.Future[None]()
+
+    new_services.subscribe(["runs"], observe)
+    catalog.publish("runs")
+    await entered.wait()
+    release = asyncio.create_task(
+        catalog.release_owner(new_registry.registration_identity("provider"))
+    )
+    await asyncio.sleep(0)  # Retirement has started waiting for the observer.
+    release.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await release
+    remaining = new_services.describe()
+    assert {item["owner"] for item in remaining["services"]} == {"other"}
+    assert "extension:provider:items" not in remaining["resources"]
+    other = _owner(catalog, new_registry, "other")
+    assert (await other.query("extension:other:read", {"id": "still live"}))["id"] == "still live"
     catalog.close()
 
 

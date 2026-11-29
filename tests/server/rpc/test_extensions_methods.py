@@ -19,6 +19,7 @@ import pytest
 
 from core.chat import ChatMessage, ToolCall
 from core.chat.messages import ModelFallback
+from core.extensions import _callbacks as extension_callbacks
 from core.extensions.extensions import (
     CommandDeclaration,
     ExtensionDeclarations,
@@ -32,7 +33,7 @@ from core.extensions.extensions import (
     ToolDeclaration,
 )
 from core.extensions.interactions import InteractionHandlerDeclaration
-from core.extensions.operations import ExtensionOperationError
+from core.extensions.operations import ExtensionOperationError, ExtensionOperations
 from core.extensions.settings_schema import parse_settings_fields
 from core.runs import ChatRunManager, Run, RunExecutionOwner
 from core.sessions import SessionAddress
@@ -615,6 +616,65 @@ async def test_extension_page_operation_rechecks_registration_after_await() -> N
     )
 
     assert error == {"code": "invalid_request", "message": _UNAVAILABLE}
+
+
+@pytest.mark.asyncio
+async def test_pending_input_failures_preserve_sibling_requests_and_recover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    one, two = _record("one"), _record("two")
+    first = one.declarations.operations = ExtensionOperations("one")
+    second = two.declarations.operations = ExtensionOperations("two")
+    loop_thread = threading.get_ident()
+
+    def fail() -> list[JsonObject]:
+        raise SystemExit(74)
+
+    def partial() -> list[JsonObject]:
+        assert threading.get_ident() != loop_thread
+        return [{"id": "a", "extension": "wrong"}, {"bad": object()}, {"id": "b"}]
+
+    first.pending_inputs = fail
+    second.pending_inputs = partial
+    second.input_response_operation = "reply"
+    state = _state_with_records([one, two])
+    expected = [
+        {"id": identifier, "extension": "two", "response_operation": "reply"}
+        for identifier in ("a", "b")
+    ]
+    assert (await rpc_result(state, "extensions.requests"))["requests"] == expected
+    first.pending_inputs = lambda: [{"id": "recovered"}]
+    assert (await rpc_result(state, "extensions.requests"))["requests"] == [
+        {"id": "recovered", "extension": "one", "response_operation": None},
+        *expected,
+    ]
+
+    loop = asyncio.get_running_loop()
+    entered, finish = asyncio.Event(), threading.Event()
+    expired = False
+    real_wait = extension_callbacks._wait
+
+    def stalled() -> list[JsonObject]:
+        loop.call_soon_threadsafe(entered.set)
+        assert finish.wait(5)
+        return []
+
+    async def expire_first(tasks: set[asyncio.Task[Any]], *, timeout: float | None = None) -> Any:
+        nonlocal expired
+        if not expired:
+            expired = True
+            assert timeout is not None
+            await entered.wait()
+            return set(), tasks
+        return await real_wait(tasks, timeout=timeout)
+
+    first.pending_inputs = stalled
+    monkeypatch.setattr(extension_callbacks, "_wait", expire_first)
+    try:
+        assert (await rpc_result(state, "extensions.requests"))["requests"] == expected
+    finally:
+        finish.set()
+        await extension_callbacks.wait_for_extension_callbacks("one")
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Never, override
 from unittest.mock import AsyncMock
 
 import pytest
@@ -62,8 +62,15 @@ async def test_services_accept_only_bounded_json_objects(
                 await services.query(name, params)
             assert invalid.value.code == "invalid_request"
         handler.assert_not_called()
+
+        class UnavailableMapping(dict[str, Any]):
+            @override
+            def items(self) -> Never:
+                raise SystemExit(71)
+
         results: tuple[Any, ...] = (
             [],
+            UnavailableMapping(value="private"),
             {"value": object()},
             {"value": float("nan")},
             {"value": "x" * (8 * 1024 * 1024)},

@@ -536,13 +536,6 @@ class ExtensionServiceCatalog:
     async def release_owner(self, owner: ExtensionRegistrationIdentity) -> None:
         with self._lock:
             selected = [item for item in self._subscriptions if item.owner == owner]
-        active = _CURRENT_SUBSCRIPTION.get()
-        tasks = [item.task for item in selected if item.task is not None and item is not active]
-        for item in selected:
-            item.close()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        with self._lock:
             self._exported_services = {
                 name: item for name, item in self._exported_services.items() if item.owner != owner
             }
@@ -550,6 +543,12 @@ class ExtensionServiceCatalog:
                 name: item for name, item in self._exported_resources.items() if item.owner != owner
             }
             self._resources = self._application_resources | self._exported_resources.keys()
+        active = _CURRENT_SUBSCRIPTION.get()
+        tasks = [item.task for item in selected if item.task is not None and item is not active]
+        for item in selected:
+            item.close()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def close(self) -> None:
         with self._lock:

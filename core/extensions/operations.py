@@ -10,11 +10,15 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from jsonschema import Draft202012Validator
 
+from core.extensions._service_exports import detached_json
 from core.extensions.notifications import Notify
 from core.extensions.oauth_redirects import OAuthRedirects
 from core.permissions import PermissionBoundary
 from core.tools.availability import activation_sources
 from core.tools.tools import Tool, ToolContext, ToolRegistry
+from core.utils.log_conditions import LoggedConditions
+from core.utils.logging import get_logger
+from core.utils.surrogates import replace_lone_surrogates
 
 JsonObject = dict[str, Any]
 
@@ -29,6 +33,9 @@ if TYPE_CHECKING:
 # the added or removed request ids. Accessors read ``extensions.requests``
 # again on exactly these changes instead of polling it.
 PENDING_INPUTS_RESOURCE = "pending_inputs"
+_PENDING_INPUT_TIMEOUT_SECONDS = 5.0
+_PENDING_INPUT_FAILURES = LoggedConditions()
+_LOGGER = get_logger("extensions")
 
 
 class ExtensionOperationError(ValueError):
@@ -183,11 +190,22 @@ class ExtensionOperations:
         *,
         secret: bool = False,
     ) -> None:
-        if name in self.operations or not name or not callable(handler):
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in self.operations
+            or not callable(handler)
+        ):
             raise ValueError("Management operation must have a unique name and callable handler")
-        Draft202012Validator.check_schema(parameters)
+        if not isinstance(description, str) or not isinstance(secret, bool):
+            raise ValueError(
+                "Management operation description must be text and secret must be boolean"
+            )
+        name.encode("utf-8")
+        schema = detached_json(parameters, limit=None)
+        Draft202012Validator.check_schema(schema)
         self.operations[name] = ManagementOperation(
-            name, description, copy.deepcopy(parameters), handler, secret
+            name, replace_lone_surrogates(description), schema, handler, secret
         )
 
     def describe(self) -> list[JsonObject]:
@@ -202,6 +220,8 @@ class ExtensionOperations:
         ]
 
     async def invoke(self, name: str, arguments: JsonObject) -> JsonObject:
+        from core.extensions._callbacks import invoke_isolated_handler
+
         if self._closed:
             raise ValueError("Extension has been deactivated; refresh its operation catalog")
         operation = self.operations.get(name)
@@ -212,17 +232,83 @@ class ExtensionOperations:
             # Validation errors can contain credential values. Expose paths only.
             paths = ["/".join(map(str, error.absolute_path)) or "arguments" for error in errors]
             raise ValueError(f"Invalid operation arguments at: {', '.join(paths)}")
-        try:
+
+        async def call() -> JsonObject:
+            if self._closed:
+                raise ValueError("Extension has been deactivated; refresh its operation catalog")
             result = await operation.handler(copy.deepcopy(arguments))
-        except SystemExit as exc:
-            raise RuntimeError("Extension operation called sys.exit()") from exc
-        if not isinstance(result, dict):
-            raise TypeError("Extension management result must be a JSON object")
+            if not isinstance(result, dict):
+                raise TypeError("Extension management result must be a JSON object")
+            try:
+                return dict(detached_json(result, limit=None))
+            except ValueError as exc:
+                raise TypeError("Extension management result must be a JSON object") from exc
+
+        result: JsonObject = await invoke_isolated_handler(
+            call, extension_name=self.name, description=f"management operation {name}"
+        )
         return result
 
     @property
     def tool_names(self) -> tuple[str, ...]:
         return tuple(tool.name for catalog in self._catalogs.values() for tool in catalog)
+
+    async def list_pending_inputs(self) -> list[JsonObject]:
+        """Read one owner's live, finite JSON requests under its callback deadline."""
+        from core.extensions._callbacks import invoke_isolated_handler
+
+        callback = self.pending_inputs
+        if callback is None or self._closed:
+            return []
+
+        def snapshot() -> tuple[list[JsonObject], bool]:
+            if self._closed:
+                return [], False
+            entries = callback()
+            if not isinstance(entries, list):
+                raise TypeError("Pending inputs must be a list")
+            response = self.input_response_operation
+            if response is not None and not isinstance(response, str):
+                raise TypeError("The input response operation must be a name")
+            rows = []
+            malformed = False
+            for item in entries:
+                if not isinstance(item, dict):
+                    malformed = True
+                    continue
+                try:
+                    rows.append(
+                        detached_json(
+                            {**item, "extension": self.name, "response_operation": response},
+                            limit=None,
+                        )
+                    )
+                except ValueError:
+                    malformed = True
+            return rows, malformed
+
+        rows: list[JsonObject]
+        try:
+            rows, malformed = await invoke_isolated_handler(
+                snapshot,
+                extension_name=self.name,
+                description="pending inputs",
+                timeout_seconds=_PENDING_INPUT_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            if _PENDING_INPUT_FAILURES.started(self.name, type(error).__name__):
+                _LOGGER.warning(
+                    "Cannot list pending Extension inputs (extension=%s error=%s)",
+                    self.name,
+                    type(error).__name__,
+                )
+            return []
+        if malformed:
+            if _PENDING_INPUT_FAILURES.started(self.name, "invalid rows"):
+                _LOGGER.warning("Skipped malformed pending inputs (extension=%s)", self.name)
+        elif _PENDING_INPUT_FAILURES.ended(self.name):
+            _LOGGER.info("Pending Extension inputs available again (extension=%s)", self.name)
+        return rows if not self._closed else []
 
     @property
     def catalog_visible_tool_names(self) -> tuple[str, ...]:
@@ -277,6 +363,7 @@ class ExtensionOperations:
 
     def retire(self) -> None:
         self._closed = True
+        self.pending_inputs = None
         if self._registry is not None:
             for tools in self._catalogs.values():
                 self._registry.replace_owned_tools(tools, ())
