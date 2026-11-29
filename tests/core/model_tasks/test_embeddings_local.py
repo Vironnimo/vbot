@@ -515,12 +515,13 @@ def test_worker_wire_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
         "limit": 2048,
     }
     # The parent decodes exactly these frames; failures name no private detail.
-    sent = io.StringIO()
+    sent = io.BytesIO()
     process = SimpleNamespace(
-        stdin=sent, stdout=io.StringIO("\n".join(replies[1:]) + "\n"), poll=lambda: 0
+        stdin=sent, stdout=io.BytesIO(("\n".join(replies[1:]) + "\n").encode()), poll=lambda: 0
     )
     popen = Mock(return_value=process)
     monkeypatch.setattr(_worker_process.subprocess, "Popen", popen)
+    monkeypatch.setattr(_worker_process.JsonLineWorker, "_make_nonblocking", lambda _: None)
     parent = _WorkerProcess(Path("worker-python"), {"graph": "g"}, 2)
     try:
         vectors, tokens = parent.embed(["ab", "Grüße"])
@@ -549,6 +550,30 @@ def test_worker_wire_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     finally:
         parent.close()
     assert process.stdin.closed and process.stdout.closed
+
+
+def test_worker_exit_releases_the_exchange_while_an_inherited_output_pipe_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_reader, request_writer = os.pipe()
+    reply_reader, inherited_writer = os.pipe()
+    process = SimpleNamespace(
+        stdin=os.fdopen(request_writer, "wb", buffering=0),
+        stdout=os.fdopen(reply_reader, "rb", buffering=0),
+        poll=lambda: 0,
+    )
+    monkeypatch.setattr(_worker_process.subprocess, "Popen", Mock(return_value=process))
+    with os.fdopen(request_reader, "rb"), os.fdopen(inherited_writer, "wb") as inherited:
+        release_on_regression = threading.Timer(1, inherited.close)
+        worker = _worker_process.JsonLineWorker(Path("worker"), Path("fixture"), [])
+        release_on_regression.start()
+        try:
+            with pytest.raises(_worker_process.WorkerStoppedError):
+                next(worker.exchange({"op": "load"}, 30))
+            assert not inherited.closed
+        finally:
+            release_on_regression.cancel()
+            worker.close()
 
 
 @pytest.mark.asyncio
@@ -584,15 +609,18 @@ async def test_unresponsive_worker_is_ended_and_the_next_request_loads_again(
 
         def readline(_limit):
             if (reply := next(replies, None)) is not None:
-                return reply
+                return reply.encode()
             if first:
                 armed.set_result(timers[-1])
                 assert stopped.wait(5)
-                return ""
-            return json.dumps({"embedded": {"vectors": vector, "dimension": 2, "tokens": [7]}})
+                return b""
+            return (
+                json.dumps({"embedded": {"vectors": vector, "dimension": 2, "tokens": [7]}}) + "\n"
+            ).encode()
 
         process = Mock()
-        process.stdout.readline.side_effect = readline
+        process.stdout.read.side_effect = readline
+        process.stdin.write.side_effect = len
         process.poll.side_effect = lambda: 0 if first and stopped.is_set() else None
         processes.append(process)
         return process
@@ -600,6 +628,7 @@ async def test_unresponsive_worker_is_ended_and_the_next_request_loads_again(
     kill_tree = Mock(side_effect=lambda _process: stopped.set())
     monkeypatch.setattr(_worker_process, "Timer", Timer)
     monkeypatch.setattr(_worker_process.subprocess, "Popen", launch)
+    monkeypatch.setattr(_worker_process.JsonLineWorker, "_make_nonblocking", lambda _: None)
     monkeypatch.setattr("core.utils.processes.kill_process_tree", kill_tree)
     executor = LocalEmbeddingExecutor(engines_dir=tmp_path)
     install_fake(tmp_path, GRANITE)
