@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable
 from json import JSONDecodeError, loads
-from typing import Any, cast, override
+from typing import Any, override
 
-from core.utils.workers import finish_despite_cancel
+from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_before_cancelling
 from server._http_dependencies import (
     HTTPException,
     MultiPartException,
@@ -33,6 +33,50 @@ class _UploadTooLargeMultipartError(MultiPartException):  # type: ignore[misc]
     """Abort multipart parsing before an oversized file part is spooled."""
 
 
+class _TransferUploadFile(UploadFile):
+    """Keep a rolled multipart spool's disk I/O on the receiving transfer."""
+
+    def __init__(self, original: StarletteUploadFile) -> None:
+        super().__init__(
+            original.file, size=original.size, filename=original.filename, headers=original.headers
+        )
+        self._worker = BoundedWorkerPool(name="upload-spool", max_workers=1, daemon=True)
+
+    @override
+    async def write(self, data: bytes) -> None:
+        if self._will_roll(len(data)):
+            await self._worker.run(self.file.write, data)
+            if self.size is not None:
+                self.size += len(data)
+        else:
+            await super().write(data)
+
+    @override
+    async def read(self, size: int = -1) -> bytes:
+        if self._in_memory:
+            return await super().read(size)
+        return await self._worker.run(self.file.read, size)
+
+    @override
+    async def seek(self, offset: int) -> None:
+        if self._in_memory:
+            await super().seek(offset)
+        else:
+            await self._worker.run(self.file.seek, offset)
+
+    @override
+    async def close(self) -> None:
+        if self.file.closed:
+            return
+        try:
+            if self._in_memory:
+                await super().close()
+            else:
+                await settle_before_cancelling(self._worker.run(self.file.close))
+        finally:
+            self._worker.shutdown(wait=False)
+
+
 class _SizeLimitedMultiPartParser(MultiPartParser):  # type: ignore[misc]
     """Starlette multipart parser with an exact per-file byte limit."""
 
@@ -47,12 +91,23 @@ class _SizeLimitedMultiPartParser(MultiPartParser):  # type: ignore[misc]
         self._max_file_size_bytes = max_file_size_bytes
         self._upload_kind = upload_kind
         self._current_file_size_bytes = 0
+        self._upload: _TransferUploadFile | None = None
         self.complete = False
 
     @override
     def on_part_begin(self) -> None:
         super().on_part_begin()
         self._current_file_size_bytes = 0
+
+    @override
+    def on_headers_finished(self) -> None:
+        super().on_headers_finished()
+        if self._current_part.file is not None:
+            self._upload = _TransferUploadFile(self._current_part.file)
+            self._current_part.file = self._upload
+            # This endpoint accepts one file. Its owner closes it asynchronously even
+            # on parse errors, where Starlette would close the raw spool on the loop.
+            self._files_to_close_on_error.clear()
 
     @override
     def on_part_data(self, data: bytes, start: int, end: int) -> None:
@@ -71,11 +126,10 @@ class _SizeLimitedMultiPartParser(MultiPartParser):  # type: ignore[misc]
         super().on_end()
         self.complete = True
 
-    def close_unclaimed_files(self, claimed: UploadFile | None) -> None:
+    async def close_unclaimed_files(self, claimed: UploadFile | None) -> None:
         """Close spools even when cancellation or an incomplete part bypasses FormData."""
-        for file in self._files_to_close_on_error:
-            if claimed is None or file is not claimed.file:
-                file.close()
+        if self._upload is not None and self._upload is not claimed:
+            await self._upload.close()
 
 
 def _require_json_media_type(request: Request) -> None:
@@ -211,15 +265,15 @@ async def _parse_upload_file_with_limit(
             raise HTTPException(status_code=400, detail="Malformed multipart body") from exc
 
         file = form.get("file")
-        if not isinstance(file, StarletteUploadFile):
+        if not isinstance(file, _TransferUploadFile):
             raise HTTPException(status_code=422, detail="multipart file field 'file' is required")
         # The parser can return already completed parts after an incomplete body.
         if not parser.complete:
             raise HTTPException(status_code=400, detail="Malformed multipart body")
-        claimed = cast(UploadFile, file)
+        claimed = file
         return claimed
     finally:
-        parser.close_unclaimed_files(claimed)
+        await parser.close_unclaimed_files(claimed)
 
 
 def _request_content_length(request: Request) -> int | None:
