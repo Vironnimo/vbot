@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast, override
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from core.utils.workers import BoundedWorkerPool
+    from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 
 class ProcessIdentity(Protocol):
@@ -401,6 +401,13 @@ def _launch_workers() -> BoundedWorkerPool:
     return BoundedWorkerPool(name="process-launch", max_workers=4)
 
 
+@functools.cache
+def _process_controls() -> OwnerWorkerPools[int]:
+    from core.utils.workers import OwnerWorkerPools
+
+    return OwnerWorkerPools(name="process-control", max_workers=1)
+
+
 class _ExitSignallingProtocol(asyncio.subprocess.SubprocessStreamProtocol):
     """asyncio's subprocess stream protocol that also records the OS process exit."""
 
@@ -468,16 +475,24 @@ async def create_subprocess_exec(
         )
         if on_created is not None:
             try:
-                await asyncio.to_thread(on_created, transport.get_pid())
+                await (
+                    _process_controls()
+                    .for_owner(transport.get_pid())
+                    .run(on_created, transport.get_pid())
+                )
             except BaseException:
                 release_transport = True
                 try:
                     if os.name == "nt":
                         transport.kill()
                     else:
-                        await asyncio.to_thread(
-                            _kill_process_tree_posix,
-                            _ExitSignallingProcess(transport, protocol, loop),
+                        await (
+                            _process_controls()
+                            .for_owner(transport.get_pid())
+                            .run(
+                                _kill_process_tree_posix,
+                                _ExitSignallingProcess(transport, protocol, loop),
+                            )
                         )
                 except ProcessLookupError:
                     pass
@@ -547,7 +562,7 @@ async def _create_windows_subprocess_exec(
     except BaseException:
         # Cancellation waits for a started launch; never leave its process behind.
         for orphan in started:
-            _discard_unattached_process(orphan)
+            await _process_controls().for_owner(orphan.pid).run(_discard_unattached_process, orphan)
         raise
     protocol = _ExitSignallingProtocol(limit, loop)
     waiter = loop.create_future()
@@ -556,7 +571,7 @@ async def _create_windows_subprocess_exec(
             loop, protocol, argv, False, stdin, stdout, stderr, 0, waiter=waiter, popen=popen
         )
     except BaseException:
-        _discard_unattached_process(popen)
+        await _process_controls().for_owner(popen.pid).run(_discard_unattached_process, popen)
         raise
     try:
         await waiter
@@ -888,12 +903,16 @@ async def kill_process_tree_async(
     subprocess runs in a worker thread so the loop never stalls behind it.
     """
     if os.name == "nt":
-        killed = await asyncio.to_thread(windows_taskkill_tree, proc.pid, targets=targets)
+        killed = (
+            await _process_controls()
+            .for_owner(proc.pid)
+            .run(windows_taskkill_tree, proc.pid, targets=targets)
+        )
         if not killed:
             raise OSError("taskkill could not confirm process-tree termination")
         return
 
-    await asyncio.to_thread(_kill_process_tree_posix, proc)
+    await _process_controls().for_owner(proc.pid).run(_kill_process_tree_posix, proc)
 
 
 def _kill_process_tree_posix(proc: ProcessIdentity) -> None:
