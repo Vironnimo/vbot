@@ -11,6 +11,7 @@ from typing import Any
 
 import yaml
 
+from core.utils.surrogates import replace_lone_surrogates
 from core.utils.text_pages import TEXT_PAGE_MAX_BYTES, TEXT_PAGE_MAX_LINES
 
 FRONT_MATTER_DELIMITER = "---"
@@ -215,6 +216,11 @@ def normalize_and_validate_skill_metadata(
         normalized: dict[str, Any] = {}
     else:
         normalized = dict(fields)
+    # YAML escapes can decode to lone UTF-16 surrogates even in a valid UTF-8
+    # file. These two fields enter every allowed Agent's pinned catalog.
+    for key in ("name", "description"):
+        if isinstance(value := normalized.get(key), str):
+            normalized[key] = replace_lone_surrogates(value)
 
     name = _field_to_string(normalized.get("name"))
     if not name:
