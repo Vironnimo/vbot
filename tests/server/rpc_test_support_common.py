@@ -478,6 +478,7 @@ class StubAgentResolver:
         allow_ssh: bool | SshDirectory = True,
         require_model: bool = True,
         include_temporary: bool = False,
+        project_snapshot: Any | None = None,
     ) -> StubAgent | ConfigAgent:
         agent: StubAgent | ConfigAgent
         if project_id is None:

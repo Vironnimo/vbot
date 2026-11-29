@@ -519,6 +519,7 @@ async def _server_event_from_run_event(
     if event.type in RUN_OUTPUT_EVENT_TYPES or event.type == RUN_STARTED_EVENT:
         payload["output"] = await remove_opaque_provider_metadata_async(
             event.payload,
+            run_id=event.run_id,
             file_delivery=file_delivery,
         )
     if event.type in RUN_TERMINAL_EVENT_TYPES:

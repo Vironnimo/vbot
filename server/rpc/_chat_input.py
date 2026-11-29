@@ -42,8 +42,12 @@ from core.utils.logging import get_logger
 from server.access import current_principal
 from server.events import RESOURCE_KIND_AGENTS
 from server.extension_services import is_extension_service_call
-from server.rpc._chat_reads import _CHAT_RPC_WORKERS, _mention_root
-from server.rpc._session_execution import optional_execution, optional_ssh_directory
+from server.rpc._chat_reads import _mention_root
+from server.rpc._session_execution import (
+    FILE_ACCESS_WORKERS,
+    optional_execution,
+    optional_ssh_directory,
+)
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
@@ -291,36 +295,39 @@ async def _expand_content_file_mentions(
     Runs before Run start *and* before busy-session enqueue, so a queued message
     carries the files as they were when the user hit send. The files resolve in
     the Session's working Project; for a Session the submission creates, in
-    *new_session_project*. The root resolution reads the Agent (whose
-    current-Session pointer it verifies) on the Session database's pool; the
-    file I/O runs on the Chat RPC pool.
+    *new_session_project*. Team reads verify the same Project before
+    releasing the content. File I/O uses the selected directory's or SSH host's workers.
     """
     if not file_mentions:
         return content
     runtime = state.runtime
     try:
-        root = await _mention_root(
+        async with _mention_root(
             state,
             address.agent_id,
             address.project_id,
             session_id=address.session_id,
             working_project_id=new_session_project,
             ssh_directory=new_session_ssh_directory,
-        )
-        if root is None:
-            raise RpcError(
-                RPC_ERROR_INVALID_REQUEST,
-                "This Session has no Workspace for file mentions. Attach the file to the message.",
+        ) as root:
+            if root is None:
+                raise RpcError(
+                    RPC_ERROR_INVALID_REQUEST,
+                    "This Session has no Workspace for file mentions. "
+                    "Attach the file to the message.",
+                )
+            owner = (
+                ("ssh", root.host) if isinstance(root, SshDirectory) else ("directory", str(root))
             )
-        return await _CHAT_RPC_WORKERS.run(
-            expand_file_mentions,
-            content,
-            file_mentions,
-            root=root,
-            generation_id=None,
-            file_state=runtime.file_read_state,
-            on_read=file_reads.append,
-        )
+            return await FILE_ACCESS_WORKERS.for_owner(owner).run(
+                expand_file_mentions,
+                content,
+                file_mentions,
+                root=root,
+                generation_id=None,
+                file_state=runtime.file_read_state,
+                on_read=file_reads.append,
+            )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 

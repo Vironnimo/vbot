@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import pytest
 
 from core.chat import CommandDispatcher, CommandOutcome
 from core.chat.content_blocks import FileBlock
+from core.computers.ssh import SshDirectory
 from core.projects import AgentResolver, build_project
 from core.runs import ChatRunManager
 from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingProject
@@ -807,6 +809,63 @@ def _files_state(
         ),
     )
     return SimpleNamespace(runtime=runtime)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["team", "listing"])
+async def test_team_file_read_rechecks_its_project_without_holding_up_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    from core.chat import file_mentions
+    from tests.server.rpc.project_methods_test_support import _make_repo, _make_state
+
+    state = _make_state(tmp_path)
+    repo = _make_repo(tmp_path, "slow", "builder.md")
+    other = _make_repo(tmp_path, "other", "builder.md")
+    replacement = _make_repo(tmp_path, "replacement", "builder.md")
+    await rpc_result(state, "project.add", cwd=str(repo))
+    await rpc_result(state, "project.add", cwd=str(other))
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    resolver = state.runtime.agent_resolver
+    target, method = (
+        (resolver, "_resolve_config_agent") if phase == "team" else (file_mentions, "_index")
+    )
+    read = getattr(target, method)
+
+    def blocked(*args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3)
+        return read(*args, **kwargs)
+
+    def unexpected_transport(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("An unprivileged read opened an SSH transport")
+
+    monkeypatch.setattr(target, method, blocked)
+    monkeypatch.setattr(SshDirectory, "sftp", unexpected_transport)
+    pending = asyncio.create_task(call(state, "files.list", agent_id="builder@slow"))
+    try:
+        async with asyncio.timeout(2):
+            await entered.wait()
+            updated = await rpc_result(
+                state, "project.set", project_id="other", display_name="Available"
+            )
+            assert updated["project"]["display_name"] == "Available"
+            if phase == "team":
+                await rpc_result(state, "project.set", project_id="slow", cwd=str(replacement))
+            else:
+                # Change only the persisted binding without opening a remote transport.
+                state.runtime.projects.update(
+                    "slow", ssh_directory=SshDirectory("other-host", "/repo")
+                )
+    finally:
+        release.set()
+        response = await pending
+        state.runtime.projects.close()
+    assert not response["ok"]
+    assert response["error"]["code"] == ("input_conflict" if phase == "team" else "access_denied")
 
 
 @pytest.mark.asyncio

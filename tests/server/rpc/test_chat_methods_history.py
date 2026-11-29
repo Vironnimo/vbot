@@ -55,7 +55,7 @@ class _HistoryAgents:
     def get(self, _agent_id: str) -> SimpleNamespace:
         return SimpleNamespace(current_session_id=self.current_session_id)
 
-    def resolve_agent(
+    async def resolve_agent_async(
         self,
         project_id: str | None,
         agent_id: str,
@@ -1148,7 +1148,8 @@ async def test_unchanged_after_read_returns_the_cursor_and_live_commands_in_one_
     session_hops: list[str] = []
     projection_hops: list[str] = []
     session_pool = history.sessions.run_async
-    projection_pool = chat_reads._CHAT_RPC_WORKERS.run
+    projection_workers = chat_reads._CHAT_RPC_WORKERS.for_owner(session.address)
+    projection_pool = projection_workers.run
 
     async def session_hop(function: Any, *args: Any, **kwargs: Any) -> Any:
         session_hops.append(function.__name__)
@@ -1162,7 +1163,10 @@ async def test_unchanged_after_read_returns_the_cursor_and_live_commands_in_one_
         raise AssertionError("an unchanged read must not recompute Session facts")
 
     monkeypatch.setattr(history.sessions, "run_async", session_hop)
-    monkeypatch.setattr(chat_reads._CHAT_RPC_WORKERS, "run", projection_hop)
+    monkeypatch.setattr(
+        chat_reads._CHAT_RPC_WORKERS, "for_owner", lambda address: projection_workers
+    )
+    monkeypatch.setattr(projection_workers, "run", projection_hop)
     monkeypatch.setattr(chat_reads, "_session_compaction_policy", unexpected)
     monkeypatch.setattr(chat_reads, "_read_reflection_runs", unexpected)
     monkeypatch.setattr(chat_reads, "background_command_statuses", unexpected)
@@ -1418,6 +1422,34 @@ async def test_reflection_runs_restore_running_and_durable_reviews(
 
     reused = await call(history.state, "chat.reflections", agent_id="coder", session_id="source")
     assert reused["result"]["reflection_runs"] == []
+
+
+@pytest.mark.asyncio
+async def test_other_history_remains_available_during_team_agent_resolution(
+    history: _History, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    team = history.sessions.create("member", project_id="repo", session_id="team")
+    team.append(ChatMessage.user("Team"))
+    history.session().append(ChatMessage.user("Independent"))
+    resolving, resume = asyncio.Event(), asyncio.Event()
+    original = history.agents.resolve_agent_async
+
+    async def resolve(project_id: str | None, agent_id: str, **options: Any) -> Any:
+        if project_id == "repo":
+            resolving.set()
+            await resume.wait()
+        return await original(project_id, agent_id, **options)
+
+    monkeypatch.setattr(history.agents, "resolve_agent_async", resolve)
+    other = asyncio.create_task(history.read(agent_id="member@repo", session_id="team"))
+    try:
+        async with asyncio.timeout(2):
+            await resolving.wait()
+            result = await history.read()
+            assert [message["content"] for message in result["messages"]] == ["Independent"]
+    finally:
+        resume.set()
+        await other
 
 
 @pytest.mark.asyncio

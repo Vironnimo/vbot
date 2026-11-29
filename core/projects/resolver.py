@@ -256,6 +256,7 @@ class AgentResolver:
         run_overrides: AgentOverrides | None = None,
         require_model: bool = True,
         include_temporary: bool = False,
+        project_snapshot: Project | None = None,
     ) -> RuntimeAgent:
         """Resolve one agent to a runnable :class:`RuntimeAgent`.
 
@@ -277,6 +278,9 @@ class AgentResolver:
         exist yet runs it with these overrides (the first Run of a new Session);
         it excludes ``session_id``.
 
+        A reader can pin Team resolution to its already checked ``project_snapshot``
+        when it also needs that same Anchor for a filesystem operation.
+
         ``run_overrides`` replaces settings in this resolved view only, after
         Session settings. It never writes Session or Agent defaults.
 
@@ -287,6 +291,10 @@ class AgentResolver:
         ``include_temporary=True`` to resolve a temporary Agent's immutable
         binding for the addressed Session, including a Session it delegated to itself.
         """
+        if project_snapshot is not None:
+            if project_snapshot.project_id != project_id:
+                raise ValueError("The Project snapshot belongs to another Agent address.")
+            require_source_access(project_snapshot.ssh_directory)
         _require_one_override_source(session_id, new_session_overrides)
         address = None if session_id is None else _session_address(project_id, agent_id, session_id)
         if address is not None and self._temporary_agents is not None:
@@ -307,7 +315,9 @@ class AgentResolver:
             agent: RuntimeAgent = self._resolve_identity_agent(agent_id)
         else:
             agent = self._resolve_config_agent(
-                self._load_project(project_id),
+                project_snapshot
+                if project_snapshot is not None
+                else self._load_project(project_id),
                 agent_id,
                 model_override=overrides.model,
                 require_model=require_model,
