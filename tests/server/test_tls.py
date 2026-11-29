@@ -12,6 +12,7 @@ import ipaddress
 import os
 import socket
 import ssl
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -300,6 +301,39 @@ def test_shutdown_finishes_responses_without_waiting_for_idle_connections(
     # A connection that never spoke and a client that never answers close_notify
     # would each hold uvicorn's graceful shutdown up for 30 s.
     assert stopped < 2
+
+
+@pytest.mark.asyncio
+async def test_stopped_listener_releases_a_blocked_certificate_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = TlsContextHolder(*_write_certificate(tmp_path, 1))
+    loop = asyncio.get_running_loop()
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+
+    def blocked_check() -> bool:
+        try:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(3)
+            return False
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    monkeypatch.setattr(holder, "reload_if_changed", blocked_check)
+    watch = asyncio.create_task(holder.watch(interval=0))
+    try:
+        async with asyncio.timeout(2):
+            await started.wait()
+            watch.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.shield(watch)
+            assert not finished.is_set()
+    finally:
+        release.set()
+        watch.cancel()
+        await asyncio.gather(watch, return_exceptions=True)
+        await asyncio.wait_for(finished.wait(), 2)
 
 
 def test_a_missing_or_broken_certificate_refuses_the_start(tmp_path: Path) -> None:
