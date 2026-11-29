@@ -34,6 +34,7 @@ from core.runs import (
 from core.sessions import (
     SESSION_GOAL_META_KEY,
     SessionAddress,
+    SessionNotFoundError,
 )
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -60,6 +61,7 @@ MIN_BLOCKED_GOAL_TURNS = 3
 # result wakes the Session. A command that never ends, such as a dev server,
 # would hold the goal forever, so the goal continues after this long anyway.
 GOAL_WAIT_FALLBACK_SECONDS = 10 * 60
+_GOAL_READ_RETRY_SECONDS = 30
 
 # Agent-facing reminders (reasons: ``.vorch/domain-maps/automation/goals.md``).
 GOAL_SET_TEXT = (
@@ -786,7 +788,21 @@ class GoalService:
             if pending:
                 self._defer(address)
                 return
-        reply_surface = await self._latest_reply_surface(address)
+        try:
+            reply_surface = await self._latest_reply_surface(address)
+        except SessionNotFoundError:
+            return
+        except Exception as error:
+            if self._work_failures.started(("surface", address), type(error).__name__):
+                _LOGGER.warning(
+                    "Cannot read goal reply surface; retrying (agent=%s session=%s)",
+                    address.agent_id,
+                    address.session_id,
+                    exc_info=True,
+                )
+            self._defer(address, retry_read=True)
+            return
+        self._work_failures.ended(("surface", address))
         async with self._lock(address):
             run, paused = await self._admit_continuation(address, ended, reply_surface)
         if paused is not None:
@@ -890,14 +906,14 @@ class GoalService:
 
         await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
 
-    def _defer(self, address: SessionAddress) -> None:
-        """Wait for background work; its result wakes the Session, or the fallback does."""
+    def _defer(self, address: SessionAddress, *, retry_read: bool = False) -> None:
+        """Recheck an unreadable Session, or let pending work wake it before the fallback."""
         if address in self._deferred:
             return
 
         async def fallback() -> None:
             try:
-                await _sleep(GOAL_WAIT_FALLBACK_SECONDS)
+                await _sleep(_GOAL_READ_RETRY_SECONDS if retry_read else GOAL_WAIT_FALLBACK_SECONDS)
                 task = asyncio.current_task()
                 if task is None or self._deferred.get(address) is not task:
                     return
@@ -906,10 +922,14 @@ class GoalService:
                 # still owns it after it leaves the waiting-work index.
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
-                goal = await self.goal(address)
+                try:
+                    goal = await self.goal(address)
+                except DatabaseUnavailableError, OSError:
+                    self._defer(address, retry_read=True)
+                    return
                 if goal is None or goal["status"] != "active" or self._busy(address):
                     return
-                await self._continue(address, ended=None, wait_for_work=False)
+                await self._continue(address, ended=None, wait_for_work=retry_read)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -971,17 +991,8 @@ class GoalService:
         )
 
     async def _latest_reply_surface(self, address: SessionAddress) -> ReplySurface | None:
-        try:
-            session = await self._sessions.get_async(address)
-            message = await session.latest_note_async(REPLY_SURFACE_NOTE_PREFIX)
-        except Exception:
-            _LOGGER.warning(
-                "Cannot recover the goal reply surface (agent=%s session=%s)",
-                address.agent_id,
-                address.session_id,
-                exc_info=True,
-            )
-            return None
+        session = await self._sessions.get_async(address)
+        message = await session.latest_note_async(REPLY_SURFACE_NOTE_PREFIX)
         return None if message is None else reply_surface_from_note(message)
 
     # -- Helpers -------------------------------------------------------------------

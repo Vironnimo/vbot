@@ -501,6 +501,7 @@ class _CompletionDeliveryCoordinator:
         bucket: _CompletionBucket,
     ) -> None:
         admission_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
+        surface_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
         try:
             while bucket.notices:
                 boundary_run = next(iter(bucket.notices.values())).boundary_run
@@ -551,11 +552,26 @@ class _CompletionDeliveryCoordinator:
                     _join_run(pending, active_run)
                     continue
 
-                reply_surface = (
-                    await self._latest_reply_surface(address)
-                    if self._run_relay is not None
-                    else None
-                )
+                try:
+                    reply_surface = (
+                        await self._latest_reply_surface(address)
+                        if self._run_relay is not None
+                        else None
+                    )
+                except Exception:
+                    if surface_retry_delay == _COMPLETION_RETRY_INITIAL_SECONDS:
+                        _LOGGER.warning(
+                            "Cannot read completion reply surface; retrying (agent=%s session=%s)",
+                            address.agent_id,
+                            address.session_id,
+                            exc_info=True,
+                        )
+                    await _sleep(surface_retry_delay)
+                    surface_retry_delay = min(
+                        surface_retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS
+                    )
+                    continue
+                surface_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
                 # Results withdrawn meanwhile stay out of the message.
                 pending = self._still_pending(bucket, pending)
                 if not pending:
@@ -812,13 +828,8 @@ class _CompletionDeliveryCoordinator:
         try:
             session = await self._sessions.get_async(address)
             message = await session.latest_note_async(REPLY_SURFACE_NOTE_PREFIX)
-        except Exception:
-            _LOGGER.warning(
-                "Cannot recover completion reply surface (agent=%s session=%s)",
-                address.agent_id,
-                address.session_id,
-                exc_info=True,
-            )
+        except SessionNotFoundError:
+            # A move or deletion is resolved by the ordinary generation and admission checks.
             return None
         return None if message is None else reply_surface_from_note(message)
 

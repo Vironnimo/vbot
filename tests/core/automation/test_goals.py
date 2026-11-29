@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -387,8 +388,9 @@ async def test_running_background_work_holds_the_next_automatic_turn(
     assert harness.goal()["status"] == "complete"
 
 
-async def test_unavailable_pending_work_keeps_the_goal_fallback(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("unreadable", ["pending-work", "reply-surface"])
+async def test_unavailable_session_input_keeps_the_goal_fallback(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, unreadable: str
 ) -> None:
     from core.automation import goals as module
 
@@ -398,11 +400,32 @@ async def test_unavailable_pending_work_keeps_the_goal_fallback(
         raise PermissionError("Pending work unavailable")
 
     async def fallback(delay: float) -> None:
-        assert delay == module.GOAL_WAIT_FALLBACK_SECONDS
+        assert delay == (
+            module.GOAL_WAIT_FALLBACK_SECONDS
+            if unreadable == "pending-work"
+            else module._GOAL_READ_RETRY_SECONDS
+        )
         entered.set()
         await release.wait()
 
-    monkeypatch.setattr(harness.goals, "_work_pending", unavailable)
+    if unreadable == "pending-work":
+        monkeypatch.setattr(harness.goals, "_work_pending", unavailable)
+    else:
+        session = harness.sessions.get(_ADDRESS)
+        surface = ReplySurface.channel(
+            platform="telegram", platform_display_name="Telegram", channel_id="tg-main"
+        )
+        session.add_note(surface.to_note_content())
+        latest_note = type(session).latest_note_async
+
+        async def read_surface(instance: Any, prefix: str) -> ChatMessage | None:
+            if not release.is_set():
+                raise PermissionError("Session storage unavailable")
+            return await latest_note(instance, prefix)
+
+        relay = AsyncMock()
+        harness.goals.set_run_relay(relay)
+        monkeypatch.setattr(type(session), "latest_note_async", read_surface)
     monkeypatch.setattr(module, "_sleep", fallback)
     await harness.command("Finish the report")
     await entered.wait()
@@ -418,6 +441,9 @@ async def test_unavailable_pending_work_keeps_the_goal_fallback(
         RunKind.SYSTEM,
     )
     assert harness.goal()["status"] == "complete"
+    if unreadable == "reply-surface":
+        relay.assert_awaited_once()
+        assert relay.await_args is not None and relay.await_args.args[1] == surface
 
 
 async def test_shutdown_drains_a_goal_fallback_that_is_preparing_a_run(
