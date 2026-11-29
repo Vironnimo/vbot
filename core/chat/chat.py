@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -1053,7 +1052,9 @@ class ChatLoop:
                         sessions.discard_unused, address, session.generation_id
                     )
                     if discarded and self._dependencies.secrets is not None:
-                        await asyncio.to_thread(self._dependencies.secrets.remove_session, address)
+                        await self._dependencies.secrets.run_async(
+                            self._dependencies.secrets.remove_session, address
+                        )
         except ActiveRunError:
             # Active/queued work or another lifecycle operation owns this Session now.
             return

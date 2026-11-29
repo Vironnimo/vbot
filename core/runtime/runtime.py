@@ -993,6 +993,12 @@ class Runtime(RuntimeServiceGraph):
                 self._extensions.secret_sources() if self._extensions is not None else []
             )
 
+    async def _refresh_secret_sources_async(self) -> None:
+        if self._agent_secrets is not None:
+            await self._agent_secrets.replace_sources_async(
+                self._extensions.secret_sources() if self._extensions is not None else []
+            )
+
     def _refresh_prompt_block_definitions(self) -> None:
         refresh_prompt_blocks(self._system_prompts, self._tool_prompt_blocks, self._extensions)
 

@@ -576,40 +576,35 @@ class ShellTool:
 
         passed_only = context.subagent_session
 
-        def resolve() -> tuple[dict[str, str], list[SecretUse]]:
-            variables: dict[str, str] = {}
-            uses: list[SecretUse] = []
-            for name in call.secret_keys:
-                found = secrets.environment(
-                    SessionAddress(context.project_id, context.agent_id, context.session_id),
-                    name,
-                    passed_only=passed_only,
-                    consume=False,
+        variables: dict[str, str] = {}
+        uses: list[SecretUse] = []
+        for name in call.secret_keys:
+            found = await secrets.environment_async(
+                SessionAddress(context.project_id, context.agent_id, context.session_id),
+                name,
+                passed_only=passed_only,
+            )
+            expected = targets[name.upper()]
+            if (
+                found is None
+                or found[0].keys() - expected.keys()
+                or {use.label for use in found[1]} - {labels[0] for labels in expected.values()}
+            ):
+                raise ToolContractError(
+                    f"{shell_name} was not run: the Secret's environment variables "
+                    "changed while the call was prepared. Call it again."
                 )
-                expected = targets[name.upper()]
-                if (
-                    found is None
-                    or found[0].keys() - expected.keys()
-                    or {use.label for use in found[1]} - {labels[0] for labels in expected.values()}
-                ):
-                    raise ToolContractError(
-                        f"{shell_name} was not run: the Secret's environment variables "
-                        "changed while the call was prepared. Call it again."
-                    )
-                variables.update(found[0])
-                uses.extend(found[1])
-            for name, reference in call.secret_variables:
-                variables[name], found_uses = secrets.substitute(
-                    SessionAddress(context.project_id, context.agent_id, context.session_id),
-                    reference,
-                    "environment",
-                    passed_only=passed_only,
-                    consume=False,
-                )
-                uses.extend(found_uses)
-            return variables, uses
-
-        return await run_tool_worker(resolve)
+            variables.update(found[0])
+            uses.extend(found[1])
+        for name, reference in call.secret_variables:
+            variables[name], found_uses = await secrets.substitute_async(
+                SessionAddress(context.project_id, context.agent_id, context.session_id),
+                reference,
+                "environment",
+                passed_only=passed_only,
+            )
+            uses.extend(found_uses)
+        return variables, uses
 
     async def _background_result(
         self,
@@ -754,7 +749,7 @@ class ShellTool:
                 )
 
             try:
-                await run_tool_worker(secrets.validate_prepared_values, secret_uses)
+                await secrets.validate_prepared_values_async(secret_uses)
                 await run_tool_worker_guarded(authorize_launch, consume)
             except SecretUseError as error:
                 started.cancel()

@@ -21,6 +21,7 @@ from core.secrets.agent_secrets import (
 )
 from core.secrets.commands import secret_command_example
 from core.secrets.requests import REQUEST_TIMEOUT_SECONDS
+from core.secrets.sources import SourceStatus
 from core.sessions import SessionAddress
 from core.tools.tools import (
     JsonObject,
@@ -31,6 +32,9 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
+from core.utils.workers import OwnerWorkerPools
+
+_SECRET_RECORD = OwnerWorkerPools[str](name="secret_record", max_workers=1)
 
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import AgentSecrets, Lifetime, SecretKind
@@ -281,7 +285,7 @@ async def _handle(
         return tool_failure("invalid_arguments", f"{received}Use one of: list, request, generate.")
     try:
         if action == "list":
-            result = tool_success({"content": _list_text(secrets, context)})
+            result = tool_success({"content": await _list_text(secrets, context)})
         elif action == "request":
             result = await _request(secrets, requests, context, arguments)
         else:
@@ -332,7 +336,7 @@ def _with_note(result: JsonObject, unknown: list[str]) -> JsonObject:
     return result
 
 
-def _list_text(secrets: AgentSecrets, context: ToolContext) -> str:
+async def _list_text(secrets: AgentSecrets, context: ToolContext) -> str:
     usable = secrets.usable(
         SessionAddress(context.project_id, context.agent_id, context.session_id),
         passed_only=context.subagent_session,
@@ -340,16 +344,29 @@ def _list_text(secrets: AgentSecrets, context: ToolContext) -> str:
     if not usable:
         return "You have no Secrets. Use action request to ask the user for one."
     lines = ["Your Secrets:"]
+    names = tuple(
+        dict.fromkeys(secret.source.source for secret in usable if secret.source is not None)
+    )
+    states = dict(
+        zip(
+            names,
+            await asyncio.gather(*(secrets.source_status_async(name) for name in names)),
+            strict=True,
+        )
+    )
     for secret in usable:
-        lines.extend(_secret_lines(secrets, secret))
+        status = states[secret.source.source] if secret.source is not None else None
+        lines.extend(await _secret_lines(secrets, secret, status))
     lines.append(SECRET_USE_HINT)
     return "\n".join(lines)
 
 
-def _secret_lines(secrets: AgentSecrets, secret: AgentSecret) -> list[str]:
+async def _secret_lines(
+    secrets: AgentSecrets, secret: AgentSecret, status: SourceStatus | None = None
+) -> list[str]:
     lines = [secret_line(secret)]
     if secret.source is not None:
-        status = secrets.source_status(secret.source.source)
+        status = status or await secrets.source_status_async(secret.source.source)
         if status.state != "available":
             lines.append(
                 f"  It comes from {secrets.source_label(secret.source.source)}, which is "
@@ -453,7 +470,7 @@ async def _request(
     if outcome.status == "stored" and outcome.secret is not None:
         verb = "replaced the value of" if outcome.replaced else "stored"
         lines = [f"The user {verb} {outcome.secret.name}:"]
-        lines.extend(_secret_lines(secrets, outcome.secret))
+        lines.extend(await _secret_lines(secrets, outcome.secret))
         lines.append(SECRET_USE_HINT)
         return tool_success({"content": "\n".join(lines)})
     if outcome.status == "declined":
@@ -513,7 +530,7 @@ async def _generate(
     if username:
         values["username"] = username
     try:
-        secret = await asyncio.to_thread(
+        secret = await _SECRET_RECORD.for_owner(name).run(
             secrets.create,
             name=name,
             kind="login",
@@ -527,7 +544,7 @@ async def _generate(
     except SecretRecordError as error:
         return tool_failure("invalid_arguments", f"Nothing was generated. {error}")
     lines = [f"Generated a {length}-character password and stored it as {secret.name}:"]
-    lines.extend(_secret_lines(secrets, secret))
+    lines.extend(await _secret_lines(secrets, secret))
     lines.append(f"{SECRET_USE_HINT} The user can see the password in Settings -> Secrets.")
     return tool_success({"content": "\n".join(lines)})
 

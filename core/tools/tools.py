@@ -1005,41 +1005,43 @@ class ToolRegistry:
 
         external_literals: dict[str, str] = {}
 
-        def substitute() -> tuple[JsonObject, list[SecretUse], JsonObject | None]:
-            changed = dict(arguments)
-            uses: list[SecretUse] = []
-            for name, sink in sinks.items():
-                literals: dict[str, str] = {}
-                changed[name], found = secrets.substitute(
-                    SessionAddress(context.project_id, context.agent_id, context.session_id),
-                    arguments[name],
-                    sink,
-                    passed_only=context.subagent_session,
-                    consume=False,
-                    literals=literals,
-                )
-                if sink == "files":
-                    context.secret_literals.update(literals)
-                elif sink == "external_tools":
-                    external_literals.update(literals)
-                for use in found:
-                    field = use.secret.field_named(use.field) if use.secret else None
-                    if field is not None and field.concealed and use.value:
-                        context.prepared_secret_literals[use.value] = literals[use.value]
-                uses.extend(use for use in found if use not in uses)
+        changed = dict(arguments)
+        uses: list[SecretUse] = []
+        for name, sink in sinks.items():
+            literals: dict[str, str] = {}
+            changed[name], found = await secrets.substitute_async(
+                SessionAddress(context.project_id, context.agent_id, context.session_id),
+                arguments[name],
+                sink,
+                passed_only=context.subagent_session,
+                literals=literals,
+            )
+            if sink == "files":
+                context.secret_literals.update(literals)
+            elif sink == "external_tools":
+                external_literals.update(literals)
+            for use in found:
+                field = use.secret.field_named(use.field) if use.secret else None
+                if field is not None and field.concealed and use.value:
+                    context.prepared_secret_literals[use.value] = literals[use.value]
+            uses.extend(use for use in found if use not in uses)
+
+        def commit_preparation() -> JsonObject | None:
             # Refused preparation must not spend a one-time grant.
             if unavailable := self._authorize_prepared(context, tool, arguments, allowed_tools):
-                return changed, [], unavailable
+                return unavailable
             if not tool.defer_secret_consumption:
                 secrets.consume(
                     SessionAddress(context.project_id, context.agent_id, context.session_id),
                     uses,
                     passed_only=context.subagent_session,
                 )
-            return changed, uses, None
+            return None
 
-        changed, uses, unavailable = await run_tool_worker(substitute)
-        if unavailable is None and external_literals:
+        unavailable = await run_tool_worker(commit_preparation)
+        if unavailable is not None:
+            return changed, unavailable
+        if external_literals:
             # Dispatch adapters may have substituted references before resolving
             # the final external Tool. Keep those values on the descended call.
             values = context.external_secret_values | frozenset(external_literals)
@@ -1065,7 +1067,7 @@ class ToolRegistry:
 
                 try:
                     # Source I/O must never run while holding a Secret Store lock.
-                    await run_tool_worker(secrets.validate_prepared_values, uses)
+                    await secrets.validate_prepared_values_async(uses)
                     # Recheck after worker admission as well: Rules, Computer,
                     # prompt state and cancellation may change during either wait.
                     await run_tool_worker_guarded(context.revalidate_permissions, consume)

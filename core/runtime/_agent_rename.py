@@ -24,7 +24,6 @@ another owner still names the new id (:func:`identity_agent_references`);
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 
 from core.agents import Agent, AgentRename, AgentStore
@@ -373,7 +372,7 @@ async def _retarget_on_loop(services: AgentRenameServices, rename: AgentRename) 
     )
     if services.secrets is not None:
         # A Secret Store write blocks.
-        await asyncio.to_thread(services.secrets.retarget_agent, source, target)
+        await services.secrets.run_async(services.secrets.retarget_agent, source, target)
     if services.skill_policy is not None:
         await services.sessions.run_async(services.skill_policy.retarget_agent, source, target)
     terminals = services.terminals

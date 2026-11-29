@@ -609,6 +609,64 @@ async def test_secret_references_become_values_only_in_declared_sinks(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_stalled_secret_source_does_not_consume_another_tools_workers(tmp_path: Path) -> None:
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    class SlowSource(FakeSource):
+        @override
+        def resolve(self, reference: str, field_name: str) -> str:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            return super().resolve(reference, field_name)
+
+    slow, healthy = SlowSource({"value": "first"}), FakeSource({"value": "second"})
+    healthy.name = "other"
+    store = SecretStore(
+        data_directory(tmp_path), protections=(KeyFileProtection(directories=(tmp_path / "keys",)),)
+    )
+    secrets = AgentSecrets(store, clock=Clock())
+    secrets.replace_sources([slow, healthy])
+    registry = ToolRegistry()
+    registry.set_secrets(secrets)
+    registry.register(
+        "fixture",
+        "Fixture",
+        {"type": "object"},
+        lambda context, arguments: tool_success({}),
+        open_input_schema=True,
+        secret_sinks={"content": "files"},
+    )
+    for name, source in (("primary", slow), ("secondary", healthy)):
+        secrets.create(
+            name=name,
+            kind="token",
+            values={},
+            actor="user",
+            agents=[make_context("fixture").agent_id],
+            source=SourceBinding(source.name, "entry"),
+            source_fields={"value": "value"},
+        )
+    blocked = [
+        asyncio.create_task(
+            registry.dispatch(make_context("fixture"), {"content": "{{secret:PRIMARY}}"})
+        )
+        for _ in range(worker_module.DEFAULT_TOOL_WORKER_LIMIT)
+    ]
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            result = await registry.dispatch(
+                make_context("fixture"), {"content": "{{secret:SECONDARY}}"}
+            )
+            assert result["ok"]
+    finally:
+        release.set()
+        await asyncio.gather(*blocked)
+
+
+@pytest.mark.asyncio
 async def test_parallel_dispatch_spends_a_once_secret_in_only_one_call(tmp_path: Path) -> None:
     barrier = threading.Barrier(2, timeout=5)
 

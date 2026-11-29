@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -685,6 +686,9 @@ class _RecordingNotes:
 
     def metadata_value(self, address: SessionAddress, key: str) -> Any:
         return None
+
+    async def run_async[T](self, function: Callable[..., T], *args: Any) -> T:
+        return function(*args)
 
 
 @pytest.mark.asyncio

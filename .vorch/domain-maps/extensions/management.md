@@ -133,7 +133,7 @@ Reload, disable and shutdown release integrations before owner shutdown. Provide
 
 A failing or self-cancelling Session-owner quiesce is logged before host retirement continues. Host withdrawal of a Channel platform starts even while callback admission for its Extension is suspended; the previous Channel drains under its existing deadline.
 
-An owner whose state directory cannot be opened logs a managed startup failure. The other owners continue starting, and a reload rebuilds the affected host after the directory becomes available. A failed Recall, Prompt, Secret Source or Skill refresh during reload lets the remaining projections finish. The published replacement still starts its Extensions and resumes its Channels before reporting the error. Live disable likewise completes Recall recovery.
+An owner whose state directory cannot be opened logs a managed startup failure. The other owners continue starting, and a reload rebuilds the affected host after the directory becomes available. A failed Recall, Prompt, Secret Source or Skill refresh during reload lets the remaining projections finish. The published replacement still starts its Extensions and resumes its Channels before reporting the error. Live disable likewise completes Recall recovery. Secret Source metadata and removed vaults' lock callbacks run on owner workers. Reload withdraws obsolete bindings before attempting the external lock and can complete while an offline vault is still settling.
 
 The registry treats `SystemExit` from Extension callbacks as a callback failure, including async handlers on the server Event Loop. The same rule applies to Extension management operations.
 

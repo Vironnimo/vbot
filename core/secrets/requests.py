@@ -232,7 +232,7 @@ class SecretRequests:
         self._answers[key] = settled
 
         async def store_and_finish() -> AgentSecret:
-            secret, replaced = await asyncio.to_thread(
+            secret, replaced = await self._secrets.run_async(
                 self._store, pending, dict(values), chosen, expires_at, actor
             )
             self._finish(pending, SecretRequestOutcome("stored", secret, replaced))

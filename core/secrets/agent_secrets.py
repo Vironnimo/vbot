@@ -12,6 +12,7 @@ every Tool result, user message and Provider request for its receiving Session.
 
 from __future__ import annotations
 
+import asyncio
 import secrets as _random
 import string
 from collections import OrderedDict, deque
@@ -61,6 +62,7 @@ from core.secrets._references import (
     find_references,
     has_reference,
     has_reference_or_escape,
+    iter_strings,
     map_strings,
     unescape_references,
 )
@@ -77,6 +79,7 @@ from core.secrets.store import (
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 __all__ = [
     "LIFETIMES",
@@ -109,7 +112,15 @@ __all__ = [
     "unescape_references",
 ]
 
+
+def _observe_source_completion[R](future: asyncio.Future[R]) -> None:
+    if not future.cancelled():
+        future.exception()
+
+
 _LOGGER = get_logger("secrets")
+# Status is an optional part of an interactive Secret overview.
+SECRET_SOURCE_STATUS_TIMEOUT = 2.0
 
 # env_keys selector -> environment variable -> equivalent Secret field labels.
 type SecretEnvironmentTargets = dict[str, dict[str, tuple[str, ...]]]
@@ -209,6 +220,13 @@ class AgentSecrets:
         session_secrets_reserved: Callable[[SessionAddress], bool] = lambda _address: False,
     ) -> None:
         self._store = store
+        self._retiring_sources: set[asyncio.Task[None]] = set()
+        self._store_workers = BoundedWorkerPool(
+            name="agent-secret-store", max_workers=1, daemon=True
+        )
+        self._source_workers = OwnerWorkerPools[tuple[str, int]](
+            name="agent-secret-source", max_workers=2
+        )
         self._clock = clock
         self._credential_names = credential_names
         self._session_secrets_reserved = session_secrets_reserved
@@ -282,19 +300,70 @@ class AgentSecrets:
     # -- sources ---------------------------------------------------------------
 
     def replace_sources(self, sources: Iterable[SecretSource]) -> None:
-        """Publish the usable sources and attempt to lock each removed source."""
+        """Install the startup registry, or replace it for a synchronous caller."""
+        offered = [self._source_metadata(source) for source in sources]
+        for name, source in self._publish_sources(offered).items():
+            self._lock_removed_source(name, source)
+
+    async def replace_sources_async(self, sources: Iterable[SecretSource]) -> None:
+        """Withdraw stale bindings before attempting to lock their external Sources."""
+
+        async def metadata(source: SecretSource) -> tuple[str, str, SecretSource] | None:
+            try:
+                return await self.read_source_status(
+                    f"registration:{id(source)}", self._source_metadata, source
+                )
+            except TimeoutError:
+                _LOGGER.warning("Skipped a Secret Source with unresponsive metadata")
+                return None
+
+        removed = self._publish_sources(
+            await asyncio.gather(*(metadata(source) for source in sources))
+        )
+        if removed:
+            pending = []
+            for name, source in removed.items():
+                task = asyncio.create_task(self._retire_source(name, source))
+                self._retiring_sources.add(task)
+                task.add_done_callback(self._retirement_finished)
+                pending.append(task)
+            # Hot reload can publish other contributions while a removed vault
+            # is offline. Its queued lock attempt still owns the retired object.
+            await asyncio.wait(pending, timeout=SECRET_SOURCE_STATUS_TIMEOUT)
+
+    async def _retire_source(self, name: str, source: SecretSource) -> None:
+        worker = self.source_workers(name, source)
+        future = await worker.submit_guarded(None, self._lock_removed_source, name, source)
+        future.add_done_callback(_observe_source_completion)
+        await asyncio.shield(future)
+
+    def _retirement_finished(self, task: asyncio.Task[None]) -> None:
+        self._retiring_sources.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            _LOGGER.warning("Could not run a retired Secret Source lock")
+
+    @staticmethod
+    def _source_metadata(source: SecretSource) -> tuple[str, str, SecretSource] | None:
+        try:
+            with secret_source_call():
+                name, label = source.name, source.label
+                if not isinstance(name, str) or not isinstance(label, str):
+                    raise TypeError
+                return name, label, source
+        except SecretSourceError:
+            _LOGGER.warning("Skipped a Secret Source with unreadable metadata")
+            return None
+
+    def _publish_sources(
+        self, entries: Iterable[tuple[str, str, SecretSource] | None]
+    ) -> dict[str, SecretSource]:
         offered = {}
         labels = {}
-        for source in sources:
-            try:
-                with secret_source_call():
-                    name, label = source.name, source.label
-                    if not isinstance(name, str) or not isinstance(label, str):
-                        raise TypeError
-                    offered[name] = source
-                    labels[name] = label
-            except SecretSourceError:
-                _LOGGER.warning("Skipped a Secret Source with unreadable metadata")
+        for entry in entries:
+            if entry is not None:
+                name, label, source = entry
+                offered[name] = source
+                labels[name] = label
         with self._memory_lock:
             removed = {
                 name: source
@@ -311,12 +380,16 @@ class AgentSecrets:
                         for item in secret.fields:
                             self._source_values.pop((secret.id, item.name), None)
                 self._session_maskers.clear()
-        for name, source in removed.items():
-            try:
-                with secret_source_call():
-                    source.lock()
-            except SecretSourceError:
-                _LOGGER.warning("Secret Source %s did not lock", name)
+        return removed
+
+    def _lock_removed_source(self, name: str, source: SecretSource) -> None:
+        if self.source(name) is source:
+            return
+        try:
+            with secret_source_call():
+                source.lock()
+        except SecretSourceError:
+            _LOGGER.warning("Secret Source %s did not lock", name)
 
     def sources(self) -> list[SecretSource]:
         return list(self._sources.values())
@@ -329,6 +402,29 @@ class AgentSecrets:
 
     def source_label(self, name: str) -> str:
         return self._source_labels.get(name, name)
+
+    def source_workers(self, name: str, source: SecretSource | None = None) -> BoundedWorkerPool:
+        """Allow concurrent preparations against one Source, independently of every other Source."""
+        return self._source_workers.for_owner(
+            (name, id(source if source is not None else self.source(name)))
+        )
+
+    async def read_source_status[R](self, name: str, operation: Callable[..., R], *args: Any) -> R:
+        """An overview may abandon a status read. The real callback retains its Source slot."""
+        pending = None
+        try:
+            async with asyncio.timeout(SECRET_SOURCE_STATUS_TIMEOUT):
+                pending = await self.source_workers(name).submit_guarded(None, operation, *args)
+                return await asyncio.shield(pending)
+        finally:
+            if pending is not None:
+                pending.add_done_callback(_observe_source_completion)
+
+    async def source_status_async(self, name: str) -> SourceStatus:
+        try:
+            return await self.read_source_status(name, self.source_status, name)
+        except TimeoutError:
+            return SourceStatus("unavailable", "The Secret Source status timed out.")
 
     def source_status(self, name: str) -> SourceStatus:
         source = self.source(name)
@@ -388,7 +484,7 @@ class AgentSecrets:
         grant = self._grant_for(secret, address, passed_only)
         return secret if grant is not None and grant.path == (address,) else None
 
-    def describe(self, secret: AgentSecret) -> dict[str, Any]:
+    def describe(self, secret: AgentSecret, *, source_state: str | None = None) -> dict[str, Any]:
         """What an Agent or the WebUI may know about a Secret: never a concealed value."""
         described: dict[str, Any] = {
             "id": secret.id,
@@ -421,7 +517,7 @@ class AgentSecrets:
             described["source"] = {
                 "source": secret.source.source,
                 "reference": secret.source.reference,
-                "state": self.source_status(secret.source.source).state,
+                "state": source_state or self.source_status(secret.source.source).state,
             }
         return described
 
@@ -638,6 +734,28 @@ class AgentSecrets:
             self._notify(SecretChange("created", secret, actor))
         return references
 
+    async def run_async[R](self, operation: Callable[..., R], /, *args: Any, **kwargs: Any) -> R:
+        """Run local persistence on the worker of this serialized Secret Store."""
+        return await self._store_workers.run(operation, *args, **kwargs)
+
+    async def protect_output_async(
+        self,
+        address: SessionAddress,
+        text: str,
+        *,
+        passed_only: bool = False,
+        growing: bool = False,
+        resolve_scope: Callable[[], tuple[SessionAddress, bool] | None] | None = None,
+    ) -> str:
+        return await self.run_async(
+            self.protect_output,
+            address,
+            text,
+            passed_only=passed_only,
+            growing=growing,
+            resolve_scope=resolve_scope,
+        )
+
     def protect_output(
         self,
         address: SessionAddress,
@@ -821,6 +939,18 @@ class AgentSecrets:
                 f"Your Secrets: {self._names_text(address, passed_only)}.",
             )
         return granted
+
+    async def pass_to_session_async(
+        self,
+        address: SessionAddress,
+        names: Sequence[str],
+        child: SessionAddress,
+        *,
+        passed_only: bool = False,
+    ) -> list[AgentSecret]:
+        return await self.run_async(
+            self.pass_to_session, address, names, child, passed_only=passed_only
+        )
 
     def pass_to_session(
         self,
@@ -1092,6 +1222,17 @@ class AgentSecrets:
         A ``once`` Secret is deleted here unless ``consume`` is false; then the
         caller passes the uses to :meth:`consume` once its whole call can run.
         """
+        secret, target = self._resolve_field(address, reference, sink, passed_only)
+        value = self.field_value(secret, target)
+        self._record_use(secret, target.name, sink, address)
+        use = SecretUse(secret.name, target.name, sink, secret, value)
+        if consume:
+            self.consume(address, [use], passed_only=passed_only)
+        return value, use
+
+    def _resolve_field(
+        self, address: SessionAddress, reference: Reference, sink: SinkClass, passed_only: bool
+    ) -> tuple[AgentSecret, SecretField]:
         secret = self.lookup(address, reference.name, passed_only=passed_only)
         if secret is None:
             raise self._unknown(address, reference, passed_only)
@@ -1109,12 +1250,36 @@ class AgentSecrets:
                 f"{secret.name} may not be used in {_SINK_WORDS[sink]} (allowed: {allowed}). "
                 "Tell the user if this use is needed; they can allow it in Settings -> Secrets.",
             )
-        value = self.field_value(secret, target)
-        self._record_use(secret, target.name, sink, address)
-        use = SecretUse(secret.name, target.name, sink, secret, value)
-        if consume:
-            self.consume(address, [use], passed_only=passed_only)
-        return value, use
+        return secret, target
+
+    def _check_prepared_secret(
+        self, address: SessionAddress, secret: AgentSecret, passed_only: bool
+    ) -> None:
+        if self.lookup(address, secret.name, passed_only=passed_only) != secret:
+            raise SecretUseError(
+                "not_granted",
+                "A Secret changed, expired or was used while this call was prepared. "
+                "Nothing was run. List the available Secrets before trying again.",
+            )
+
+    def _prepared_field_value(
+        self, address: SessionAddress, secret: AgentSecret, target: SecretField, passed_only: bool
+    ) -> str:
+        self._check_prepared_secret(address, secret, passed_only)
+        return self.field_value(secret, target)
+
+    def _field_workers(self, secret: AgentSecret) -> BoundedWorkerPool:
+        return (
+            self.source_workers(secret.source.source)
+            if secret.source is not None
+            else self._store_workers
+        )
+
+    async def validate_prepared_values_async(self, uses: Iterable[SecretUse]) -> None:
+        for use in uses:
+            secret = use.secret
+            if secret is not None and (secret.source is not None or use.field == TOTP_FIELD):
+                await self._field_workers(secret).run(self.validate_prepared_values, [use])
 
     def validate_prepared_values(self, uses: Iterable[SecretUse]) -> None:
         """Recheck dynamic source and TOTP values before committing prepared uses.
@@ -1203,23 +1368,59 @@ class AgentSecrets:
         ``literals``, when given, receives each substituted value with the
         reference text it replaced, so a caller can tell the two readings apart.
         """
-        uses: list[SecretUse] = []
         # One value per reference and call, so a ``once`` Secret named twice
         # in the same call is resolved (and consumed) once.
         resolved_values: dict[tuple[str, str | None], tuple[str, SecretUse]] = {}
 
+        def resolve(reference: Reference) -> tuple[str, SecretUse]:
+            key = (reference.name, reference.field)
+            if key not in resolved_values:
+                resolved_values[key] = self.resolve(
+                    address, reference, sink, passed_only=passed_only, consume=False
+                )
+            return resolved_values[key]
+
+        changed, uses = self._substitute_values(value, literals, resolve)
+        if consume:
+            self.consume(address, uses, passed_only=passed_only)
+        return changed, uses
+
+    async def substitute_async(
+        self,
+        address: SessionAddress,
+        value: Any,
+        sink: SinkClass,
+        *,
+        passed_only: bool = False,
+        literals: dict[str, str] | None = None,
+    ) -> tuple[Any, list[SecretUse]]:
+        """Prepare references per Source. The Tool commits grants after its final checks."""
+        resolved: dict[tuple[str, str | None], tuple[str, SecretUse]] = {}
+        for text in iter_strings(value):
+            for ref in find_references(text):
+                key = (ref.name, ref.field)
+                if key in resolved:
+                    continue
+                secret, target = self._resolve_field(address, ref, sink, passed_only)
+                data = await self._field_workers(secret).run(
+                    self._prepared_field_value, address, secret, target, passed_only
+                )
+                self._record_use(secret, target.name, sink, address)
+                resolved[key] = (data, SecretUse(secret.name, target.name, sink, secret, data))
+
+        return self._substitute_values(value, literals, lambda ref: resolved[(ref.name, ref.field)])
+
+    @staticmethod
+    def _substitute_values(
+        value: Any,
+        literals: dict[str, str] | None,
+        resolve_value: Callable[[Reference], tuple[str, SecretUse]],
+    ) -> tuple[Any, list[SecretUse]]:
+        uses: list[SecretUse] = []
+
         def replace_text(text: str) -> str:
             def resolve(reference: Reference) -> str:
-                key = (reference.name, reference.field)
-                if key not in resolved_values:
-                    resolved_values[key] = self.resolve(
-                        address,
-                        reference,
-                        sink,
-                        passed_only=passed_only,
-                        consume=False,
-                    )
-                resolved, use = resolved_values[key]
+                resolved, use = resolve_value(reference)
                 if use not in uses:
                     uses.append(use)
                 if literals is not None:
@@ -1229,8 +1430,6 @@ class AgentSecrets:
             return substitute_references(text, resolve)
 
         changed = map_strings(value, replace_text)
-        if consume:
-            self.consume(address, uses, passed_only=passed_only)
         return changed, uses
 
     def environment_names(
@@ -1264,12 +1463,70 @@ class AgentSecrets:
         *,
         passed_only: bool = False,
         consume: bool = True,
+        expected_secret: AgentSecret | None = None,
     ) -> tuple[dict[str, str], list[SecretUse]] | None:
         """Shell variables for a name in ``env_keys``; ``None`` if no Secret has it.
 
         A Secret name gives every field (``NAME`` or ``NAME_<FIELD>``); one
         field's variable name (``GITHUB_PASSWORD``) gives only that field.
         """
+        selected = self._environment_fields(address, name, passed_only)
+        if selected is None:
+            return None
+        secret, fields = selected
+        if expected_secret is not None:
+            self._check_prepared_secret(address, expected_secret, passed_only)
+            if secret != expected_secret:
+                raise SecretUseError(
+                    "not_granted", "The selected environment Secret changed before use."
+                )
+        wanted = name.upper()
+        variables = secret.environment_names()
+        if "environment" not in secret.sinks:
+            raise SecretUseError(
+                "sink_not_allowed",
+                f"{secret.name} may not be used as a shell environment variable. "
+                "Tell the user if this use is needed; they can allow it in "
+                "Settings -> Secrets.",
+            )
+        values: dict[str, str] = {}
+        uses: list[SecretUse] = []
+        for item in fields:
+            try:
+                values[variables[item.name]] = self.field_value(secret, item)
+            except SecretUseError as error:
+                if secret.name == wanted and error.code == "optional_field_missing":
+                    continue
+                raise
+            uses.append(SecretUse(secret.name, item.name, "environment", secret))
+            self._record_use(secret, item.name, "environment", address)
+        if not values:
+            raise SecretUseError(
+                "source_failed", f"{secret.name} has no available fields in its Secret Source."
+            )
+        if consume:
+            self.consume(address, uses, passed_only=passed_only)
+        return values, uses
+
+    async def environment_async(
+        self, address: SessionAddress, name: str, *, passed_only: bool = False
+    ) -> tuple[dict[str, str], list[SecretUse]] | None:
+        selected = self._environment_fields(address, name, passed_only)
+        if selected is None:
+            return None
+        secret, _ = selected
+        return await self._field_workers(secret).run(
+            self.environment,
+            address,
+            name,
+            passed_only=passed_only,
+            consume=False,
+            expected_secret=secret,
+        )
+
+    def _environment_fields(
+        self, address: SessionAddress, name: str, passed_only: bool
+    ) -> tuple[AgentSecret, list[SecretField]] | None:
         wanted = name.upper()
         for secret in self.usable(address, passed_only=passed_only):
             variables = secret.environment_names()
@@ -1279,31 +1536,7 @@ class AgentSecrets:
                 fields = [item for item in secret.fields if variables[item.name] == wanted]
                 if not fields:
                     continue
-            if "environment" not in secret.sinks:
-                raise SecretUseError(
-                    "sink_not_allowed",
-                    f"{secret.name} may not be used as a shell environment variable. "
-                    "Tell the user if this use is needed; they can allow it in "
-                    "Settings -> Secrets.",
-                )
-            values: dict[str, str] = {}
-            uses: list[SecretUse] = []
-            for item in fields:
-                try:
-                    values[variables[item.name]] = self.field_value(secret, item)
-                except SecretUseError as error:
-                    if secret.name == wanted and error.code == "optional_field_missing":
-                        continue
-                    raise
-                uses.append(SecretUse(secret.name, item.name, "environment", secret))
-                self._record_use(secret, item.name, "environment", address)
-            if not values:
-                raise SecretUseError(
-                    "source_failed", f"{secret.name} has no available fields in its Secret Source."
-                )
-            if consume:
-                self.consume(address, uses, passed_only=passed_only)
-            return values, uses
+            return secret, fields
         return None
 
     def recent_uses(self, secret_id: str) -> list[RecordedUse]:
@@ -1496,6 +1729,10 @@ class AgentSecrets:
                 self._source_values[key] = value
                 self._session_maskers.clear()
             self.remember_value(value)
+            if self.source(secret.source.source) is not source:
+                raise SecretUseError(
+                    "source_failed", "The Secret Source changed during resolution."
+                )
         return value
 
     def _unknown(

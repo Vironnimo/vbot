@@ -549,6 +549,54 @@ async def test_sources_are_unlocked_locked_and_reported_by_state(
 
 
 @pytest.mark.asyncio
+async def test_stalled_source_leaves_other_credentials_and_the_overview_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _state(tmp_path)
+    healthy, slow = FakeSource({"password": PASSWORD}), FakeSource({})
+    slow.name = "slow"
+    state.runtime.agent_secrets.replace_sources([healthy, slow])
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def blocked_status() -> SourceStatus:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return SourceStatus("available")
+
+    monkeypatch.setattr(slow, "status", blocked_status)
+    monkeypatch.setattr("core.secrets.agent_secrets.SECRET_SOURCE_STATUS_TIMEOUT", 0.25)
+    listing = asyncio.create_task(rpc_result(state, "agent_secrets.list"))
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            await rpc_result(state, "agent_secrets.source_lock", source="vault")
+            await rpc_result(state, "agent_secrets.source_unlock", source="vault", inputs={})
+            created = await rpc_result(
+                state,
+                "agent_secrets.create",
+                name="EXAMPLE",
+                kind="token",
+                source="vault",
+                source_reference="entry",
+                source_fields={"value": "password"},
+            )
+            revealed = await rpc_result(
+                state, "agent_secrets.reveal", id=created["secret"]["id"], field="value"
+            )
+            assert revealed["value"] == PASSWORD
+            rows = (await listing)["sources"]
+            assert [(row["name"], row["state"]) for row in rows] == [
+                ("vault", "available"),
+                ("slow", "unavailable"),
+            ]
+    finally:
+        release.set()
+        await listing
+
+
+@pytest.mark.asyncio
 async def test_invalid_source_metadata_keeps_other_sources_in_the_json_overview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

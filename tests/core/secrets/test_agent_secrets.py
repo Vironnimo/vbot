@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import shutil
@@ -96,6 +97,36 @@ def _secrets(tmp_path: Path, clock: Clock | None = None) -> AgentSecrets:
     secrets = AgentSecrets(open_store(tmp_path, data_directory(tmp_path)), clock=clock or Clock())
     secrets.reload()
     return secrets
+
+
+@pytest.mark.asyncio
+async def test_hot_reload_withdraws_a_source_while_its_vault_is_still_locking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = _secrets(tmp_path)
+    retired, replacement = FakeSource({}), FakeSource({})
+    secrets.replace_sources([retired])
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def delayed_lock() -> SourceStatus:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return SourceStatus("locked")
+
+    monkeypatch.setattr(retired, "lock", delayed_lock)
+    monkeypatch.setattr("core.secrets.agent_secrets.SECRET_SOURCE_STATUS_TIMEOUT", 0.25)
+    refreshing = asyncio.create_task(secrets.replace_sources_async([replacement]))
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            await refreshing
+            assert secrets.source("vault") is replacement
+            assert (await secrets.source_status_async("vault")).state == "available"
+    finally:
+        release.set()
+        await refreshing
 
 
 @pytest.mark.asyncio
