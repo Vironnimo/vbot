@@ -109,9 +109,7 @@ class SubmissionController:
                 record = draft_record(view)
                 if record is not None:
                     records[view.draft_id] = record
-            remapped = await finish_despite_cancel(
-                asyncio.to_thread(self.draft_store.save, records)
-            )
+            remapped = await finish_despite_cancel(self.draft_store.save_async(records))
             for view in self.app.navigation.views.values():
                 view.draft_id = remapped.get(view.draft_id, view.draft_id)
             for saved in self.saved_drafts:
