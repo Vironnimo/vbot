@@ -611,8 +611,11 @@ async def _close_websocket(websocket: Any) -> None:
         close_result = websocket.close()
         if inspect.isawaitable(close_result):
             await close_result
+    except asyncio.CancelledError:
+        _abort_websocket(websocket)
+        raise
     except Exception:
-        pass
+        _abort_websocket(websocket)
 
 
 def _abort_websocket(websocket: Any) -> None:

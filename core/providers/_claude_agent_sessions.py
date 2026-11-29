@@ -289,7 +289,7 @@ class Entry:
     history: list[JsonObject] = field(default_factory=list)
     pending_ids: tuple[str, ...] = ()
     idle: asyncio.TimerHandle | None = None
-    active: bool = False
+    requests: int = 0
 
 
 class ClaudeAgentSessions:
@@ -380,9 +380,7 @@ class ClaudeAgentSessions:
                         info["context_discovery_incomplete"] = True
                 return info
             finally:
-                await finish_despite_cancel(native.stop())
-                self._temporary.discard(native)
-                self._capacity_changed.set()
+                await finish_despite_cancel(self._stop_native(native))
         except ClaudeAgentBusyError:
             return {
                 "connected": False,
@@ -446,25 +444,14 @@ class ClaudeAgentSessions:
                     await native.send([{"type": "text", "text": "OK"}])
                     await native.turn_done.wait()
             finally:
-                await finish_despite_cancel(native.stop())
-                self._temporary.discard(native)
-                self._capacity_changed.set()
+                await finish_despite_cancel(self._stop_native(native))
         except Exception as error:
             _LOGGER.info("Claude usage probe failed (error=%s)", type(error).__name__)
 
-    async def stream(
-        self,
-        *,
-        conversation: Conversation | None,
-        messages: list[JsonObject],
-        system: str,
-        model: str,
-        tools: list[JsonObject],
-        controls: JsonObject,
-    ) -> AsyncGenerator[JsonObject]:
+    @contextlib.asynccontextmanager
+    async def _admit(self, conversation: Conversation | None) -> AsyncIterator[Entry]:
         if self._closed:
             raise ProviderError("Claude Agent is closed.", retryable=False)
-        epoch = self._epoch
         entry = self._entries.get(conversation) if conversation is not None else None
         if entry is None:
             entry = Entry()
@@ -477,8 +464,37 @@ class ClaudeAgentSessions:
         if entry.idle:
             entry.idle.cancel()
             entry.idle = None
-        async with entry.lock:
-            entry.active = True
+        entry.requests += 1
+        try:
+            async with entry.lock:
+                if self._closed or (
+                    conversation is not None and self._entries.get(conversation) is not entry
+                ):
+                    raise ProviderError("Claude Agent Session was closed.", retryable=False)
+                yield entry
+        finally:
+            entry.requests -= 1
+            self._capacity_changed.set()
+            if (
+                not entry.requests
+                and entry.session is None
+                and conversation is not None
+                and self._entries.get(conversation) is entry
+            ):
+                self._entries.pop(conversation)
+
+    async def stream(
+        self,
+        *,
+        conversation: Conversation | None,
+        messages: list[JsonObject],
+        system: str,
+        model: str,
+        tools: list[JsonObject],
+        controls: JsonObject,
+    ) -> AsyncGenerator[JsonObject]:
+        epoch = self._epoch
+        async with self._admit(conversation) as entry:
             parked = False
             complete = False
             try:
@@ -637,18 +653,14 @@ class ClaudeAgentSessions:
                     self._on_auth_error()
                 raise
             finally:
-                entry.active = False
-                self._capacity_changed.set()
                 if not complete or conversation is None:
                     await finish_despite_cancel(self._stop_entry(entry))
-                    if conversation is not None and self._entries.get(conversation) is entry:
-                        self._entries.pop(conversation)
                 elif not parked and conversation is not None:
                     self._arm_idle(conversation, entry)
 
     async def release(self, conversation: Conversation) -> None:
         entry = self._entries.get(conversation)
-        if entry is None or entry.active:
+        if entry is None or entry.requests:
             return
         if entry.pending_ids:
             await self._remove(conversation)
@@ -666,7 +678,7 @@ class ClaudeAgentSessions:
                 async with entry.lock:
                     if (
                         entry.idle is not timer
-                        or entry.active
+                        or entry.requests
                         or entry.pending_ids
                         or self._entries.get(conversation) is not entry
                     ):
@@ -696,7 +708,7 @@ class ClaudeAgentSessions:
                                 key
                                 for key, entry in self._entries.items()
                                 if entry.session is not None
-                                and not entry.active
+                                and not entry.requests
                                 and (wait or not entry.pending_ids)
                             ),
                             None,
@@ -716,19 +728,22 @@ class ClaudeAgentSessions:
             entry.idle.cancel()
             entry.idle = None
         native, entry.session = entry.session, None
-        if native:
-            try:
-                await native.stop()
-            finally:
-                self._temporary.discard(native)
-                self._capacity_changed.set()
         entry.history = []
         entry.pending_ids = ()
+        if native:
+            await self._stop_native(native)
+
+    async def _stop_native(self, native: NativeSession) -> None:
+        try:
+            await native.stop()
+        finally:
+            self._temporary.discard(native)
+            self._capacity_changed.set()
 
     async def _remove(self, conversation: Conversation) -> None:
         entry = self._entries.pop(conversation, None)
         if entry:
-            if entry.active and entry.session:
+            if entry.requests and entry.session:
                 entry.session.abort()
             async with entry.lock:
                 await self._stop_entry(entry)
@@ -750,14 +765,7 @@ class ClaudeAgentSessions:
             )
             failures.extend(result for result in results if isinstance(result, BaseException))
 
-            async def close_native(native: NativeSession) -> None:
-                try:
-                    await native.stop()
-                finally:
-                    self._temporary.discard(native)
-                    self._capacity_changed.set()
-
-            remaining = [close_native(native) for native in list(self._temporary)]
+            remaining = [self._stop_native(native) for native in list(self._temporary)]
             results = await asyncio.gather(*remaining, *list(self._closing), return_exceptions=True)
             failures.extend(result for result in results if isinstance(result, BaseException))
             if len(failures) == 1:

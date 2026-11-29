@@ -37,7 +37,8 @@ from core.providers.token_getter import (
     OAuthTokenGetter,
     TokenGetter,
 )
-from core.utils.errors import ConfigError
+from core.utils.errors import ConfigError, VBotError
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
@@ -351,12 +352,26 @@ def start_external_catalog_refresh(runtime: ProviderRuntime) -> asyncio.Task[Non
 
 
 async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
+    failures = LoggedConditions()
     while not runtime._catalog_refresh_closed:
-        targets = [
-            target
-            for target in await _CATALOG_READ_WORKERS.run(runtime._auto_refresh_targets)
-            if target[2].type == "external"
-        ]
+        try:
+            targets = [
+                target
+                for target in await _CATALOG_READ_WORKERS.run(runtime._auto_refresh_targets)
+                if target[2].type == "external"
+            ]
+        except Exception as error:
+            error_name = type(error).__name__
+            if failures.started("enumeration", error_name):
+                runtime._logger.warning(
+                    "Could not enumerate native Provider Connections (%s), retrying",
+                    error_name,
+                    exc_info=not isinstance(error, (OSError, VBotError)),
+                )
+            await _sleep(EXTERNAL_CATALOG_RETRY_SECONDS)
+            continue
+        if failures.ended("enumeration"):
+            runtime._logger.info("Native Provider Connection enumeration recovered")
         for provider_id, _provider, connection in targets:
             try:
                 await refresh_external_connection(runtime, provider_id, connection.id, force=False)

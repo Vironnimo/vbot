@@ -401,28 +401,40 @@ async def test_owned_refresh_client_is_closed_after_its_request(
 
 @respx.mock
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_during", ["response", "publication"])
 async def test_cancelled_refresh_still_persists_the_rotated_credentials(
-    store: TokenStore, monkeypatch: pytest.MonkeyPatch
+    store: TokenStore, monkeypatch: pytest.MonkeyPatch, cancel_during: str
 ) -> None:
     config = nous_oauth_config()
-    store.save(Account("nous", "subscription"), expired_token())
-    respx.post(config.token_url).mock(return_value=httpx.Response(200, json=_ROTATED))
+    account = Account("nous", "subscription")
+    store.save(account, expired_token())
     entered, release = asyncio.Event(), asyncio.Event()
     publish = store.replace_if_current_async
 
     async def delayed_publish(*args: Any, **kwargs: Any) -> bool:
-        entered.set()
-        await release.wait()
+        if cancel_during == "publication":
+            entered.set()
+            await release.wait()
         return await publish(*args, **kwargs)
 
+    async def respond(_request: httpx.Request) -> httpx.Response:
+        if cancel_during == "response":
+            entered.set()
+            await release.wait()
+        return httpx.Response(200, json=_ROTATED)
+
+    route = respx.post(config.token_url).mock(side_effect=respond)
     monkeypatch.setattr(store, "replace_if_current_async", delayed_publish)
-    task = asyncio.create_task(OAuthTokenGetter(store, Account("nous", "subscription"), config)())
+    task = asyncio.create_task(OAuthTokenGetter(store, account, config)())
     await entered.wait()
     task.cancel()
+    following = asyncio.create_task(OAuthTokenGetter(store, account, config)())
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    token = store.load(Account("nous", "subscription"))
+    assert await following == "fresh-access"
+    assert route.call_count == 1
+    token = store.load(account)
     assert token is not None
     assert token.refresh_token == "rotated-refresh"
 
