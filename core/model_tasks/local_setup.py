@@ -575,6 +575,11 @@ class LocalSetup:
             raise
         finally:
 
+            async def drain_output() -> None:
+                assert process.stdout is not None
+                while await process.stdout.read(64 * 1024):
+                    pass
+
             async def reap() -> None:
                 try:
                     if process.returncode is None:
@@ -584,7 +589,12 @@ class LocalSetup:
                         finally:
                             # Even a failed native termination must not abandon
                             # the child or admit another installer while it runs.
-                            await process.wait()
+                            # A full output pipe can keep wait() pending after exit.
+                            draining = asyncio.create_task(drain_output())
+                            try:
+                                await process.wait()
+                            finally:
+                                await cancel_and_wait(draining)
                 finally:
                     self._process = None
 
