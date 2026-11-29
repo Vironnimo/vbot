@@ -724,6 +724,8 @@ vbot project add --ssh devbox /srv/shop --name Shop
 
 Set the SSH-backed Project as an Agent's default Project to use that repository for its new Sessions.
 
+After updating from a version that did not record SSH approvals, save each existing SSH Task input again and give its new secret to the caller. Update or enable each existing SSH Bootstrap job to approve its destination. Restore older SSH Project archives with the current vBot version so it can convert the saved directory.
+
 ### Projects and Project Agents
 
 A Project registers a repository directory on the server or an SSH host, an ordered list of Sources, optional auto-load files, Project defaults, and Sessions. vBot detects the agent definitions, Skills and instruction files the repository already has for other coding tools (OpenCode, Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI and the shared `.agents/skills/`) and lists each as a Source you can switch on or off and reorder. When two active Sources define the same Agent or Skill name, the earlier one wins and the other is shown as shadowed. Each Agent gets the vBot Tools for everything its definition allows, even where the other tool restricts it further; a status (ready, limited, needs attention) shows how completely it carried over. Foreign Model names map to vBot Models through the Project's Model mappings.
