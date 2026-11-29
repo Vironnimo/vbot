@@ -10,6 +10,7 @@ from core.agents._types import runtime_delegation_bindings
 from core.projects import (
     AgentResolutionError,
     InvalidAgentAddressError,
+    ProjectError,
     ProjectNotFoundError,
     ResolutionProjectNotFoundError,
     format_agent_address,
@@ -150,10 +151,13 @@ def _identity_targets(
     # if the wildcard or an explicit qualified address needs that Project.
     selected: dict[str, set[str]] = {}
     if wildcard:
+        try:
+            projects = runtime.projects.list(allow_partial=True)
+        except (OSError, ProjectError) as error:
+            _LOGGER.warning("Project catalog unavailable for Sub-Agent targets: %s", error)
+            projects = []
         project_ids = [
-            project.project_id
-            for project in runtime.projects.list()
-            if project.ssh_directory == ssh_directory
+            project.project_id for project in projects if project.ssh_directory == ssh_directory
         ]
     else:
         for configured_target in allowed:

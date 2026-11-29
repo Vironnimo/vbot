@@ -1361,13 +1361,18 @@ async def test_setup_command_reaps_cancelled_child_without_exposing_output(
     kill_failure: bool,
 ) -> None:
     process = MagicMock(returncode=None)
-    process.stdout = asyncio.StreamReader()
+    process.stdout = asyncio.StreamReader(limit=128)
+    resumed = asyncio.Event()
+    transport = MagicMock()
+    transport.resume_reading.side_effect = resumed.set
+    process.stdout.set_transport(transport)
     process.stdout.feed_data(b"Downloading https://secret:password@example.invalid/pkg.whl\n")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     killing, release, reaping, exited = (asyncio.Event() for _ in range(4))
 
     async def wait() -> int:
         reaping.set()
+        await resumed.wait()
         await exited.wait()
         process.returncode = 0
         if reap_failure:
@@ -1379,6 +1384,9 @@ async def test_setup_command_reaps_cancelled_child_without_exposing_output(
     async def kill(_process: Any) -> None:
         killing.set()
         await release.wait()
+        process.stdout.feed_data(b"x" * 1024)
+        process.stdout.feed_eof()
+        transport.pause_reading.assert_called_once()
         if kill_failure:
             raise OSError("process tree termination could not be confirmed")
 
@@ -1404,6 +1412,7 @@ async def test_setup_command_reaps_cancelled_child_without_exposing_output(
         assert not process.wait.await_count
         release.set()
         await reaping.wait()
+        await asyncio.wait_for(resumed.wait(), 1)
         if repeated:
             cancelling.append(asyncio.create_task(setup.cancel()))
             await asyncio.sleep(0)
@@ -1412,6 +1421,7 @@ async def test_setup_command_reaps_cancelled_child_without_exposing_output(
         assert setup.status()["state"] == "installing"
     finally:
         release.set()
+        resumed.set()
         exited.set()
         await asyncio.gather(*cancelling)
         assert setup.status()["state"] == "missing"

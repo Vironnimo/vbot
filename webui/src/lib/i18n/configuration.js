@@ -2,6 +2,7 @@ export default Object.freeze({
   'extensions.pageUnavailable': 'This Extension page is unavailable.',
   'extensions.page.attentionCount': '{count} waiting for you',
   'extensions.page.open': 'Open',
+  'extensions.page.returnToApp': 'Return to vBot',
   'extensions.page.invalidLink': 'This link cannot be opened.',
   'extensions.page.fileUnavailable': 'This local file is no longer available.',
   'extensions.page.requestFailed': 'The Extension request failed.',

@@ -27,7 +27,7 @@ import contextlib
 import threading
 import weakref
 from collections.abc import Awaitable, Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from functools import partial
 from time import perf_counter
 from typing import Any, cast
@@ -51,7 +51,7 @@ class BoundedWorkerPool:
     may safely serve those loops; ``ThreadPoolExecutor`` creates its threads lazily.
     """
 
-    def __init__(self, *, name: str, max_workers: int) -> None:
+    def __init__(self, *, name: str, max_workers: int, executor: Executor | None = None) -> None:
         if not name:
             raise ValueError("Worker pool name must be non-empty")
         if max_workers < 1:
@@ -65,9 +65,13 @@ class BoundedWorkerPool:
         self._counts_lock = threading.Lock()
         self._active = 0
         self._waiting = 0
-        self._executor = ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix=f"vbot-{name}",
+        self._executor = (
+            executor
+            if executor is not None
+            else ThreadPoolExecutor(
+                max_workers=max_workers,
+                thread_name_prefix=f"vbot-{name}",
+            )
         )
         self._semaphores: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
@@ -110,13 +114,41 @@ class BoundedWorkerPool:
         arguments: tuple[Any, ...],
         keyword_arguments: dict[str, Any],
     ) -> WorkerResult:
+        future = await self.submit_guarded(guard, function, *arguments, **keyword_arguments)
+        return await settle_before_cancelling(
+            future, on_late_failure=partial(_log_late_failure, _callable_name(function))
+        )
+
+    async def submit_guarded[WorkerResult](
+        self,
+        guard: Callable[[], Awaitable[None]] | None,
+        function: Callable[..., WorkerResult],
+        /,
+        *arguments: Any,
+        **keyword_arguments: Any,
+    ) -> asyncio.Future[WorkerResult]:
+        """Admit one worker and return its completion for owners that can detach.
+
+        Keep this future uncancelled. A cancellable observer can await it via
+        asyncio.shield; admission belongs to the worker until real settlement.
+        """
         semaphore = self._semaphore()
+        loop = asyncio.get_running_loop()
         entered = perf_counter()
+
+        def release(_: Future[WorkerResult]) -> None:
+            self._count_active(-1)
+            # The worker can finish after a detachable owner's loop has closed.
+            # Count the real completion even when there are no local waiters left.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(semaphore.release)
+
         self._count_waiting(1)
         try:
             await semaphore.acquire()
         finally:
             self._count_waiting(-1)
+        self._count_active(1)
         try:
             record_span(
                 self._wait_metric,
@@ -125,22 +157,22 @@ class BoundedWorkerPool:
                 name="wait",
                 min_span_ms=_WAIT_SPAN_MIN_MS,
             )
-            self._count_active(1)
-            try:
-                if guard is not None:
-                    await guard()
-                return await self._run_admitted(function, arguments, keyword_arguments)
-            finally:
-                self._count_active(-1)
-        finally:
+            if guard is not None:
+                await guard()
+            future = self._submit_admitted(function, arguments, keyword_arguments)
+        except BaseException:
+            self._count_active(-1)
             semaphore.release()
+            raise
+        future.add_done_callback(release)
+        return asyncio.wrap_future(future)
 
-    async def _run_admitted[WorkerResult](
+    def _submit_admitted[WorkerResult](
         self,
         function: Callable[..., WorkerResult],
         arguments: tuple[Any, ...],
         keyword_arguments: dict[str, Any],
-    ) -> WorkerResult:
+    ) -> Future[WorkerResult]:
         name = _callable_name(function)
         call: Callable[[], WorkerResult] = partial(
             self._run_measured, name, function, arguments, keyword_arguments
@@ -148,11 +180,7 @@ class BoundedWorkerPool:
         allowed = ssh_work_authority()
         if allowed is not True:
             call = partial(scoped_ssh_work, allowed, call)
-        # Settling first keeps a cancelled caller from releasing the semaphore early.
-        return await settle_before_cancelling(
-            asyncio.wrap_future(_submit_worker(self._executor, call)),
-            on_late_failure=partial(_log_late_failure, name),
-        )
+        return _submit_worker(self._executor, call)
 
     def _run_measured[WorkerResult](
         self,
@@ -276,7 +304,7 @@ class OrderedWorker:
         self._local.is_worker_thread = True
 
 
-def _submit_worker[T](executor: ThreadPoolExecutor, operation: Callable[[], T]) -> Future[T]:
+def _submit_worker[T](executor: Executor, operation: Callable[[], T]) -> Future[T]:
     # ThreadPoolExecutor queues work before starting a thread. If thread creation
     # fails, even an existing worker may pick up the rejected item. Wait for
     # successful submission before allowing any effects of the operation.

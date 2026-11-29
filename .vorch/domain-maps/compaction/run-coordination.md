@@ -6,6 +6,8 @@ How `core/compaction/run_coordination.py` runs Compaction inside Runs: preparati
 
 Manual Compaction resolves Project paths, Settings, Model routes and Adapters on the Chat preparation worker. On a Session of a temporary Agent, `ChatLoop.start_compaction_run` resolves that Agent from its binding with the Session's own overrides, as the Session's Runs do; a child Session the Agent delegated to itself has no binding and finds its Agent's through `ChatSessionManager.temporary_agent_binding`. Only the owner-managed Session itself builds the compacted request with the binding, so the Extension's Session Tools and prompt blocks stay in it and in the next prompt epoch. Manual Compaction counts toward Agent activity unless the Session itself has a temporary binding (`test_manual_compaction_of_a_temporary_session_keeps_its_admitted_configuration`). Automatic Compaction uses the same worker boundary for its Context window and summary Adapter. The coordinator retains every acquired Adapter before a worker returns, so cancellation waits for preparation and closes new Adapters even when the awaited result is discarded; the active Run's Adapter remains owned by that Run.
 
+After Model work, the Chat host releases every owned Adapter independently. A failed or stalled release preserves the outcome and frees Compaction admission under the inactive Adapter close policy (`providers/request-policy.md`).
+
 ## Evaluation
 
 An explicit Provider Context rejection before output can trigger one recovery evaluation for the rejected Model step, even below configured thresholds or without a known numeric window. It honors the automatic Policy, fresh Skill deferral, selected strategy and a positive estimated reclaim. Only its successfully committed checkpoint permits resending.

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from core.extensions._callbacks import detach_extension_task
 from core.permissions import PermissionDenied, PermissionRefusal
 from core.tools import (
     ToolCall,
@@ -568,6 +569,31 @@ def _unknown_state(cause: str) -> str:
             id="handler-exit",
         ),
         pytest.param(
+            "extension-worker",
+            SystemExit(2),
+            tool_failure("tool_execution_error", _unknown_state("SystemExit.")),
+            True,
+            id="extension-worker-exit",
+        ),
+        pytest.param(
+            "extension-admission",
+            AssertionError("must not run"),
+            tool_failure(
+                "tool_not_ready",
+                "probe was not run: An earlier Extension callback is still running.",
+                retryable=True,
+            ),
+            False,
+            id="extension-owner-unavailable",
+        ),
+        pytest.param(
+            "extension-child-task",
+            SystemExit(2),
+            tool_failure("tool_execution_error", _unknown_state("SystemExit.")),
+            True,
+            id="extension-child-exit",
+        ),
+        pytest.param(
             "handler",
             TimeoutError(),
             tool_failure("tool_execution_error", _unknown_state("TimeoutError.")),
@@ -599,16 +625,33 @@ async def test_failure_code_follows_the_phase_that_raised(
         effects.append("sent")
         raise error
 
+    async def child_task(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        async def library() -> JsonObject:
+            return handler(context, arguments)
+
+        return await asyncio.create_task(library())
+
     registry = ToolRegistry()
     registry.register(
-        "probe", "Probe failures.", {"type": "object"}, handler, argument_normalizer=normalizer
+        "probe",
+        "Probe failures.",
+        {"type": "object"},
+        child_task if raised_by == "extension-child-task" else handler,
+        extension="owner" if raised_by.startswith("extension-") else None,
+        argument_normalizer=normalizer,
     )
 
-    with caplog.at_level(logging.ERROR, logger="vbot.tools"):
-        result = await _run_one(registry, "probe", {"files": ["a.txt", "b.txt"]})
+    unfinished = asyncio.get_running_loop().create_future()
+    if raised_by == "extension-admission":
+        detach_extension_task(unfinished, extension_name="owner", description="test callback")
+    try:
+        with caplog.at_level(logging.ERROR, logger="vbot.tools"):
+            result = await _run_one(registry, "probe", {"files": ["a.txt", "b.txt"]})
+    finally:
+        unfinished.set_result(None)
 
     assert result == failure
-    assert effects == ([] if raised_by == "normalizer" else ["sent"])
+    assert effects == ([] if raised_by in {"normalizer", "extension-admission"} else ["sent"])
     crashes = [record for record in caplog.records if "crashed unexpectedly" in record.getMessage()]
     assert bool(crashes) is logged
     assert all(record.exc_info is not None for record in crashes)

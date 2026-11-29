@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import inspect
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -55,6 +54,7 @@ from core.providers.accounts import ConnectionRef
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
+    close_inactive_adapter,
     terminal_outcome_from_response,
 )
 from core.providers.errors import ProviderContentRefusedError, ProviderOutcomeUnknownError
@@ -820,18 +820,9 @@ def _safe_error_text(error: BaseException | str, target_ref: TaskModelTargetRef)
     return text
 
 
-async def _close_adapter(adapter: Any) -> None:
-    close_method = getattr(adapter, "aclose", None)
-    if not callable(close_method):
-        return
-    close_result = close_method()
-    if inspect.isawaitable(close_result):
-        await close_result
-
-
 async def _close_adapter_safely(adapter: Any, target_ref: TaskModelTargetRef) -> None:
     try:
-        await _close_adapter(adapter)
+        await close_inactive_adapter(adapter)
     except Exception as exc:
         _LOGGER.warning(
             "Image-understanding adapter cleanup failed for target=%s error_type=%s: %s",

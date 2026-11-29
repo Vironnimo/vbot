@@ -640,7 +640,9 @@ def test_get_accepts_uppercase_attachment_id(tmp_path: Path) -> None:
     assert loaded == record
 
 
-def test_delete_removes_blob_and_sidecar_and_missing_is_noop(tmp_path: Path) -> None:
+def test_delete_removes_blob_and_sidecar_and_missing_is_noop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Arrange
     store = AttachmentStore(tmp_path)
     store.delete("00000000-0000-4000-8000-000000000001")
@@ -648,13 +650,29 @@ def test_delete_removes_blob_and_sidecar_and_missing_is_noop(tmp_path: Path) -> 
     record = store.store("notes.txt", b"to delete")
     blob_path = Path(record.file_path)
     session_file = record.session_path(tmp_path, "test-generation")
-    adjacent_file = session_file.with_suffix(".log")
+    adjacent_file = session_file.with_suffix(".png")
     adjacent_file.write_bytes(b"keep me")
+    adjacent_blob = blob_path.with_suffix(".png")
+    adjacent_blob.write_bytes(b"other original")
     sidecar_path = DataDirectoryLayout(tmp_path).attachments / f"{record.id}.json"
     assert blob_path.exists()
     assert sidecar_path.exists()
 
     # Act
+    unlink = Path.unlink
+
+    def fail_sidecar(path: Path, missing_ok: bool = False) -> None:
+        if path == sidecar_path:
+            raise PermissionError("metadata still in use")
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_sidecar)
+        with pytest.raises(AttachmentError) as error:
+            store.delete(record.id)
+        assert isinstance(error.value.__cause__, PermissionError)
+    assert not blob_path.exists()
+    assert sidecar_path.is_file()
     store.delete(record.id)
     store.delete(record.id)
 
@@ -663,6 +681,7 @@ def test_delete_removes_blob_and_sidecar_and_missing_is_noop(tmp_path: Path) -> 
     assert not sidecar_path.exists()
     assert not session_file.exists()
     assert adjacent_file.read_bytes() == b"keep me"
+    assert adjacent_blob.read_bytes() == b"other original"
 
 
 @pytest.mark.parametrize("replacement", [b"", b"longer than the original file"])

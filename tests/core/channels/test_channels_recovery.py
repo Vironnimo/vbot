@@ -88,12 +88,12 @@ def _record_restart_delays(service: ChannelService, monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deferred", [False, True], ids=["startup", "extension-startup"])
-@pytest.mark.parametrize("failure", [RuntimeError, ImportError])
+@pytest.mark.parametrize("failure", [RuntimeError, ImportError, SystemExit, asyncio.CancelledError])
 async def test_platform_factory_failure_is_supervised_without_blocking_other_channels(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     deferred: bool,
-    failure: type[Exception],
+    failure: type[BaseException],
 ) -> None:
     storage = ChannelStorage(tmp_path)
     for channel_id in ("broken", "healthy"):
@@ -134,9 +134,9 @@ async def test_platform_factory_failure_is_supervised_without_blocking_other_cha
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancelled", [False, True], ids=["returned", "cancelled"])
+@pytest.mark.parametrize("outcome", ["returned", "cancelled", "exit"])
 async def test_an_adapter_that_ends_while_enabled_is_restarted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
     ChannelStorage(tmp_path).save(make_config())
     service = make_service(tmp_path)
@@ -147,8 +147,10 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
         original._report_connected()
         original.started.set()
         await ended.wait()
-        if cancelled:
+        if outcome == "cancelled":
             raise asyncio.CancelledError
+        if outcome == "exit":
+            raise SystemExit
 
     adapters = iter((original, replacement))
     monkeypatch.setattr(original, "start", connection)

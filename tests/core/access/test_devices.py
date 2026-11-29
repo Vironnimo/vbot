@@ -125,8 +125,44 @@ def test_a_store_that_fails_to_load_authenticates_nobody_and_is_never_overwritte
         broken.add(new_device(name="X", kind="cli", approved_by="host", client=None, now=_NOW)[0])
     with pytest.raises(DeviceStoreUnavailableError):
         broken.remove([device.id])
+    assert broken.recover(now=_NOW) is None
     assert path.read_text(encoding="utf-8") == damaged
     assert not validate_device_store_file(path).ok
+    path.unlink()
+    assert broken.recover(now=_NOW) is None and not broken.available
+    document["devices"][0]["kind"] = "browser"
+    repaired = json.dumps(document)
+    path.write_text(repaired, encoding="utf-8")
+    assert broken.recover(now=_NOW) == set()
+    assert broken.lookup(token, now=_NOW) == ("valid", device)
+    assert path.read_text(encoding="utf-8") == repaired
+
+
+def test_recovery_keeps_divergent_authority_and_pending_revocations_offline(tmp_path: Path) -> None:
+    store = _loaded(tmp_path)
+    kept, kept_token = new_device(
+        name="Phone", kind="browser", approved_by="host", client=None, now=_NOW
+    )
+    revoked, revoked_token = new_device(
+        name="Old", kind="cli", approved_by="host", client=None, now=_NOW
+    )
+    store.add(kept)
+    survivors = store.path.read_bytes()
+    store.add(revoked)
+    previous = store.path.read_bytes()
+    store.path.write_text("{", encoding="utf-8")
+    with pytest.raises(DeviceStoreUnavailableError):
+        store.remove([revoked.id])
+    for contents in (previous, b'{"format_version": 1, "devices": []}'):
+        store.path.write_bytes(contents)
+        assert store.recover(now=_NOW) is None
+        assert not store.available and store.removal_pending(revoked.id)
+        assert store.path.read_bytes() == contents
+    store.path.write_bytes(survivors)
+    assert store.recover(now=_NOW) == set()
+    assert store.lookup(kept_token, now=_NOW) == ("valid", kept)
+    assert store.lookup(revoked_token, now=_NOW) == ("invalid", None)
+    assert not store.removal_pending(revoked.id)
 
 
 @pytest.mark.parametrize("recovery", ["retry", "flush"])

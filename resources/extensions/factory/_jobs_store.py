@@ -9,6 +9,7 @@ from typing import Any
 
 from core.extensions.databases import Database
 from core.utils.ids import new_id
+from core.utils.logging import get_logger
 from core.utils.timestamps import canonical_timestamp, utc_now_timestamp
 
 from ._jobs_schema import ATTENTION_FILTER
@@ -23,6 +24,7 @@ MAX_WEBHOOK_RUNS = 20
 TRIGGER_TYPES = frozenset({"schedule", "webhook"})
 
 _UNSET = object()
+_LOGGER = get_logger("extensions.factory")
 
 _JOB_COLUMNS = (
     "id, factory_id, name, enabled, agent_member_id, revision, created_at, updated_at, body_json"
@@ -326,7 +328,13 @@ class FactoryJobsStore:
                 "ORDER BY created_at, id",
                 (factory_id,),
             ).fetchall()
-            return [_decode_job(row) for row in rows]
+            result = []
+            for row in rows:
+                try:
+                    result.append(_decode_job(row))
+                except ValueError, TypeError:
+                    _LOGGER.warning("Factory Job data unreadable (job=%s)", row["id"])
+            return result
 
         return await self.database.read_async(read)
 
@@ -342,20 +350,21 @@ class FactoryJobsStore:
             ).fetchall()
             results: list[Json] = []
             for row in rows:
-                record = dict(row)
-                factory_state = record.pop("factory_state")
-                body = json.loads(record.pop("body_json"))
-                record["enabled"] = bool(record["enabled"])
-                results.append(
-                    {
-                        "prompt": "",
-                        "description": "",
-                        "triggers": [],
-                        **body,
-                        **record,
-                        "factory_state": factory_state,
-                    }
-                )
+                try:
+                    results.append(_decode_job(row))
+                except ValueError, TypeError:
+                    # Keep its identity so reconciliation cannot delete its existing triggers.
+                    _LOGGER.warning("Factory Job data unreadable (job=%s)", row["id"])
+                    results.append(
+                        {
+                            "id": row["id"],
+                            "factory_id": row["factory_id"],
+                            "factory_state": row["factory_state"],
+                            "name": row["name"],
+                            "enabled": False,
+                            "triggers": None,
+                        }
+                    )
             return results
 
         return await self.database.read_async(read)

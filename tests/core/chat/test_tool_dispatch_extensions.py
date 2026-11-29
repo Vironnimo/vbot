@@ -10,6 +10,7 @@ import pytest
 
 from core.chat.messages import JsonObject, ToolCall, ToolCallRejection
 from core.extensions import Deny, ExtensionRegistry, HookContext, Modify, Replace
+from core.extensions._callbacks import detach_extension_task
 from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT
 from core.tools import ToolContext, ToolRegistry, tool_failure, tool_success
 from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness, call
@@ -233,17 +234,30 @@ async def test_runtime_denial_precedes_handlers_and_extension_hooks(
 
 
 @pytest.mark.asyncio
-async def test_denied_tool_call_yields_error_envelope_and_never_executes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("owner_busy", [False, True])
+async def test_denied_tool_call_yields_error_envelope_and_never_executes(
+    tmp_path: Path, owner_busy: bool
+) -> None:
     executed: list[str] = []
     registry = _extensions("tool_call", lambda _c, **_p: Deny("not allowed here"), "guard")
     harness = ToolDispatchHarness(tmp_path, _recording_tool(executed), extensions=registry)
 
-    dispatched = await harness.dispatch([call("echo", x=1)])
+    unfinished = asyncio.get_running_loop().create_future()
+    if owner_busy:
+        detach_extension_task(unfinished, extension_name="guard", description="test callback")
+    try:
+        dispatched = await asyncio.wait_for(harness.dispatch([call("echo", x=1)]), _WAIT_SECONDS)
+    finally:
+        unfinished.set_result(None)
 
     [result] = dispatched.results
     assert result["error"]["code"] == "tool_call_denied"
-    assert "not allowed here" in result["error"]["message"]
-    assert "guard" in result["error"]["message"]
+    reason = (
+        "An earlier callback is still running, so this Extension could not check the Tool call."
+        if owner_busy
+        else "not allowed here"
+    )
+    assert result["error"]["message"] == f"Tool call denied by extension 'guard': {reason}"
     assert executed == []
 
 

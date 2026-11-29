@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
 from typing import Any, cast
@@ -44,9 +45,11 @@ async def _list_channels(state: Any, params: JsonObject) -> JsonObject:
     try:
         channel_service = state.runtime.channel_service
         configs = await channel_service.list_channels_async()
+        status = await asyncio.gather(
+            *(_channel_status_facts(channel_service, config) for config in configs)
+        )
         channels = [
-            {**config.to_dict(), **_channel_status_facts(channel_service, config)}
-            for config in configs
+            {**config.to_dict(), **facts} for config, facts in zip(configs, status, strict=True)
         ]
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -363,17 +366,19 @@ async def _channel_status(state: Any, params: JsonObject) -> JsonObject:
     try:
         channel_service = state.runtime.channel_service
         config = await channel_service.get_channel(channel_id)
-        return _channel_status_facts(channel_service, config)
+        return await _channel_status_facts(channel_service, config)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
 
-def _channel_status_facts(channel_service: Any, config: ChannelConfig) -> JsonObject:
+async def _channel_status_facts(channel_service: Any, config: ChannelConfig) -> JsonObject:
     """In-memory row facts shared by list and the detailed status read."""
     return {
         "id": config.id,
         **_channel_health(channel_service, config),
-        "denied_chats": [entry.to_dict() for entry in channel_service.denied_chats(config.id)],
+        "denied_chats": [
+            entry.to_dict() for entry in await channel_service.denied_chats_async(config.id)
+        ],
         **(
             channel_service.connection_status(config.id)
             if config.platform in {"slack", "mattermost", "whatsapp", "email"}

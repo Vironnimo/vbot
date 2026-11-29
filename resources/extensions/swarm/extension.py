@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from core.agents.temporary_execution import TemporaryRunInput
 from core.chat import CommandFeedback, CommandNavigation, CommandOutcome, ExtensionCommandContext
+from core.database import DatabaseUnavailableError
 from core.extensions import (
     ExtensionAPI,
     PreparedSessionDelivery,
@@ -17,7 +18,7 @@ from core.extensions import (
     ToolBatchDecision,
 )
 from core.extensions.operations import ExtensionHost
-from core.runs import RunAdmission
+from core.runs import RunAdmission, RunAdmissionBlockedError
 from core.sessions import SessionAddress, TemporarySessionBinding
 from core.tools import ToolContext, tool_failure, tool_success
 from core.tools.contracts import compile_tool_contract
@@ -143,6 +144,8 @@ class SwarmExtension:
         self._title_tasks: set[asyncio.Task[None]] = set()
         self._wake_tasks: dict[str, asyncio.Task[None]] = {}
         self._wake_dirty: set[str] = set()
+        self._closing = False
+        self._wake_retries: dict[str, asyncio.TimerHandle] = {}
         # The lifecycle Run this registration last stored per (Swarm, participant).
         # Every write of a participant's lifecycle Run goes through
         # ``_record_run_started`` or wake admission, which keep it equal to the
@@ -155,6 +158,7 @@ class SwarmExtension:
     async def start(self, host: ExtensionHost) -> None:
         if host.open_database is None or host.temporary_agents is None:
             raise RuntimeError("Swarm requires the owner-bound Extension host")
+        self._closing = False
         self.host = host
         groups = host.temporary_agents
 
@@ -216,6 +220,11 @@ class SwarmExtension:
     async def close(self) -> None:
         # The host drains this owner (``_quiesce``) before it runs shutdown
         # handlers, so no Swarm Run is left to stop here.
+        self._closing = True
+        self._wake_dirty.clear()
+        for timer in self._wake_retries.values():
+            timer.cancel()
+        self._wake_retries.clear()
         self._pacing.close()
         self._changes.close()
         # Wake schedulers await shielded workers; cancel both before awaiting
@@ -233,6 +242,9 @@ class SwarmExtension:
 
     def _forget(self, swarm_id: str) -> None:
         """Drop what this registration remembers of a stopped or deleted Swarm's Runs."""
+        self._wake_dirty.discard(swarm_id)
+        if timer := self._wake_retries.pop(swarm_id, None):
+            timer.cancel()
         self._pacing.forget(swarm_id)
         for key in [key for key in self._lifecycle_runs if key[0] == swarm_id]:
             del self._lifecycle_runs[key]
@@ -512,6 +524,8 @@ class SwarmExtension:
     async def _schedule_wakes(self, swarm_id: str) -> None:
         """Admit at most one continuation Run for each durable wake intent."""
 
+        if self._closing:
+            return
         self._wake_dirty.add(swarm_id)
         current = self._wake_tasks.get(swarm_id)
         if current is None or current.done():
@@ -530,6 +544,8 @@ class SwarmExtension:
         await asyncio.shield(current)
 
     def _enqueue_wakes(self, swarm_id: str) -> None:
+        if self._closing:
+            return
         task = asyncio.create_task(
             self._schedule_wakes(swarm_id), name=f"swarm-wake-schedule:{swarm_id}"
         )
@@ -580,6 +596,12 @@ class SwarmExtension:
             )
             await self._wake_failed(swarm_id)
         except Exception as error:
+            if swarm_id not in self._wake_retries and isinstance(
+                error, (OSError, DatabaseUnavailableError, RunAdmissionBlockedError)
+            ):
+                self._wake_retries[swarm_id] = asyncio.get_running_loop().call_later(
+                    30, self._retry_wakes, swarm_id
+                )
             self.api.logger.error(
                 "Swarm background operation failed (swarm_id=%s, error=%s)",
                 swarm_id,
@@ -587,10 +609,14 @@ class SwarmExtension:
             )
             await self._wake_failed(swarm_id)
 
+    def _retry_wakes(self, swarm_id: str) -> None:
+        self._wake_retries.pop(swarm_id, None)
+        self._enqueue_wakes(swarm_id)
+
     async def _wake_failed(self, swarm_id: str) -> None:
         try:
             swarm = await self._store().get_swarm(swarm_id)
-            if swarm["state"] in {"running", "idle", "needs_attention"}:
+            if swarm["state"] in {"running", "idle"}:
                 await self._store().set_swarm_state(swarm_id, "needs_attention")
                 self._changed("swarms", swarm_id, swarm["settings_revision"])
         except SwarmStoreError as error:
@@ -618,55 +644,49 @@ class SwarmExtension:
                 return
             handle = await host.temporary_agents.open_group(swarm_id)
             for participant in swarm["participants"]:
-                await self._store().prepare_wake(
-                    swarm_id,
-                    participant["id"],
-                    expected_epoch=swarm["epoch"],
-                    wake_routes=self._pacing.wake_routes(swarm_id, participant["id"]),
+                await self._run_background(
+                    swarm_id, self._wake_participant(swarm_id, swarm, participant, handle)
                 )
-            while True:
-                page = await self._store().list_wake_intents(swarm_id, limit=100)
-                if not page.entries:
-                    break
-                claimed_count = 0
-                for wake in page.entries:
-                    claim = await self._store().claim_wake(
-                        swarm_id, wake["participant_id"], expected_epoch=swarm["epoch"]
-                    )
-                    if not claim["pending"]:
-                        continue
-                    claimed_count += 1
-                    participant = next(
-                        item
-                        for item in swarm["participants"]
-                        if item["id"] == wake["participant_id"]
-                    )
-                    if participant.get("lifecycle_run_id"):
-                        prior = await host.temporary_agents.owned_run(
-                            swarm_id, participant["lifecycle_run_id"]
-                        )
-                        if prior.run is not None:
-                            await prior.run.wait()
-                    admission = await host.temporary_agents.start(
-                        handle,
-                        wake["participant_id"],
-                        TemporaryRunInput(
-                            "continuation",
-                            "",
-                            f"wake:{swarm['epoch']}:{wake['participant_id']}:{claim['receipt_id']}",
-                        ),
-                    )
-                    admitted = await self._store().mark_wake_admitted(
-                        swarm_id,
-                        wake["participant_id"],
-                        expected_epoch=swarm["epoch"],
-                        run_id=admission.run_id,
-                        boundary=claim["boundary"],
-                    )
-                    self._lifecycle_runs[(swarm_id, wake["participant_id"])] = admission.run_id
-                    self._participants_changed(swarm_id, admitted, swarm["settings_revision"])
-                if claimed_count == 0 or len(page.entries) < 100:
-                    break
+
+    async def _wake_participant(
+        self, swarm_id: str, swarm: Json, participant: Json, handle: Any
+    ) -> None:
+        participant_id = participant["id"]
+        epoch = swarm["epoch"]
+        store = self._store()
+        prepared = await store.prepare_wake(
+            swarm_id,
+            participant_id,
+            expected_epoch=epoch,
+            wake_routes=self._pacing.wake_routes(swarm_id, participant_id),
+        )
+        if not prepared.get("receipt_id"):
+            return
+        claim = await store.claim_wake(swarm_id, participant_id, expected_epoch=epoch)
+        if not claim["pending"]:
+            return
+        assert self.host is not None and self.host.temporary_agents is not None
+        groups = self.host.temporary_agents
+        if participant.get("lifecycle_run_id"):
+            prior = await groups.owned_run(swarm_id, participant["lifecycle_run_id"])
+            if prior.run is not None:
+                await prior.run.wait()
+        admission = await groups.start(
+            handle,
+            participant_id,
+            TemporaryRunInput(
+                "continuation", "", f"wake:{epoch}:{participant_id}:{claim['receipt_id']}"
+            ),
+        )
+        admitted = await store.mark_wake_admitted(
+            swarm_id,
+            participant_id,
+            expected_epoch=epoch,
+            run_id=admission.run_id,
+            boundary=claim["boundary"],
+        )
+        self._lifecycle_runs[(swarm_id, participant_id)] = admission.run_id
+        self._participants_changed(swarm_id, admitted, swarm["settings_revision"])
 
     async def _start_swarm(
         self,

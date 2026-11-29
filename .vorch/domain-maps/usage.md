@@ -159,6 +159,7 @@ If the ledger cannot open, a serving Runtime keeps the Channels and operator
 commands available. Model requests fail before dispatch, accounting reads and
 archive purges report the failure, and the next start retries the canonical open.
 If only the startup history import fails, new requests can still record Usage.
+This includes Session or ledger Usage documents that cannot be decoded as objects. The failed batch retains its import cursor.
 In either case the Session writer protects history from physical deletion
 until a successful import or shutdown; the next startup repeats the check.
 Update verification requires both the ledger and the import.
@@ -215,8 +216,7 @@ add a class rather than rename one, because stored rows and the Statistics
 cube keep the value. The error message is never stored: it can quote request
 content.
 
-The calibration rows are derived state: losing or restoring them only changes
-how quickly estimates correct themselves, and no call record refers to them.
+Calibration rows are derived state, independent of call records. A loss or restore changes how quickly estimates correct themselves. A Model with unusable retained sums or an exhausted sample counter starts at the default factor. Its next valid sample reseeds calibration during Usage settlement.
 
 Evidence: `tests/core/usage/test_usage.py`, producer accounting tests in Chat,
 Compaction and Model Tasks, and `tests/core/statistics/test_statistics_accounting.py`.

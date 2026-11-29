@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import shutil
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -1254,7 +1255,7 @@ async def test_an_entry_taken_before_the_claim_is_skipped_or_gone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("payload_state", ["missing", "unavailable"])
+@pytest.mark.parametrize("payload_state", ["missing", "unavailable", "invalid_metadata"])
 async def test_entries_list_with_labels_and_show_their_sessions_files_and_restorability(
     world: ArchiveWorld,
     deny_access: Callable[[Path], None],
@@ -1270,8 +1271,11 @@ async def test_entries_list_with_labels_and_show_their_sessions_files_and_restor
     page = await world.service.list(ArchiveEntryFilter())
     if payload_state == "missing":
         shutil.rmtree(world.payload(agent_entry.entry_id, "agent"))
-    else:
+    elif payload_state == "unavailable":
         deny_access(world.payload(agent_entry.entry_id, "agent").parent)
+    else:
+        ledger = world.sessions.archive_ledger
+        ledger.update_facts(world.entry(agent_entry.entry_id).entry_key, {"private_agents": [1]})
     agent_detail = await world.service.show(agent_entry.entry_id)
     session_detail = await world.service.show(session_entry.entry_id)
 
@@ -1282,13 +1286,22 @@ async def test_entries_list_with_labels_and_show_their_sessions_files_and_restor
     assert [member.address.session_id for member in agent_detail.sessions] == [
         coder.current_session_id
     ]
-    assert agent_detail.files == payload_state
-    assert agent_detail.listing.not_restorable_reason == f"payload_{payload_state}"
-    assert [problem.code for problem in agent_detail.restore.blockers] == [
-        f"payload_{payload_state}"
-    ]
+    reason = (
+        "payload_invalid" if payload_state == "invalid_metadata" else f"payload_{payload_state}"
+    )
+    assert agent_detail.files == (
+        "present" if payload_state == "invalid_metadata" else payload_state
+    )
+    assert agent_detail.listing.not_restorable_reason == reason
+    assert [problem.code for problem in agent_detail.restore.blockers] == [reason]
+    listed = {
+        row.entry.entry_id: row.restorable
+        for row in (await world.service.list(ArchiveEntryFilter())).entries
+    }
+    assert listed == {agent_entry.entry_id: False, session_entry.entry_id: True}
     with pytest.raises(ArchiveNotRestorableError):
         await world.service.restore(agent_entry.entry_id)
+    assert world.entry(agent_entry.entry_id).state == "archived"
     assert (session_detail.files, session_detail.restore.possible) == ("none", True)
     assert agent_detail.user_folders == session_detail.user_folders == ()
 
@@ -1321,6 +1334,19 @@ async def test_purge_at_ends_the_retention_period_of_entries_retention_deletes(
     assert kept.retention_days is None
     assert {item.purge_at for item in kept.entries} == {None}
     assert {item.entry.entry_id for item in page.entries if item.may_hold_user_folders} == {legacy}
+    with sqlite3.connect(world.data_dir / "sessions.db") as db:
+        db.execute(
+            "UPDATE archive_entries SET retention_start = ? WHERE entry_id = ?",
+            ("9999-12-31T00:00:00.000000Z", archived.entry_id),
+        )
+    assert {
+        row.entry.entry_id: row.purge_at
+        for row in (await world.service.list(ArchiveEntryFilter())).entries
+    } == {
+        archived.entry_id: None,
+        pending.entry_id: None,
+        legacy: None,
+    }
 
 
 @pytest.mark.asyncio
@@ -1369,14 +1395,18 @@ async def test_a_purge_of_every_matching_entry_keeps_entries_that_may_hold_user_
 
 
 @pytest.mark.asyncio
-async def test_a_confirmed_bulk_purge_rechecks_user_folders_at_claim(world: ArchiveWorld) -> None:
+@pytest.mark.parametrize("malformed_marker", [False, True])
+async def test_a_confirmed_bulk_purge_rechecks_user_folders_at_claim(
+    world: ArchiveWorld, malformed_marker: bool
+) -> None:
     world.agents.create("manager")
     archived = await world.service.archive_agent("manager")
     entry = world.entry(archived.entry_id)
     [tree] = entry.trees
 
     def import_usage() -> None:
-        world.sessions.archive_ledger.update_facts(entry.entry_key, {"user_folders": [tree.path]})
+        marker = tree.path if malformed_marker else [tree.path]
+        world.sessions.archive_ledger.update_facts(entry.entry_key, {"user_folders": marker})
 
     service = ArchiveService(replace(world.services, import_usage=import_usage))
     preview = await service.preview_purge(ArchiveEntryFilter())
@@ -1389,3 +1419,4 @@ async def test_a_confirmed_bulk_purge_rechecks_user_folders_at_claim(world: Arch
     assert not result.purged and not result.skipped
     assert world.entry(entry.entry_id).state == "archived"
     assert (world.data_dir / tree.path).is_dir()
+    assert (await service.show(entry.entry_id)).listing.purge_at is None

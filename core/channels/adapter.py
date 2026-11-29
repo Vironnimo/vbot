@@ -19,6 +19,7 @@ from core.utils.retry import retry_async
 
 if TYPE_CHECKING:
     from core.attachments import AttachmentRecord
+    from core.channels.config import ChannelConfig
 
 # Denied inbound chats are kept for operator visibility only; the bound keeps the
 # in-memory log small under spam while still covering every realistic setup flow.
@@ -490,6 +491,8 @@ class ChannelAdapter(ABC):
 
     platform: str
     _connection_observer: Callable[[], None] | None = None
+    # Bound by the host when a registered platform constructs this receiver.
+    _transport_config: ChannelConfig | None = None
 
     def observe_connection(self, observer: Callable[[], None]) -> None:
         """Register the callback run each time the platform connection comes up.

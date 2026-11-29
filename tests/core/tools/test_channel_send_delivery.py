@@ -511,7 +511,7 @@ async def test_file_deliveries_keep_the_actual_topic_for_followup_sends(
         await asyncio.Future()
 
     monkeypatch.setattr(adapter, "start", hold_network_listener)
-    monkeypatch.setattr(service, "_create_adapter", lambda _config: adapter)
+    monkeypatch.setattr(service, "_create_adapter", lambda _config, **_kwargs: adapter)
     tool = channel_send(tmp_path, service=service, sessions=sessions)
     (tool.workspace / "report.pdf").write_bytes(b"%PDF-1.7\n")
     try:

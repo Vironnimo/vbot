@@ -727,7 +727,7 @@ async def test_show_reloads_skills_and_reports_the_editor_skill_pool(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_list_returns_projects(tmp_path: Path) -> None:
+async def test_list_returns_projects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state = _make_state(tmp_path)
     await rpc_result(
         state, "project.add", cwd=str(_make_repo(tmp_path, "alpha")), display_name="Alpha"
@@ -741,6 +741,19 @@ async def test_list_returns_projects(tmp_path: Path) -> None:
     assert [project["project_id"] for project in result["projects"]] == ["alpha", "beta"]
     assert all("scan" not in project for project in result["projects"])
     assert result["order_revision"] == 0
+    unavailable = state.runtime.projects.data_dir / "projects" / "beta" / "project.json"
+    read_text = Path.read_text
+
+    def read_project(path, *args, **kwargs):
+        if path == unavailable:
+            raise PermissionError("Project file offline")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_project)
+    listed = await rpc_result(state, "project.list")
+    assert [row["project_id"] for row in listed["projects"]] == ["alpha"]
+    await rpc_error(state, "project.reorder", project_ids=["alpha"], expected_revision=0)
+    assert not (state.runtime.projects.data_dir / "projects" / "order.json").exists()
 
 
 @pytest.mark.asyncio

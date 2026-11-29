@@ -37,6 +37,7 @@ from core.channels.adapter import (
     RunButtonClaim,
     parse_bound_run_callback_data,
 )
+from core.channels.platforms import call_transport
 from core.chat.commands import (
     CommandDispatcher,
     CommandExecutionContext,
@@ -824,7 +825,9 @@ class ChannelConversationEngine:
         if queued.conversation.kind == "group" and queued.raw_message is not None:
             try:
                 transport = await self._replies.ready_transport()
-                quoted = await transport.build_quoted_message(queued.raw_message)
+                quoted = await call_transport(
+                    self._config, transport.build_quoted_message, queued.raw_message
+                )
                 if (
                     quoted is not None
                     and quoted.content
@@ -909,7 +912,7 @@ class ChannelConversationEngine:
         for message, source in zip(queued.messages, queued.message_ids, strict=True):
             try:
                 transport = await self._replies.ready_transport()
-                blocks = await transport.build_media_blocks(message)
+                blocks = await call_transport(self._config, transport.build_media_blocks, message)
                 if queued.conversation.kind == "group" and await group_content_has_key(
                     blocks, self._attachment_store, self._text_carries_secret_argument
                 ):

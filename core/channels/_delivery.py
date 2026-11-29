@@ -13,6 +13,7 @@ from core.channels.adapter import (
     RunButtonBinding,
     bound_run_callback_data,
 )
+from core.channels.platforms import call_transport
 from core.chat.messages import ReplySurface
 from core.extensions import InteractionButton
 from core.sessions import SessionAddress
@@ -21,10 +22,12 @@ from core.utils.timestamps import utc_now_timestamp
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
+    from core.channels.adapter import ChannelAdapter
     from core.runs import Run
     from core.sessions import ChatSessionManager
 
 from core.channels.config import (
+    ChannelConfig,
     ChannelConfigError,
     ChannelError,
     _normalize_channel_id,
@@ -161,8 +164,7 @@ async def send(
     saved: list[RunButtonBinding] = []
     sending = False
     try:
-        adapter = service._connections.active_adapter(normalized_id)
-        _check_expected_identity(service, normalized_id, expected_agent_id, expected_platform)
+        adapter = _delivery_adapter(service, normalized_id, expected_agent_id, expected_platform)
         outbound_buttons = normalized_buttons
         if run_origin is not None and normalized_buttons is not None:
             # One hop per database: the origin check on the Session database's
@@ -191,12 +193,15 @@ async def send(
                 # The binding belongs to this attempt and is discarded below.
                 raise ChannelError("The Channel connection changed while preparing delivery")
         sending = True
-        await adapter.send(
+        await call_transport(
+            adapter._transport_config,
+            adapter.send,
             normalized_message,
             platform_target,
             files=normalized_files,
             thread_id=thread_id,
             buttons=outbound_buttons,
+            possibly_delivered=True,
         )
     except BaseException as error:
         # Once the adapter started sending, only a failure that shows nothing was
@@ -315,6 +320,17 @@ async def _relay(
     await engine.relay_run(run, reply_plan)
 
 
+async def outbound_route(
+    adapter: ChannelAdapter, platform_target: str, *, thread_id: str | None
+) -> RouteFacts:
+    return await call_transport(
+        adapter._transport_config,
+        adapter.ensure_outbound_session,
+        platform_target,
+        thread_id=thread_id,
+    )
+
+
 async def record_outbound_note(
     service: ChannelService,
     channel_id: str,
@@ -333,9 +349,8 @@ async def record_outbound_note(
     """
     normalized_id = _normalize_channel_id(channel_id)
     _check_chat_target(platform_target, thread_id)
-    adapter = service._connections.active_adapter(normalized_id)
-    _check_expected_identity(service, normalized_id, expected_agent_id, expected_platform)
-    route = await adapter.ensure_outbound_session(platform_target, thread_id=thread_id)
+    adapter = _delivery_adapter(service, normalized_id, expected_agent_id, expected_platform)
+    route = await outbound_route(adapter, platform_target, thread_id=thread_id)
     if route.session_id == skip_session_id:
         return False
     chat_sessions = service._chat_sessions
@@ -347,20 +362,24 @@ async def record_outbound_note(
     return True
 
 
-def _check_expected_identity(
+def _delivery_adapter(
     service: ChannelService,
     channel_id: str,
     expected_agent_id: str | None,
     expected_platform: str | None,
-) -> None:
-    # Called without an await after capturing the adapter. Its immutable config
-    # closes the gap between a caller's earlier preflight and actual delivery.
+) -> ChannelAdapter:
+    adapter = service._connections.active_adapter(channel_id)
     if expected_agent_id is not None or expected_platform is not None:
-        config = service._connections.active_engine(channel_id).config
+        # Use the receiver's own registration, including while it is being
+        # replaced. A host-supplied receiver can instead use its current engine.
+        config = adapter._transport_config
+        if not isinstance(config, ChannelConfig):
+            config = service._connections.active_engine(channel_id).config
         if expected_agent_id is not None and config.agent_id != expected_agent_id:
             raise ChannelConfigError("The Channel now belongs to another Agent")
         if expected_platform is not None and config.platform != expected_platform:
             raise ChannelConfigError("The Channel now uses another platform")
+    return adapter
 
 
 def _append_note(chat_sessions: ChatSessionManager, target: SessionAddress, note: str) -> None:

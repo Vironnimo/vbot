@@ -1093,9 +1093,13 @@ class SessionStore:
             )
         )
 
-    def expired_ephemeral_addresses(self, before: str, limit: int) -> list[SessionAddress]:
+    def expired_ephemeral_addresses(
+        self, before: str, limit: int, offset: int = 0
+    ) -> list[SessionAddress]:
         return self._read(
-            lambda connection: _store_queries.expired_ephemeral_addresses(connection, before, limit)
+            lambda connection: _store_queries.expired_ephemeral_addresses(
+                connection, before, limit, offset
+            )
         )
 
     def list_agent_ids(

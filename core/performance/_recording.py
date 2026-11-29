@@ -463,7 +463,7 @@ def _read_summary(path: Path, recording_id: str) -> tuple[datetime, dict[str, An
     """Return a summary's start instant and list entry, or ``None`` when unreadable."""
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except OSError, ValueError, RecursionError:
         document = None
     started_at = None
     if (

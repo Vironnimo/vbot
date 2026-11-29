@@ -639,14 +639,14 @@ class ChatSessionManager:
         )
 
     def expired_ephemeral_addresses(
-        self, before: str, *, limit: int
+        self, before: str, *, limit: int, offset: int = 0
     ) -> builtins.list[SessionAddress]:
         """Live Ephemeral Sessions whose last activity is older than *before*.
 
         *before* is a canonical UTC timestamp; at most *limit* addresses, least
         recently active first.
         """
-        return self._store.expired_ephemeral_addresses(before, limit)
+        return self._store.expired_ephemeral_addresses(before, limit, offset)
 
     def referenced_attachment_ids(self) -> frozenset[str]:
         """Blob references retained by every live, archived and superseded history entry."""

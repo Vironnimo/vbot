@@ -169,7 +169,9 @@ class ComputerRouting:
 
     def pending_inputs(self) -> list[dict[str, Any]]:
         return [
-            request for remote in self._remotes.values() for request in remote.service.access.list()
+            request
+            for remote in tuple(self._remotes.values())
+            for request in remote.service.access.list()
         ]
 
     async def respond(self, arguments: dict[str, Any]) -> dict[str, Any] | None:

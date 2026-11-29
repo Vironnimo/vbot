@@ -8,6 +8,8 @@ Captures Provider wire exchanges and original speech uploads with their outcomes
 
 Traces are local-only JSON files under `<data_dir>/artifacts/debug/traces/` plus a metadata-only `index.json` for listing without reading bodies (placement owned by Storage; schema/redaction/retention/authorization owned here). Retention caps file count at `debug.trace_limit` (default 50, max 500), pruning oldest after each write. The domain does **not** normalize or interpret captured bodies - it only undoes a response's HTTP `Content-Encoding`; secret redaction applies to headers, URL userinfo, and query parameters only.
 
+A capture retains decoded header text, including non-ASCII values. It uses only Content-Encoding to select a body decoder.
+
 The trace worker reads the current retention limit before each publication, including a capture from an Adapter that predates a Settings update.
 
 ## Trace contract (hard)
@@ -60,7 +62,7 @@ On POSIX the Debug tree uses owner-only directories. New traces, index files, au
 
 Recordings persist under `<data_dir>/artifacts/debug/speech/` as exclusively claimed audio/metadata pairs. The retained audio is the exact input to `SpeechService`, before any Provider-specific conversion; it covers Desktop Voice, Dictation, Chat microphone and other STT callers, including local engines. `debug.speech_recording_limit` is independent of `debug.trace_limit`: 10 by default, editable from 1 to 500. Saves prune oldest-first; reducing the limit applies immediately through the shared Runtime Settings coordinator. Disabling Debug leaves published recordings intact. Clear remains allowed while disabled; list and audio reads require Debug Mode. Like the existing traces, this diagnostic data stays outside data snapshots and configuration backups (`json-documents.md` -> Outside the contract).
 
-The store serializes reads, writes, pruning and clears with Provider traces, so a listing triggered after a transcription observes its queued capture. Malformed or unreadable metadata refuses publication/pruning rather than authorizing deletion; explicit clear removes owned files without following links. Empty reserved sidecars and orphan audio from interrupted publication are removed by the next successful sweep. Binary audio travels only through `GET /api/debug/speech/{recording_id}/audio`, with access guarding, live Debug authorization and `Cache-Control: no-store`; listing and clearing use `debug.speech_list` / `debug.speech_clear`. Neither Debug content nor audio enters app-wide events.
+The store serializes reads, writes, pruning and clears with Provider traces, so a listing triggered after a transcription observes its queued capture. Inspection lists the readable metadata and logs the number of skipped recordings. Publication and pruning require every sidecar to be readable. Explicit clear removes owned files without following links. Empty reserved sidecars and orphan audio from interrupted publication are removed by the next successful sweep. Binary audio travels only through `GET /api/debug/speech/{recording_id}/audio`, with access guarding, live Debug authorization and `Cache-Control: no-store`; listing and clearing use `debug.speech_list` / `debug.speech_clear`. Neither Debug content nor audio enters app-wide events.
 
 An error writing speech metadata retires an empty reservation and its audio. If the metadata reached publication or cannot be checked, cleanup leaves the pair for the ordered store to reconcile.
 

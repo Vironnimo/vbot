@@ -610,12 +610,33 @@ async def test_analyze_offloads_file_loading_and_base64_encoding(
 
 
 @pytest.mark.asyncio
-async def test_analyze_serializes_concurrent_requests(tmp_path: Path) -> None:
+async def test_analyze_serializes_concurrent_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = _png(tmp_path / "source.png")
     adapter = _BlockingUnderstandingAdapter()
     runtime = _UnderstandingRuntime(adapter)
     service = ImageService(_UnderstandingModelTasks(), cast(Any, runtime))
 
+    close_started, close_cancelled, release_close, close_finished = (
+        asyncio.Event() for _ in range(4)
+    )
+    close = adapter.aclose
+
+    async def stall_first_close() -> None:
+        if not close_started.is_set():
+            close_started.set()
+            try:
+                await release_close.wait()
+            except asyncio.CancelledError:
+                close_cancelled.set()
+                await release_close.wait()
+            finally:
+                close_finished.set()
+        await close()
+
+    monkeypatch.setattr(adapter, "aclose", stall_first_close)
+    monkeypatch.setattr("core.providers.adapter._ADAPTER_CLOSE_SECONDS", 0)
     first = asyncio.create_task(service.analyze("First", image_paths=[source]))
     await adapter.started.wait()
     second = asyncio.create_task(service.analyze("Second", image_paths=[source]))
@@ -624,7 +645,16 @@ async def test_analyze_serializes_concurrent_requests(tmp_path: Path) -> None:
     assert runtime.calls == [("openrouter", "openrouter:api-key")]
 
     adapter.release.set()
-    await asyncio.gather(first, second)
+    try:
+        _, pending = await asyncio.wait((first, second), timeout=2)
+        assert not pending
+        await asyncio.gather(first, second)
+        assert close_cancelled.is_set() and not close_finished.is_set()
+    finally:
+        release_close.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+        if close_started.is_set():
+            await asyncio.wait_for(close_finished.wait(), 2)
 
     assert adapter.max_active_requests == 1
     assert runtime.calls == [

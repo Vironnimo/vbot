@@ -463,8 +463,8 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
     caplog.set_level(logging.INFO, logger="vbot.archive")
     select_expired = world.sessions.expired_ephemeral_addresses
 
-    def resume_after_selection(before: str, *, limit: int):
-        selected = select_expired(before, limit=limit)
+    def resume_after_selection(before: str, *, limit: int, offset: int = 0):
+        selected = select_expired(before, limit=limit, offset=offset)
         world.sessions.get(addresses["resumed"]).append(
             ChatMessage.user("Continue", timestamp=_NOW)
         )
@@ -499,6 +499,24 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
     assert world.recall_removals == [(None, "coder", "idle")]
     assert "Deleted 1 expired Ephemeral Sessions" in caplog.messages
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    # With a full first page held by another operation, later sweeps still
+    # reach an independently expired Session, then return to earlier ones.
+    monkeypatch.setattr(world.sessions, "expired_ephemeral_addresses", select_expired)
+    monkeypatch.setattr("core.archive.archive._EPHEMERAL_PAGE", 1)
+    service = _service(world, _Setting(None))
+    with sqlite3.connect(world.data_dir / "sessions.db") as connection:
+        connection.execute(
+            "UPDATE sessions SET last_activity_at = ? WHERE session_id = 'fresh'",
+            (format_canonical_timestamp(_NOW - timedelta(hours=26)),),
+        )
+    async with world.runs.session_admission_guard(addresses["busy"]):
+        assert await service.expire_ephemeral_sessions() == 0
+        assert await service.expire_ephemeral_sessions() == 1
+        assert not world.sessions.exists(addresses["fresh"])
+    assert world.sessions.exists(addresses["busy"])
+    assert await service.expire_ephemeral_sessions() == 1
+    assert not world.sessions.exists(addresses["busy"])
 
 
 @pytest.mark.asyncio

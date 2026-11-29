@@ -891,6 +891,7 @@ describe('ExtensionPage frame bridge', () => {
   });
 
   it("holds one App layer while the current frame shows dialogs and lets Back close the page's topmost one", () => {
+    vi.useFakeTimers();
     const layers = [];
     const shell = {
       registerLayer: (layer) => {
@@ -898,7 +899,7 @@ describe('ExtensionPage frame bridge', () => {
         return () => layers.splice(layers.indexOf(layer), 1);
       },
     };
-    const page = openPage({ shell });
+    const page = openPage({ shell, embedded: true });
     const report = (open, fields = {}) =>
       page.message({
         ...page.init,
@@ -925,6 +926,26 @@ describe('ExtensionPage frame bridge', () => {
     // A reloaded page starts without layers.
     loadFrame();
     expect(layers).toHaveLength(0);
+    vi.advanceTimersByTime(2000);
+    flushSync();
+    expect(document.querySelector('.extension-layer-exit')).toBeNull();
+
+    const current = loadFrame();
+    current.ready();
+    current.message({
+      ...current.init,
+      type: 'vbot.extension.layers.state',
+      open: true,
+    });
+    const frame = document.querySelector('iframe');
+    layers[0].close();
+    vi.advanceTimersByTime(2000);
+    flushSync();
+    document.querySelector('.extension-layer-exit button').click();
+    flushSync();
+    expect(layers).toHaveLength(0);
+    expect(frame.classList.contains('extension-page--layer')).toBe(false);
+    expect(document.querySelector('iframe')).toBe(frame);
   });
 
   it.each([

@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from typing import Any, cast
 
+from core.extensions._callback_tasks import ExtensionTaskExitError, extension_task_context
 from core.secrets._references import REDACTED, iter_strings
 from core.secrets.agent_secrets import (
     EMPTY_MASKER,
@@ -907,37 +908,57 @@ class ToolRegistry:
             handler = handler.__wrapped__
 
         loop = asyncio.get_running_loop()
+        worker_owner = (
+            tool.extension if offloaded or not inspect.iscoroutinefunction(handler) else None
+        )
+        entered = False
 
         def invoke() -> Any:
+            nonlocal entered
             # Blocking handlers may wait for worker admission after preparation.
             # Check on that worker before entering their actual implementation.
             unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
             if unavailable is not None:
                 return unavailable
-            if offloaded or (
-                tool.extension is not None and not inspect.iscoroutinefunction(handler)
-            ):
+            if offloaded or worker_owner is not None:
                 asyncio.run_coroutine_threadsafe(
                     context.revalidate_permissions(enforce_cancel=False), loop
                 ).result()
-            return _invoke_sync_tool_handler(handler, context, normalized_arguments)
+            entered = True
+            with extension_task_context(tool.extension):
+                return _invoke_sync_tool_handler(handler, context, normalized_arguments)
 
         # From here on the handler runs: only a ToolContractError it raises
         # still means nothing happened; any other exception leaves the call's
         # effects unknown (``tool_failure_for_exception``).
         try:
-            if offloaded or (
-                tool.extension is not None and not inspect.iscoroutinefunction(handler)
-            ):
-                result = await run_tool_worker(invoke)
-            else:
-                await context.revalidate_permissions(enforce_cancel=False)
-                result = invoke()
-            if inspect.isawaitable(result):
-                result = await result
-        except SystemExit as error:
+            with extension_task_context(tool.extension):
+                if worker_owner is not None:
+                    from core.extensions._callbacks import (
+                        ExtensionCallbackBusyError,
+                        invoke_extension_handler,
+                    )
+
+                    try:
+                        result = await invoke_extension_handler(invoke, extension_name=worker_owner)
+                    except ExtensionCallbackBusyError as error:
+                        if entered:
+                            raise
+                        return tool_failure(
+                            "tool_not_ready",
+                            f"{context.model_tool_name()} was not run: {error}.",
+                            retryable=True,
+                        )
+                elif offloaded:
+                    result = await run_tool_worker(invoke)
+                else:
+                    await context.revalidate_permissions(enforce_cancel=False)
+                    result = invoke()
+                if inspect.isawaitable(result):
+                    result = await result
+        except (SystemExit, ExtensionTaskExitError) as error:
             # A library using sys.exit() fails this call even on the serving loop.
-            raise RuntimeError(type(error).__name__) from error
+            raise RuntimeError("SystemExit") from error
         except ToolContractError as error:
             if note is None:
                 raise

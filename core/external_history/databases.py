@@ -13,6 +13,7 @@ from typing import Any
 from core.external_history.errors import ExternalHistoryError
 from core.external_history.files import _lines, _opencode, _require_linear_openclaw
 from core.external_history.records import ExternalSession, conversation_entry, timestamp
+from core.utils.surrogates import replace_lone_surrogates
 
 
 @contextmanager
@@ -57,13 +58,25 @@ def _table(source: str, names: set[str]) -> str:
     )
 
 
-def list_database(source: str, path: Path) -> list[dict[str, Any]]:
+def list_database(source: str, path: Path, problems: list[str]) -> list[dict[str, Any]]:
     with opened(path) as db:
         table = _table(source, tables(db))
+        # sqlite3's default TEXT decoder would abort iteration for every
+        # Session on encountering one non-UTF-8 row in this foreign database.
+        db.text_factory = lambda value: value.decode("utf-8", errors="surrogateescape")
+        fallback = timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z")
         result: list[dict[str, Any]] = []
         for item in db.execute(f'SELECT {_columns(db, table)} FROM "{table}"'):
             row = dict(item)
-            identity = str(row["session_id" if source == "openclaw" else "id"])
+            key = row["session_id" if source == "openclaw" else "id"]
+            if not isinstance(key, (str, int)) or any(
+                isinstance(value, str) and replace_lone_surrogates(value) != value
+                for value in row.values()
+            ):
+                problems.append(f"{path.as_posix()}: skipped a Session with unreadable metadata.")
+                continue
+            identity = str(key)
+            count = row.get("message_count")
             updated = row.get(
                 "time_updated", row.get("ended_at") or row.get("started_at", row.get("updated_at"))
             )
@@ -74,10 +87,8 @@ def list_database(source: str, path: Path) -> list[dict[str, Any]]:
                     "path": path.as_posix(),
                     "title": str(row.get("title") or row.get("display_name") or identity),
                     "cwd": str(row.get("directory") or ""),
-                    "updated_at": timestamp(
-                        updated, timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z")
-                    ),
-                    "entry_count": row.get("message_count"),
+                    "updated_at": timestamp(updated, fallback),
+                    "entry_count": count if isinstance(count, int) and count >= 0 else None,
                     "warnings": [],
                 }
             )

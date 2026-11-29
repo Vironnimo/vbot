@@ -5,10 +5,9 @@ A device token is ``vbt_<device id>_<32 random bytes, base64url>``; the store
 keeps only the SHA-256 hash of its secret part and compares in constant time.
 
 The store is the Generation 1 JSON document ``<data-dir>/access/devices.json``,
-an owner-only file outside data snapshots and configuration backups: a restore
-must never revive a revoked device. It is loaded once; a file that fails to load
-makes the store unavailable (no device authenticates, management is refused)
-and is never overwritten. Deleting the file revokes every device.
+an owner-only file outside data snapshots and configuration backups. A file
+that fails to load makes the store unavailable and is never overwritten.
+Recovery must preserve revocations. Deleting the file revokes every device.
 
 The server looks devices up in memory on the Event Loop. Writes block on disk
 and run in worker threads; they are serialized, and a removal takes effect in
@@ -216,6 +215,26 @@ def is_device_id(value: Any) -> bool:
     return isinstance(value, str) and _DEVICE_ID_PATTERN.fullmatch(value) is not None
 
 
+def with_ticket_browsers(
+    devices: list[Device], device_ids: list[str], *, spare: frozenset[str]
+) -> list[str]:
+    """``device_ids`` plus every ticket-created device they issued, transitively."""
+    targets = list(dict.fromkeys(device_ids))
+    issuers = set(targets)
+    while issuers:
+        issued = [
+            device.id
+            for device in devices
+            if device.via == "ticket"
+            and device.approved_by in issuers
+            and device.id not in targets
+            and device.id not in spare
+        ]
+        targets.extend(issued)
+        issuers = set(issued)
+    return targets
+
+
 class DeviceStore:
     """The devices of one data directory, held in memory and persisted on change."""
 
@@ -228,6 +247,7 @@ class DeviceStore:
         self._devices: Mapping[str, Device] = MappingProxyType({})
         self._usage: dict[str, tuple[datetime, str | None]] = {}
         self._error: str | None = "The device store is not loaded"
+        self._loaded_once = False
         self._pending_removals: dict[str, Device] = {}
 
     # Reading -----------------------------------------------------------------
@@ -235,26 +255,64 @@ class DeviceStore:
     def load(self) -> None:
         """Read the store from disk (blocking). A failure leaves it unavailable."""
         with self._write_lock:
-            report, data = read_json_file(self.path, _validate_document, missing_ok=True)
-            if not report.exists:
-                devices: dict[str, Device] = {}
-            elif not report.ok:
+            try:
+                devices = self._read(missing_ok=True)
+            except DeviceStoreUnavailableError as error:
                 with self._state_lock:
-                    self._devices = MappingProxyType({})
-                    self._usage.clear()
-                    self._error = "; ".join(format_report_diagnostics(report))
+                    self._error = str(error)
                 return
-            else:
-                document = strip_unknown_fields(data, DEVICES_SHAPE)
-                devices = {
-                    device.id: device
-                    for device in (_parse_device(entry) for entry in document["devices"])
-                }
             with self._state_lock:
                 self._devices = MappingProxyType(devices)
                 self._usage.clear()
                 self._error = None
+                self._loaded_once = True
                 self._pending_removals.clear()
+
+    def recover(self, *, now: datetime) -> set[str] | None:
+        """Revalidate without writing. Return newly expired IDs on recovery.
+
+        After an in-process failure only the last committed surviving records
+        can restore access. An outstanding removal must already be absent on
+        disk. A divergent document remains untouched for operator review.
+        """
+        with self._write_lock:
+            if self.available:
+                return None
+            try:
+                devices = self._read(missing_ok=False)
+            except DeviceStoreUnavailableError:
+                return None
+            with self._state_lock:
+                if self._loaded_once and devices != self._devices:
+                    return None
+                current = [self._with_usage(device) for device in devices.values()]
+                expired = set(
+                    with_ticket_browsers(
+                        current,
+                        [
+                            device.id
+                            for device in current
+                            if now - device.last_used_at > DEVICE_IDLE_EXPIRY
+                        ],
+                        spare=frozenset(),
+                    )
+                )
+                self._pending_removals = {key: devices.pop(key) for key in expired}
+                for key in expired:
+                    self._usage.pop(key, None)
+                self._devices = MappingProxyType(devices)
+                self._loaded_once = True
+                self._error = None
+                return expired
+
+    def _read(self, *, missing_ok: bool) -> dict[str, Device]:
+        report, data = read_json_file(self.path, _validate_document, missing_ok=missing_ok)
+        if not report.ok:
+            raise DeviceStoreUnavailableError("; ".join(format_report_diagnostics(report)))
+        if not report.exists:
+            return {}
+        document = strip_unknown_fields(data, DEVICES_SHAPE)
+        return {device.id: device for device in map(_parse_device, document["devices"])}
 
     @property
     def available(self) -> bool:

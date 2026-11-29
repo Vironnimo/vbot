@@ -160,6 +160,11 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 "content TEXT, display_identity BLOB);"
             )
             db.execute("INSERT INTO sessions VALUES ('s', NULL, 'title')")
+            db.execute(
+                "INSERT INTO sessions VALUES ('bad-title', NULL, CAST(? AS TEXT))", (b"\xff",)
+            )
+            db.execute("ALTER TABLE sessions ADD COLUMN message_count INTEGER")
+            db.execute("UPDATE sessions SET message_count = ? WHERE id = 's'", (b"unknown",))
             db.execute("INSERT INTO messages VALUES (1, 's', 'user', 'hello', ?)", (b"\xff\x00",))
             db.execute('ALTER TABLE messages ADD COLUMN "source""extra" TEXT DEFAULT \'kept\'')
             db.execute(
@@ -206,11 +211,14 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             db.execute("INSERT INTO session_transcript_active_events VALUES ('s',1,0)")
     before = path.read_bytes()
     reader = ExternalHistory()
-    assert reader.list(source, path=str(path))["items"][0]["id"] == "s"
+    page = reader.list(source, path=str(path))
+    assert [row["id"] for row in page["items"]] == ["s"]
     session = reader.read(source, "s", path=str(path))
     entry = session.entries[0]
     assert entry.content == "hello"
     if source == "hermes":
+        assert page["warnings"] and page["items"][0]["entry_count"] is None
+        json.dumps(page, allow_nan=False).encode("utf-8")
         assert entry.raw['source"extra'] == "kept"
         assert entry.raw["derived"] == "hello!"
     if source == "openclaw":
@@ -388,6 +396,7 @@ def test_import_fingerprints_an_escaped_lone_surrogate_in_source_provenance(
 
 def test_directory_session_lookup_isolates_malformed_exports_and_rejects_duplicates(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     readable = tmp_path / "readable.JSON"
     unreadable = tmp_path / "unreadable.json"
@@ -403,6 +412,20 @@ def test_directory_session_lookup_isolates_malformed_exports_and_rejects_duplica
     session = reader.read("opencode", "wanted", path=str(tmp_path))
     assert session.entries[0].content == "available"
     assert session.warnings == page["warnings"]
+
+    read_records = transcript_files.read_records
+
+    def depth_limited(path: Path):
+        if path == unreadable:
+            raise RecursionError("source exceeds parser depth")
+        return read_records(path)
+
+    with monkeypatch.context() as parser:
+        parser.setattr(transcript_files, "read_records", depth_limited)
+        page = reader.list("opencode", path=str(tmp_path))
+        assert [item["id"] for item in page["items"]] == ["wanted"]
+        assert unreadable.as_posix() in page["warnings"][0]
+        assert reader.read("opencode", "wanted", path=str(tmp_path)).warnings == page["warnings"]
 
     unreadable.write_bytes(readable.read_bytes())
     with pytest.raises(ExternalHistoryError, match="2 matches"):

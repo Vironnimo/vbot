@@ -137,7 +137,7 @@ def test_deactivate_stops_every_live_effect_exactly_once(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("drain", ["settles", "exceeds_deadline"])
+@pytest.mark.parametrize("drain", ["settles", "exceeds_deadline", "fails", "cancels"])
 async def test_deactivate_quiesces_before_removing_capabilities_and_retires_host(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -146,7 +146,11 @@ async def test_deactivate_quiesces_before_removing_capabilities_and_retires_host
 ) -> None:
     if drain == "exceeds_deadline":
         monkeypatch.setattr(extension_callbacks, "_LIFECYCLE_HANDLER_TIMEOUT_SECONDS", 0.05)
-    write_extension(tmp_path / "extensions", "owned", _SESSION_OWNER_SOURCE)
+    source = _SESSION_OWNER_SOURCE
+    if drain in {"fails", "cancels"}:
+        failure = "RuntimeError('drain failed')" if drain == "fails" else "asyncio.CancelledError"
+        source = source.replace("    passed.set()", f"    passed.set()\n    raise {failure}")
+    write_extension(tmp_path / "extensions", "owned", source)
     registry = ExtensionRegistry.load(tmp_path / "extensions")
     tools = ToolRegistry()
     registry.apply_tools(tools)
@@ -175,9 +179,11 @@ async def test_deactivate_quiesces_before_removing_capabilities_and_retires_host
     await gates.entered.wait()
     assert tools.get("owned_tool").name == "owned_tool"
 
-    if drain == "settles":
+    if drain != "exceeds_deadline":
         gates.release.set()
         assert await deactivation is True
+        if drain != "settles":
+            assert "quiesce failed" in caplog.text
     else:
         # A drain past its deadline no longer holds deactivation. It keeps running:
         # cancelling it could stop it before it cancels the owner's Runs.
@@ -191,6 +197,51 @@ async def test_deactivate_quiesces_before_removing_capabilities_and_retires_host
     assert registry._owner_hosts == {}  # noqa: SLF001 - the cached owner host must be dropped
     with pytest.raises(ToolNotFoundError):
         tools.get("owned_tool")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["owner", "caller"])
+async def test_required_session_callback_isolates_local_cancellation_and_settles_on_stop(
+    tmp_path, source
+):
+    code = _SESSION_OWNER_SOURCE.replace(
+        "    await _gate()\n    return",
+        "    entered.set()\n"
+        "    try:\n"
+        + (
+            "        raise asyncio.CancelledError\n"
+            if source == "owner"
+            else "        await asyncio.Future()\n"
+        )
+        + "    finally:\n        passed.set()\n        await release.wait()\n"
+        "    return",
+    )
+    write_extension(tmp_path / "extensions", "owned", code)
+    registry = ExtensionRegistry.load(tmp_path / "extensions")
+    tools = ToolRegistry()
+    registry.apply_tools(tools)
+    gates = sys.modules["vbot_ext.owned"]
+    binding = type(
+        "Binding", (), {"owner_name": "owned", "config": {"tool_access": {"mode": "all"}}}
+    )()
+    context = SessionRequestContext(binding, "run", "agent", "session")
+    caller = asyncio.create_task(registry.dispatch_session_before_request(binding, tools, context))
+    try:
+        await gates.entered.wait()
+        if source == "caller":
+            caller.cancel()
+        await gates.passed.wait()
+        assert not caller.done()
+        gates.release.set()
+        if source == "owner":
+            with pytest.raises(RuntimeError, match="cancelled itself"):
+                await caller
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+    finally:
+        gates.release.set()
+        await asyncio.gather(caller, return_exceptions=True)
 
 
 @pytest.mark.asyncio

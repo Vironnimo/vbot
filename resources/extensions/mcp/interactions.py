@@ -196,7 +196,7 @@ class InputRequests:
                 "session_id": item.session_id,
                 "expires_at": item.expires_at,
             }
-            for item in self._pending.values()
+            for item in tuple(self._pending.values())
         ]
 
     def respond(self, identifier: str, response: dict[str, Any]) -> dict[str, Any]:

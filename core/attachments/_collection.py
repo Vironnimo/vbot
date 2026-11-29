@@ -6,7 +6,7 @@ import stat
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from core.attachments._session_files import remove_session_files, session_files_for_ids
+from core.attachments._session_files import session_files_for_ids
 from core.attachments.attachments import AttachmentError, AttachmentNotFoundError
 from core.database import DatabaseError
 from core.storage.layout import DataDirectoryLayout
@@ -37,7 +37,7 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
         candidates = sessions.unreferenced_attachment_ids(additional=expired)
         if not candidates:
             return 0
-        copies = session_files_for_ids(store._data_dir, set(candidates))
+        copies, all_generations_listed = session_files_for_ids(store._data_dir, set(candidates))
     except (AttachmentError, DatabaseError, OSError) as exc:
         _LOGGER.warning("Attachment collection deferred (reason=%s)", type(exc).__name__)
         return 0
@@ -51,28 +51,14 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
             except AttachmentNotFoundError:
                 # No valid record is not authority to remove a nameless blob or
                 # invalid reservation. A later pass can retry a repaired record.
-                forgotten.append(attachment_id)
+                if all_generations_listed and attachment_id not in copies:
+                    forgotten.append(attachment_id)
                 continue
-            blob = store._blob_path(record.id, record.media_type)
-            sidecar = store._sidecar_path(record.id)
-            blob_status = stat_or_none(blob, follow_symlinks=False)
-            sidecar_status = stat_or_none(sidecar, follow_symlinks=False)
-            if sidecar_status is None or any(
-                value is not None and (is_link_status(value) or not stat.S_ISREG(value.st_mode))
-                for value in (blob_status, sidecar_status)
+            if store._remove_record(
+                record, copies.get(record.id, ()), all_generations_listed=all_generations_listed
             ):
-                continue
-            if blob_status is not None and blob_status.st_size != record.size_bytes:
-                raise AttachmentError("Attachment blob does not match its recorded size")
-            # Remove only the pair the validated record owns. A failed second
-            # unlink leaves the ledger candidate for a retry, never a fresh id.
-            remove_session_files(
-                copy for copy in copies.get(record.id, ()) if copy.name == blob.name
-            )
-            blob.unlink(missing_ok=True)
-            sidecar.unlink()
-            forgotten.append(record.id)
-            removed += 1
+                forgotten.append(record.id)
+                removed += 1
         except (AttachmentError, OSError) as exc:
             _LOGGER.warning(
                 "Attachment collection deferred (attachment=%s reason=%s)",

@@ -6,6 +6,8 @@ wire protocol."""
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import ipaddress
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
@@ -55,6 +57,7 @@ from core.providers.reasoning_dialects import describe_profile_reasoning
 from core.providers.wire_profile import Protocol, WireProfile
 from core.providers.wire_profiles import WireBinding, standalone_wire_binding
 from core.utils.errors import ProviderError
+from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.debug import DebugContext, ProviderDebugRecorder
@@ -86,6 +89,7 @@ __all__ = [
     "ToolCallIdProfile",
     "build_tool_call_rejection",
     "canonical_tool_result_is_error",
+    "close_inactive_adapter",
     "estimate_wire_request_input_tokens",
     "is_request_context_message",
     "neutralize_system_reminder_tags",
@@ -136,6 +140,53 @@ TERMINAL_OUTCOMES: Final[frozenset[TerminalOutcome]] = frozenset(
 )
 
 IMAGE_WIRE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
+
+
+_ADAPTER_CLOSE_SECONDS = 10.0
+_LATE_CLOSES: set[asyncio.Task[None]] = set()
+
+
+async def close_inactive_adapter(adapter: Any) -> None:
+    """Release a finished task's Adapter without holding admission for a stalled close."""
+    close = getattr(adapter, "aclose", None)
+    if not callable(close):
+        return
+
+    async def release() -> None:
+        try:
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+        except SystemExit as error:
+            raise RuntimeError("Provider adapter exited during cleanup") from error
+
+    task = asyncio.create_task(release(), name="provider-adapter-close")
+    try:
+        done, _ = await asyncio.wait((task,), timeout=_ADAPTER_CLOSE_SECONDS)
+    except asyncio.CancelledError:
+        _cancel_late_close(task)
+        raise
+    if not done:
+        _cancel_late_close(task)
+        raise TimeoutError("Provider adapter cleanup timed out")
+    if task.cancelled():
+        raise RuntimeError("Provider adapter cancelled its own cleanup")
+    task.result()
+
+
+def _cancel_late_close(task: asyncio.Task[None]) -> None:
+    # A transport may suppress cancellation during release. Keep that task
+    # owned and observe its eventual failure after the caller has moved on.
+    def finished(completed: asyncio.Task[None]) -> None:
+        _LATE_CLOSES.discard(completed)
+        if not completed.cancelled() and (error := completed.exception()) is not None:
+            get_logger("providers").warning(
+                "Late adapter cleanup failed (error_type=%s)", type(error).__name__
+            )
+
+    _LATE_CLOSES.add(task)
+    task.add_done_callback(finished)
+    task.cancel()
 
 
 class RequestContextText(str):

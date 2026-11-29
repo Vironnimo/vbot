@@ -93,7 +93,7 @@ def _channel_service(*configs: ChannelConfig) -> Mock:
     service.is_running.return_value = True
     service.is_failed.return_value = False
     service.failure_reason.return_value = None
-    service.denied_chats.return_value = []
+    service.denied_chats_async = AsyncMock(return_value=[])
     service.platform_catalog.return_value = [
         {"id": "matrix", "label": "Matrix", "settings_schema": {"type": "object"}}
     ]
@@ -581,7 +581,7 @@ async def test_channel_status_reports_health_and_denied_chats(
     service.is_running.return_value = running
     service.is_failed.return_value = not running
     service.failure_reason.return_value = failure_reason
-    service.denied_chats.return_value = denied
+    service.denied_chats_async.return_value = denied
 
     result = await rpc_result(_state(service), "channel.status", id="tg-assistant")
 
@@ -596,7 +596,7 @@ async def test_channel_status_reports_health_and_denied_chats(
     # The status of one Channel reads only that Channel's config.
     service.get_channel.assert_awaited_once_with("tg-assistant")
     service.list_channels_async.assert_not_awaited()
-    service.denied_chats.assert_called_once_with("tg-assistant")
+    service.denied_chats_async.assert_awaited_once_with("tg-assistant")
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,14 @@ const EXTENSION_HOOK_EVENT_ORDER = [
 
 export function applyExtensionsPanelList(result) {
   const extensions = Array.isArray(result?.extensions) ? result.extensions : [];
+  const occurrences = new Map();
+  function rowKey(extension) {
+    // Two search roots can expose the same name, even the same entry path.
+    const key = JSON.stringify([extension.name, extension.entry]);
+    const occurrence = occurrences.get(key) ?? 0;
+    occurrences.set(key, occurrence + 1);
+    return `${key}:${occurrence}`;
+  }
 
   return extensions
     .filter(
@@ -23,6 +31,7 @@ export function applyExtensionsPanelList(result) {
         extension.name.length > 0,
     )
     .map((extension) => ({
+      rowKey: rowKey(extension),
       name: extension.name,
       status: textOrFallback(extension.status, 'loaded'),
       disabled: extension.disabled === true,

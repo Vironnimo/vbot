@@ -174,7 +174,11 @@ def test_check_validates_schedules_and_requires_host_triggers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sync_creates_updates_deletes_and_cleans_legacy_triggers() -> None:
+async def test_sync_creates_updates_deletes_and_cleans_legacy_triggers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.automation.cron import CronJobInPastError
+
     active = _job("job1")
     paused_job = _job(
         "job2",
@@ -205,6 +209,18 @@ async def test_sync_creates_updates_deletes_and_cleans_legacy_triggers() -> None
     service = _FakeService([active, paused_job, archived])
     assert service.host is not None and service.host.triggers is not None
     host_trgs = service.host.triggers
+    create = host_trgs.create
+
+    async def create_future(key, **fields):
+        if key.endswith(":expired"):
+            raise CronJobInPastError("One-time instant is in the past")
+        return await create(key, **fields)
+
+    monkeypatch.setattr(host_trgs, "create", create_future)
+    active["triggers"][:0] = [
+        {"type": "future-trigger-format"},
+        {"id": "expired", "type": "schedule", "schedule": "2000-01-01T00:00:00Z"},
+    ]
     # Seed a legacy Workflow trigger and an obsolete job trigger.
     await host_trgs.create("legacy_wf:trg", name="Legacy", schedule="0 8 * * *", enabled=True)
     await host_trgs.create("job:fac1:deleted:t1", name="Old", schedule="0 8 * * *", enabled=True)
@@ -231,8 +247,9 @@ async def test_sync_creates_updates_deletes_and_cleans_legacy_triggers() -> None
     assert host_trgs.items["job:fac1:job1:hook1"]["enabled"] is False
 
     active["enabled"] = True
-    active["triggers"][1]["type"] = "schedule"
-    active["triggers"][1]["schedule"] = "0 12 * * *"
+    webhook = next(item for item in active["triggers"] if item.get("id") == "hook1")
+    webhook["type"] = "schedule"
+    webhook["schedule"] = "0 12 * * *"
     await jt.sync()
     assert host_trgs.items["job:fac1:job1:hook1"]["id"] != hook_id
     assert host_trgs.items["job:fac1:job1:hook1"]["schedule"] == "0 12 * * *"
@@ -395,6 +412,11 @@ async def test_schedule_fire_creates_run_with_missed_count_and_deduplicates() ->
         "earlier_missed": 2,
         "requests": [],
     }
+    job["triggers"][0]["type"] = "unknown"
+    with pytest.raises(ValueError, match="trigger data is unreadable"):
+        await jt.fire(fire_event)
+    assert not service.jobs_store.runs
+    job["triggers"][0]["type"] = "schedule"
     await jt.fire(fire_event)
     assert len(service.jobs_store.runs) == 1
     run = service.jobs_store.runs[0]

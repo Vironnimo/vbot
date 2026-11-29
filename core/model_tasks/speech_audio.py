@@ -17,10 +17,11 @@ from threading import Condition, Lock
 from typing import Any
 
 from core.model_tasks.speech_types import SpeechAudioCallback, SpeechAudioChunk
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 MAX_SPEECH_BYTES = 64 * 1024 * 1024
 _PIPE_BYTES = 256 * 1024
+_DECODERS = BoundedWorkerPool(name="speech-decode", max_workers=2)
 
 
 def _validate_pcm_format(sample_rate_hz: int | None, channels: int) -> None:
@@ -212,14 +213,12 @@ async def decode_speech_audio(
 
     producer = asyncio.create_task(feed())
     decoder = asyncio.create_task(
-        asyncio.to_thread(_decode, pipe, callback, audio_format, pcm_sample_rate, pcm_channels)
+        _DECODERS.run(_decode, pipe, callback, audio_format, pcm_sample_rate, pcm_channels)
     )
     try:
         pending = {producer, decoder}
         while pending:
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            # Keep both tasks alive under caller cancellation: cancelling to_thread
-            # would lose the decoder before its blocking work actually finishes.
             for task in (producer, decoder):
                 if task in done:
                     task.result()
@@ -227,5 +226,7 @@ async def decode_speech_audio(
         pipe.finish(abort=True)
         callback.close()
         producer.cancel()
+        # Drop a queued decoder immediately. The pool joins admitted native work.
+        decoder.cancel()
         await settle_before_cancelling(asyncio.gather(producer, decoder, return_exceptions=True))
     return bytes(original)

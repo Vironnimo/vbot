@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from core.agents import AGENT_FORMAT_VERSION
 from core.archive import _purge, _restore, _retention
-from core.archive._operations import stored_path
+from core.archive._operations import private_agent_facts, stored_path
 from core.archive._types import ArchiveEntryDetail, ArchiveListing, ArchivePage
 from core.archive.errors import ArchiveRetentionUnknownError
 from core.projects import PROJECT_FORMAT_VERSION, AgentOverrides
@@ -149,8 +149,10 @@ def _not_restorable_reason(services: ArchiveServices, entry: ArchiveEntry) -> st
     if entry.kind not in _FORMAT_VERSIONS:
         return None
     version = _FORMAT_VERSIONS[entry.kind]
-    records = [entry.facts, *(entry.facts.get("private_agents") or ())]
-    for record in records:
+    members = private_agent_facts(entry)
+    if members is None:
+        return "payload_invalid"
+    for record in (entry.facts, *members):
         recorded = record.get("payload_format")
         if entry.kind == ARCHIVE_KIND_PROJECT and is_convertible_project_version(recorded):
             continue

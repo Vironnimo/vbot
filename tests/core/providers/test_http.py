@@ -680,14 +680,18 @@ async def test_send_persists_one_redacted_trace_of_the_exact_wire_exchange(
         return_value=httpx.Response(
             200,
             content=encode(json.dumps(_COMPLETION).encode()),
-            headers={
-                "Content-Type": "application/json",
-                **encoding_header,
-                "X-Request-Id": "req-001",
-                "X-Debug-Secret": "do-not-leak",
-                "X-Refresh-Token": "refresh-tkn-xxx",
-                "X-Api-Key": "api-key-val",
-            },
+            headers=httpx.Headers(
+                {
+                    "Content-Type": "application/json",
+                    **encoding_header,
+                    "X-Request-Id": "req-001",
+                    "X-Location": "Zürich",
+                    "X-Debug-Secret": "do-not-leak",
+                    "X-Refresh-Token": "refresh-tkn-xxx",
+                    "X-Api-Key": "api-key-val",
+                },
+                encoding="utf-8",
+            ),
         )
     )
 
@@ -729,6 +733,7 @@ async def test_send_persists_one_redacted_trace_of_the_exact_wire_exchange(
         "x-debug-secret": _REDACTED,
     }
     assert response["headers"]["x-refresh-token"] == _REDACTED
+    assert response["headers"]["x-location"] == "Zürich"
     assert response["headers"]["x-api-key"] == _REDACTED
     assert isinstance(trace["duration_ms"], int) and trace["duration_ms"] >= 0
     # The debug context never reaches the Provider-bound payload.

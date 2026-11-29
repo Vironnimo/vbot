@@ -88,7 +88,13 @@ def user_folder_trees(entry: ArchiveEntry) -> tuple[ArchiveTree, ...]:
 
 def may_hold_user_folders(entry: ArchiveEntry) -> bool:
     """Whether the entry may hold folders the user owns rather than copies vBot made."""
-    return entry.kind == ARCHIVE_KIND_FILES or bool(user_folder_trees(entry))
+    # A malformed marker or one naming a missing tree cannot prove that
+    # retention or a bulk purge is allowed to erase the remaining payload.
+    return (
+        entry.kind == ARCHIVE_KIND_FILES
+        or entry.facts.get("user_folders", []) != []
+        or bool(user_folder_trees(entry))
+    )
 
 
 def kept_for_bulk(entry: ArchiveEntry) -> KeptEntry | None:

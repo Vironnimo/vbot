@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
 import json
-import sys
-import types
-import uuid
+import subprocess
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -14,6 +12,12 @@ from core.config_validation import JsonDiagnostic, JsonValidationReport, discove
 from core.extensions._loading import _discover_extension_paths
 from core.utils.config import VBOT_ROOT
 from core.utils.file_status import exists_strict, is_dir_strict
+from core.utils.processes import subprocess_creation_flags
+from core.utils.python_process import python_executable
+
+_VALIDATOR_TIMEOUT = 10.0
+_MAX_REPORT_BYTES = 8 * 1024 * 1024
+_WORKER = Path(__file__).resolve().with_name("_config_validator_worker.py")
 
 
 def validate_extension_documents(
@@ -78,47 +82,71 @@ def validate_extension_documents(
                 reports.append(_failure(manifest, str(error)))
                 continue
             state = data_dir / "extension-data" / candidate.name
+            timed_out: set[str] = set()
             for pattern, entry in validators.items():
                 paths, failures = discover_json_documents(state, pattern)
                 reports.extend(failures)
-                if not paths:
-                    continue
-                namespace = "_vbot_config_" + uuid.uuid4().hex
-                package = types.ModuleType(namespace)
-                package.__path__ = [str(candidate.root_path)]
-                sys.modules[namespace] = package
-                try:
-                    module_name, function = entry.split(":")
-                    validator = getattr(
-                        importlib.import_module(f"{namespace}.{module_name}"), function
-                    )
-                    for path in paths:
-                        try:
-                            report = validator(path)
-                            if (
-                                not isinstance(report, JsonValidationReport)
-                                or report.file_path != path
-                            ):
-                                raise ValueError(
-                                    "Validator must return a JsonValidationReport for its document"
-                                )
-                            reports.append(report)
-                        except Exception as error:
-                            reports.append(
-                                _failure(
-                                    path, f"Extension validator failed ({type(error).__name__})"
-                                )
-                            )
-                except Exception as error:
-                    reports.extend(
-                        _failure(path, f"Cannot load Extension validator ({type(error).__name__})")
-                        for path in paths
-                    )
-                finally:
-                    for name in tuple(sys.modules):
-                        if name == namespace or name.startswith(namespace + "."):
-                            sys.modules.pop(name, None)
+                for path in paths:
+                    if entry in timed_out:
+                        reports.append(_failure(path, "Extension validator timed out earlier"))
+                        continue
+                    try:
+                        reports.append(_validate_document(candidate.root_path, entry, path))
+                    except subprocess.TimeoutExpired:
+                        timed_out.add(entry)
+                        reports.append(_failure(path, "Extension validator timed out"))
     return tuple(reports)
+
+
+def _validate_document(root: Path, entry: str, path: Path) -> JsonValidationReport:
+    try:
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(
+                [
+                    python_executable(),
+                    "-P",
+                    "-B",
+                    str(_WORKER),
+                    str(root.absolute()),
+                    entry,
+                    str(path.absolute()),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                timeout=_VALIDATOR_TIMEOUT,
+                creationflags=subprocess_creation_flags(),
+            )
+            if result.returncode:
+                return _failure(path, "Extension validator exited without a report")
+            output.seek(0)
+            data = output.read(_MAX_REPORT_BYTES + 1)
+        if len(data) <= _MAX_REPORT_BYTES:
+            payload = json.loads(data)
+            match payload:
+                case {"failure": "load"} if len(payload) == 1:
+                    return _failure(path, "Cannot load Extension validator")
+                case {"failure": "validate"} if len(payload) == 1:
+                    return _failure(path, "Extension validator failed")
+                case {"exists": bool() as exists, "diagnostics": list() as items} if (
+                    len(payload) == 2
+                ):
+                    diagnostics: list[JsonDiagnostic] = []
+                    for item in items:
+                        match item:
+                            case [
+                                ("error" | "warning") as severity,
+                                str() as field,
+                                str() as message,
+                                str() as code,
+                            ]:
+                                diagnostics.append(JsonDiagnostic(severity, field, message, code))
+                            case _:
+                                raise ValueError
+                    return JsonValidationReport(path, exists, tuple(diagnostics))
+    except OSError, ValueError, RecursionError:
+        pass
+    return _failure(path, "Extension validator did not return a valid report")
 
 
 def _declarations(value: Any) -> dict[str, str]:

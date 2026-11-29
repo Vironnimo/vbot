@@ -241,7 +241,7 @@ describe('Extension requests', () => {
     });
   });
 
-  it('keeps a sent response when a refresh removes its request first', async () => {
+  it('keeps another owner’s same-id request when the first response settles', async () => {
     vi.useFakeTimers();
     let finishResponse;
     operation.mockImplementation(
@@ -254,13 +254,34 @@ describe('Extension requests', () => {
     type(dialog, 'Name', 'user-answer');
     button(SEND).click();
     await vi.waitFor(() => expect(operation).toHaveBeenCalledOnce());
-    listRequests.mockResolvedValue({ requests: [] });
+    const sibling = {
+      id: 'request',
+      extension: 'other',
+      response_operation: 'reply',
+      kind: 'elicitation',
+      payload: { message: 'other owner', requestedSchema: { properties: {} } },
+    };
+    listRequests.mockResolvedValue({ requests: [sibling] });
     invalidate('mcp', 'pending_inputs');
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    notice.actions[0].onClick();
+    flushSync();
     finishResponse({ answered: true });
     await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(notice.message).toBe(t('extensions.inputWaitingOne'));
+    expect(document.querySelector('[role="dialog"]').textContent).toContain(
+      'other owner',
+    );
+    operation.mockResolvedValue({ answered: true });
+    button(DECLINE).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(operation).toHaveBeenLastCalledWith('other', 'reply', {
+      request_id: 'request',
+      response: { action: 'decline' },
+    });
     closed();
   });
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -134,12 +135,21 @@ async def test_a_started_service_ends_a_window_each_interval(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_history_selects_windows_by_time_and_name_and_skips_torn_lines(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = tmp_path / "performance" / "history"
     _append(directory, _window(DAY, metrics={"a\u2028b": {"count": 1}, "b": {"count": 2}}))
     with (directory / "2026-09-20.jsonl").open("ab") as handle:
+        handle.write(b"decoder-limit\n")
         handle.write(b'{"started_at": "2026-09-20T10:10:00+00:00", "torn": "\xe2\x80')
+    load = json.loads
+
+    def decode(source: str, **kwargs: Any) -> Any:
+        if source == "decoder-limit":
+            raise RecursionError()
+        return load(source, **kwargs)
+
+    monkeypatch.setattr(json, "loads", decode)
     _append(directory, _window(DAY + timedelta(minutes=10)))
     _append(directory, _window(DAY + timedelta(hours=14)))
     service = _service(tmp_path)

@@ -26,6 +26,7 @@ collection pause.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import sys
 import sysconfig
@@ -299,10 +300,11 @@ class LoopMonitor:
         for name, sampler in self._samplers.items():
             try:
                 value = sampler()
+                if not math.isfinite(value):
+                    raise ValueError("Gauge sample was not finite")
+                self._record_gauge(name, value)
             except Exception:
                 self._sampler_failed(name)
-                continue
-            self._record_gauge(name, value)
 
     def _sampler_failed(self, name: str) -> None:
         if name in self._failed_samplers:

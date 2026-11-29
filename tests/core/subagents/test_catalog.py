@@ -46,7 +46,7 @@ def _runtime(
         ),
         projects=SimpleNamespace(
             get=lambda project_id: SimpleNamespace(project_id=project_id, ssh_directory=None),
-            list=lambda: [
+            list=lambda **_options: [
                 SimpleNamespace(project_id=project_id, ssh_directory=None)
                 for project_id in active_teams
             ],
@@ -85,7 +85,9 @@ def test_project_catalog_lists_only_additional_allowed_team_members(
     assert build_subagent_prompt_targets(runtime, agent, "vbot") == []
 
 
-def test_identity_wildcard_catalog_qualifies_project_agents_and_excludes_self() -> None:
+def test_identity_wildcard_catalog_qualifies_project_agents_and_excludes_self(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runtime = _runtime(
         identities=[
             SimpleNamespace(id="main", name="Main", description=""),
@@ -106,6 +108,14 @@ def test_identity_wildcard_catalog_qualifies_project_agents_and_excludes_self() 
     assert [(target.agent_id, target.name, target.description) for target in targets] == [
         ("builder@vbot", "Builder", "Builds features."),
         ("researcher", "Researcher", "Researches sources."),
+    ]
+
+    def unavailable(**_options):
+        raise PermissionError("Project catalog offline")
+
+    monkeypatch.setattr(runtime.projects, "list", unavailable)
+    assert [target.agent_id for target in build_subagent_prompt_targets(runtime, agent, None)] == [
+        "researcher"
     ]
 
 

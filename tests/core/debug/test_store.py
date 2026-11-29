@@ -133,6 +133,7 @@ class TestSaveTrace:
         [
             "unreadable",
             "invalid_json",
+            "decoder_limit",
             "invalid_root",
             "invalid_entry",
             "invalid_timestamp",
@@ -149,6 +150,7 @@ class TestSaveTrace:
         intact = index.read_bytes()
         damaged = {
             "invalid_json": b"[",
+            "decoder_limit": b"decoder-limit",
             "invalid_root": b"{}",
             "invalid_entry": json.dumps([{"trace_id": "invalid"}]).encode(),
             "invalid_timestamp": json.dumps([{"trace_id": TRACE_ID_1, "timestamp": None}]).encode(),
@@ -157,6 +159,12 @@ class TestSaveTrace:
         index.write_bytes(damaged)
         if index_problem == "unreadable":
             deny_access(index)
+        elif index_problem == "decoder_limit":
+
+            def exhausted(_file):
+                raise RecursionError()
+
+            monkeypatch.setattr(store_module.json, "load", exhausted)
 
         assert store.get_traces() == []
         error_type = PermissionError if index_problem == "unreadable" else ValueError

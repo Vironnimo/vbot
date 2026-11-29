@@ -53,15 +53,27 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
   // While any layer is open, the app's Back/Forward close the topmost one
   // (the host sends `layers.close`) instead of leaving the page's place.
   function registerLayer(layer) {
-    const entry = { close: () => layer?.close?.() };
+    if (typeof layer?.close !== 'function') return () => {};
+    const entry = {
+      async close() {
+        try {
+          await layer.close();
+        } catch (error) {
+          // A broken page dialog must not retain the App's navigation layer.
+          release();
+          console.warn('Extension page layer failed to close', error);
+        }
+      },
+    };
     layers.push(entry);
     if (layers.length === 1) notifyLayers();
-    return () => {
+    function release() {
       const index = layers.indexOf(entry);
       if (index < 0) return;
       layers.splice(index, 1);
       if (layers.length === 0) notifyLayers();
-    };
+    }
+    return release;
   }
 
   // Where the app moves on the Back/Forward keys and mouse buttons itself

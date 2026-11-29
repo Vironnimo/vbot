@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -189,7 +190,7 @@ async def test_tool_registration_follows_enabled_configs_not_adapter_liveness(
         hook_calls += 1
 
     service._notify_tool_registration_changed_hook = hook
-    monkeypatch.setattr(service, "_create_adapter", lambda _config: adapter)
+    monkeypatch.setattr(service, "_create_adapter", lambda _config, **_kwargs: adapter)
     try:
         await service.create_channel(make_config(enabled=False))
         assert hook_calls == 0
@@ -472,7 +473,7 @@ async def test_config_changes_persist_off_the_event_loop_before_touching_the_ada
         assert release.wait(timeout=5)
         real_save(config)
 
-    monkeypatch.setattr(service, "_create_adapter", lambda _config: adapter)
+    monkeypatch.setattr(service, "_create_adapter", lambda _config, **_kwargs: adapter)
     monkeypatch.setattr(service._storage, "_save", held_save)
     try:
         enabling = asyncio.create_task(service.enable_channel("tg-assistant"))
@@ -589,6 +590,48 @@ async def test_channel_service_aclose_awaits_adapter_shutdown(
     assert not service.is_running("tg-enabled")
     assert service.has_active_channels() is False
     service.close()
+
+
+@pytest.mark.asyncio
+async def test_overdue_extension_shutdown_releases_the_service_and_fences_the_old_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config("team", platform="matrix")
+    ChannelStorage(tmp_path).save(config)
+    original = BlockingAdapter()
+    replacement = BlockingAdapter()
+    stop_started, release, drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def stop() -> None:
+        stop_started.set()
+        while not release.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await release.wait()
+        drained.set()
+
+    monkeypatch.setattr(original, "stop", stop)
+    service = make_service(tmp_path)
+    adapters = iter((original, replacement))
+    service.register_platform(object(), "matrix", "Matrix", lambda *_: next(adapters))
+    try:
+        service.start()
+        await original.started.wait()
+        service.stop_channel("team")
+        await stop_started.wait()
+        monkeypatch.setattr("core.channels._connections._EXTENSION_STOP_GRACE_SECONDS", 0)
+        await asyncio.wait_for(service.aclose(), timeout=1)
+        assert not drained.is_set()
+        service.start()
+        assert service.is_failed("team")
+        assert not replacement.started.is_set()
+        release.set()
+        await drained.wait()
+        service.start_channel("team")
+        await replacement.started.wait()
+    finally:
+        release.set()
+        await service.aclose()
+        service.close()
 
 
 @pytest.mark.asyncio
@@ -726,3 +769,43 @@ async def test_platform_lifetime_defers_start_drains_and_resumes_saved_channels(
         assert len(created) == 2
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_status_of_a_contributed_channel_survives_a_stuck_or_malformed_denial_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ChannelStorage(tmp_path).save(make_config("team", platform="matrix"))
+    service = make_service(tmp_path)
+    adapter = DeniedAwareAdapter()
+    adapter._denied_chat_log.record(chat_id="room", kind="direct", display_name=None)
+    release = threading.Event()
+    entered = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def blocked() -> list[Any]:
+        loop.call_soon_threadsafe(entered.set)
+        release.wait()
+        return []
+
+    service.register_platform(object(), "matrix", "Matrix", lambda *_: adapter)
+    try:
+        service.start()
+        await adapter.started.wait()
+        assert [entry.chat_id for entry in await service.denied_chats_async("team")] == ["room"]
+        monkeypatch.setattr(adapter, "denied_chats", lambda: [None])
+        assert await service.denied_chats_async("team") == []
+        monkeypatch.setattr(adapter, "denied_chats", blocked)
+
+        async def expire(tasks: set[Any], *, timeout: float) -> tuple[set[Any], set[Any]]:
+            assert timeout > 0
+            await entered.wait()
+            return set(), tasks
+
+        monkeypatch.setattr("core.extensions._callbacks._wait", expire)
+        assert await asyncio.wait_for(service.denied_chats_async("team"), timeout=1) == []
+        assert service.is_running("team")
+    finally:
+        release.set()
+        await service.aclose()
+        service.close()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -33,7 +34,6 @@ from core.chat._run_state import (
 )
 from core.chat._scratch_context import SCRATCH_ANNOUNCED_META_KEY
 from core.chat._tool_epoch import called_tool_names
-from core.chat.events import _close_adapter
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.model_resolution import (
     _model_input_modalities_for_target,
@@ -60,10 +60,12 @@ from core.prompts.pinned_context import (
 )
 from core.prompts.prompts import project_memory_visible
 from core.providers.accounts import ConnectionRef
+from core.providers.adapter import close_inactive_adapter
 from core.sessions import ChatSession, PromptEpoch
 from core.tools.file_state import FileRead
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -397,19 +399,27 @@ class ChatCompactionHost:
                 summary_model_id=summary_model_id,
             )
         except BaseException:
-            if summary_adapter is not None and summary_adapter is not adapter:
-                await _close_adapter(summary_adapter)
-            if adapter is not None:
-                await _close_adapter(adapter)
+            await self._close_manual_adapters(adapter, summary_adapter)
             raise
 
     async def close_manual_request(self, request: ManualCompactionRequest) -> None:
-        await _close_adapter(request.active_adapter)
-        if request.summary_adapter is not request.active_adapter:
-            await _close_adapter(request.summary_adapter)
+        await self._close_manual_adapters(request.active_adapter, request.summary_adapter)
+
+    async def _close_manual_adapters(self, active: Any, summary: Any) -> None:
+        adapters = (active, summary) if active is not summary else (active,)
+        await settle_before_cancelling(
+            asyncio.gather(
+                *(self.close_adapter(adapter) for adapter in adapters if adapter is not None)
+            )
+        )
 
     async def close_adapter(self, adapter: Any) -> None:
-        await _close_adapter(adapter)
+        try:
+            await close_inactive_adapter(adapter)
+        except Exception as error:
+            _LOGGER.warning(
+                "Compaction adapter cleanup failed (error_type=%s)", type(error).__name__
+            )
 
     async def finalize_checkpoint(
         self,

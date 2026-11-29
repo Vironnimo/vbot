@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import subprocess
 import sys
 import threading
 from collections.abc import Iterable, Iterator
@@ -90,14 +91,24 @@ async def test_async_register_completes_before_declarations_apply(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("loader", _LOADERS)
+@pytest.mark.parametrize(
+    ("loader", "waiting_in_cleanup"),
+    [("load", False), ("aload", False), ("load", True)],
+)
 async def test_register_timeout_fails_only_that_extension_and_detaches_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str, waiting_in_cleanup: bool
 ) -> None:
     monkeypatch.setattr(extension_loading, "_ASYNC_REGISTER_TIMEOUT_SECONDS", 0.05)
     root = tmp_path / "extensions"
     marker = tmp_path / "marker.txt"
-    write_extension(root, "hanging", _HANGING_SOURCE)
+    source = _HANGING_SOURCE
+    if waiting_in_cleanup:
+        source = source.replace("async def register(api):", "async def background():") + (
+            "async def register(api):\n"
+            "    asyncio.create_task(background())\n"
+            "    await asyncio.sleep(0)\n"
+        )
+    write_extension(root, "hanging", source)
     write_extension(root, "healthy", marker_source(marker, "healthy"))
 
     registry = await _load(loader, root)
@@ -110,11 +121,63 @@ async def test_register_timeout_fails_only_that_extension_and_detaches_it(
         # running detached instead of holding the load.
         assert await asyncio.to_thread(module.cancelled.wait, 1)
         assert not module.finished.is_set()
+        again = await _load(loader, root)
+        assert record(again, "hanging").status == "failed"
+        assert sys.modules["vbot_ext.hanging"] is module
         await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
         assert marker_lines(marker) == ["healthy"]
     finally:
         module.release.set()
     assert await asyncio.to_thread(module.finished.wait, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("loader", "phase"), [("load", "import"), ("aload", "register")])
+async def test_stalled_sync_registration_releases_loader_and_can_be_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str, phase: str
+) -> None:
+    monkeypatch.setattr(extension_loading, "_SYNC_REGISTER_TIMEOUT_SECONDS", 0.1)
+    root = tmp_path / "extensions"
+    release = threading.Event()
+    workers: list[threading.Thread] = []
+    bridge = ModuleType("sync_registration_probe")
+
+    def block(at: str) -> None:
+        if at == phase:
+            workers.append(threading.current_thread())
+            release.wait()
+
+    bridge.__dict__["block"] = block
+    monkeypatch.setitem(sys.modules, bridge.__name__, bridge)
+    write_extension(
+        root,
+        "a_slow",
+        "from sync_registration_probe import block\n"
+        "block('import')\n"
+        "def register(api):\n    block('register')\n    return late()\n"
+        "async def late():\n    raise AssertionError('abandoned registration ran')\n",
+    )
+    marker = tmp_path / "healthy.txt"
+    write_extension(root, "z_healthy", marker_source(marker, "healthy"))
+    try:
+        registry = await _load(loader, root)
+        assert record(registry, "a_slow").status == "failed"
+        await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
+        assert marker_lines(marker) == ["healthy"]
+        extension_loading.purge_extension_modules()
+        again = await _load(loader, root)
+        assert record(again, "a_slow").status == "failed"
+        assert len(workers) == 1
+    finally:
+        release.set()
+        for worker in workers:
+            await asyncio.to_thread(worker.join, 2)
+    assert not workers[0].is_alive()
+    write_extension(root, "a_slow", marker_source(marker, "repaired"))
+    repaired = await _load(loader, root)
+    assert record(repaired, "a_slow").status == "loaded"
+    await repaired.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
+    assert marker_lines(marker) == ["healthy", "repaired", "healthy"]
 
 
 @pytest.mark.asyncio
@@ -580,6 +643,55 @@ def test_lifecycle_handlers_fire_in_load_order_and_fail_open(
     )
 
 
+def test_blocked_sync_shutdown_callback_allows_normal_process_exit(tmp_path: Path) -> None:
+    write_extension(
+        tmp_path,
+        "blocked",
+        "from threading import Event\n"
+        "def register(api):\n"
+        "    def shutdown():\n"
+        "        api.get_config()['enter']()\n"
+        "        Event().wait()\n"
+        "    api.on_shutdown(shutdown)\n",
+    )
+    # asyncio.Runner drains tasks and Python joins ordinary executor workers.
+    # Only a real child process tests both boundaries with the callback still blocked.
+    script = """
+import asyncio
+import sys
+from contextvars import ContextVar
+from pathlib import Path
+from threading import Event
+from core.extensions import ExtensionRegistry, _callbacks
+
+entered = Event()
+context = ContextVar("shutdown_context")
+context.set("serving")
+
+def enter():
+    assert context.get() == "serving"
+    entered.set()
+
+async def expire_on_entry(tasks, *, timeout):
+    await asyncio.to_thread(entered.wait)
+    return await asyncio.wait(tasks, timeout=0)
+
+_callbacks._wait = expire_on_entry
+registry = ExtensionRegistry.load(Path(sys.argv[1]), config_provider=lambda _: {"enter": enter})
+registry.fire_shutdown_blocking()
+assert entered.is_set()
+print("shutdown returned")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert "shutdown returned" in child.stdout
+
+
 @pytest.mark.asyncio
 async def test_cancelling_lifecycle_caller_cancels_the_active_callback(tmp_path: Path) -> None:
     root = tmp_path / "extensions"
@@ -643,19 +755,21 @@ async def test_timed_out_callback_rejects_owner_until_its_work_settles(
     registry = await ExtensionRegistry.aload(root)
     module = sys.modules["vbot_ext.stuck_owner"]
     module.__dict__["loop"] = asyncio.get_running_loop()
+    expire_startup = True
 
     async def wait_for_callback(
         tasks: Iterable[asyncio.Task[Any]], *, timeout: float | None = None
     ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
-        if timeout is not None:
+        nonlocal expire_startup
+        if expire_startup and timeout is not None:
             # Expire only after the handler entered; thread startup speed does
             # not decide whether this test exercises detachment or admission.
             await module.entered.wait()
             timeout = 0
+            expire_startup = False
         return await asyncio.wait(tasks, timeout=timeout)
 
     monkeypatch.setattr(extension_callbacks, "_wait", wait_for_callback)
-    before = set(extension_callbacks._detached_tasks)
     startup = asyncio.create_task(registry.fire_startup())
     try:
         await module.entered.wait()
@@ -665,7 +779,6 @@ async def test_timed_out_callback_rejects_owner_until_its_work_settles(
     finally:
         module.release.set()
         await startup
-        detached = extension_callbacks._detached_tasks - before
-        await asyncio.gather(*detached, return_exceptions=True)
+        await extension_callbacks.wait_for_extension_callbacks("stuck_owner")
     await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
     assert module.calls == ["hook"]

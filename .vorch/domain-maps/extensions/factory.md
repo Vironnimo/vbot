@@ -65,6 +65,8 @@ A Job's `schedule` or `webhook` that queues Job Runs automatically; Cron owns sc
 - `before_model_request` refuses calls on runs already in a final state (`done`, `failed`, `cancelled`).
 - `job_run.reply` sends an operator message directly into the run's canonical Session (`TemporaryRunInput("continuation", ...)`), transitioning `needs_attention` or `failed` runs back to `running` (`done` and `cancelled` runs cannot be resumed). `job_run.cancel` marks the run `cancelled` and arranges closure of its active `fjob.*` group. Completion callbacks can acquire the service lock during closure, which continues if the caller stops waiting. `job_run.dismiss` acknowledges a `failed` run to clear it from Needs Attention and the page badge.
 - The Leader's `factory_jobs` Tool supports `list`, `get`, `create`, `update`, `delete`, `trigger`, `runs` (with optional `state` filter), `cancel`, and `reply`.
+- An unreadable saved Job or trigger leaves its existing host triggers intact and allows reconciliation for other Jobs. A rejected individual schedule leaves the other triggers eligible. An unavailable Cron catalog leaves Factory jobs and manual execution available. Trigger sync retries from the current inventory after 30 seconds under the Factory lock and prunes delivery receipts only after a successful read.
+- A transient storage failure while scheduling queued work retains the scheduling request and rechecks durable admission state after 30 seconds.
 - On startup, `reconcile` marks any persisted `running` Job Run whose host Run is no longer live as `failed` ("Interrupted by server restart.").
 
 ## Public `factory` Tool

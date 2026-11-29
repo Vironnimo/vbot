@@ -282,8 +282,14 @@ def load_tls_context(cert: str, key: str) -> ssl.SSLContext:
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+
+    def refuse_password_prompt() -> str:
+        raise AccessConfigError(
+            "Direct TLS needs a private key that can be loaded without a password"
+        )
+
     try:
-        context.load_cert_chain(cert, key)
+        context.load_cert_chain(cert, key, password=refuse_password_prompt)
     except FileNotFoundError as exc:
         raise AccessConfigError(
             f"The TLS certificate or key file does not exist: {exc.filename or cert}"

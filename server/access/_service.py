@@ -25,11 +25,12 @@ from core.access.devices import (
     new_device,
     normalize_device_name,
     parse_device_token,
+    with_ticket_browsers,
 )
 from core.access.local_token import is_local_access_token
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
-from core.utils.workers import OrderedWorker
+from core.utils.workers import OrderedWorker, cancel_and_wait
 from server.access._connections import LiveConnections
 from server.access._limits import RateLimit, RefusalLog, SlidingWindow
 from server.access._pairing import (
@@ -53,6 +54,7 @@ from server.access._rules import (
 _LOGGER = get_logger("server.access")
 # Device store writes run in submission order, off the Event Loop.
 _DEVICE_WRITES = OrderedWorker(name="access-devices")
+_DEVICE_RECHECK_SECONDS = 30.0
 
 AUTH_REQUIRED = "auth_required"
 ACCESS_DENIED = "access_denied"
@@ -173,6 +175,7 @@ class AccessService:
         self._webhook_failures = SlidingWindow(20, 600, clock=clock)
         self._refusals: RefusalLog | None = None
         self._background: set[asyncio.Future[Any]] = set()
+        self._store_watch: asyncio.Task[None] | None = None
         self._flush_pending = False
         self._on_change: Callable[[], None] | None = None
 
@@ -188,6 +191,9 @@ class AccessService:
         store = DeviceStore(data_dir)
         await _DEVICE_WRITES.call_async(store.load)
         self._store = store
+        self._store_watch = asyncio.create_task(
+            self._watch_store(store), name="access-device-recovery"
+        )
         if not store.available:
             _LOGGER.warning(
                 "Device store unavailable; no paired device can sign in until it is repaired "
@@ -200,6 +206,9 @@ class AccessService:
 
     async def close(self) -> None:
         """Persist pending removals and remembered uses at shutdown."""
+        if self._store_watch is not None:
+            await cancel_and_wait(self._store_watch)
+            self._store_watch = None
         for task in list(self._background):
             await asyncio.gather(task, return_exceptions=True)
         store = self._store
@@ -208,6 +217,18 @@ class AccessService:
                 await _DEVICE_WRITES.call_async(store.flush_usage)
             except (DeviceStoreUnavailableError, OSError) as exc:
                 _LOGGER.warning("Writing pending device state failed (error=%s)", exc)
+
+    async def _watch_store(self, store: DeviceStore) -> None:
+        while True:
+            await asyncio.sleep(_DEVICE_RECHECK_SECONDS)
+            if store.available:
+                continue
+            expired = await _DEVICE_WRITES.call_async(lambda: store.recover(now=self._utc_now()))
+            if expired is not None:
+                self._withdraw_approvals(expired)
+                self.connections.revoke(expired)
+                _LOGGER.info("Device store available again (path=%s)", store.path)
+                self._changed()
 
     # Request path ------------------------------------------------------------
 
@@ -605,7 +626,7 @@ class AccessService:
             for device_id in device_ids
         ):
             raise AccessError(DEVICE_NOT_FOUND, "No device has this id", status=404)
-        targets = _with_ticket_browsers(store.devices(), device_ids, spare=spare)
+        targets = with_ticket_browsers(store.devices(), device_ids, spare=spare)
         # What these devices approved but nobody claimed yet goes with them, before
         # the store write lets anything else run.
         self._withdraw_approvals(set(targets))
@@ -613,7 +634,7 @@ class AccessService:
         def remove() -> list[Device]:
             # Earlier admitted creations may still be writing. Expand the cascade
             # on the same ordered worker as removal, after those creations settle.
-            targets[:] = _with_ticket_browsers(store.devices(), device_ids, spare=spare)
+            targets[:] = with_ticket_browsers(store.devices(), device_ids, spare=spare)
             return store.remove(targets)
 
         try:
@@ -723,7 +744,7 @@ class AccessService:
                 if (device := store.get(device_id)) is not None
                 and self._utc_now() - device.last_used_at > DEVICE_IDLE_EXPIRY
             ]
-            targets[:] = _with_ticket_browsers(store.devices(), expired, spare=frozenset())
+            targets[:] = with_ticket_browsers(store.devices(), expired, spare=frozenset())
             return store.remove(targets)
 
         try:
@@ -823,26 +844,6 @@ def _ticket_next(value: Any) -> str:
             "no scheme, host, fragment, '//' or backslash",
         )
     return value
-
-
-def _with_ticket_browsers(
-    devices: list[Device], device_ids: list[str], *, spare: frozenset[str]
-) -> list[str]:
-    """``device_ids`` plus every ticket-created device they issued, transitively."""
-    targets = list(dict.fromkeys(device_ids))
-    issuers = set(targets)
-    while issuers:
-        issued = [
-            device.id
-            for device in devices
-            if device.via == "ticket"
-            and device.approved_by in issuers
-            and device.id not in targets
-            and device.id not in spare
-        ]
-        targets.extend(issued)
-        issuers = set(issued)
-    return targets
 
 
 def _require_signed_in(principal: Principal) -> None:

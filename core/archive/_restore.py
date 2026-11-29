@@ -27,6 +27,7 @@ from core.archive._operations import (
     cleanup_currents,
     cleanup_session_secrets,
     holds_agent_id_grants,
+    private_agent_facts,
     private_agent_ids,
     prune_empty_parents,
     reroot_agents,
@@ -254,11 +255,14 @@ def follow_up(services: ArchiveServices, entry: ArchiveEntry) -> tuple[str, ...]
     facts = entry.facts
     grant_agent_ids: tuple[str, ...] = ()
     if entry.kind == ARCHIVE_KIND_AGENT:
+        members = private_agent_facts(entry)
+        if members is None:
+            raise ArchiveNotRestorableError(
+                entry.entry_id,
+                [RestoreProblem("payload_invalid", _PAYLOAD_PROBLEMS["payload_invalid"])],
+            )
         positions = [(target, facts.get("roster_index"))]
-        positions.extend(
-            (member["agent_id"], member.get("roster_index"))
-            for member in facts.get("private_agents") or ()
-        )
+        positions.extend((member["agent_id"], member.get("roster_index")) for member in members)
         # Insert earlier slots first: moving a preceding private member later
         # would shift an already placed owner and change the Chat Agent order.
         for agent_id, index in sorted(
@@ -504,6 +508,9 @@ def _plan(services: ArchiveServices, entry: ArchiveEntry, target_id: str | None)
     if entry.state != ARCHIVE_STATE_ARCHIVED:
         # Whatever else the check finds belongs to the operation that holds the entry.
         _block_busy(entry, findings)
+        return _Plan(_checked(entry, target, findings), entry)
+    if private_agent_facts(entry) is None:
+        _payload_problem("payload_invalid", findings)
         return _Plan(_checked(entry, target, findings), entry)
     if entry.facts.get(SESSION_SECRETS_PENDING) is True:
         if any(

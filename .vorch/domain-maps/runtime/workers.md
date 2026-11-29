@@ -10,6 +10,8 @@ Blocking in-process work crosses named `BoundedWorkerPool` boundaries from `core
 
 Both worker types wait for successful submission before executing the callable. A transient OS refusal to start a thread leaves a rejected mutation unapplied when the next submission succeeds.
 
+`submit_guarded` exposes the admitted worker's completion future to owners that can stop waiting independently. Extension callbacks use a bounded daemon executor. A timed-out synchronous callback keeps its owner and pool permits until it finishes, while an Event Loop and the Python process can finish shutdown with that callback still blocked.
+
 An `OrderedWorker` from the same module is the single-thread variant for owners whose writes must land in submission order (full-document snapshots written by a scheduler and by operator edits, trace publication before cleanup): `call` blocks a synchronous caller, `call_async` awaits without blocking the loop, `hand_off` queues without waiting up to a caller-given limit, and `drain` waits for everything submitted; a submitted operation always runs, and a cancelled `call_async` caller waits until it has settled. It records only `worker_pool.<name>.run`.
 
 ## Settling on cancellation

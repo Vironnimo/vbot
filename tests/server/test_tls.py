@@ -133,12 +133,21 @@ def test_one_listener_serves_https_and_plain_http_and_reloads_its_certificate(
 ) -> None:
     cert, key = _write_certificate(tmp_path, serial=1)
     renewed = tmp_path / "renewed.pem"
+    # An atomic renewal can preserve both timestamps and PEM file lengths.
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    replacements = _write_certificate(replacement, serial=2)
+    for path in (cert, key, *replacements):
+        pem = Path(path)
+        pem.write_bytes(pem.read_bytes().ljust(2048, b"\n"))
+        os.utime(pem, ns=(1_700_000_000_000_000_000,) * 2)
     holder = TlsContextHolder(cert, key)
 
     async def scenario() -> list[tuple[str, int | None]]:
         async with _serving(holder) as (_server, port):
             served = [await _get(port, None), await _get(port, _trusting(cert))]
-            _write_certificate(tmp_path, serial=2)
+            for fresh, current in zip(replacements, (cert, key), strict=True):
+                os.replace(fresh, current)
             renewed.write_bytes(Path(cert).read_bytes())
             assert holder.reload_if_changed() is True
             assert holder.reload_if_changed() is False
@@ -295,6 +304,23 @@ def test_shutdown_finishes_responses_without_waiting_for_idle_connections(
 
 def test_a_missing_or_broken_certificate_refuses_the_start(tmp_path: Path) -> None:
     cert, key = _write_certificate(tmp_path, serial=1)
+    holder = TlsContextHolder(cert, key)
+    original = holder.context
+    raw_key = Path(key).read_bytes()
+    private = serialization.load_pem_private_key(raw_key, password=None)
+    Path(key).write_bytes(
+        private.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"test-only"),
+        )
+    )
+    with pytest.raises(AccessConfigError, match="without a password"):
+        TlsContextHolder(cert, key)
+    assert not holder.reload_if_changed() and holder.context is original
+    Path(key).write_bytes(raw_key)
+    _move_file_times(Path(cert), Path(key), 2)
+    assert holder.reload_if_changed()
     Path(cert).write_text("not a certificate", encoding="utf-8")
 
     with pytest.raises(AccessConfigError, match="could not be loaded"):

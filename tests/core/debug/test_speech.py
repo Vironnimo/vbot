@@ -126,17 +126,22 @@ async def test_retention_removes_oldest_audio_and_results_and_applies_a_smaller_
 async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
     tmp_path: Path, deny_access: Any
 ) -> None:
-    settings = {"enabled": True, "speech_recording_limit": 1}
+    settings = {"enabled": True, "speech_recording_limit": 2}
     store = SpeechDebugStore(tmp_path, lambda: settings)
     capture = store.begin(b"keep this audio", "audio/wav")
     assert capture is not None
     capture.finish("first", None)
     recording_id = (await store.list_async())[0]["recording_id"]
     directory = DataDirectoryLayout(tmp_path).debug / "speech"
+    healthy = store.begin(b"healthy audio", "audio/wav")
+    assert healthy is not None
+    healthy.finish("healthy", None)
+    await store.list_async()
     deny_access(directory / f"{recording_id}.json")
     capture = store.begin(b"new audio", "audio/wav")
     assert capture is not None
     capture.finish("second", None)
+    assert [record["text"] for record in await store.list_async()] == ["healthy"]
     with pytest.raises(PermissionError):
-        await store.list_async()
+        await store.prune_async()
     assert (directory / f"{recording_id}.audio").read_bytes() == b"keep this audio"

@@ -88,6 +88,11 @@ def test_invalid_money_is_not_reported_as_real(value):
         ({"input_tokens": 2}, {"input": 1}, "missing_usage"),
         ({"input_tokens": 2, "output_tokens": 1}, {}, "missing_price"),
         (
+            {"input_tokens": 2_000_000, "output_tokens": 1},
+            {"input": 1e308, "output": 1},
+            "missing_price",
+        ),
+        (
             {"input_tokens": 2, "output_tokens": 1, "cache_read_tokens": 1},
             {"input": 1, "output": 1},
             "missing_bucket_price",

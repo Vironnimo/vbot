@@ -5,6 +5,7 @@ This is an internal part of the existing Service catalog, not another registry.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import json
@@ -16,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from jsonschema import Draft202012Validator
+
+from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
     from core.extensions._declarations import (
@@ -38,15 +41,23 @@ def qualified_name(owner: str, name: str) -> str:
     return f"extension:{quote(owner, safe='')}:{name}"
 
 
-def detached_json(value: Any, *, limit: int = 256 * 1024) -> Any:
+def detached_json(value: Any, *, limit: int | None = 256 * 1024) -> Any:
     try:
         encoded = json.dumps(value, allow_nan=False, ensure_ascii=False)
-        if len(encoded.encode("utf-8")) > limit:
+        size = len(encoded.encode("utf-8"))
+        if limit is not None and size > limit:
             raise ValueError("JSON exceeds its size limit")
         # Reject Python-only values, including tuple values and non-string keys,
         # by returning the actual JSON representation used across the bridge.
         return json.loads(encoded)
-    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
+    except (
+        TypeError,
+        ValueError,
+        UnicodeError,
+        RecursionError,
+        SystemExit,
+        asyncio.CancelledError,
+    ) as exc:
         raise ValueError("Expected bounded finite UTF-8 JSON") from exc
 
 
@@ -75,7 +86,7 @@ def parameter_schema(value: object) -> dict[str, Any]:
 def description_text(value: object) -> str:
     if not isinstance(value, str) or len(value) > 2000:
         raise ValueError("Service and resource descriptions must be text up to 2000 characters")
-    return value
+    return replace_lone_surrogates(value)
 
 
 def guarded_handler(
