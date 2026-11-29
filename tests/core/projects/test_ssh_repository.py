@@ -17,6 +17,7 @@ from core.computers.ssh import SshDirectory
 from core.projects import _ssh_repository
 from core.projects._ssh_repository import SshProjectSources
 from core.projects.projects import SshProjectAccessError
+from core.projects.sources.opencode import OpenCodeAdapter
 from core.projects.store import ProjectStore
 from core.utils.ssh_authority import ssh_work_scope
 from tests.core.projects.ssh_repository_support import Files
@@ -39,6 +40,8 @@ def test_snapshot_materializes_only_repo_inputs(
                     "agent": {
                         "a": {"prompt": "{file:~/.config/x}"},
                         "b": {"prompt": "{file:src/good}"},
+                        "dot": {"prompt": "{file:src/good.}"},
+                        "slash": {"prompt": r"{file:src\good}"},
                     }
                 }
             ).encode(),
@@ -54,6 +57,19 @@ def test_snapshot_materializes_only_repo_inputs(
             ".agents/skills/loop": ".agents/skills",
         }
     )
+    unusual_names = ["aux.md", "notes:v2.md", "x?.md", "name.", "dir./child"]
+    if not windows:
+        for name in unusual_names:
+            files.files[f".agents/skills/x/{name}"] = name.encode()
+        files.files["src/aux.md"] = b"referenced"
+        files.files["src/good."] = b"dot file"
+        files.files[r"src\good"] = b"literal slash"
+        files.files[r"src/ref\notes"] = b"literal backslash"
+        files.files[".codex/config.toml"] = (
+            b"[agents.mine]\nconfig_file='../src/aux.md'\n"
+            b"[agents.second]\nconfig_file='../src/ref\\notes'"
+        )
+        files.files[".agents/skills/x/name"] = b"keep"
     monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
     data = tmp_path / "real"
     data.mkdir()
@@ -65,8 +81,32 @@ def test_snapshot_materializes_only_repo_inputs(
     assert (root / "CLAUDE.md").read_bytes() == b"hello"
     assert (root / "AGENTS.md").read_bytes() == b"hello"
     assert (root / "src/good").read_bytes() == b"read me"
+    profiles = {agent.display_name: agent for agent in OpenCodeAdapter().scan(root)}
+    assert profiles["b"].body == "read me"
+    if windows or os.name == "nt":
+        assert profiles["dot"].unavailable_reason
+    else:
+        assert profiles["dot"].body == "dot file"
+    if windows:
+        assert profiles["slash"].body == "read me"
+    elif os.name == "nt":
+        assert profiles["slash"].unavailable_reason
+    else:
+        assert profiles["slash"].body == "literal slash"
     assert not (root / "outside").exists()
     assert not (root / ".agents/skills/loop").exists()
+    if not windows:
+        skill = root / ".agents/skills/x"
+        assert (skill / "SKILL.md").read_bytes() == b"one"
+        assert (skill / "name").read_bytes() == b"keep"
+        if os.name == "nt":
+            assert {p.name for p in skill.iterdir()} == {"SKILL.md", "name"}
+            assert {p.name for p in (root / "src").iterdir()} == {"good"}
+        else:
+            for name in unusual_names:
+                assert (skill / name).read_bytes() == name.encode()
+            assert (root / "src/aux.md").read_bytes() == b"referenced"
+            assert (root / r"src/ref\notes").read_bytes() == b"literal backslash"
     assert all(path.startswith(directory.path + "/") for path in files.reads)
     assert cache.source_path(directory, (root / "src/good").resolve()) == directory.resolve(
         "src/good"

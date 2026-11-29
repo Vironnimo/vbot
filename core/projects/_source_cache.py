@@ -74,9 +74,16 @@ def _release_workspace(marker: BinaryIO, temp: TemporaryDirectory[str]) -> None:
 class Snapshot:
     """Keep both the immutable directory and its process lease alive for all readers."""
 
-    def __init__(self, workspace: SnapshotWorkspace, temporary: TemporaryDirectory[str]) -> None:
+    def __init__(
+        self,
+        workspace: SnapshotWorkspace,
+        temporary: TemporaryDirectory[str],
+        *,
+        windows_target: bool,
+    ) -> None:
         self.workspace = workspace
         self.temporary = temporary
+        self.windows_target = windows_target
 
     def path(self) -> SnapshotPath:
         path = SnapshotPath(self.temporary.name) / "repository"

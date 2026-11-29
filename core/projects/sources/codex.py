@@ -84,9 +84,11 @@ class CodexAdapter:
                     if not isinstance(role, dict):
                         continue  # Collection limits are not Agent definitions.
                     raw_path = reading.string(role, "config_file")
-                    path = (config_path.parent / raw_path).resolve() if raw_path else config_path
-                    if not path.is_relative_to(root.resolve()):
-                        raise reading.SourceError("Agent config_file is outside the repository.")
+                    path = (
+                        reading.repository_reference(root, config_path, raw_path)
+                        if raw_path
+                        else config_path
+                    )
                     fields = tomllib.loads(reading.read_text(path)) if raw_path else {}
                     fields = {
                         **fields,

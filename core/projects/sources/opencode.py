@@ -123,9 +123,7 @@ class OpenCodeAdapter:
                 body = reading.string(fields, "prompt")
                 references: tuple[Path, ...] = ()
                 if body.startswith("{file:") and body.endswith("}"):
-                    reference = (path.parent / body[6:-1]).resolve()
-                    if not reference.is_relative_to(root.resolve()):
-                        raise reading.SourceError("Prompt file is outside the repository.")
+                    reference = reading.repository_reference(root, path, body[6:-1])
                     body = reading.read_text(reference)
                     references = (reference,)
                 converted = self._convert(path, name, fields, body, global_fields)

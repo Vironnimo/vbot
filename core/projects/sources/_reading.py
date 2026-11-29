@@ -8,6 +8,7 @@ from typing import Any
 
 import yaml
 
+from core.projects._source_cache import SnapshotPath
 from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 
 MAX_SOURCE_BYTES = 128 * 1024
@@ -15,6 +16,22 @@ MAX_SOURCE_BYTES = 128 * 1024
 
 class SourceError(ValueError):
     """A source cannot safely supply runtime configuration."""
+
+
+def repository_reference(root: Path, config: Path, name: str) -> Path:
+    reference: Path
+    if isinstance(root, SnapshotPath) and root.snapshot is not None:
+        from core.projects._ssh_repository import relative_reference
+
+        relative = relative_reference(
+            config.relative_to(root).as_posix(), name, windows_target=root.snapshot.windows_target
+        )
+        reference = (root / relative).resolve()
+    else:
+        reference = (config.parent / name).resolve()
+    if not reference.is_relative_to(root.resolve()):
+        raise SourceError("Source reference is outside the repository.")
+    return reference
 
 
 def is_source_file(folder: Path, path: Path) -> bool:

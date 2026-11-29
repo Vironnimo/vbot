@@ -58,18 +58,28 @@ def require_source_access(directory: SshDirectory | None) -> None:
         raise SshProjectAccessError("This request cannot use an SSH Project.") from error
 
 
-def relative_input(value: object) -> str:
-    if not isinstance(value, str) or not value or "\\" in value:
+def relative_input(value: object, *, portable: bool = True) -> str:
+    if not isinstance(value, str) or not value or "\0" in value or (portable and "\\" in value):
         raise ValueError("SSH Project inputs require a repository-relative path using '/'.")
     path = PurePosixPath(value)
     if (
         path.is_absolute()
         or not path.parts
         or path.parts[0].startswith("~")
-        or any(part == ".." or is_reserved_name(part) for part in path.parts)
+        or any(part == ".." or (portable and is_reserved_name(part)) for part in path.parts)
     ):
         raise ValueError(f"Invalid SSH Project input path: {value!r}")
     return path.as_posix()
+
+
+def relative_reference(config: str, reference: str, *, windows_target: bool) -> str:
+    """Use the same remote spelling when staging a reference and when a parser opens it."""
+    if windows_target:
+        reference = reference.replace("\\", "/")
+    if reference.startswith("~"):
+        raise ValueError("SSH Project references must be relative to the repository.")
+    relative = posixpath.normpath(posixpath.join(posixpath.dirname(config), reference))
+    return relative_input(relative, portable=os.name == "nt" or windows_target)
 
 
 class SshProjectSources:
@@ -182,7 +192,9 @@ class SshProjectSources:
                         raise OSError("The SSH Project store has closed.")
                     snapshot = self._versions.get(version)
                     if snapshot is None:
-                        snapshot = Snapshot(workspace, temporary)
+                        snapshot = Snapshot(
+                            workspace, temporary, windows_target=directory.platform == "windows"
+                        )
                         self._versions[version] = snapshot
                     self._latest[key] = snapshot
                     self._latest.move_to_end(key)
@@ -209,6 +221,7 @@ class _RepositoryReader:
         self.missing: set[str] = set()
         self.size = 0
         self.canonical_root = self.files.realpath(directory.path).rstrip("/") or "/"
+        self.windows_names = os.name == "nt" or directory.platform == "windows"
 
     def copy_inputs(self, names: Sequence[str], folders: Sequence[str]) -> None:
         from core.projects.sources.markdown import CLAUDE_SETTINGS_FILES
@@ -224,11 +237,12 @@ class _RepositoryReader:
             self._copy(name, tree=False)
         for folder in folders:
             self._copy(folder, tree=True)
-        for name in _referenced_files(self.stage):
+        for name in _referenced_files(
+            self.stage, windows_target=self.directory.platform == "windows"
+        ):
             self._copy(name, tree=False)
 
     def _copy(self, name: str, *, tree: bool, ancestors: tuple[str, ...] = ()) -> None:
-        name = relative_input(name)
         if name in self.missing:
             return
         key = os.path.normcase(name)
@@ -281,9 +295,13 @@ class _RepositoryReader:
                 if truncated:
                     raise OSError("SSH Project configuration exceeds its file count limit.")
                 for child, _ in sorted(entries, key=lambda item: item[0]):
-                    if "/" in child or relative_input(child) != child:
-                        raise OSError("The SSH host returned an invalid directory entry.")
-                    self._copy(f"{name}/{child}", tree=True, ancestors=(*ancestors, normalized))
+                    # SFTP supplies a single basename. Preserve existing POSIX
+                    # names unless a Windows path would alias or reject them.
+                    child_name = f"{name}/{child}"
+                    if self.windows_names and is_reserved_name(child):
+                        self.missing.add(child_name)
+                        continue
+                    self._copy(child_name, tree=True, ancestors=(*ancestors, normalized))
         elif stat.S_ISREG(attributes.mode):
             if attributes.size > min(_MAX_FILE, _MAX_BYTES - self.size):
                 raise OSError(f"SSH Project configuration exceeds the size limit at {name}.")
@@ -294,7 +312,7 @@ class _RepositoryReader:
             self.digest.update(b"F" + hashlib.sha256(data).digest())
 
 
-def _referenced_files(stage: Path) -> Iterator[str]:
+def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[str]:
     """Copy repository-relative definitions the two configuration formats reference."""
     from core.projects.sources._reading import json_object
     from core.projects.sources.opencode import CONFIG_FILES
@@ -329,12 +347,9 @@ def _referenced_files(stage: Path) -> Iterator[str]:
             continue
         for reference in references:
             if isinstance(reference, str) and reference:
-                relative = posixpath.normpath(posixpath.join(posixpath.dirname(name), reference))
                 try:
                     # References have their own adapters and findings. A malformed
                     # optional definition cannot veto the rest of the Project.
-                    if reference.startswith("~"):
-                        continue
-                    yield relative_input(relative)
+                    yield relative_reference(name, reference, windows_target=windows_target)
                 except ValueError:
                     continue
