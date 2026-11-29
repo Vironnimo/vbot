@@ -14,6 +14,7 @@ import stat
 import tomllib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -80,6 +81,21 @@ def relative_reference(config: str, reference: str, *, windows_target: bool) -> 
         raise ValueError("SSH Project references must be relative to the repository.")
     relative = posixpath.normpath(posixpath.join(posixpath.dirname(config), reference))
     return relative_input(relative, portable=os.name == "nt" or windows_target)
+
+
+async def ssh_rule_sources_changed(paths: Sequence[Path]) -> bool:
+    """Check each SSH repository supplying the Agent's rules once at the decision boundary."""
+    from core.projects._resolution_context import _RESOLUTION_WORKERS
+
+    selections: dict[Snapshot, set[str]] = {}
+    for path in paths:
+        if isinstance(path, SnapshotPath) and (snapshot := path.snapshot) is not None:
+            relative = path.relative_to(snapshot.path()).as_posix()
+            selections.setdefault(snapshot, set()).add(relative)
+    for snapshot, names in selections.items():
+        if await _RESOLUTION_WORKERS.run(snapshot.rule_sources_changed, names):
+            return True
+    return False
 
 
 class SshProjectSources:
@@ -185,7 +201,7 @@ class SshProjectSources:
                 stage.mkdir()
                 with directory.sftp() as files:
                     reader = _RepositoryReader(files, directory, stage)
-                    reader.copy_inputs(key[1], key[2])
+                    rule_sources_changed = reader.copy_inputs(key[1], key[2])
                 version = reader.digest.hexdigest()
                 with self._lock:
                     if self._closed:
@@ -193,7 +209,10 @@ class SshProjectSources:
                     snapshot = self._versions.get(version)
                     if snapshot is None:
                         snapshot = Snapshot(
-                            workspace, temporary, windows_target=directory.platform == "windows"
+                            workspace,
+                            temporary,
+                            windows_target=directory.platform == "windows",
+                            rule_sources_changed=rule_sources_changed,
                         )
                         self._versions[version] = snapshot
                     self._latest[key] = snapshot
@@ -212,18 +231,21 @@ class SshProjectSources:
 
 
 class _RepositoryReader:
-    def __init__(self, files: SftpClient, directory: SshDirectory, stage: Path) -> None:
+    def __init__(self, files: SftpClient, directory: SshDirectory, stage: Path | None) -> None:
         self.files = files
         self.directory = directory
         self.stage = stage
         self.digest = hashlib.sha256(repr(directory).encode())
         self.entries: dict[str, str] = {}
+        self.fingerprints: dict[str, bytes] = {}
         self.missing: set[str] = set()
         self.size = 0
         self.canonical_root = self.files.realpath(directory.path).rstrip("/") or "/"
         self.windows_names = os.name == "nt" or directory.platform == "windows"
 
-    def copy_inputs(self, names: Sequence[str], folders: Sequence[str]) -> None:
+    def copy_inputs(
+        self, names: Sequence[str], folders: Sequence[str]
+    ) -> Callable[[set[str]], bool]:
         from core.projects.sources.markdown import CLAUDE_SETTINGS_FILES
 
         # Check the configured root even when none of its optional files exist:
@@ -237,10 +259,13 @@ class _RepositoryReader:
             self._copy(name, tree=False)
         for folder in folders:
             self._copy(folder, tree=True)
-        for name in _referenced_files(
-            self.stage, windows_target=self.directory.platform == "windows"
-        ):
+        assert self.stage is not None
+        references = tuple(
+            _referenced_files(self.stage, windows_target=self.directory.platform == "windows")
+        )
+        for _, name in references:
             self._copy(name, tree=False)
+        return partial(_rule_sources_changed, self.directory, self.fingerprints, references)
 
     def _copy(self, name: str, *, tree: bool, ancestors: tuple[str, ...] = ()) -> None:
         if name in self.missing:
@@ -283,12 +308,14 @@ class _RepositoryReader:
         except FileNotFoundError, NotADirectoryError:
             return
         self.entries[key] = name
-        local = self.stage / name
+        local = self.stage / name if self.stage is not None else None
         self.digest.update(name.encode() + b"\0")
         if stat.S_ISDIR(attributes.mode):
             self.digest.update(b"D")
+            self.fingerprints[name] = b"D"
             if tree:
-                local.mkdir(parents=True, exist_ok=True)
+                if local is not None:
+                    local.mkdir(parents=True, exist_ok=True)
                 entries, truncated = self.files.scandir(
                     canonical, limit=_MAX_ENTRIES - len(self.entries) - len(self.missing)
                 )
@@ -307,12 +334,50 @@ class _RepositoryReader:
                 raise OSError(f"SSH Project configuration exceeds the size limit at {name}.")
             data = self.files.read_bytes(canonical, limit=min(_MAX_FILE, _MAX_BYTES - self.size))
             self.size += len(data)
-            local.parent.mkdir(parents=True, exist_ok=True)
-            local.write_bytes(data)
-            self.digest.update(b"F" + hashlib.sha256(data).digest())
+            if local is not None:
+                local.parent.mkdir(parents=True, exist_ok=True)
+                local.write_bytes(data)
+            content = b"F" + hashlib.sha256(data).digest()
+            self.digest.update(content)
+            self.fingerprints[name] = content
 
 
-def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[str]:
+def _rule_sources_changed(
+    directory: SshDirectory,
+    fingerprints: dict[str, bytes],
+    references: tuple[tuple[str, str], ...],
+    names: set[str],
+) -> bool:
+    """Check only the selected Agent's files and the folders where it could be replaced."""
+    require_source_access(directory)
+    names = {
+        relative_input(name, portable=os.name == "nt" or directory.platform == "windows")
+        for name in names
+    }
+    folders = {
+        name
+        for source in SOURCE_DEFINITIONS
+        if source.kind == "agents"
+        for name in source.paths
+        if name in names and "." not in PurePosixPath(name).name
+    }
+    selected = names.union(target for config, target in references if config in names)
+    prefixes = tuple(folder + "/" for folder in folders)
+    expected = {
+        path: value
+        for path, value in fingerprints.items()
+        if path in selected or path.startswith(prefixes)
+    }
+    with directory.sftp() as files:
+        reader = _RepositoryReader(files, directory, None)
+        if not stat.S_ISDIR(files.stat(directory.path).mode):
+            raise NotADirectoryError(directory.path)
+        for name in sorted(selected):
+            reader._copy(name, tree=name in folders)
+        return reader.fingerprints != expected
+
+
+def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[tuple[str, str]]:
     """Copy repository-relative definitions the two configuration formats reference."""
     from core.projects.sources._reading import json_object
     from core.projects.sources.opencode import CONFIG_FILES
@@ -350,6 +415,6 @@ def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[str]:
                 try:
                     # References have their own adapters and findings. A malformed
                     # optional definition cannot veto the rest of the Project.
-                    yield relative_reference(name, reference, windows_target=windows_target)
+                    yield name, relative_reference(name, reference, windows_target=windows_target)
                 except ValueError:
                     continue

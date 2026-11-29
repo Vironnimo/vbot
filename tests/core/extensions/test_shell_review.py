@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -42,7 +42,7 @@ async def _review(registry: ExtensionRegistry, context: Any, tmp_path: Path) -> 
         },
         command="original-command",
         shell="powershell",
-        cwd=tmp_path,
+        cwd=PurePosixPath(context.ssh_directory.path) if context.ssh_directory else tmp_path,
         environment={"PUBLIC_PATH": "original-path"},
     )
 

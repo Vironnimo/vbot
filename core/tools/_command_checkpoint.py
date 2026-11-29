@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Protocol, cast
 
 from core.permissions import (
@@ -222,7 +222,7 @@ class CommandCheckpoints:
         checkpoint = {
             "command": report.command,
             "description": report.description,
-            "workdir": str(report.workdir),
+            "workdir": report.workdir.as_posix() if report.ssh_host else str(report.workdir),
             **({"ssh_host": report.ssh_host} if report.ssh_host else {}),
             "pid": report.pid,
             "ended": report.ended,
@@ -639,7 +639,9 @@ def _delivery_boundary(
     composed = SessionPermissions(
         rules=None,
         ceilings=(),
-        workdir=report.workdir,
+        # SSH grants do not admit server path hints. Keep an old stored ceiling
+        # anchored on server data even when its command ran on a different OS.
+        workdir=report.workdir if isinstance(report.workdir, Path) else data_dir,
         project_root=None,
         workspace=None,
         agent_config=None,
@@ -673,6 +675,24 @@ def _started_at(state: dict[str, Any]) -> float | None:
         return None
 
 
+def _checkpoint_workdir(state: dict[str, Any]) -> PurePath:
+    value = str(state["workdir"])
+    if not state.get("ssh_host"):
+        return Path(value)
+    # Older Windows servers serialized an SFTP path through their native Path.
+    if value.startswith(("\\", "~\\")):
+        value = value.replace("\\", "/")
+    if value.startswith("/") and state.get("not_run") == "workdir_unavailable":
+        # Only the guarded Windows shell reports this reason. A legacy SFTP
+        # drive prefix was persisted even when the server itself was POSIX.
+        native = value[1:]
+        if len(native) >= 2 and native[1] == ":":
+            value = native + "/" if len(native) == 2 else native
+    if not value.startswith("/") and PureWindowsPath(value).drive:
+        return PureWindowsPath(value)
+    return PurePosixPath(value)
+
+
 def _report(row: dict[str, Any]) -> CommandReport:
     state = row["checkpoint"]
     transcript = state["transcript"]
@@ -682,7 +702,7 @@ def _report(row: dict[str, Any]) -> CommandReport:
         pid=int(state["pid"]),
         command=state["command"],
         description=state["description"],
-        workdir=Path(state["workdir"]),
+        workdir=_checkpoint_workdir(state),
         ssh_host=state.get("ssh_host"),
         ended=bool(state["ended"]),
         finished=bool(state["finished"]),

@@ -6,7 +6,7 @@ import inspect
 import json
 import sys
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -33,7 +33,7 @@ async def review_shell(
     *,
     command: str,
     shell: str,
-    cwd: Path,
+    cwd: Path | PurePosixPath,
     environment: Mapping[str, str],
 ) -> bool:
     """Review a snapshot; callbacks can neither transform nor execute this call."""
@@ -46,7 +46,7 @@ async def review_shell(
         if remote
         else ("windows" if sys.platform == "win32" else "linux"),
         "shell": shell,
-        "cwd": remote.resolve(arguments.get("workdir") or ".") if remote else cwd.as_posix(),
+        "cwd": cwd.as_posix(),
         "command": command,
         "evidence": {"environment": dict(environment)},
     }

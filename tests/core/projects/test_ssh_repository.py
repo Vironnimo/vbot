@@ -25,7 +25,8 @@ from tests.directory_links import link_directory
 
 
 @pytest.mark.parametrize("windows", [False, True])
-def test_snapshot_materializes_only_repo_inputs(
+@pytest.mark.asyncio
+async def test_snapshot_materializes_only_repo_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
 ) -> None:
     directory = SshDirectory(
@@ -111,6 +112,19 @@ def test_snapshot_materializes_only_repo_inputs(
     assert cache.source_path(directory, (root / "src/good").resolve()) == directory.resolve(
         "src/good"
     )
+    rule_files = (profiles["b"].source_path, root / "opencode.json", root / ".opencode/agents")
+    files.reads.clear()
+    files.files[files.key(directory.resolve("AGENTS.md"))] = b"new instructions"
+    assert not await _ssh_repository.ssh_rule_sources_changed(rule_files)
+    assert files.reads.count(directory.resolve("opencode.json")) == 1
+    assert all("skills" not in path and ".codex" not in path for path in files.reads)
+    assert directory.resolve("AGENTS.md") not in files.reads
+    # A referenced file can change in place with the same size and SFTP timestamp.
+    files.files["src/good"] = b"updated"
+    assert await _ssh_repository.ssh_rule_sources_changed(rule_files)
+    files.files["src/good"] = b"read me"
+    files.files[".opencode/agents/other.md"] = b"replacement"
+    assert await _ssh_repository.ssh_rule_sources_changed(rule_files)
     # A failed bounded refresh invalidates the picker while a running reader
     # can still finish using its original immutable version.
     monkeypatch.setattr(_ssh_repository, "_MAX_FILE", 1)

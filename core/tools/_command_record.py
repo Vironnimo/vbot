@@ -28,7 +28,7 @@ import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from core.runs import RunAdmissionBlockedError, RunExecutionOwner
@@ -118,7 +118,7 @@ class CommandRecord:
         process: CommandProcess,
         command: str,
         description: str | None,
-        workdir: Path,
+        workdir: PurePath,
         origin_run_id: str,
         execution_owner: RunExecutionOwner | None,
         formatter: CommandReportFormatter,

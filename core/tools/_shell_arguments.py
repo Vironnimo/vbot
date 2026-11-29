@@ -687,7 +687,7 @@ def _not_run(problem: str) -> str:
 class _ShellCall:
     command: str
     description: str | None
-    workdir: Path
+    workdir: Path | PurePosixPath
     # How long the call waits; *timeout_given* when the Agent chose it.
     wait_seconds: float
     timeout_given: bool
@@ -699,7 +699,12 @@ class _ShellCall:
     secret_keys: tuple[str, ...] = ()
     secret_variables: tuple[tuple[str, str], ...] = ()
     inherited_variables: tuple[str, ...] = ()
-    ssh_workdir: str | None = None
+
+    @property
+    def local_workdir(self) -> Path:
+        if not isinstance(self.workdir, Path):
+            raise ValueError("This command runs on the SSH host.")
+        return self.workdir
 
     def with_scratch(self, scratch: ScratchFolder, opaque_names: set[str]) -> _ShellCall:
         reserved = scratch_environment(scratch)
@@ -821,7 +826,7 @@ def _parse_call(
             )
         )
 
-    ssh_workdir = None
+    workdir: Path | PurePosixPath
     if context.ssh_directory is None:
         workdir = _workdir(context, arguments, projects)
         context.record_worked_paths(workdir)
@@ -830,11 +835,10 @@ def _parse_call(
         if raw and is_project_workdir(raw):
             raise _call_error("pass a directory on the selected SSH host as workdir.")
         try:
-            ssh_workdir = context.ssh_directory.resolve(raw or ".")
+            workdir = PurePosixPath(context.ssh_directory.resolve_workdir(raw or "."))
         except ValueError as error:
-            raise ToolContractError(str(error)) from error
-        context.record_worked_paths(PurePosixPath(ssh_workdir))
-        workdir = Path(ssh_workdir)
+            raise _call_error(str(error)) from error
+        context.record_worked_paths(workdir)
 
     granted = frozenset(bash_allowed_env_keys(context.tool_settings)) | frozenset(
         context.skill_env_keys
@@ -887,7 +891,6 @@ def _parse_call(
         secret_keys=tuple(secret_keys),
         secret_variables=tuple(secret_references.items()),
         inherited_variables=inherited_variables,
-        ssh_workdir=ssh_workdir,
     )
 
 
@@ -908,10 +911,13 @@ def _workdir(context: ToolContext, arguments: JsonObject, projects: ProjectStore
     return workdir
 
 
-def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path) -> None:
+def validate_workdir(
+    context: ToolContext, arguments: JsonObject, workdir: Path | PurePosixPath
+) -> None:
     if context.ssh_directory is not None:
         # The remote launch enters this directory before running the command.
         return
+    assert isinstance(workdir, Path)
     raw = optional_string(arguments.get("workdir"), field_name="workdir")
     if raw and is_project_workdir(raw):
         try:

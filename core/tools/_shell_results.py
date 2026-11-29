@@ -19,6 +19,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from core.permissions import PermissionBoundary
@@ -340,6 +341,7 @@ def _not_run_problem(report: CommandReport) -> tuple[str, bool] | None:
             f"PowerShell could not enter {path} on {report.ssh_host}. Check the SSH workdir.",
             False,
         )
+    assert isinstance(report.workdir, Path)
     try:
         directory = is_dir_strict(report.workdir)
     except OSError:
@@ -501,6 +503,7 @@ def failure_hint(
             "command without that pipe."
         )
     failed = counted_failures(report)
+    assert isinstance(report.workdir, Path)
     hint = annotate_failure(
         report.command,
         report.exit_code,
@@ -1029,7 +1032,7 @@ def _start_failure(
             retryable=False,
         )
     try:
-        directory = is_dir_strict(call.workdir)
+        directory = is_dir_strict(call.local_workdir)
     except OSError:
         directory = True
     if not directory:
@@ -1039,7 +1042,7 @@ def _start_failure(
             "command_not_started",
             f"{shell_name} was not run: "
             + _missing_workdir(
-                call.workdir,
+                call.local_workdir,
                 given=given,
                 cwd=context.effective_cwd,
                 permissions=context.permissions,

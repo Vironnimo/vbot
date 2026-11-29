@@ -16,7 +16,6 @@ from core.chat._request_epoch import _finalize_compaction_checkpoint
 from core.chat._request_images import PINNED_IMAGE_DELIVERY_SLOT, retain_delivery_pin
 from core.chat._request_targets import _resolve_request_image_limit, _resolved_model_reference
 from core.chat._run_permissions import (
-    PermissionInputs,
     RunPermissions,
     live_run_permission_boundary,
     permitted_project_context,
@@ -499,10 +498,7 @@ class ChatCompactionHost:
                 permissions=permissions,
                 skill_ceiling=skill_ceiling,
             )
-            latest = await PermissionInputs.read(
-                self._dependencies, permissions.address, permissions.inputs.sources
-            )
-            if permissions.inputs.matches(latest):
+            if await permissions.inputs.is_current(self._dependencies, permissions.address):
                 return cast(_CompactionPromptRefresh, refresh)
         raise CompactionPromptChangedError("Permissions changed during Compaction. Please retry.")
 

@@ -10,7 +10,7 @@ import sys
 from collections.abc import Awaitable, Callable, Container, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from core.permissions import CommandChecker, PermissionDenied
@@ -137,7 +137,7 @@ class ShellReviewer(Protocol):
         *,
         command: str,
         shell: str,
-        cwd: Path,
+        cwd: Path | PurePosixPath,
         environment: Mapping[str, str],
     ) -> Awaitable[bool]: ...
 
@@ -297,7 +297,7 @@ def _shell_start(
 ) -> HostShellStart:
     """The host shell for *call*; raises ``_NotStartedError`` when this host cannot run it."""
     try:
-        return host_shell_start(call.command, call.workdir, environment, protected)
+        return host_shell_start(call.command, call.local_workdir, environment, protected)
     except HostShellMissingError as error:
         raise _cannot_start(f"{error}. Ask the user to install it.") from error
     except UnicodeEncodeError:
@@ -376,7 +376,18 @@ class ShellTool:
                     secret_targets=secret_targets,
                 )
 
-        call = await run_tool_worker(parse)
+        if target is None:
+            call = await run_tool_worker(parse)
+        else:
+            # Home resolution can open SFTP after waiting for a worker slot.
+            try:
+                call = await run_tool_worker_guarded(context.revalidate_permissions, parse)
+            except OSError as error:
+                return tool_failure(
+                    "command_not_started",
+                    f"{shell_name} was not run: the SSH workdir could not be resolved ({error}).",
+                    retryable=False,
+                )
         credential_sources = {name: name for name in call.credential_names}
         for key in call.secret_keys:
             for name, labels in secret_targets[key.upper()].items():
@@ -398,7 +409,9 @@ class ShellTool:
         await run_tool_worker(validate_workdir, context, arguments, call.workdir)
         if self._review_shell is not None:
             reviewed_cwd = (
-                call.workdir if target is not None else await run_tool_worker(call.workdir.resolve)
+                call.workdir
+                if target is not None
+                else await run_tool_worker(call.local_workdir.resolve)
             )
             public_environment = {**call.variables, **dict(call.secret_variables)}
             approved = await self._review_shell(
@@ -415,7 +428,7 @@ class ShellTool:
                     f"{shell_name} was not run: the command was not approved.",
                 )
             await context.revalidate_permissions()
-            if target is None and await run_tool_worker(call.workdir.resolve) != reviewed_cwd:
+            if target is None and await run_tool_worker(call.local_workdir.resolve) != reviewed_cwd:
                 raise ToolContractError(
                     "The command's paths changed while the Tool was waiting. Call it again."
                 )
@@ -543,7 +556,7 @@ class ShellTool:
             arguments=arguments,
             command=call.command,
             shell=HOST_SHELL_KIND,
-            cwd=call.workdir,
+            cwd=call.local_workdir,
             env=visible_env,
             workdir_parameter=True,
             allows_instance_cli=partial(self._shell_cli.allows, context)
@@ -662,7 +675,7 @@ class ShellTool:
         def prepare() -> HostShellStart:
             if target is not None:
                 try:
-                    return ssh_shell_start(target, call.command, call.ssh_workdir)
+                    return ssh_shell_start(target, call.command, call.workdir.as_posix())
                 except (OSError, ValueError) as error:
                     raise _cannot_start(str(error), tool_name=target.shell_name) from error
             environment = command_environment(
@@ -708,11 +721,6 @@ class ShellTool:
 
         async def progress(output: str) -> None:
             command_id = await started
-            if target is not None:
-                try:
-                    await context.revalidate_permissions(enforce_cancel=False, force_refresh=True)
-                except Exception:
-                    return
             if self._secrets is not None:
                 output = await run_tool_worker(
                     self._secrets.protect_output,
@@ -721,6 +729,11 @@ class ShellTool:
                     passed_only=context.subagent_session,
                     growing=True,
                 )
+            if target is not None:
+                try:
+                    await context.revalidate_permissions(enforce_cancel=False)
+                except Exception:
+                    return
             await context.emit(
                 TOOL_CALL_OUTPUT_EVENT,
                 {"tool_call_id": context.tool_call_id, "command_id": command_id, "output": output},
@@ -759,17 +772,20 @@ class ShellTool:
             await authorize_launch()
         spent = any(use.secret is not None and use.secret.lifetime == "once" for use in secret_uses)
         try:
+            report_directory: PurePath = call.workdir
             ssh_client_directory = None
             if target is not None:
                 from core.computers.ssh import ssh_client_cwd
 
                 ssh_client_directory = ssh_client_cwd()
+                if target.platform == "windows":
+                    report_directory = PureWindowsPath(target.native_path(call.workdir.as_posix()))
             handle = await self._commands.launch(
                 CommandOwner(context.project_id, context.agent_id, context.session_id),
                 start.argv,
                 command=call.command,
                 description=call.description,
-                cwd=call.workdir,
+                cwd=report_directory,
                 ssh_client_cwd=ssh_client_directory,
                 ssh_host=target.host if target else None,
                 env=start.env,

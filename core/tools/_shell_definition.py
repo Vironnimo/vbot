@@ -65,6 +65,7 @@ def _culture_sentence(culture: PowerShellCulture | None) -> str:
 # The same for every Tool set: what happens to a long command, and the calls
 # that follow it up, the results say when it happens. The culture is read once
 # per process, so the definition stays the same for the Provider's cache.
+_DEDICATED_TOOL = "When another tool covers the task, use it instead of a shell command."
 SHELL_TOOL_DESCRIPTION = (
     f"{_OPENING}{_culture_sentence(powershell_culture())} "
     "Use rg to search file contents and rg --files to find files by name. "
@@ -72,7 +73,7 @@ SHELL_TOOL_DESCRIPTION = (
     "Long output keeps its first and last "
     f"lines, and the result names a file with all of it, so there is no need to trim it with "
     f"{_TRIMMING}. Calls in one message run at the same time; chain dependent commands in one "
-    "call. When another tool covers the task, use it instead of a shell command."
+    f"call. {_DEDICATED_TOOL}"
 )
 
 _COMMAND_PARAMETER: JsonObject = {"type": "string", "minLength": 1}
@@ -169,6 +170,7 @@ def project_ssh_process_definitions(
                     if shell_name == "powershell"
                     else "Chain dependent commands in one call."
                 )
+                + f" {_DEDICATED_TOOL}"
             )
             properties.pop("env_keys", None)
             if background := properties.get("run_in_background"):
