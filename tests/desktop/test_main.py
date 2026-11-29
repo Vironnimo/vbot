@@ -485,6 +485,7 @@ def test_desktop_stays_a_thin_client_of_the_server() -> None:
     assert len(modules) > 10
     native_modules = {
         "core.tools._terminal_launch",
+        "core.tools._terminal_workers",
         "core.tools.process_tree",
         "core.tools.shell_environment",
         "core.tools.terminal_backend",

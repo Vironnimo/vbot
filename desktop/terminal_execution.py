@@ -21,6 +21,7 @@ from core.tools._terminal_launch import (
     interactive_shell,
     shell_launch,
 )
+from core.tools._terminal_workers import TerminalWorkers, launch_workers, lifecycle_workers
 from core.tools.process_tree import ProcessTree, observe_process_tree
 from core.tools.shell_environment import terminal_environment
 from core.tools.terminal_backend import (
@@ -62,6 +63,8 @@ class _Process:
         cleanup: Callable[[], None],
         metadata: dict[str, Any],
     ) -> None:
+        self.workers = TerminalWorkers()
+        self.ended = threading.Event()
         self.adapter = adapter
         self.observer = observer
         self.cleanup = cleanup
@@ -112,6 +115,14 @@ class _Process:
             with self._condition:
                 self._eof = True
                 self._condition.notify_all()
+            # Output can close before the program. Keep its live slot until
+            # native exit, and keep native polling outside the broker loop.
+            try:
+                while not self.ended.is_set() and self.adapter.is_alive():
+                    self.ended.wait(0.25)
+                self.ended.set()
+            except OSError:
+                pass
 
     def read(self, offset: int, size: int) -> dict[str, Any]:
         with self._condition:
@@ -144,6 +155,8 @@ class _Process:
 
     def status(self) -> dict[str, Any]:
         alive = self.adapter.is_alive()
+        if not alive:
+            self.ended.set()
         result: dict[str, Any] = {
             "alive": alive,
             "exit_code": self.adapter.exit_code(),
@@ -164,7 +177,10 @@ class _Process:
         with self._lifecycle:
             if not self._closed:
                 terminate_process_tree(self.adapter, targets=self._targets)
-            return {"alive": self.adapter.is_alive(), "exit_code": self.adapter.exit_code()}
+            alive = self.adapter.is_alive()
+            if not alive:
+                self.ended.set()
+            return {"alive": alive, "exit_code": self.adapter.exit_code()}
 
     def close(self) -> None:
         with self._lifecycle:
@@ -197,7 +213,7 @@ class TerminalCapability:
 
     @property
     def active_count(self) -> int:
-        return sum(process.adapter.is_alive() for process in tuple(self._processes.values()))
+        return sum(not process.ended.is_set() for process in tuple(self._processes.values()))
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -265,39 +281,47 @@ class TerminalCapability:
         if operation == "read":
             offset = _integer(params, "offset", 0, 2**63 - 1)
             size = _integer(params, "size", 1, _MAX_READ_BYTES, default=_MAX_READ_BYTES)
-            result = await asyncio.to_thread(process.read, offset, size)
+            result = await process.workers.read(process.read, offset, size)
             if offset == 0:
                 result["process"] = process.metadata
             return result
         if operation == "status":
-            return {**await asyncio.to_thread(process.status), "process": process.metadata}
+            return {**await process.workers.query(process.status), "process": process.metadata}
         if operation == "write":
             data = params.get("data")
             if not isinstance(data, str) or len(data) > _MAX_WRITE_CHARS:
                 raise ValueError(
                     f"Terminal input must be text of at most {_MAX_WRITE_CHARS} characters"
                 )
-            await asyncio.to_thread(process.adapter.write, data)
+            await process.workers.write(process.adapter.write, data)
             return {"written": len(data)}
         if operation == "resize":
             rows = _integer(params, "rows", 10, 80)
             columns = _integer(params, "columns", 40, 240)
-            await asyncio.to_thread(process.adapter.resize, rows, columns)
+            await process.workers.query(process.adapter.resize, rows, columns)
             return {"rows": rows, "columns": columns}
         if operation == "kill":
-            return await asyncio.to_thread(process.kill)
+            result = await lifecycle_workers.for_owner(process).run(process.kill)
+            if not result["alive"]:
+                process.workers.stop_input()
+            return result
         if operation == "release":
-            async with self._lock:
+
+            def release() -> None:
                 if process.adapter.is_alive():
                     raise ValueError("A running terminal cannot be released")
-                await asyncio.to_thread(process.close)
-                self._processes.pop(process_id, None)
+                process.close()
+
+            await lifecycle_workers.for_owner(process).run(release)
+            process.workers.close()
+            if self._processes.get(process_id) is process:
+                self._processes.pop(process_id)
             return {"released": True}
         if operation == "program":
             program = params.get("program")
             if not isinstance(program, str) or not program:
                 raise ValueError("A program name is required")
-            running = await asyncio.to_thread(process_tree_runs, process.adapter.pid, program)
+            running = await process.workers.query(process_tree_runs, process.adapter.pid, program)
             return {"running": running}
         raise ValueError(f"Unknown terminal operation: {operation}")
 
@@ -306,7 +330,7 @@ class TerminalCapability:
 
     async def _create(self, process_id: str, params: dict[str, Any]) -> _Process:
         try:
-            process = await asyncio.to_thread(self._start, params)
+            process = await launch_workers.for_owner(object()).run(self._start, params)
             self._processes[process_id] = process
             return process
         finally:
@@ -322,14 +346,18 @@ class TerminalCapability:
             # still owns publication, and must settle before close returns.
             if self._starting:
                 await asyncio.gather(*tuple(self._starting.values()), return_exceptions=True)
-            failures: list[BaseException] = []
-            for key, process in list(self._processes.items()):
-                try:
-                    await asyncio.to_thread(process.close)
-                except Exception as error:
-                    failures.append(error)
-                else:
+
+            async def stop(key: str, process: _Process) -> None:
+                await lifecycle_workers.for_owner(process).run(process.close)
+                process.workers.close()
+                if self._processes.get(key) is process:
                     del self._processes[key]
+
+            settled = await asyncio.gather(
+                *(stop(key, process) for key, process in tuple(self._processes.items())),
+                return_exceptions=True,
+            )
+            failures = [error for error in settled if isinstance(error, BaseException)]
             if failures:
                 raise RuntimeError(
                     "Some Desktop terminal processes could not be stopped"

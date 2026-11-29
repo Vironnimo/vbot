@@ -35,6 +35,7 @@ from ._terminal_state import (
     _log_task_failure,
 )
 from ._terminal_waits import TerminalWaits
+from ._terminal_workers import TerminalWorkers
 
 _ECHO_PAUSE_SHARE = 0.125
 _ECHO_LIMIT_SHARE = 0.5
@@ -49,6 +50,7 @@ class TerminalWriting:
         terminal_id: str,
         *,
         adapter: TerminalAdapter,
+        workers: TerminalWorkers,
         output: TerminalOutput,
         notices: TerminalNotices,
         waits: TerminalWaits,
@@ -64,6 +66,7 @@ class TerminalWriting:
         execution_owner: RunExecutionOwner | None,
     ) -> None:
         self.terminal_id = terminal_id
+        self._workers = workers
         self._adapter = adapter
         self._output = output
         self._notices = notices
@@ -294,7 +297,7 @@ class TerminalWriting:
                         return EOFError("Terminal Session is no longer running")
                     chunk = text() if callable(text) else text
                 try:
-                    await asyncio.to_thread(self._adapter.write, chunk)
+                    await self._workers.write(self._adapter.write, chunk)
                 except ComputerError as error:
                     return error
                 except EOFError, OSError:
@@ -358,7 +361,7 @@ class TerminalWriting:
             async with self._input_state():
                 self.require_live()
                 # Check the screen and program before enqueuing the input.
-                if expected_program is not None and not await asyncio.to_thread(
+                if expected_program is not None and not await self._workers.query(
                     self._services.program_probe, self._adapter.pid, expected_program
                 ):
                     raise TerminalProgramNotRunningError(
@@ -395,7 +398,7 @@ class TerminalWriting:
         cancelling this input must not cancel that reader.
         """
         try:
-            alive = await asyncio.to_thread(self._adapter.is_alive)
+            alive = await self._workers.query(self._adapter.is_alive)
         except Exception:
             alive = True
         if alive:

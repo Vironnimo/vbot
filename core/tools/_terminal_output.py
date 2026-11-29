@@ -8,7 +8,6 @@ import contextlib
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -20,7 +19,7 @@ from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import settle_before_cancelling
 
-from ._terminal_log import TerminalLog
+from ._terminal_log import TerminalLog, log_workers
 from ._terminal_notices import (
     _seen_through,
 )
@@ -32,6 +31,7 @@ from ._terminal_state import (
     TerminalSessionServices,
     _attention_data,
 )
+from ._terminal_workers import TerminalWorkers
 
 _READ_CHUNK_CHARS = 4096
 _REPLAY_PIECE_BYTES = 1 << 20
@@ -113,7 +113,7 @@ class TerminalOutput:
     async def read(
         self,
         adapter: TerminalAdapter,
-        reader_executor: ThreadPoolExecutor,
+        workers: TerminalWorkers,
         consume: Callable[[str], Awaitable[None]],
     ) -> None:
         """Read and render output until it ends or the program has ended.
@@ -121,15 +121,12 @@ class TerminalOutput:
         An unexpected failure ends only the reading: it becomes the Session's
         failure, and the program keeps running until it ends or is stopped.
         """
-        loop = asyncio.get_running_loop()
         try:
             while True:
                 try:
-                    text = await loop.run_in_executor(
-                        reader_executor, adapter.read, _READ_CHUNK_CHARS
-                    )
+                    text = await workers.read(adapter.read, _READ_CHUNK_CHARS)
                 except TimeoutError:
-                    if not await asyncio.to_thread(adapter.is_alive):
+                    if not await workers.query(adapter.is_alive):
                         return
                     continue
                 if text:
@@ -472,7 +469,9 @@ class _LogReplay:
             for boundary in (upcoming, input_offset, self._missed_from):
                 if boundary is not None and self.offset < boundary < stop:
                     stop = boundary
-            data = await asyncio.to_thread(self._read, self.offset, stop - self.offset)
+            data = await log_workers.for_owner(self._path).run(
+                self._read, self.offset, stop - self.offset
+            )
             if len(data) != stop - self.offset:
                 raise OSError(f"the log ends at byte {self.offset + len(data)}, before byte {stop}")
             missed = self.offset >= self._missed_from

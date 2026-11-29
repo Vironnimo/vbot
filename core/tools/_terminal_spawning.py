@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 from collections.abc import (
     Callable,
@@ -26,6 +25,7 @@ from core.tools.terminal_backend import (
 )
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
+from core.utils.workers import BoundedWorkerPool
 
 from ._terminal_launch import ShellLaunch, integrated_shell_kind, interactive_shell
 from ._terminal_remote import RemoteTerminalAdapter, RemoteTerminalTree
@@ -41,6 +41,7 @@ from ._terminal_state import (
     TerminalOwner,
     _validate_dimensions,
 )
+from ._terminal_workers import launch_workers, renderer_workers
 from .process_tree import ProcessTree, ProcessTreeTracker
 
 _LOGGER = get_logger("tools.terminal_manager")
@@ -101,9 +102,10 @@ class TerminalSessionFactory:
 
         With *integrate_shell*, an interactive shell starts with shell integration.
         """
+        workers = launch_workers.for_owner(object())
         _validate_dimensions(columns, rows)
         cwd = launch.cwd
-        if remote is None and not ssh and not cwd.is_dir():
+        if remote is None and not ssh and not await workers.run(cwd.is_dir):
             raise ValueError(f"Terminal workdir is not a directory: {model_path(cwd)}")
         self._validate_pin(group_id)
 
@@ -116,7 +118,7 @@ class TerminalSessionFactory:
         integration: ShellLaunch | None = None
         try:
             screen = await self.open_screen(columns, rows)
-            log_path, log_handle, log_lease = await asyncio.to_thread(
+            log_path, log_handle, log_lease = await workers.run(
                 self._open_raw_log, owner, launch.permission_scope if remote is None else None
             )
             if not can_start():
@@ -129,17 +131,17 @@ class TerminalSessionFactory:
                 from core.computers.ssh import ssh_client_cwd, ssh_client_env
 
                 cwd = ssh_client_cwd()
-                if not cwd.is_dir():
+                if not await workers.run(cwd.is_dir):
                     raise OSError("The server cannot open the SSH client's home directory.")
                 # The adapter PID belongs to OpenSSH on the server. The remote
                 # process tree cannot confirm an expected program for guarded input.
                 services = replace(services, program_probe=lambda _pid, _name: False)
                 adapter = await self._start_process(
-                    argv, cwd, ssh_client_env(), rows, columns, None
+                    argv, cwd, ssh_client_env(), rows, columns, None, workers
                 )
             else:
                 confined = launch.permission_scope is not None
-                process_env = await asyncio.to_thread(
+                process_env = await workers.run(
                     partial(
                         terminal_environment,
                         env,
@@ -149,7 +151,7 @@ class TerminalSessionFactory:
                 )
                 if integrate_shell:
                     kind = integrated_shell_kind(argv)
-                    integration = await asyncio.to_thread(
+                    integration = await workers.run(
                         interactive_shell, argv, environment=process_env
                     )
                     if integration is not None:
@@ -162,18 +164,18 @@ class TerminalSessionFactory:
                 if not can_start():
                     raise TerminalClosedError("Terminal Session is no longer running")
                 adapter = await self._start_process(
-                    argv, cwd, process_env, rows, columns, command_line
+                    argv, cwd, process_env, rows, columns, command_line, workers
                 )
-                observer = await self._observe(adapter.pid)
+                observer = await self._observe(adapter.pid, workers)
         except Exception as error:
             if adapter is not None:
                 with contextlib.suppress(OSError, ProcessLookupError):
                     if isinstance(adapter, RemoteTerminalAdapter):
-                        await asyncio.to_thread(adapter.terminate)
+                        await workers.run(adapter.terminate)
                     else:
-                        await asyncio.to_thread(terminal_backend.terminate_process_tree, adapter)
+                        await workers.run(terminal_backend.terminate_process_tree, adapter)
                 with contextlib.suppress(OSError):
-                    await asyncio.to_thread(adapter.close)
+                    await workers.run(adapter.close)
             if observer is not None:
                 with contextlib.suppress(Exception):
                     observer.close()
@@ -250,12 +252,12 @@ class TerminalSessionFactory:
         )
         return adapter, launch
 
-    async def _observe(self, pid: int) -> ProcessTree | None:
+    async def _observe(self, pid: int, workers: BoundedWorkerPool) -> ProcessTree | None:
         """Observe a program's process tree; None when that failed."""
         if self._process_observer is None:
             return None
         try:
-            return await asyncio.to_thread(self._process_observer, pid)
+            return await workers.run(self._process_observer, pid)
         except Exception:
             _LOGGER.warning(
                 "Could not observe the processes of terminal program pid=%s; its activity "
@@ -273,9 +275,10 @@ class TerminalSessionFactory:
         rows: int,
         columns: int,
         command_line: str | None,
+        workers: BoundedWorkerPool,
     ) -> TerminalAdapter:
         """Start the process in exactly *process_env*."""
-        return await asyncio.to_thread(
+        return await workers.run(
             self._adapter_factory,
             list(argv),
             cwd,
@@ -287,7 +290,7 @@ class TerminalSessionFactory:
 
     async def open_screen(self, columns: int, rows: int) -> TerminalScreen:
         """Open a rendered screen; raises RuntimeError once the render host is closed."""
-        await asyncio.to_thread(self._render_host.prepare)
+        await renderer_workers.for_owner(self._render_host).run(self._render_host.prepare)
         return self._render_host.open_screen(columns, rows, scrollback_lines=self._scrollback_lines)
 
     def _open_raw_log(

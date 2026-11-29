@@ -10,12 +10,17 @@ from typing import Any, BinaryIO
 
 from core.storage.temp_files import TemporaryFileLease
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_before_cancelling
+from core.utils.workers import (
+    BoundedWorkerPool,
+    OwnerWorkerPools,
+    finish_despite_cancel,
+    settle_before_cancelling,
+)
 
 from ._terminal_state import _log_task_failure
 
 _LOGGER = get_logger("tools.terminal_manager")
-_LOG_WORKERS = BoundedWorkerPool(name="terminal_log", max_workers=4)
+log_workers = OwnerWorkerPools[Path | None](name="terminal_log", max_workers=1)
 
 
 class TerminalLog:
@@ -35,6 +40,9 @@ class TerminalLog:
     ) -> None:
         self.terminal_id = terminal_id
         self.path = path
+        self._worker: BoundedWorkerPool | None = (
+            log_workers.for_owner(path) if handle is not None else None
+        )
         self._handle = handle
         self._lease = lease
         self.size = 0
@@ -52,9 +60,9 @@ class TerminalLog:
 
     async def append(self, data: bytes) -> bool:
         """Append one admitted chunk; return whether this write ended the log."""
-        if self._handle is None or self._close_requested:
+        if self._worker is None or self._handle is None or self._close_requested:
             return False
-        writing = asyncio.create_task(_LOG_WORKERS.run(self._append, data))
+        writing = asyncio.create_task(self._worker.run(self._append, data))
         self._writing = writing
         try:
             return await settle_before_cancelling(writing)
@@ -104,12 +112,16 @@ class TerminalLog:
                 return
             self._close_requested = True
             writing_in_worker = self._worker_writing
+        if self._handle is None and self._lease is None and self._writing is None:
+            return
         writing = self._writing
 
         async def finish() -> None:
             if writing is not None:
                 await finish_despite_cancel(writing)
-            await finish_despite_cancel(_LOG_WORKERS.run(self._close))
+            await finish_despite_cancel(
+                (self._worker or log_workers.for_owner(self.path)).run(self._close)
+            )
 
         try:
             loop = asyncio.get_running_loop()
@@ -135,6 +147,7 @@ class TerminalLog:
             await settle_before_cancelling(self._closing)
 
     def _close(self) -> None:
+        self._worker = None
         handle, self._handle = self._handle, None
         if handle is not None:
             with contextlib.suppress(OSError, ValueError):

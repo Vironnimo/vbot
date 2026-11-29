@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from core.utils.log_conditions import LoggedConditions
@@ -336,7 +335,6 @@ class TerminalSessionServices:
     """What every Terminal Session of one manager shares."""
 
     trigger_service: CompletionSink | None
-    reader_executor: ThreadPoolExecutor
     activity_quiet_seconds: float
     idle_seconds: float
     monotonic: Callable[[], float]
