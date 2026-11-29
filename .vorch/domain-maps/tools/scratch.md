@@ -4,6 +4,8 @@ Temporary intermediate files for a Session and its Sub-Agent tree, owned by
 `core/tools/scratch_areas.py::ScratchAreas`. This is a Tools-domain resource owner,
 not an Agent-callable Tool. Shared vocabulary: GLOSSARY -> Scratch Area.
 
+Folder setup uses one filesystem worker per live root generation. Session identity lookups and maintenance have separate workers. Updating or repairing one area's ownership record holds only that tree's lock. Directory claims synchronize with sweeps by candidate name. The shared state directory serializes repair only when missing or damaged.
+
 ## Ownership and layout
 
 `DataDirectoryLayout.scratch_temporary` names `<data-dir>/artifacts/temp/scratch`.
@@ -18,6 +20,8 @@ scratch/sc_<12 base32 characters>/
     tmp/
   sub2/
     tmp/
+
+scratch-state/.area-<root-generation>  assigned short name for direct lookup
 
 scratch-state/<area-name>/
   .owner                       root Session generation
@@ -43,8 +47,17 @@ filesystem paths, not display aliases or truncated Session ids.
 
 The globally unique Session generation, not its scope-local public Session id,
 keys the external assignment records. They are written atomically and survive
-restarts. An in-memory index of area assignments is rebuilt from `.owner` records
-on first use; known ownership is repaired when disposable state disappears.
+restarts. The direct assignment file must match the area's own `.owner` before
+reuse. A live owner repairs missing records from its confirmed in-memory mapping.
+Existing generation-named directories still resolve directly. Unindexed short
+names share a read-only discovery pass with up to four workers and a
+half-second budget. Later unindexed lookups retry an unreadable inventory. Confirmed matches retain their exact
+paths and acquire a reverse pointer. When an old owner cannot be identified
+after its unindexed record was attempted, the Session receives a fresh area. An
+unreadable record on an explicitly indexed path leaves that Session temporarily
+without Scratch. Archive and retention skip unreadable owners. An unfinished
+directory inventory or a backlog of unstarted probes also leaves Scratch
+temporarily unavailable for a tree whose original assignment is still unknown.
 Missing or malformed participant mappings allocate unused folders, leaving
 unidentified existing work in place rather than adopting another Session's files.
 An area whose ownership record is lost across a restart is left for normal
@@ -63,7 +76,7 @@ resolution is not cached: archive, restore and address reuse can change it.
 Agent rename and Agent Takeover keep the generation and folder; forks have a fresh
 generation and no Parent link.
 
-`folder_for(address)` runs filesystem and Session lookups on a bounded worker pool,
+`folder_for(address)` runs filesystem work on the resolved tree's worker and Session lookups on the queried Session's worker,
 ensures the own folder and `tmp/`, touches `.activity`, and returns `ScratchFolder`
 with `own`, `area`, `tmp`, `recreated` and `incarnation`. External incarnation
 records identify the own and tmp directories by device, inode and birth time
