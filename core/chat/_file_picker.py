@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Generator, Iterable, Iterator
@@ -119,7 +120,7 @@ def _walk(
             if monitored is not None and time.monotonic() >= next_memory_poll:
                 next_memory_poll = time.monotonic() + _POLL_SECONDS
                 with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-                    if monitored.memory_info().rss > _MAX_CHILD_MEMORY:
+                    if _over_memory_limit(monitored):
                         raise RuntimeError("The file picker exceeded its search memory limit.")
             try:
                 batch = messages.get(timeout=_POLL_SECONDS)
@@ -148,6 +149,18 @@ def _walk(
         stream.close()
         # Release Windows handles in this worker even if a traceback is kept.
         del process
+
+
+def _over_memory_limit(process: psutil.Process) -> bool:
+    if process.memory_info().rss <= _MAX_CHILD_MEMORY:
+        return False
+    if sys.platform == "linux" and hasattr(process, "memory_maps"):
+        # Linux statm uses approximate RSS counters. Confirm a high sample
+        # against the resident pages in smaps before stopping the walk.
+        with contextlib.suppress(psutil.AccessDenied):
+            mapped_rss: int = sum(region.rss for region in process.memory_maps(grouped=False))
+            return mapped_rss > _MAX_CHILD_MEMORY
+    return True
 
 
 def _file_paths(stream: io.BufferedIOBase) -> Iterator[list[bytes]]:

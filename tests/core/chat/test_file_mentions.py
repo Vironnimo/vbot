@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -113,6 +114,26 @@ async def test_index_marks_truncation_at_the_file_cap(
 
     assert len(index.files) == 3
     assert index.truncated is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reports an approximate RSS in statm")
+@pytest.mark.parametrize("mapped_mib", [2, 513])
+async def test_picker_confirms_the_linux_memory_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mapped_mib: int
+) -> None:
+    mib = 1024 * 1024
+    monitor = SimpleNamespace(
+        memory_info=lambda: SimpleNamespace(rss=600 * mib),
+        memory_maps=lambda *, grouped: [SimpleNamespace(rss=mapped_mib * mib)],
+    )
+    monkeypatch.setattr("core.chat._file_picker.psutil.Process", lambda _pid: monitor)
+    _write(tmp_path, {"notes.txt": "x"})
+    if mapped_mib == 513:
+        with pytest.raises(RuntimeError, match="search memory limit"):
+            await list_mention_files(tmp_path)
+    else:
+        assert await list_mention_files(tmp_path) == MentionIndex(("notes.txt",), (), False)
 
 
 @pytest.mark.asyncio
