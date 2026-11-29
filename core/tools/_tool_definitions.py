@@ -178,8 +178,6 @@ class Tool:
     parallel_safe: bool = True
     # A Tool that only runs another Tool names it here, so a call schedules like its target.
     scheduling_target: Callable[[Any], str | None] | None = None
-    # Legacy SDK constructor field. Scheduling no longer reads it.
-    execution_slot_required: bool = True
     open_input_schema: bool = False
     # Root parameters the handler accepts without offering them to the Model,
     # such as options copied from older conversation history, mapped to their

@@ -42,7 +42,6 @@ class Tool:
     extension: str | None = None
     parallel_safe: bool = True
     scheduling_target: Callable[[Any], str | None] | None = None
-    execution_slot_required: bool = True
     open_input_schema: bool = False
     unadvertised_parameters: dict[str, Any] | None = None
     handler_validates_arguments: bool = False
