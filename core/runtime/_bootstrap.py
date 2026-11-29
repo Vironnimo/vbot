@@ -336,6 +336,7 @@ def bootstrap(runtime: Runtime) -> None:
             canonical_database_path(runtime._storage.data_dir, "model_usage"),
             pricing_lookup=runtime._models.pricing_for,
             session_source=runtime._chat_sessions,
+            allow_unavailable=runtime.safe_startup_mode != "verification",
         )
         runtime._provider_runtime = ProviderRuntime(
             providers=runtime._providers,
@@ -419,7 +420,9 @@ def bootstrap(runtime: Runtime) -> None:
         # Retained Usage enters the ledger before any Agent lifecycle work or
         # accessor can delete history. It resumes from its persisted cursor, so a
         # normal start reads only entries written since the previous import.
-        runtime._usage_recorder.import_session_history(runtime._chat_sessions)
+        runtime._usage_recorder.prepare_session_history(
+            runtime._chat_sessions, strict=runtime.safe_startup_mode == "verification"
+        )
         # One owner of the disposable Statistics index for every reader (RPC
         # reports and Extension group usage); it holds no open resources.
         runtime._statistics_index = StatisticsIndex(runtime._storage.data_dir)

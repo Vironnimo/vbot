@@ -359,6 +359,7 @@ class DataDirectoryInitializationResult:
     layout: DataDirectoryLayout
     created_directories: tuple[Path, ...]
     created_files: tuple[Path, ...]
+    unavailable_directories: tuple[Path, ...] = ()
 
 
 def initialize_data_directory(
@@ -366,17 +367,22 @@ def initialize_data_directory(
     *,
     require_new: bool = False,
     new_root_settings: str = INITIAL_SETTINGS_DOCUMENT,
+    allow_unavailable_directories: bool = False,
 ) -> DataDirectoryInitializationResult:
     """Create the canonical layout, optionally requiring exclusive root creation.
 
     ``new_root_settings`` is the complete Settings JSON for a new root only.
     Credentials are never seeded: they live in the Secret Store
     (``secrets.json``), which its first write creates.
+
+    At runtime, an unavailable subdirectory can be reported to the caller
+    while the other owners' directories and the root Settings are prepared.
     """
 
     layout = DataDirectoryLayout(data_dir)
     created_directories: list[Path] = []
     created_files: list[Path] = []
+    unavailable_directories: list[Path] = []
     if _create_marked_root(layout.root, new_root_settings):
         created_directories.append(layout.root)
         created_files.extend((layout.data_store_marker_path, layout.settings_file))
@@ -386,12 +392,17 @@ def initialize_data_directory(
         raise NotADirectoryError(f"Data-directory path is not a directory: {layout.root}")
 
     for directory in layout.directories:
-        if _create_directory(directory):
-            created_directories.append(directory)
-        elif not directory.is_dir():
-            raise NotADirectoryError(
-                f"Canonical data-directory path is not a directory: {directory}"
-            )
+        try:
+            if _create_directory(directory):
+                created_directories.append(directory)
+            elif not directory.is_dir():
+                raise NotADirectoryError(
+                    f"Canonical data-directory path is not a directory: {directory}"
+                )
+        except OSError:
+            if not allow_unavailable_directories:
+                raise
+            unavailable_directories.append(directory)
     if layout.settings_file not in created_files and _seed_missing_settings(layout.settings_file):
         created_files.append(layout.settings_file)
 
@@ -399,6 +410,7 @@ def initialize_data_directory(
         layout=layout,
         created_directories=tuple(created_directories),
         created_files=tuple(created_files),
+        unavailable_directories=tuple(unavailable_directories),
     )
 
 

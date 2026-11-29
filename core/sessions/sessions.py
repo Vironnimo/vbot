@@ -133,6 +133,10 @@ class ChatSessionManager:
         """The archive entries kept beside the Sessions they hold."""
         return self._archive_ledger
 
+    def set_usage_history_protection(self, enabled: bool) -> None:
+        """Preserve Sessions with history while the Runtime's Usage import is pending."""
+        self._store.set_usage_history_protection(enabled)
+
     def usage_history(
         self, after_entry_key: int = 0, *, limit: int = 1000
     ) -> tuple[JsonObject, ...]:

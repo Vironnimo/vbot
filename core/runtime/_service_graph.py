@@ -358,8 +358,11 @@ class RuntimeServiceGraph:
         databases: list[Database] = []
         if self._chat_sessions is not None:
             databases.append(self._chat_sessions.database)
-        if self._usage_recorder is not None:
-            databases.append(self._usage_recorder.database)
+        if (
+            self._usage_recorder is not None
+            and (ledger := self._usage_recorder.opened_database) is not None
+        ):
+            databases.append(ledger)
         if self._provider_usage is not None:
             provider_usage = self._provider_usage.history_database
             if provider_usage is not None:

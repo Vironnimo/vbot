@@ -575,8 +575,9 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
     root = recorder.database.path.parent
     sessions = ChatSessionManager(root)
     try:
+        session = sessions.create("agent")
         seed_history(
-            sessions.create("agent"),
+            session,
             [
                 ChatMessage.assistant(model="p/m", content="a", usage={"input_tokens": 2})
                 for _ in range(2)
@@ -596,11 +597,17 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
 
         def recorded(after_entry_key: int = 0, *, limit: int = 1000):
             reads.append(after_entry_key)
+            if len(reads) == 1:
+                raise DatabaseUnavailableError("busy")
             return history(after_entry_key, limit=limit)
 
         monkeypatch.setattr(sessions, "usage_history", recorded)
+        reopened.prepare_session_history(sessions, strict=False)
+        with pytest.raises(DatabaseUnavailableError):
+            sessions.delete(session.address)
         reopened.import_session_history(sessions)
-        assert reads == [cursor]
+        sessions.delete(session.address)
+        assert reads == [cursor, cursor]
     finally:
         reopened.close()
         sessions.close()
@@ -914,13 +921,21 @@ def test_legacy_import_counts_compaction_and_distinct_entries_with_same_message_
                 },
             },
         )
-        seed_history(session, [answer, replace(answer, content="b"), checkpoint])
+        unattributed = replace(
+            checkpoint,
+            usage={
+                **checkpoint.usage,
+                "model_call": {"model": {"id": 4}, "usage": {"input_tokens": 2}},
+            },
+        )
+        seed_history(session, [answer, replace(answer, content="b"), checkpoint, unattributed])
         recorder.import_session_history(sessions)
         records = read_ledger(recorder)[1]
-        assert len(records) == 3
-        assert [record.kind for record in records] == ["chat", "chat", "compaction"]
+        assert [record.kind for record in records] == ["chat", "chat", "compaction", "compaction"]
         assert records[2].model == "p/summary"
         assert records[2].usage["output_tokens"] == 1
+        assert records[3].model == "unknown"
+        assert records[3].usage["input_tokens"] == 2
     finally:
         sessions.close()
 

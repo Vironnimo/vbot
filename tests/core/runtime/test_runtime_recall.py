@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -132,7 +134,13 @@ def test_reload_recall_backend_swaps_backend_and_tools_and_keeps_the_shared_inde
         runtime.stop()
 
 
-def test_runtime_start_removes_files_of_earlier_recall_indexes(config: Config) -> None:
+@pytest.mark.parametrize("readable", [True, False])
+def test_runtime_start_removes_files_of_earlier_recall_indexes(
+    config: Config,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+    readable: bool,
+) -> None:
     directory = config.data_dir / "recall"
     (directory / "kept").mkdir(parents=True)
     stale = [
@@ -143,16 +151,19 @@ def test_runtime_start_removes_files_of_earlier_recall_indexes(config: Config) -
     ]
     for name in stale:
         (directory / name).write_bytes(b"stale")
+    if not readable:
+        deny_access(directory)
     runtime = Runtime(config, safe_startup_mode="test")
 
     runtime.start()
     try:
-        remaining = sorted(path.name for path in directory.iterdir())
+        assert isinstance(runtime.recall_backend, SqliteFtsRecallBackend)
     finally:
         runtime.stop()
 
     # Recall owns the directory: only files of the current index may stay.
-    assert remaining == ["kept"]
+    monkeypatch.undo()
+    assert {path.name for path in directory.iterdir()} == {"kept", *(stale if not readable else [])}
 
 
 def _session_passages(session_id: str, text: str) -> SessionPassages:

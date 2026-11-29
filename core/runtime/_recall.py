@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import sqlite3
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from core.tools import (
 )
 from core.tools.session_search import SkillCheck
 from core.tools.tools import ToolRegistry
+from core.utils.file_status import is_link_status, stat_or_none
 
 # Index cleanup is best-effort: the index is disposable and catches up later.
 _INDEX_FAILURES = (OSError, sqlite3.Error, DatabaseError)
@@ -397,16 +399,23 @@ class RecallIntegration:
         SQLite sidecars go. Files a database handle in this process holds open
         stay, as does a file that cannot be deleted now.
         """
-        if not directory.is_dir():
+        try:
+            status = stat_or_none(directory, follow_symlinks=False)
+            if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                return
+            entries = list(directory.iterdir())
+        except OSError as error:
+            if self.logger is not None:
+                self.logger.warning("Stale Recall index cleanup deferred: %s", error)
             return
         removed = 0
-        for path in sorted(directory.iterdir()):
-            if not path.is_file() or _is_current_recall_file(path.name):
-                continue
-            database = _sidecar_database(path)
-            if has_live_connection(path) or has_live_connection(database):
-                continue
+        for path in entries:
             try:
+                if not path.is_file() or _is_current_recall_file(path.name):
+                    continue
+                database = _sidecar_database(path)
+                if has_live_connection(path) or has_live_connection(database):
+                    continue
                 path.unlink()
             except OSError as error:
                 if self.logger is not None:
