@@ -831,12 +831,22 @@ def _page_projection(registry: Any, delivery: Any) -> list[JsonObject]:
     """Read local page assets and mint capability URLs off the Event Loop."""
     pages = []
     for identity, declaration, entry in registry.page_declarations():
-        page = delivery.open_extension_page(
-            extension=identity.name,
-            page=declaration.page_id,
-            epoch=identity.epoch,
-            entry=entry,
-        )
+        try:
+            page = delivery.open_extension_page(
+                extension=identity.name,
+                page=declaration.page_id,
+                epoch=identity.epoch,
+                entry=entry,
+            )
+        except (ValueError, OSError) as exc:
+            # The file can change between the registry scan and URL creation.
+            _LOGGER.debug(
+                "Skipping unavailable Extension page (extension=%s page=%s): %s",
+                identity.name,
+                declaration.page_id,
+                exc,
+            )
+            continue
         pages.append(
             {
                 "extension": identity.name,

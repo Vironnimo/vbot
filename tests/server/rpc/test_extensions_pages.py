@@ -11,6 +11,7 @@ import pytest
 from core.extensions import ExtensionRegistry, _callbacks
 from core.extensions.operations import ExtensionHost
 from core.extensions.services import ExtensionServiceError
+from server.file_delivery import FileDelivery
 from server.rpc.errors import RpcError
 from server.rpc.extension_presentation import (
     _contribution_operation,
@@ -174,6 +175,7 @@ async def test_missing_page_and_dependent_views_recover_in_the_catalog_without_r
 @pytest.mark.asyncio
 async def test_page_descriptors_read_badges_on_every_reconnect_and_drop_retired_owners(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "extensions"
     package = write_package(
@@ -182,13 +184,21 @@ async def test_page_descriptors_read_badges_on_every_reconnect_and_drop_retired_
         "def register(api):\n    api.register_page('board', 'Board', 'index.html')\n",
     )
     (package / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    neighbor = write_package(
+        root,
+        "neighbor",
+        "def register(api):\n"
+        "    api.register_page('settings', 'Settings', 'index.html')\n"
+        "    api.register_contribution('panel', surface='settings.sections', kind='view', "
+        "title='Settings', page='settings')\n",
+    )
+    (neighbor / "index.html").write_text("<!doctype html>", encoding="utf-8")
     registry = ExtensionRegistry.load(root)
     identity = registry.registration_identity("fixture")
+    delivery = FileDelivery()
     state = SimpleNamespace(
         runtime=SimpleNamespace(extensions=registry),
-        file_delivery=SimpleNamespace(
-            open_extension_page=Mock(return_value={"url": "/api/files/fixture"})
-        ),
+        file_delivery=delivery,
     )
     assert (await _extension_pages(state, {}))["pages"][0]["badge"] == 0
     registry.set_page_badge(identity, "board", 7)
@@ -196,6 +206,24 @@ async def test_page_descriptors_read_badges_on_every_reconnect_and_drop_retired_
     assert descriptor["badge"] == 7
     assert descriptor["route"] == "extension:fixture:board"
     assert "root" not in descriptor and "entry" not in descriptor
+    open_page = delivery.open_extension_page
+
+    def lose_board_before_open(**kwargs: Any) -> dict[str, Any]:
+        if kwargs["extension"] == "fixture":
+            kwargs["entry"].unlink()
+        return open_page(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.file_delivery, "open_extension_page", lose_board_before_open)
+        assert [page["extension"] for page in (await _extension_pages(state, {}))["pages"]] == [
+            "neighbor"
+        ]
+        (package / "index.html").write_text("<!doctype html>", encoding="utf-8")
+        assert [
+            view["extension"] for view in (await _contributions(state, {}))["contributions"]
+        ] == ["neighbor"]
+    (package / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    assert (await _extension_pages(state, {}))["pages"][0]["badge"] == 7
     registry.retire_registration()
     assert await _extension_pages(state, {}) == {"pages": []}
     state.runtime.extensions = ExtensionRegistry.load(root)
