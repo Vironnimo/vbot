@@ -554,7 +554,8 @@ async def test_a_restricted_parent_bounds_every_run_of_its_subagent_session(
     child = harness.subagent_session(restricted["id"])
 
     expected = parent.ceiling(source="parent")
-    assert (await harness.resolver.session_overrides_async(child)).ceiling() == expected
+    stored = await harness.resolver.session_overrides_async(child)
+    assert (stored.permission_profile, stored.ceiling()) == ("full_access", expected)
     open_child = harness.subagent_session(unrestricted["id"])
     assert (await harness.resolver.session_overrides_async(open_child)).ceiling() is None
 
@@ -572,7 +573,11 @@ async def test_a_restricted_parent_bounds_every_run_of_its_subagent_session(
     stored = await harness.resolver.session_overrides_async(child)
     assert expected is not None
     joined = expected.joined(tightened.ceiling(source="parent"))
-    assert (stored.model, stored.ceiling()) == ("acme/other", joined)
+    assert (stored.model, stored.permission_profile, stored.ceiling()) == (
+        "acme/other",
+        "full_access",
+        joined,
+    )
     assert len(joined.layers) == 2
 
 

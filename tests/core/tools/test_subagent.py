@@ -197,6 +197,7 @@ async def test_placeholder_fields_count_as_omitted(
     child = harness.subagent_session(result["data"]["id"])
     assert harness.sessions.metadata_value(child, "agent_overrides") == {
         "model": "fixture/model",
+        "permission_profile": "full_access",
         "thinking_effort_default": True,
     }
     assert result["data"]["note"] == SUBAGENT_STARTED_NOTE
