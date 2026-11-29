@@ -691,14 +691,12 @@ def execute(install: Installation, operation: Operation) -> None:
         # Dispatch already detached this worker from vBot's lifetime Job. It
         # owns no Job itself, so server children outlive it without requesting
         # a second breakaway from an unrelated ambient Windows Job.
-        verified = processes.start(
-            install, version_id=candidate, verification=True, breakaway=False
-        )
-        if verified.ok:
-            # From here on the snapshot is stale: it is never restored automatically.
-            require_ok(processes.stop(install, initiator="update"))
-        else:
-            operation.error = verified.message
+        try:
+            require_ok(
+                processes.start(install, version_id=candidate, verification=True, breakaway=False)
+            )
+        except (ApplicationError, OSError) as exc:
+            operation.error = str(exc)
             data_note = roll_back_data(install, operation, update_snapshot)
             if (
                 rollback_point is not None
@@ -723,7 +721,7 @@ def execute(install: Installation, operation: Operation) -> None:
                         raise ApplicationError(
                             f"The current version could not restart: {restarted.message}. "
                             f"{data_note}"
-                        )
+                        ) from exc
                 operation.transition(
                     install,
                     "rolled_back",
@@ -734,7 +732,10 @@ def execute(install: Installation, operation: Operation) -> None:
             raise ApplicationError(
                 f"Candidate and previous version could not open the data. {data_note} "
                 "Recovery needs attention"
-            )
+            ) from exc
+        else:
+            # From here on the snapshot is stale: it is never restored automatically.
+            require_ok(processes.stop(install, initiator="update"))
     install.activate(candidate)
     operation.transition(install, "verifying", "Verifying the active application version")
     if install.owns_server and operation.server_was_running:

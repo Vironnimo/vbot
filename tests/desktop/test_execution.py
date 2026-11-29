@@ -89,6 +89,8 @@ class Capability:
         if operation == "held":
             self.entered.set()
             await self.release.wait()
+        if operation == "exit":
+            raise SystemExit(2)
         return {"operation": operation, "count": self.active_count}
 
     async def disconnected(self) -> None:
@@ -314,6 +316,7 @@ async def test_calls_are_scoped_deduplicated_and_shutdown_stops_native_programs(
         assert sharing.status()["capabilities"]["terminal"] is True
         assert sharing.prepare_restart() is False
         assert sharing.allow_close(lambda _title, _message: False) is False
+        assert (await socket.call("broken", "exit"))["error"]["code"] == "computer_execution_error"
         assert (await socket.call("call-three", "status"))["ok"] is True
         assert sharing.allow_close(lambda _title, _message: True) is True
         assert (await socket.call("call-four", "start"))["error"]["code"] == "computer_closing"
@@ -372,9 +375,9 @@ async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hook_fails", [False, True], ids=["settings-wake", "failed-hook"])
+@pytest.mark.parametrize("failure", [None, RuntimeError, SystemExit])
 async def test_reconnect_waits_for_every_disconnected_handler(
-    tmp_path: Path, hook_fails: bool
+    tmp_path: Path, failure: type[BaseException] | None
 ) -> None:
     started = asyncio.Event()
     release = asyncio.Event()
@@ -392,8 +395,8 @@ async def test_reconnect_waits_for_every_disconnected_handler(
         @override
         async def disconnected(self) -> None:
             await super().disconnected()
-            if hook_fails and self.disconnects == 1:
-                raise RuntimeError("native handler failed to disconnect")
+            if failure is not None and self.disconnects == 1:
+                raise failure("native handler failed to disconnect")
 
     connections = Connections()
     sharing = ComputerSharing(
@@ -860,7 +863,7 @@ async def test_identity_failure_on_first_connection_retries_after_recovery(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["factory", "ready", "cleanup", "invalid_handler"])
+@pytest.mark.parametrize("failure", ["factory", "ready", "exit", "cleanup", "invalid_handler"])
 async def test_failed_capability_initialization_preserves_healthy_native_work_and_can_recover(
     tmp_path: Path, failure: str
 ) -> None:
@@ -872,6 +875,8 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
 
     class UnreadyCapability(Capability):
         async def ready(self) -> str | None:
+            if broken and failure == "exit":
+                raise SystemExit(2)
             if broken and failure == "ready":
                 raise RuntimeError("private readiness details")
             return "Device unavailable" if broken else None
@@ -915,6 +920,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         expected = {
             "factory": "ModuleNotFoundError",
             "ready": "RuntimeError",
+            "exit": "SystemExit",
             "cleanup": "Device unavailable; close: OSError",
             "invalid_handler": "TypeError",
         }[failure]

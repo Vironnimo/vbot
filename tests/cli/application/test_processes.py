@@ -1,4 +1,5 @@
 import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from core.utils import outside_job
 from core.utils import processes as core_processes
 from core.utils.logging import CONSOLE_LOGGING_ENV_VAR
 from core.utils.processes import ForeignJob
+from core.utils.server_control import create_server_control, read_server_control
 
 
 def _install(root: Path) -> Installation:
@@ -75,6 +77,7 @@ def _record_server(
         pytest.param(
             _VBOT, {"command": _VERIFICATION}, False, "foreign", id="verification-is-not-normal"
         ),
+        pytest.param(_VBOT, {"command": ("--test-instance",)}, False, "foreign", id="test-server"),
         pytest.param(_VBOT, {"version_id": "rel_other"}, False, "foreign", id="other-version"),
     ],
 )
@@ -136,13 +139,17 @@ def test_server_start_detaches_only_when_parent_is_not_already_independent(
     assert result.ok
 
 
+@pytest.mark.parametrize("writable", [True, False])
 def test_server_start_keeps_only_process_output_in_a_bounded_startup_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writable: bool
 ) -> None:
     install = _install(tmp_path)
     startup_log = tmp_path / "logs" / "server-startup.log"
-    startup_log.parent.mkdir()
-    startup_log.write_bytes(b"old crash output")
+    if writable:
+        startup_log.parent.mkdir()
+        startup_log.write_bytes(b"old crash output")
+    else:
+        startup_log.parent.write_bytes(b"occupied")
     monkeypatch.setattr(processes, "STARTUP_LOG_ROTATE_BYTES", 8)
     spawned: list[dict] = []
     _spawned_server_becomes_ready(monkeypatch, tmp_path, spawned)
@@ -156,6 +163,10 @@ def test_server_start_keeps_only_process_output_in_a_bounded_startup_log(
     assert processes.start(install).ok
     # Log lines go to the daily log only; the startup file receives raw process output.
     assert spawned[0]["env"][CONSOLE_LOGGING_ENV_VAR] == "0"
+    if not writable:
+        assert spawned[0]["stdout"] == processes.subprocess.DEVNULL
+        assert startup_log.parent.read_bytes() == b"occupied"
+        return
     assert spawned[0]["stdout"].name == str(startup_log)
     assert startup_log.read_bytes() == b""
     assert startup_log.with_name("server-startup.log.1").read_bytes() == b"old crash output"
@@ -191,6 +202,33 @@ def test_server_start_never_spawns_next_to_an_existing_server(
     assert result.health is health
     assert (result.webui is not None) is ok
     print_command_result("start", result)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows tray recovery")
+@pytest.mark.parametrize("replacement", [False, True])
+def test_explicit_stop_withdraws_a_crashed_server_but_preserves_its_replacement(
+    tmp_path, monkeypatch, replacement
+):
+    install = _install(tmp_path)
+    instance = processes.target(install)
+    record = create_server_control(
+        instance.data_dir, instance.port, pid=2147483647, process_create_time=1.0
+    )
+
+    def stop(instance, **kwargs):
+        if replacement:
+            create_server_control(
+                instance.data_dir, instance.port, pid=record.pid, process_create_time=2.0
+            )
+        return server_management.CommandResult(ok=True, message="not running", instance=instance)
+
+    monkeypatch.setattr(processes, "stop_server", stop)
+    assert processes.stop(install).ok
+    current = read_server_control(instance.data_dir, instance.port)
+    if replacement:
+        assert current is not None and current.process_create_time == 2.0
+    else:
+        assert current is None
 
 
 def test_a_systemd_unit_owns_the_normal_server_but_never_verification(

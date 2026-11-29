@@ -11,10 +11,11 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from core.performance import PerformanceService
+from core.performance import PerformanceService, _monitor
 from core.performance._monitor import LoopMonitor, StallRecord, StallThread, code_path, render_stack
 
 WATCHDOG_THREAD = "vbot-performance-watchdog"
@@ -236,8 +237,27 @@ async def test_monitor_samples_loop_process_and_injected_gauges(tmp_path: Path) 
 
 @pytest.mark.asyncio
 async def test_failing_sampler_is_reported_once_and_others_continue(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    attempts = 0
+
+    def process_denied(pid: int):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError()
+
+    monkeypatch.setattr(
+        _monitor, "psutil", SimpleNamespace(Process=process_denied, Error=RuntimeError)
+    )
+    start_thread = threading.Thread.start
+
+    def start_unless_watchdog(thread: threading.Thread) -> None:
+        if thread.name == WATCHDOG_THREAD:
+            raise RuntimeError("thread unavailable")
+        start_thread(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", start_unless_watchdog)
+
     def broken() -> float:
         raise RuntimeError("sampler broke")
 
@@ -256,6 +276,8 @@ async def test_failing_sampler_is_reported_once_and_others_continue(
             await service.aclose()
 
     assert caplog.text.count("gauge=broken") == 1
+    assert caplog.text.count("gauge=process") == 1
+    assert attempts >= 2
 
 
 def test_long_stall_warnings_are_rate_limited_and_count_suppressions(

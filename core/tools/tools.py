@@ -291,7 +291,7 @@ def _checked_arguments(
         if isinstance(error, ToolContractError):
             raise
         raise ToolContractError(str(error)) from error
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         _LOGGER.error("Tool %s argument repair crashed unexpectedly", tool.name, exc_info=error)
         cause = str(error).strip() or type(error).__name__
         raise ToolContractError(f"{display_name} was not run: {cause}") from error
@@ -935,6 +935,9 @@ class ToolRegistry:
                 result = invoke()
             if inspect.isawaitable(result):
                 result = await result
+        except SystemExit as error:
+            # A library using sys.exit() fails this call even on the serving loop.
+            raise RuntimeError(type(error).__name__) from error
         except ToolContractError as error:
             if note is None:
                 raise
@@ -1201,7 +1204,7 @@ class ToolRegistry:
             return tool.description, tool.contract
         try:
             profile = resolver(profile_context)
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             _LOGGER.warning(
                 "Tool %s definition profile resolver raised: %s",
                 tool.name,

@@ -457,7 +457,16 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
     }
     duplicate = {**valid_job, "prompt": "Other run", "future_field": "other"}
     valid_job["future_field"] = "primary"
-    invalid_job = {"id": "broken", "schedule_type": "daily"}
+    invalid_jobs = [
+        {"id": "broken", "schedule_type": "daily"},
+        {**valid_job, "id": "bad-delivery", "delivery": {"kind": []}},
+        {
+            **valid_job,
+            "id": "bad-time",
+            "schedule_type": "once",
+            "run_at": "9999-12-31T23:59-01:00",
+        },
+    ]
     unnamed_job = {**valid_job, "id": "unnamed"}
     del unnamed_job["name"]
     invalid_progress = [
@@ -474,7 +483,7 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
         json.dumps(
             {
                 "format_version": 1,
-                "jobs": [valid_job, invalid_job, unnamed_job, *invalid_progress, duplicate],
+                "jobs": [valid_job, *invalid_jobs, unnamed_job, *invalid_progress, duplicate],
             }
         ),
         encoding="utf-8",
@@ -503,10 +512,10 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
         d.path == f"$.jobs[{len(persisted) - 1}].id" and d.severity == "error"
         for d in cron_module.validate_cron_jobs_file(jobs_path).diagnostics
     )
-    assert invalid_job in persisted
+    assert all(job in persisted for job in invalid_jobs)
     assert unnamed_job in persisted
     assert all(job in persisted for job in invalid_progress)
-    assert len(persisted) == 5 + len(invalid_progress)
+    assert len(persisted) == 4 + len(invalid_jobs) + len(invalid_progress)
 
 
 @pytest.mark.asyncio

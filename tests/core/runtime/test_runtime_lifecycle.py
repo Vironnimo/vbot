@@ -24,7 +24,7 @@ import core.runtime._shutdown as shutdown_module
 from core.automation import CronService
 from core.automation import _cron_claims as cron_claims
 from core.chat import ChatMessage
-from core.database import canonical_database_path
+from core.database import DatabaseUnavailableError, canonical_database_path, create_data_snapshot
 from core.debug import DebugTraceStore
 from core.debug import store as debug_store
 from core.model_tasks import SpeechService
@@ -49,6 +49,7 @@ from core.tools._command_checkpoint import CommandCheckpoints
 from core.tools.command_manager import CommandManager
 from core.tools.terminal_manager import TerminalManager, TerminalManagerError
 from core.tools.update_handoff import HANDOFF_DIRECTORY, UPDATE_HANDOFF_FILE_RETENTION
+from core.usage import UsageRecorder
 from core.utils.config import Config
 from tests.core.sessions.history_fixtures import seed_history
 from tests.core.usage.usage_test_support import read_ledger
@@ -1138,6 +1139,51 @@ async def test_runtime_imports_history_and_registers_canonical_accounting(config
         await runtime.aclose()
     assert recorder.database.is_closed()
     assert runtime.canonical_databases() == ()
+
+
+@pytest.mark.asyncio
+async def test_runtime_preserves_accounting_evidence_while_usage_is_unavailable(
+    config: Config,
+) -> None:
+    path = config.data_dir / "model-usage.db"
+    UsageRecorder(path).close()
+    offline = path.rename(path.with_suffix(".offline"))
+    with pytest.raises(DatabaseUnavailableError):
+        Runtime(config, safe_startup_mode="verification").start()
+
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        session = runtime.chat_sessions.create("main")
+        seed_history(
+            session,
+            [ChatMessage.assistant(model="p/m", content="legacy", usage={"input_tokens": 6})],
+        )
+        with pytest.raises(DatabaseUnavailableError):
+            await runtime.usage_recorder.start(kind="chat", model="p/m")
+        with pytest.raises(DatabaseUnavailableError):
+            runtime.chat_sessions.delete(session.address)
+        assert runtime.chat_sessions.exists(session.address)
+        handles = runtime.canonical_databases()
+        assert {handle.name for handle in handles} >= {"sessions", "channels"}
+        assert (
+            create_data_snapshot(
+                config.data_dir, databases=handles, reason="test", barrier=runtime.snapshot_barrier
+            )
+            is None
+        )
+        assert not path.exists()
+    finally:
+        await runtime.aclose()
+    offline.rename(path)
+    runtime.start()
+    try:
+        runtime.chat_sessions.delete(session.address)
+        assert [
+            record.usage["input_tokens"] for record in read_ledger(runtime.usage_recorder)[1]
+        ] == [6]
+    finally:
+        await runtime.aclose()
 
 
 @pytest.mark.asyncio

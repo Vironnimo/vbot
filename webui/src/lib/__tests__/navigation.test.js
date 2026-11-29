@@ -495,6 +495,9 @@ describe('createNavigator', () => {
     first.navigator.back();
     await settle();
 
+    const stored = JSON.parse(storage.getItem('vbot.navigation.stack'));
+    stored.entries[0] = { view: 'skills', place: [{ record: 'old' }] };
+    storage.setItem('vbot.navigation.stack', JSON.stringify(stored));
     const { navigator } = setup({
       browser: first.browser.reloaded(),
       storage,
@@ -514,6 +517,8 @@ describe('createNavigator', () => {
       place: ['tools'],
       extra: null,
     });
+    navigator.open('skills');
+    expect(shown(navigator).place).toEqual([]);
 
     // Opening the app again in the same tab starts a new stack.
     const opened = setup({ storage });

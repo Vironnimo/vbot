@@ -292,6 +292,11 @@ async def test_group_access_is_durable_and_scoped_per_group(tmp_path: Path) -> N
     assert state.role_for("tg", "-200", "51") == "member"
     await state.set_member_tools("tg", {"mode": "all"})
     await state.set_member_tools("tg", {"mode": "none"}, "-100")
+    state.database.write(
+        lambda conn: conn.execute(
+            "INSERT INTO channel_member_tool_policies VALUES ('tg', '-300', 'unknown')"
+        )
+    )
     state.close()
 
     reloaded = _open(tmp_path)
@@ -301,6 +306,16 @@ async def test_group_access_is_durable_and_scoped_per_group(tmp_path: Path) -> N
         assert access["member_tools"] == {"mode": "all"}
         assert reloaded.member_tools_for("tg", "-100").mode == "none"
         assert reloaded.member_tools_for("tg", "-200").mode == "all"
+        assert reloaded.member_tools_for("tg", "-300").mode == "none"
+        with reloaded.database.read() as connection:
+            assert (
+                connection.execute(
+                    "SELECT mode FROM channel_member_tool_policies WHERE access_scope_id = '-300'"
+                ).fetchone()[0]
+                == "unknown"
+            )
+        await reloaded.set_member_tools("tg", {"mode": "selected", "allowed": ["read"]}, "-300")
+        assert reloaded.member_tools_for("tg", "-300").allowed == ("read",)
         groups = {group["access_scope_id"]: group for group in access["groups"]}
         assert groups["-100"]["admin_user_ids"] == ["50", "51"]
         assert groups["-200"]["admin_user_ids"] == ["50"]

@@ -298,7 +298,7 @@ def load_desktop_extensions(
                     if cached is not None
                     else "added"
                 )
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             record.update(status="failed", error=f"{type(error).__name__}: {error}")
             _LOGGER.warning(
                 "Desktop Extension registration failed (extension=%s error=%s)",

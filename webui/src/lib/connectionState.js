@@ -76,30 +76,36 @@ export function connect(state, handlers = {}) {
           if (!accessLossFromClose(event)) _scheduleReconnect(state, handlers);
         },
         onEvent: (event) => {
+          if (typeof event?.type !== 'string' || !event.type) return;
           if (event.type === 'heartbeat') {
             _armHeartbeatWatchdog(state);
             return;
           }
           _armHeartbeatWatchdog(state);
           if (event.type === 'connection_ready') {
-            const nextEpoch = event.epoch ?? '';
+            const nextEpoch =
+              typeof event.epoch === 'string' ? event.epoch : '';
             const isReplayResume = event.replay_status
               ? event.replay_status === CONNECTION_REPLAY_STATUS_RESUMED
               : afterSequence > 0 &&
-                typeof nextEpoch === 'string' &&
                 nextEpoch.length > 0 &&
                 nextEpoch === resumeEpoch;
             state.epoch = nextEpoch;
             if (!isReplayResume) {
-              state.lastSequence = Number.isFinite(event.last_sequence)
-                ? event.last_sequence
-                : 0;
+              state.lastSequence =
+                Number.isSafeInteger(event.last_sequence) &&
+                event.last_sequence >= 0
+                  ? event.last_sequence
+                  : 0;
             }
             handlers.onEvent?.(event);
             notifyServerReady();
             return;
           }
-          if (event.sequence > state.lastSequence) {
+          if (
+            Number.isSafeInteger(event.sequence) &&
+            event.sequence > state.lastSequence
+          ) {
             state.lastSequence = event.sequence;
           }
           handlers.onEvent?.(event);

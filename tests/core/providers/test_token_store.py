@@ -161,6 +161,11 @@ def test_delayed_refresh_preserves_changes_from_another_store(
         pytest.param('{"access_token": "legacy"}', id="unversioned"),
         pytest.param('{"format_version": 2, "access_token": "newer"}', id="newer"),
         pytest.param('{"format_version": 1, "access_token": ""}', id="invalid-field"),
+        pytest.param(
+            '{"format_version": 1, "access_token": "token", '
+            '"expires_at": "9999-12-31T23:59:59-07:00"}',
+            id="unrepresentable-utc-expiry",
+        ),
         pytest.param(None, id="does-not-decrypt"),
     ],
 )

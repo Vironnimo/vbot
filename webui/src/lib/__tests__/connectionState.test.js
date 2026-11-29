@@ -161,13 +161,16 @@ describe('connect()', () => {
     const state = start({}, { onEvent });
     latestSocket().emit('open', {});
 
+    receive(latestSocket(), null);
+    receive(latestSocket(), {});
     for (const sequence of [3, 7, 5]) {
       receive(latestSocket(), { type: 'agent.updated', sequence });
     }
+    receive(latestSocket(), { type: 'agent.updated', sequence: 7.5 });
 
     expect(state.lastSequence).toBe(7);
     expect(onEvent.mock.calls.map(([event]) => event.sequence)).toEqual([
-      3, 7, 5,
+      3, 7, 5, 7.5,
     ]);
     latestSocket().emit('close', {});
     vi.advanceTimersByTime(FIRST_RECONNECT_MS);

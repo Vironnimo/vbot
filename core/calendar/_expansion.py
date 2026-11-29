@@ -11,15 +11,15 @@ from __future__ import annotations
 import heapq
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
-from zoneinfo import ZoneInfo
-
-from dateutil.rrule import rrulebase
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from typing import TYPE_CHECKING, Any
 
 from core.calendar._events import CalendarEvent, EventOccurrence, occurrence_id
 from core.calendar._time import _resolve_zone, span_length
 from core.calendar.recurrence import build_rule, resolve_local_span
+
+if TYPE_CHECKING:
+    from dateutil.rrule import rrulebase
 
 # Rule starts this much before a window still reach into it through their length.
 _MARGIN = timedelta(days=1)
@@ -30,15 +30,15 @@ class _Series:
     """An event read for expansion: anchor, length, zone and rule."""
 
     event: CalendarEvent
-    zone: ZoneInfo | None
-    system_tz: ZoneInfo
+    zone: tzinfo | None
+    system_tz: tzinfo
     start: datetime
     length: timedelta
     rule: rrulebase | None
     exdates: frozenset[str]
 
 
-def event_series(event: CalendarEvent, system_tz: ZoneInfo) -> _Series:
+def event_series(event: CalendarEvent, system_tz: tzinfo) -> _Series:
     """Read ``event`` for expansion; raises CalendarValidationError for an unusable record."""
     zone = None if event.tz_name is None else _resolve_zone(event.tz_name)
     start = local_time(event.start)
@@ -60,7 +60,7 @@ def occurrence_key(moment: datetime, *, all_day: bool) -> str:
 
 
 def iter_occurrences(
-    event: CalendarEvent, after: datetime, system_tz: ZoneInfo
+    event: CalendarEvent, after: datetime, system_tz: tzinfo
 ) -> Iterator[EventOccurrence]:
     """Yield the occurrences of ``event`` that end after ``after``, in start order, lazily."""
     series = event_series(event, system_tz)
@@ -79,7 +79,7 @@ def iter_occurrences(
     )
 
 
-def single_occurrence(event: CalendarEvent, system_tz: ZoneInfo) -> EventOccurrence:
+def single_occurrence(event: CalendarEvent, system_tz: tzinfo) -> EventOccurrence:
     """The one occurrence of a single event."""
     series = event_series(event, system_tz)
     return _occurrence(series, series.start, None)
@@ -90,7 +90,7 @@ def occurrence_keys(event: CalendarEvent, keys: Iterable[str]) -> frozenset[str]
 
     Walks the rule once up to the last key, so checking many keys costs one expansion.
     """
-    return _produced_keys(event_series(event, ZoneInfo("UTC")), keys)
+    return _produced_keys(event_series(event, UTC), keys)
 
 
 def _produced_keys(series: _Series, keys: Iterable[str]) -> frozenset[str]:
@@ -116,7 +116,7 @@ def _produced_keys(series: _Series, keys: Iterable[str]) -> frozenset[str]:
     return frozenset(produced)
 
 
-def occurrence_at(event: CalendarEvent, key: str, system_tz: ZoneInfo) -> EventOccurrence | None:
+def occurrence_at(event: CalendarEvent, key: str, system_tz: tzinfo) -> EventOccurrence | None:
     """The occurrence of a repeating ``event`` that originally starts at ``key``, if any."""
     series = event_series(event, system_tz)
     if series.rule is None or key in series.exdates or not has_key(series.rule, key, series.zone):
@@ -124,7 +124,7 @@ def occurrence_at(event: CalendarEvent, key: str, system_tz: ZoneInfo) -> EventO
     return _representable_occurrence(series, local_time(key), event.overrides.get(key))
 
 
-def has_key(rule: rrulebase, key: str, zone: ZoneInfo | None) -> bool:
+def has_key(rule: rrulebase, key: str, zone: tzinfo | None) -> bool:
     """Whether ``rule`` produces an occurrence that originally starts at ``key``."""
     try:
         moment = local_time(key)
@@ -251,5 +251,5 @@ def _local(series: _Series, instant: datetime) -> datetime:
     return instant.astimezone(series.zone).replace(tzinfo=None)
 
 
-def _midnight(day: date, zone: ZoneInfo) -> datetime:
+def _midnight(day: date, zone: tzinfo) -> datetime:
     return datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)

@@ -15,7 +15,12 @@ from core.prompts.blocks import LayoutEntry
 from core.prompts.prompts import PromptError, SystemPromptManager
 from core.runtime._prompt_blocks import _StorageManagerBlockStore
 from core.storage import StorageError, StorageManager
-from tests.core.prompts.prompts_test_support import StubBlockStore, _agent, _facade_manager
+from tests.core.prompts.prompts_test_support import (
+    StubBlockStore,
+    _agent,
+    _facade_manager,
+    _manager,
+)
 
 _AGENT_SCOPE = {"type": "agent", "agent_id": "coder"}
 _BUNDLED_LAYOUT = [
@@ -43,6 +48,40 @@ def _user_note_store(**layouts: list[LayoutEntry]) -> StubBlockStore:
         layouts={"default": [LayoutEntry(id="user:note", source="user")], **layouts},
         overrides={("default", "user:note"): "my note"},
     )
+
+
+def test_prompt_build_uses_readable_layers_while_damaged_files_can_be_repaired(
+    tmp_path: Path,
+) -> None:
+    storage = StorageManager(data_dir=tmp_path / "data")
+    manager = _manager(tmp_path, storage=storage, block_store=_StorageManagerBlockStore(storage))
+    agent = _agent(tmp_path)
+    baseline = manager.build_system_prompt(agent)
+    default_override = storage.write_block_override(
+        None, "core:runtime", "global-override-sentinel"
+    )
+    agent_override = storage.write_block_override(
+        agent.id, "core:runtime", "agent-override-sentinel"
+    )
+    fragment = storage.data_dir / "prompts" / "runtime.md"
+    fragment.write_bytes(b"\xff")
+    agent_override.write_bytes(b"\xff")
+
+    custom_agent = _agent(tmp_path, custom_system_prompt_enabled=True)
+    assert "global-override-sentinel" in manager.build_system_prompt(custom_agent)
+    default_override.write_bytes(b"\xff")
+    assert manager.build_system_prompt(agent) == baseline
+    with pytest.raises(StorageError):
+        manager.list_blocks()
+    assert (
+        agent_override.read_bytes()
+        == default_override.read_bytes()
+        == fragment.read_bytes()
+        == b"\xff"
+    )
+
+    default_override.write_text("repaired-sentinel", encoding="utf-8")
+    assert "repaired-sentinel" in manager.build_system_prompt(agent)
 
 
 def test_list_blocks_returns_metadata_in_layout_order(tmp_path: Path) -> None:

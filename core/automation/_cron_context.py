@@ -9,8 +9,7 @@ the final answer goes, and carries the job's previous answer as data.
 from __future__ import annotations
 
 import dataclasses
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, tzinfo
 
 from core.automation import _cron_delivery as _delivery
 from core.automation import _cron_email as _email
@@ -28,7 +27,7 @@ ON_TIME_SECONDS = 60
 
 def run_context(
     job: CronJob,
-    timezone: ZoneInfo,
+    timezone: tzinfo,
     *,
     late: LateFire | None = None,
     event_due: _events.EventDue | None = None,
@@ -63,7 +62,7 @@ def run_context(
     return "\n\n".join(parts)
 
 
-def late_fire(owed: _schedule.OwedFire, timezone: ZoneInfo) -> LateFire | None:
+def late_fire(owed: _schedule.OwedFire, timezone: tzinfo) -> LateFire | None:
     """Describe a fire that starts after it was due; ``None`` when it is on time."""
     now = _timing._utc_now()
     if (now - owed.due_at).total_seconds() <= ON_TIME_SECONDS and not owed.earlier_missed:
@@ -77,7 +76,7 @@ class LateFire:
 
     owed: _schedule.OwedFire
     noticed_at: datetime
-    timezone: ZoneInfo
+    timezone: tzinfo
 
     @property
     def late_by_seconds(self) -> int:

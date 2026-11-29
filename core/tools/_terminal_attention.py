@@ -9,7 +9,7 @@ from typing import Any
 
 from core.runs import RunAdmissionBlockedError, RunExecutionOwner
 from core.sessions import SessionAddress
-from core.tools.terminal_emulator import (
+from core.tools._terminal_vt_types import (
     ScreenObservation,
 )
 from core.utils.logging import get_logger

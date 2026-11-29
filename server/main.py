@@ -213,13 +213,18 @@ def main(argv: list[str] | None = None) -> None:
             get_logger("server.main").warning(
                 "Could not write the instance's vbot command", exc_info=True
             )
+        try:
+            process_created = psutil.Process().create_time()
+        except OSError, psutil.Error:
+            # The control record already identifies the owner. Only log timing uses this read.
+            process_created = main_entered_at
         lifecycle = _ServerLifecycle(
             config=config,
             server_bind=server_bind,
             mode=safe_startup_mode or "normal",
             access=access.mode,
             # Durations need the wall-clock creation time, not the record's identity.
-            process_created=psutil.Process().create_time(),
+            process_created=process_created,
             main_entered_at=main_entered_at,
             setup_started=setup_started,
         )

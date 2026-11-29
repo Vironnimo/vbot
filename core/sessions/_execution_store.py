@@ -9,7 +9,7 @@ transaction is introduced here.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from core.sessions import (
@@ -106,6 +106,13 @@ class SessionExecutionStore:
     def queued_accessor_inputs(self) -> tuple[AccessorInputRecord, ...]:
         rows = self._store._read(_store_accessor_inputs.queued)
         return tuple(_store_accessor_inputs.decode(row) for row in rows)
+
+    def recover_accessor_inputs[T](
+        self, prepare: Callable[[AccessorInputRecord], T]
+    ) -> list[tuple[AccessorInputRecord, T]]:
+        return self._store._execute_write(
+            lambda conn: _store_accessor_inputs.recover(conn, prepare)
+        )
 
     def update_accessor_input(
         self,

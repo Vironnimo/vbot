@@ -11,12 +11,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from core.tools import terminal_emulator
-from core.tools.terminal_emulator import EmulatorUpdate, ScreenObservation, TerminalEmulator
-
-from . import _terminal_cells, _terminal_control, _terminal_vt_screen, _terminal_vt_types
 from ._interpreter_host import DEFAULT_WORKERS, HostedObject, InterpreterHost
 from ._terminal_state import TERMINAL_MAX_ROWS
+from ._terminal_vt_types import EmulatorUpdate, ScreenObservation
 
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import SecretMasker
@@ -108,11 +105,11 @@ class TerminalRenderHost:
     def __init__(self, *, workers: int = DEFAULT_WORKERS, inline: bool = False) -> None:
         self._host = InterpreterHost(
             (
-                _terminal_vt_types,
-                _terminal_cells,
-                _terminal_control,
-                _terminal_vt_screen,
-                terminal_emulator,
+                "core.tools._terminal_vt_types",
+                "core.tools._terminal_cells",
+                "core.tools._terminal_control",
+                "core.tools._terminal_vt_screen",
+                "core.tools.terminal_emulator",
             ),
             name="terminal render",
             workers=workers,
@@ -126,6 +123,8 @@ class TerminalRenderHost:
 
     def open_screen(self, columns: int, rows: int, *, scrollback_lines: int) -> TerminalScreen:
         """Open a screen; raises RuntimeError once the host is closed."""
+        from .terminal_emulator import TerminalEmulator
+
         emulator = self._host.open(
             TerminalEmulator,
             columns,

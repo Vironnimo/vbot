@@ -14,6 +14,21 @@ from typing import Any
 
 from core.usage import normalize_request_usage
 
+HISTORY_DELETE_BLOCKED = "Session deletion is paused until Model Usage can import its history"
+
+
+def set_history_protection(connection: sqlite3.Connection, enabled: bool) -> None:
+    """Keep accounting evidence on this writer until the Runtime can import it."""
+    if not enabled:
+        connection.execute("DROP TRIGGER IF EXISTS temp.preserve_usage_history")
+        return
+    connection.execute(
+        "CREATE TEMP TRIGGER IF NOT EXISTS preserve_usage_history BEFORE DELETE ON main.sessions "
+        "WHEN OLD.next_seq > 0 OR EXISTS (SELECT 1 FROM runs WHERE session_key=OLD.session_key) "
+        f"BEGIN SELECT RAISE(ABORT, '{HISTORY_DELETE_BLOCKED}'); END"
+    )
+
+
 _COUNTERS = (
     "input_tokens",
     "output_tokens",
@@ -111,7 +126,7 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
                 "project_id": row["project_id"] or None,
                 "is_subagent": bool(row["is_subagent"]),
                 "timestamp": row["created_at"],
-                "model": model,
+                "model": model if isinstance(model, str) else None,
                 "kind": kind,
                 "interrupted": bool(row["interrupted"]),
                 "usage": normalize_request_usage(usage),

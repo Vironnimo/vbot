@@ -21,6 +21,7 @@ from core.agents._types import (
     AgentError,
     AgentPlacement,
     AgentRename,
+    BuiltinAgent,
     InvalidAgentIdError,
     _AgentOrderDocument,
 )
@@ -332,7 +333,8 @@ def validate_agent_data(data: Any) -> list[JsonDiagnostic]:
         add_error(
             diagnostics, "$.extension_creation_request", "must hold nonempty id and hash strings"
         )
-    _validate_agent_config_id(diagnostics, "$.id", data.get("id"))
+    agent_id = data.get("id")
+    _validate_agent_config_id(diagnostics, "$.id", agent_id)
     validate_non_empty_string(diagnostics, "$.name", data.get("name"), required=False)
     validate_non_empty_string(
         diagnostics, "$.extension_owner", data.get("extension_owner"), required=False
@@ -414,21 +416,21 @@ def validate_agent_data(data: Any) -> list[JsonDiagnostic]:
         add_error(diagnostics, "$.librarian_enabled", "must be a boolean")
     builtin = data.get("builtin")
     if builtin is not None:
-        if builtin not in BUILTIN_AGENTS:
+        if not isinstance(builtin, str) or builtin not in BUILTIN_AGENTS:
             add_error(diagnostics, "$.builtin", f"must be null or one of: {sorted(BUILTIN_AGENTS)}")
-        elif data.get("id") != BUILTIN_AGENT_IDS[builtin]:
+        elif agent_id != (expected_id := BUILTIN_AGENT_IDS[cast(BuiltinAgent, builtin)]):
             add_error(
                 diagnostics,
                 "$.builtin",
-                f"is valid only for the Agent id {BUILTIN_AGENT_IDS[builtin]}",
+                f"is valid only for the Agent id {expected_id}",
             )
-    elif data.get("id") in _BUILTIN_BY_ID:
+    elif isinstance(agent_id, str) and agent_id in _BUILTIN_BY_ID:
         # The Agent of the user keeps working; doctor says why the built-in one does not.
         diagnostics.append(
             JsonDiagnostic(
                 severity="warning",
                 path="$.id",
-                message=_builtin_id_taken_warning(_BUILTIN_BY_ID[data["id"]]),
+                message=_builtin_id_taken_warning(_BUILTIN_BY_ID[agent_id]),
             )
         )
     validate_optional_compaction_policy(

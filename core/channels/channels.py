@@ -662,14 +662,15 @@ class ChannelService:
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
         had_enabled_channels = self.has_enabled_channels()
-        removed = False
+        config_removed = False
+        resume_if_retained = False
 
         def remove() -> None:
-            nonlocal removed
+            nonlocal config_removed
             self._storage.delete(normalized_id)
+            config_removed = True
             # Late saves of the stopping adapter are refused once unregistered.
             self._state.unregister(normalized_id)
-            removed = True
 
         try:
             with self._config_change(normalized_id):
@@ -682,6 +683,7 @@ class ChannelService:
                         "Disable the Channel and wait for shutdown or setup "
                         "to finish before removing it"
                     )
+                resume_if_retained = config.enabled and self._connections.supervises(normalized_id)
                 self.stop_channel(normalized_id)
                 self._connections.cancel_pending_start(normalized_id)
                 self._release_config_lease(normalized_id)
@@ -692,11 +694,13 @@ class ChannelService:
         finally:
             # The worker settles before a cancellation arrives here, so a
             # completed removal is always followed through.
-            if removed:
+            if config_removed:
                 self._whatsapp_setup_states.pop(normalized_id, None)
                 self._whatsapp_setup_tasks.pop(normalized_id, None)
                 self._whatsapp_operations.pop(normalized_id, None)
                 self._notify_tool_registration_if_changed(had_enabled_channels)
+            elif resume_if_retained:
+                self._connections.resume_after_failed_change(normalized_id)
 
     async def enable_channel(self, channel_id: str) -> None:
         """Enable one channel and start its adapter task."""
@@ -1015,7 +1019,7 @@ class ChannelService:
         platform_changed = updated.platform != previous.platform
         agent_changed = updated.agent_id != previous.agent_id and not agent_renamed
         persisted = False
-        was_running = False
+        was_supervised = False
 
         def persist() -> tuple[bool, bool]:
             nonlocal persisted
@@ -1028,12 +1032,10 @@ class ChannelService:
             had_enabled_channels, has_enabled_channels = await self._state.database.run_async(
                 persist
             )
-            was_running = self._connections.is_running(channel_id) or self._connections.is_stopping(
-                channel_id
-            )
+            was_supervised = self._connections.supervises(channel_id)
             if platform_changed and previous.platform == "telegram":
                 self._rollback_chat_migrations[channel_id] = []
-            if was_running or not updated.enabled or platform_changed or agent_changed:
+            if was_supervised or not updated.enabled or platform_changed or agent_changed:
                 self.stop_channel(channel_id)
             if platform_changed or agent_changed:
                 # Drained Telegram handlers may be waiting for this lease.
@@ -1073,7 +1075,7 @@ class ChannelService:
         except BaseException:
             if persisted:
                 await self._restore_config(
-                    previous, restart_adapter=was_running, rebind_state=platform_changed
+                    previous, restart_adapter=was_supervised, rebind_state=platform_changed
                 )
             raise
         finally:
@@ -1188,10 +1190,13 @@ class ChannelService:
             )
         except asyncio.CancelledError:
             cancelled = True
-        if restart_adapter and previous.enabled:
+        if restart_adapter and previous.enabled and self._connections.started:
             try:
                 self.start_channel(channel_id, config_override=restored)
             except Exception as error:
+                self._connections.mark_failed(channel_id, str(error) or type(error).__name__)
+                if not isinstance(error, ChannelPlatformUnavailableError):
+                    self._connections.resume_after_failed_change(channel_id)
                 _LOGGER.error(
                     "Rollback failed while restarting previous channel adapter (channel=%s): %s",
                     channel_id,

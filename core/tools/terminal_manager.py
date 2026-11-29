@@ -333,7 +333,14 @@ class TerminalManager:
         self._sweeper_task = asyncio.create_task(self._sweep_loop(), name="terminal-manager-sweep")
 
     def stop(self) -> None:
-        """Synchronously stop every child and cancel background tasks."""
+        """Synchronously stop every child and close the manager's renderer."""
+        try:
+            self._stop_sessions()
+        finally:
+            if self._owns_render_host:
+                self._render_host.close()
+
+    def _stop_sessions(self) -> None:
         self._closed = True
         if self._sweeper_task is not None:
             self._sweeper_task.cancel()
@@ -351,7 +358,7 @@ class TerminalManager:
         sweeper = self._sweeper_task
         failure: TerminalManagerError | None = None
         try:
-            self.stop()
+            self._stop_sessions()
         except TerminalManagerError as error:
             failure = error
         tasks: list[asyncio.Task[Any]] = list(self._pending_spawns)

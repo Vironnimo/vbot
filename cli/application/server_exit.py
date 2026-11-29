@@ -40,6 +40,21 @@ LOGGER_NAME = "application.server_exit"
 #: Larger exit codes are Windows status codes, such as 0xC0000005 for an access violation.
 _HEX_EXIT_CODES = 0x10000
 
+# Native process exceptions with an unambiguous crash outcome. Console stops,
+# TerminateProcess, setup failures and unknown exit codes do not authorize recovery.
+_NATIVE_CRASH_CODES = {
+    0xC0000005,  # STATUS_ACCESS_VIOLATION
+    0xC000001D,  # STATUS_ILLEGAL_INSTRUCTION
+    0xC000008E,  # STATUS_FLOAT_DIVIDE_BY_ZERO
+    0xC0000094,  # STATUS_INTEGER_DIVIDE_BY_ZERO
+    0xC00000FD,  # STATUS_STACK_OVERFLOW
+    0xC0000374,  # STATUS_HEAP_CORRUPTION
+    0xC0000409,  # STATUS_STACK_BUFFER_OVERRUN (fail-fast)
+    0xC0000602,  # STATUS_FAIL_FAST_EXCEPTION
+}
+_MAX_CRASH_RESTARTS = 3
+_STABLE_UPTIME = timedelta(minutes=10)
+
 
 @dataclass(frozen=True)
 class ServerEnd:
@@ -68,6 +83,24 @@ class ServerEnd:
         return " ".join(f"{key}={value or 'unknown'}" for key, value in fields.items())
 
 
+@dataclass(frozen=True)
+class CrashedServer:
+    """The installation target and exited process the monitor actually followed."""
+
+    target: ServerInstance
+    pid: int
+    create_time: float
+
+    def still_owns(self, target: ServerInstance) -> bool:
+        if target.url != self.target.url or target.data_dir != self.target.data_dir:
+            return False
+        record = read_server_control(target.data_dir, target.port)
+        return record is not None and (record.pid, record.process_create_time) == (
+            self.pid,
+            self.create_time,
+        )
+
+
 class ExitHandle(Protocol):
     """An open handle to one process that keeps its exit facts after it ended."""
 
@@ -82,9 +115,10 @@ class ExitHandle(Protocol):
 class _Process:
     """The followed server process: its identity and, on Windows, a handle to it."""
 
-    pid: int
-    create_time: float
+    record: ServerControlRecord
+    target: ServerInstance
     handle: ExitHandle | None
+    eligible: bool
 
     def close(self) -> None:
         if self.handle is not None:
@@ -105,10 +139,14 @@ class ServerExitWatch:
         *,
         now: Callable[[], datetime] | None = None,
         open_process: Callable[[int], ExitHandle | None] | None = None,
+        expected_server: Callable[[psutil.Process], bool] | None = None,
     ) -> None:
         self._target = target
         self._now = now or (lambda: datetime.now(UTC))
         self._open = open_process or open_exit_handle
+        self._expected = expected_server
+        self._restarts = 0
+        self._pending: CrashedServer | None = None
         self._lock = threading.Lock()
         self._started_at: datetime | None = None
         self._process: _Process | None = None
@@ -124,12 +162,14 @@ class ServerExitWatch:
         target = self._target()
         record = read_server_control(target.data_dir, target.port)
         with self._lock:
-            self._started_at = _parse(started_at)
+            previous_start, self._started_at = self._started_at, _parse(started_at)
+            self._pending = None
             current = self._process
             if (
-                record is not None
-                and current is not None
-                and (current.pid, current.create_time) == (record.pid, record.process_create_time)
+                current is not None
+                and current.record == record
+                and current.target == target
+                and previous_start == self._started_at
             ):
                 return
             self._process = None
@@ -138,12 +178,30 @@ class ServerExitWatch:
         if record is None:
             return
         # The open handle keeps the pid from being reused while the identity is checked.
-        process = _Process(record.pid, record.process_create_time, self._open(record.pid))
-        if not _is_recorded_process(record):
-            process.close()
+        handle = self._open(record.pid)
+        try:
+            process = psutil.Process(record.pid)
+            if (
+                abs(process_started(process) - record.process_create_time)
+                > PROCESS_CREATE_TIME_TOLERANCE_SECONDS
+            ):
+                return
+            eligible = (
+                handle is not None
+                and self._expected is not None
+                and self._started_at is not None
+                and abs(process.create_time() - self._started_at.timestamp())
+                <= PROCESS_CREATE_TIME_TOLERANCE_SECONDS
+                and self._expected(process)
+            )
+            with self._lock:
+                self._process = _Process(record, target, handle, eligible)
+                handle = None
+        except OSError, psutil.Error:
             return
-        with self._lock:
-            self._process = process
+        finally:
+            if handle is not None:
+                handle.close()
 
     def report(self) -> ServerEnd:
         """Log the server's end without shutdown in its daily log; return what is known."""
@@ -161,14 +219,26 @@ class ServerExitWatch:
                 process.close()
         ended = exited[1] if exited is not None else None
         end = ServerEnd(
-            pid=process.pid if process is not None else None,
+            pid=process.record.pid if process is not None else None,
             started_at=started,
             ended_at=ended,
             uptime=None if started is None else max(timedelta(0), (ended or self._now()) - started),
             exit_code=exited[0] if exited is not None else None,
         )
+        if process is not None and process.eligible and end.exit_code in _NATIVE_CRASH_CODES:
+            with self._lock:
+                if end.uptime is not None and end.uptime >= _STABLE_UPTIME:
+                    self._restarts = 0
+                if self._restarts < _MAX_CRASH_RESTARTS:
+                    self._pending = CrashedServer(
+                        process.target, process.record.pid, process.record.process_create_time
+                    )
+                else:
+                    _LOGGER.warning(
+                        "Automatic server restart limit reached (count=%s)", self._restarts
+                    )
         log_bypassed_stop(
-            self._target(),
+            process.target if process is not None else self._target(),
             logging.WARNING,
             "Server process ended without shutting down (%s)",
             end.log_fields(),
@@ -176,8 +246,19 @@ class ServerExitWatch:
         )
         return end
 
+    def take_crash(self) -> CrashedServer | None:
+        """Hand this exact crash to the tray once; a reconnect or manual action supersedes it."""
+        with self._lock:
+            pending, self._pending = self._pending, None
+            return pending
+
+    def restarting(self) -> None:
+        with self._lock:
+            self._restarts += 1
+
     def close(self) -> None:
         with self._lock:
+            self._pending = None
             process, self._process = self._process, None
         if process is not None:
             process.close()
@@ -187,14 +268,6 @@ def exit_code_text(code: int) -> str:
     """Render an exit code: decimal, or hexadecimal for a Windows status code."""
 
     return f"0x{code:08X}" if code >= _HEX_EXIT_CODES else str(code)
-
-
-def _is_recorded_process(record: ServerControlRecord) -> bool:
-    try:
-        created = process_started(psutil.Process(record.pid))
-    except psutil.Error, OSError:
-        return False
-    return abs(created - record.process_create_time) <= PROCESS_CREATE_TIME_TOLERANCE_SECONDS
 
 
 def _parse(value: str) -> datetime | None:

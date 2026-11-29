@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import threading
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import Any, TypedDict
+from unittest.mock import Mock
+from zoneinfo import ZoneInfoNotFoundError
 
 import pytest
 
@@ -1004,6 +1007,33 @@ class TestPersistence:
             service.create_event(title="X", start="2026-09-14")
         monkeypatch.undo()
         assert events_path.read_text(encoding="utf-8") == content
+
+    @pytest.mark.parametrize("missing", ["recurrence", "timezone"])
+    def test_calendar_with_missing_dependency_cannot_report_free_slots(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+    ) -> None:
+        service = CalendarService(tmp_path, tz="UTC")
+        event = service.create_event(
+            title="Meeting", start="2026-09-14T09:00", timezone="Europe/Berlin", rrule="FREQ=WEEKLY"
+        )
+        document = _events_path(tmp_path).read_bytes()
+        with monkeypatch.context() as outage:
+            if missing == "recurrence":
+                outage.setitem(sys.modules, "dateutil.rrule", None)
+            else:
+                unavailable = Mock(side_effect=ZoneInfoNotFoundError("timezone data unavailable"))
+                outage.setattr("core.calendar._time.ZoneInfo", unavailable)
+                outage.setattr("core.utils.timestamps.ZoneInfo", unavailable)
+            restarted = CalendarService(tmp_path, tz="UTC")
+            assert restarted.list_events() == []
+            assert not validate_calendar_events_file(_events_path(tmp_path)).ok
+            start, end = restarted.parse_window("2026-09-14", "2026-09-15")
+            with pytest.raises(CalendarStorageError):
+                restarted.find_free_slots(start, end, 30, now_utc=start)
+            with pytest.raises(CalendarStorageError):
+                restarted.create_event(title="Conflicting meeting", start="2026-09-14")
+            assert _events_path(tmp_path).read_bytes() == document
+        assert CalendarService(tmp_path, tz="UTC").get_event(event.id).rrule == "FREQ=WEEKLY"
 
     def test_changed_callback_fires_on_mutation(self, tmp_path: Path) -> None:
         service = CalendarService(tmp_path)

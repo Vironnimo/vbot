@@ -1424,10 +1424,31 @@ async def test_unchanged_task_binding_does_not_block_other_settings(
 
 
 @pytest.mark.asyncio
-async def test_settings_patch_can_remove_incomplete_task_binding(tmp_path: Path) -> None:
+@pytest.mark.parametrize("repair", ["remove", "set target", "replace"])
+async def test_settings_patch_can_repair_incomplete_task_binding(
+    tmp_path: Path, repair: str
+) -> None:
     state = _tts_state(tmp_path)
-    state.runtime.storage.save_settings({"model_tasks": {TASK_TEXT_TO_SPEECH: {}}})
+    storage = state.runtime.storage
+    sibling = {"target": "local/other"}
+    storage.save_settings(
+        {"model_tasks": {TASK_TEXT_TO_SPEECH: {}, "decision": sibling}, "keep_awake": True}
+    )
+    assert TASK_TEXT_TO_SPEECH not in storage.load_model_task_settings()
 
-    await rpc_result(state, "settings.patch", **_patch(_unset('model_tasks["text_to_speech"]')))
+    path = 'model_tasks["text_to_speech"]'
+    options = {"voice": "alloy"}
+    operations = {
+        "remove": [_unset(path)],
+        "set target": [_set(f"{path}.target", _TTS_TARGET), _set(f"{path}.options", options)],
+        "replace": [_set(path, {"target": _TTS_TARGET, "options": options})],
+    }[repair]
+    await rpc_result(state, "settings.patch", **_patch(*operations))
 
-    assert state.runtime.storage.load_model_task_settings() == {}
+    bindings = storage.load_model_task_settings()
+    assert bindings["decision"]["target"] == sibling["target"]
+    assert storage.load_settings()["keep_awake"] is True
+    if repair == "remove":
+        assert TASK_TEXT_TO_SPEECH not in bindings
+    else:
+        assert bindings[TASK_TEXT_TO_SPEECH]["target"] == _TTS_TARGET

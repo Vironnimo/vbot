@@ -66,7 +66,6 @@ from core.secrets.agent_secrets import SecretMasker
 from core.sessions import (
     AGENT_DEFAULT_PROJECT,
     SESSION_EPHEMERAL_META_KEY,
-    AccessorInputRecord,
     ChatSession,
     SessionAddress,
     TemporarySessionBinding,
@@ -265,9 +264,9 @@ class ChatLoop:
             expected_source_generation_id=expected_source_generation_id,
         )
 
-    def prepare_accessor_inputs(self, records: Sequence[AccessorInputRecord]) -> None:
+    def prepare_accessor_inputs(self) -> None:
         """Install startup input projections before bootstrap yields to producers."""
-        self._accessor_inputs.prepare(records)
+        self._accessor_inputs.prepare()
 
     async def remove_accessor_queued(self, address: SessionAddress, item_id: str) -> bool:
         """Persist withdrawal before removing a queued input."""

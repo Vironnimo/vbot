@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
@@ -28,9 +29,13 @@ from cli.server_management import (
     resolve_instance,
     stop_server,
 )
-from core.utils.logging import CONSOLE_LOGGING_ENV_VAR
+from core.utils.logging import CONSOLE_LOGGING_ENV_VAR, get_logger
 from core.utils.outside_job import Confinement, start_outside_foreign_job
 from core.utils.processes import subprocess_creation_flags
+from core.utils.server_control import (
+    read_server_control,
+    server_control_claim,
+)
 
 # The startup log keeps one previous generation once it outgrows this bound.
 STARTUP_LOG_ROTATE_BYTES = 1024 * 1024
@@ -92,17 +97,32 @@ def _classify(
     version_id: str | None,
     verification: bool,
 ) -> ServerState:
-    def is_exact(process: psutil.Process) -> bool:
-        try:
-            expected = install.interpreter(version_id, "Server").resolve()
-        except ApplicationError:
-            return False
-        actual = Path(process.exe()).resolve()
-        if os.path.normcase(str(actual)) != os.path.normcase(str(expected)):
-            return False
-        return ("--verification-only" in process.cmdline()) is verification
+    return classify_server(
+        instance,
+        health=health,
+        is_expected=lambda process: is_installed_server(
+            install, process, version_id=version_id, verification=verification
+        ),
+    )
 
-    return classify_server(instance, health=health, is_expected=is_exact)
+
+def is_installed_server(
+    install: Installation,
+    process: psutil.Process,
+    *,
+    version_id: str | None = None,
+    verification: bool = False,
+) -> bool:
+    """Whether this process is the selected installation's Server in the expected mode."""
+    try:
+        expected = install.interpreter(version_id, "Server").resolve()
+    except ApplicationError:
+        return False
+    actual = Path(process.exe()).resolve()
+    if os.path.normcase(str(actual)) != os.path.normcase(str(expected)):
+        return False
+    args = process.cmdline()
+    return "--test-instance" not in args and ("--verification-only" in args) is verification
 
 
 def start(
@@ -154,17 +174,28 @@ def start(
     # only output that bypasses logging, such as a crash before logging starts.
     environment = {**child_environment(install), CONSOLE_LOGGING_ENV_VAR: "0"}
     startup_log = install.root / "logs" / "server-startup.log"
-    startup_log.parent.mkdir(parents=True, exist_ok=True)
-    _rotate_startup_log(startup_log)
 
     def spawn() -> subprocess.Popen[bytes]:
-        with startup_log.open("ab") as output:
+        # The separate daily server log lives in the data directory. Its server
+        # can still start when the installation cannot capture early stdio.
+        with ExitStack() as files:
+            try:
+                startup_log.parent.mkdir(parents=True, exist_ok=True)
+                _rotate_startup_log(startup_log)
+                output = files.enter_context(startup_log.open("ab"))
+            except OSError as exc:
+                get_logger("application.processes").warning(
+                    "Server startup output unavailable (path=%s error=%s)",
+                    startup_log,
+                    type(exc).__name__,
+                )
+                output = None
             return subprocess.Popen(
                 args,
                 cwd=app,
                 env=environment,
                 stdin=subprocess.DEVNULL,
-                stdout=output,
+                stdout=output if output is not None else subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 creationflags=subprocess_creation_flags(
                     new_process_group=True, breakaway=breakaway
@@ -277,7 +308,21 @@ def stop(install: Installation, *, initiator: str = "cli") -> CommandResult:
     The server is asked to shut down cooperatively. With a systemd user unit, the
     unit is stopped as well, which cancels an automatic restart it may schedule.
     """
-    result = stop_server(target(install), initiator=initiator)
+    instance = target(install)
+    recorded = (
+        read_server_control(instance.data_dir, instance.port) if sys.platform == "win32" else None
+    )
+    result = stop_server(instance, initiator=initiator)
+    if (
+        recorded is not None
+        and result.ok
+        and read_server_control(instance.data_dir, instance.port) == recorded
+    ):
+        # A forced stop, or an explicit stop just after a crash, can leave the
+        # dead process's restart authority behind. The claim protects a replacement.
+        with server_control_claim(instance.data_dir, instance.port) as stale:
+            if stale == recorded:
+                recorded.path.unlink(missing_ok=True)
     if owned_unit(install):
         settled = run_command(["systemctl", "--user", "stop", UNIT_NAME])
         if settled.returncode != 0 and result.ok:

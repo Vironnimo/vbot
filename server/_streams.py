@@ -302,7 +302,11 @@ def _server_identity(runtime: Any) -> JsonObject:
         version = str(runtime.config.get("VBOT_VERSION") or runtime.build.version)
     except Exception:
         version = ""
-    started = datetime.fromtimestamp(psutil.Process().create_time(), tz=UTC)
+    try:
+        started = datetime.fromtimestamp(psutil.Process().create_time(), tz=UTC)
+    except OSError, psutil.Error, OverflowError, ValueError:
+        # Clients can connect without uptime. The tray needs a verified time for recovery.
+        return {"version": version, "started_at": ""}
     return {"version": version, "started_at": format_canonical_timestamp(started)}
 
 

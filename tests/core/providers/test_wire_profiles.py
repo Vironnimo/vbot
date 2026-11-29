@@ -127,6 +127,7 @@ def test_invalid_values_are_reported_and_omitted_individually() -> None:
                 "request": {
                     "output_limit_field": "max_completion_tokens",
                     "tool_schema": "loose",
+                    "exclusive_parameters": [["top_p", {"name": "temperature"}]],
                     "extra_body": {"stream": False, "store": False},
                 },
                 "reasoning": {"levels": ["low", "ultra"], "dialect": "reasoning_effort"},
@@ -169,7 +170,7 @@ def test_invalid_values_are_reported_and_omitted_individually() -> None:
     assert [rule.index for rule in parsed.rules] == [0]
     assert dict(parsed.models["m"].values) == {"replay": {}}
     assert parsed.models["m"].verification is None
-    assert len(issues) == 13
+    assert len(issues) == 14
     assert len(parsed.family_defaults) == 1
     assert dict(parsed.family_defaults[0].values["reasoning"]) == {"floor": ("low", "high")}
     assert any("tool_schema" in issue for issue in issues)
@@ -984,6 +985,14 @@ def test_learned_rejections_expire_and_the_profile_follows(tmp_path: Path) -> No
 
     now[0] += timedelta(days=10)
     reloaded = WireObservations.load(path, save_delay=None, clock=lambda: now[0])
+    assert reloaded.facts_for("acme", "api-key", "m").rejected_parameters == ()
+    # A cache from a host with a bad clock must return to the normal expiry window.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["targets"]["acme|api-key|m"]["rejected_parameters"]["top_p"] = "9999-12-31T23:59:59+00:00"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    reloaded = WireObservations.load(path, save_delay=None, clock=lambda: now[0])
+    assert reloaded.facts_for("acme", "api-key", "m").rejected_parameters == ("top_p",)
+    now[0] += REJECTION_TTL
     assert reloaded.facts_for("acme", "api-key", "m").rejected_parameters == ()
 
 

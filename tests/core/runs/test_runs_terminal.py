@@ -52,8 +52,10 @@ async def test_marked_terminal_event_carries_only_provided_extras(
     assert event.payload == {"status": mark, **payload}
 
 
-@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])
-async def test_executor_terminal_payload_extras_ride_the_terminal_event(outcome: str) -> None:
+@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled", "timeline-error"])
+async def test_executor_terminal_payload_extras_ride_the_terminal_event(
+    outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     manager = ChatRunManager()
     started = asyncio.Event()
     release = asyncio.Event()
@@ -68,11 +70,19 @@ async def test_executor_terminal_payload_extras_ride_the_terminal_event(outcome:
 
     run = await manager.start(SESSION, execute)
     await started.wait()
+    if outcome == "timeline-error":
+
+        def failed_projection(_event: Any) -> None:
+            raise ValueError("invalid timeline")
+
+        assert run.timeline is not None
+        monkeypatch.setattr(run.timeline, "apply", failed_projection)
+        outcome = "completed"
     if outcome == "cancelled":
         run.request_cancel()
     release.set()
     if outcome == "completed":
-        assert await run.wait() == "done"
+        assert await asyncio.wait_for(run.wait(), 1) == "done"
     else:
         with pytest.raises(VBotError if outcome == "failed" else RunCancelledError):
             await run.wait()
@@ -187,14 +197,25 @@ class _ResultWithoutUsage:
     usage = None
 
 
+class _UnavailableResultMetadata:
+    @property
+    def content(self) -> str:
+        raise ValueError("result content unavailable")
+
+    @property
+    def usage(self) -> dict[str, int]:
+        raise ValueError("result usage unavailable")
+
+
 @pytest.mark.parametrize(
     ("result", "usage"),
     [
         (_ResultWithUsage(), {"input_tokens": 200, "output_tokens": 30}),
         ("done", None),
         (_ResultWithoutUsage(), None),
+        (_UnavailableResultMetadata(), None),
     ],
-    ids=["usage", "plain-result", "usage-none"],
+    ids=["usage", "plain-result", "usage-none", "unavailable-metadata"],
 )
 async def test_run_completed_carries_the_result_usage_when_present(
     result: Any, usage: dict[str, int] | None
@@ -202,8 +223,17 @@ async def test_run_completed_carries_the_result_usage_when_present(
     async def execute(_run: Run) -> Any:
         return result
 
-    run = await ChatRunManager().start(SESSION, execute)
-    await run.wait()
+    manager = ChatRunManager()
+    if isinstance(result, _UnavailableResultMetadata):
+
+        def unavailable_span(_address: SessionAddress) -> None:
+            raise RuntimeError("work span unavailable")
+
+        manager.bind_work_span(unavailable_span)
+    run = await manager.start(SESSION, execute)
+    successor = await manager.enqueue(SESSION, lambda _: asyncio.sleep(0, result="next"))
+    assert await asyncio.wait_for(run.wait(), 1) == result
+    assert await (await asyncio.wait_for(successor.future, 1)).wait() == "next"
 
     [event] = [event for event in run.events if event.type == "run_completed"]
     assert event.payload["status"] == "completed"

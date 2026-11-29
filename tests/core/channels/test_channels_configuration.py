@@ -94,11 +94,13 @@ def test_channel_config_defaults_and_round_trips_gating_fields() -> None:
         ({"allowed_chat_ids": [True]}, "$.allowed_chat_ids[0]", None),
         ({"allowed_chat_ids": "123"}, "$.allowed_chat_ids", None),
         ({"mention_patterns": ["[invalid"]}, "$.mention_patterns[0]", None),
+        ({"mention_patterns": ["a{9999999999}"]}, "$.mention_patterns[0]", None),
         ({"mention_patterns": ["  "]}, "$.mention_patterns[0]", "must be a non-empty string"),
         ({"mention_patterns": None}, "$.mention_patterns", None),
         ({"enabled": "yes"}, "$.enabled", "must be a boolean"),
         ({"observe_unaddressed": "true"}, "$.observe_unaddressed", "must be a boolean"),
         ({"platform": "../unknown"}, "$.platform", None),
+        ({"platform": {}}, "$.platform", None),
         ({"settings": []}, "$.settings", None),
         ({"response_mode": "sometimes"}, "$.response_mode", "must be one of: all, mention"),
         (
@@ -112,6 +114,11 @@ def test_channel_config_defaults_and_round_trips_gating_fields() -> None:
             "WhatsApp uses linked-device pairing, not tokens or a server URL",
         ),
         ({"platform": "email"}, "$.email", None),
+        (
+            {"platform": "email", "email": _EMAIL, "allowed_chat_ids": None},
+            "$.allowed_chat_ids",
+            None,
+        ),
         (
             {"platform": "email", "email": {**_EMAIL, "address": "no-address"}},
             "$.email.address",

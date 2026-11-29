@@ -10,20 +10,16 @@ Usage::
 """
 
 import base64
-import binascii
 import hashlib
 import json
 import logging
 import math
 import re
-import warnings
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from threading import Lock, RLock, Thread
 from typing import TYPE_CHECKING, Any
-
-from PIL import Image
 
 if TYPE_CHECKING:
     import tiktoken
@@ -458,7 +454,7 @@ def _image_dimensions(payload: str) -> tuple[int, int] | None:
         if key in _IMAGE_CACHE:
             _IMAGE_CACHE.move_to_end(key)
             return _IMAGE_CACHE[key]
-    from core.attachments.images import open_raster
+    from core.attachments.images import raster_dimensions
 
     dimensions = None
     start = 0
@@ -469,20 +465,10 @@ def _image_dimensions(payload: str) -> tuple[int, int] | None:
         header = base64.b64decode(
             payload[start : start + (_IMAGE_HEADER_BYTES // 3) * 4], validate=True
         )
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with open_raster(header) as source:
-                if source.width > 0 and source.height > 0:
-                    dimensions = source.size
-    except (
-        ValueError,
-        OSError,
-        SyntaxError,
-        binascii.Error,
-        Image.DecompressionBombWarning,
-        Image.DecompressionBombError,
-    ):
+    except ValueError:
         pass
+    else:
+        dimensions = raster_dimensions(header, reject_large_header=True)
     with _CACHE_LOCK:
         _IMAGE_CACHE[key] = dimensions
         _IMAGE_CACHE.move_to_end(key)

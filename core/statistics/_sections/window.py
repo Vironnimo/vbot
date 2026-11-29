@@ -15,11 +15,11 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from zoneinfo import ZoneInfoNotFoundError
 
 from core.statistics._projection import MICROSECONDS_PER_HOUR, datetime_instant
-from core.utils.timestamps import format_canonical_timestamp
+from core.utils.timestamps import format_canonical_timestamp, named_timezone
 
 JsonObject = dict[str, object]
 
@@ -52,10 +52,10 @@ def ceil_hour(value: datetime) -> datetime:
         raise StatisticsWindowBoundsError("until exceeds the last UTC hour boundary") from error
 
 
-def zone_for(name: str) -> ZoneInfo:
+def zone_for(name: str) -> tzinfo:
     """Return the IANA zone ``name``; an unknown or malformed name raises ``ValueError``."""
     try:
-        return ZoneInfo(name)
+        return named_timezone(name)
     except (ZoneInfoNotFoundError, ValueError) as error:
         raise ValueError(f"unknown timezone: {name!r}") from error
 
@@ -80,7 +80,7 @@ class ReportWindow:
 
     since: datetime | None
     until: datetime | None
-    zone: ZoneInfo
+    zone: tzinfo
     now: datetime
     measurement_period: bool = False
 
@@ -158,7 +158,7 @@ class ReportWindow:
         return {
             "since": None if self.since is None else format_canonical_timestamp(self.since),
             "until": None if self.until is None else format_canonical_timestamp(self.until),
-            "timezone": self.zone.key,
+            "timezone": str(self.zone),
             "bucket": self.bucket,
         }
 
@@ -183,7 +183,7 @@ class ReportWindow:
 class LocalCalendar:
     """Map hour numbers to local dates and hours of one zone, with a per-hour cache."""
 
-    def __init__(self, zone: ZoneInfo) -> None:
+    def __init__(self, zone: tzinfo) -> None:
         self._zone = zone
         self._hours: dict[int, tuple[str, int]] = {}
 

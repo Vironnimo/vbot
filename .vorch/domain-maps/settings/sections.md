@@ -18,7 +18,7 @@ The Runtime attempts independent live effects after the atomic Settings write. T
 
 ## Task Model paths
 
-The `model_tasks["<task>"].fallbacks` path replaces the ordered list of complete target/options entries; entries retain their own options across primary changes and reordering. Changing a Task Model target leaf resets prior options before explicit option edits; unsetting that target removes the complete binding and overlaps every option edit for that task. An option named `target`, at any depth inside `options`, is an ordinary option: unsetting it preserves its siblings. Task Model preparation validates and normalizes the changed entries, including fallback-only edits. An unchanged entry skips live catalog validation.
+The `model_tasks["<task>"].fallbacks` path replaces the ordered list of complete target/options entries; entries retain their own options across primary changes and reordering. Changing a Task Model target leaf resets prior options before explicit option edits; unsetting that target removes the complete binding and overlaps every option edit for that task. An option named `target`, at any depth inside `options`, is an ordinary option: unsetting it preserves its siblings. Task Model preparation validates and normalizes the changed entries, including fallback-only edits. An unchanged entry skips live catalog validation. A stored binding with no target stays inactive. Doctor warns about it, and a path patch can remove it, supply a valid target, or replace the binding.
 
 ## Patch pruning
 

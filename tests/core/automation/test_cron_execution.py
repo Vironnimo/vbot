@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -45,9 +46,11 @@ _ASYNC_COORDINATION_TIMEOUT_SECONDS = 10.0
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("parser_available", [True, False])
 async def test_start_creates_tasks_for_active_jobs_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    parser_available: bool,
 ) -> None:
     # Arrange
     service, trigger_service = make_service(tmp_path)
@@ -65,6 +68,12 @@ async def test_start_creates_tasks_for_active_jobs_only(
         cron_expression="* * * * *",
     )
 
+    interval = await service.create_job(
+        agent_id="agent-one", prompt="Interval", schedule_type="interval", interval_seconds=60
+    )
+    if not parser_available:
+        monkeypatch.setitem(sys.modules, "croniter", None)
+
     async def hold_cron_task(_job: cron_module.CronJob, _schedule_type: str) -> None:
         try:
             await asyncio.Future()
@@ -78,12 +87,12 @@ async def test_start_creates_tasks_for_active_jobs_only(
     await asyncio.sleep(0)
 
     # Assert
-    assert active_cron.id in service._job_tasks
+    assert (active_cron.id in service._job_tasks) is parser_available
+    assert interval.id in service._job_tasks
     assert paused.id not in service._job_tasks
     trigger_service.trigger_run.assert_not_called()
 
-    service.stop()
-    await asyncio.sleep(0)
+    await service.aclose()
 
 
 @pytest.mark.asyncio
@@ -919,7 +928,7 @@ async def test_start_completes_claimed_once_job_without_refiring(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("claim_bytes", [b"{", b"\xff"])
+@pytest.mark.parametrize("claim_bytes", [b"{", b"\xff", b"1" * 5000])
 async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

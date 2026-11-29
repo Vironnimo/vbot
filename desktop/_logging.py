@@ -59,8 +59,11 @@ class _DesktopDailyFileHandler(logging.FileHandler):
 
     @override
     def emit(self, record: logging.LogRecord) -> None:
-        self._rotate_if_needed()
-        super().emit(record)
+        try:
+            self._rotate_if_needed()
+            super().emit(record)
+        except OSError:
+            self.handleError(record)
 
     def _rotate_if_needed(self) -> None:
         current_date = self._current_date_provider()
@@ -70,11 +73,11 @@ class _DesktopDailyFileHandler(logging.FileHandler):
         try:
             if current_date == self._active_date:
                 return
-            if self.stream is not None:
-                self.stream.close()
+            previous_stream, self.stream = self.stream, None
+            if previous_stream is not None:
+                previous_stream.close()
             self._active_date = current_date
-            self.baseFilename = os.fspath(self._path_for(current_date))
-            self.stream = self._open()
+            self.baseFilename = os.path.abspath(self._path_for(current_date))
         finally:
             self.release()
 

@@ -58,13 +58,13 @@ class ManagedService:
         if not exists_strict(self.record_path):
             return {"schema": 1, "state": "idle", "installed": False}
         record = read_json(self.record_path)
-        if record.get("schema") != 1 or record.get("state") not in {
+        if record.get("schema") != 1 or record.get("state") not in (
             "idle",
             "running",
             "action_required",
             "failed",
             "completed",
-        }:
+        ):
             raise ApplicationError("The managed SearXNG record is invalid; it was not changed")
         if record.get("owner", self.owner) != self.owner:
             raise ApplicationError("The managed SearXNG record belongs to another installation")
@@ -75,7 +75,7 @@ class ManagedService:
             type(record["port"]) is not int or not 1024 <= record["port"] <= 65535
         ):
             raise ApplicationError("The managed SearXNG port is invalid")
-        if "runtime" in record and record["runtime"] not in {"docker", "podman"}:
+        if "runtime" in record and record["runtime"] not in ("docker", "podman"):
             raise ApplicationError("The managed SearXNG runtime is invalid")
         return record
 

@@ -290,7 +290,7 @@ def _parse_token(path: str, content: bytes) -> tuple[str | None, str | None]:
         return None, "not an OAuth token file name"
     try:
         data = json.loads(content.decode("utf-8"))
-    except UnicodeDecodeError, ValueError:
+    except ValueError, RecursionError:
         return None, "not valid JSON"
     errors = [item for item in validate_oauth_token_data(data) if item.severity == "error"]
     if errors:

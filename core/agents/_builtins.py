@@ -127,22 +127,27 @@ class BuiltinAgents:
                 # Startup recovery reports the unreadable record. Leave the trees
                 # alone until it can establish which locations the rename owns.
                 return None
-            while (
-                exists_strict(self._owner._agent_dir(candidate))
-                or self._owner._agent_dir(candidate) in reserved
-                or self._owner.id_references(candidate)
-            ):
-                candidate = f"{_BOOTSTRAP_AGENT_ID}-{suffix}"
-                suffix += 1
-            # The first Agent is the user's own: it gets every Tool, every Skill
-            # and full access, whatever ``defaults.agent`` gives other Agents.
-            return self._owner.create(
-                candidate,
-                _BOOTSTRAP_AGENT_NAME,
-                tool_access={"mode": "all"},
-                allowed_skills=["*"],
-                permission_profile="full_access",
-            )
+            try:
+                while (
+                    exists_strict(self._owner._agent_dir(candidate))
+                    or self._owner._agent_dir(candidate) in reserved
+                    or self._owner.id_references(candidate)
+                ):
+                    candidate = f"{_BOOTSTRAP_AGENT_ID}-{suffix}"
+                    suffix += 1
+                # The first Agent is the user's own, independent of shared defaults.
+                return self._owner.create(
+                    candidate,
+                    _BOOTSTRAP_AGENT_NAME,
+                    tool_access={"mode": "all"},
+                    allowed_skills=["*"],
+                    permission_profile="full_access",
+                )
+            except (AgentError, OSError) as error:
+                _LOGGER.warning(
+                    "Could not create the bootstrap Agent (agent=%s): %s", candidate, error
+                )
+                return None
 
 
 _BOOTSTRAP_AGENT_ID = "main"

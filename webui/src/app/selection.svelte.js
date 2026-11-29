@@ -1,5 +1,6 @@
 import { firstChatAgent } from '$lib/agentPlacement.js';
 import { listProjects, listAgents, reorderProjects } from '$lib/api.js';
+import { catalogEntries } from '$lib/values.js';
 
 export function createAppSelection() {
   const SELECTED_AGENT_KEY = 'vbot.selectedAgentId';
@@ -187,7 +188,11 @@ export function createAppSelection() {
       if (requestId !== projectsLoadRequestId) {
         return false;
       }
-      projects = Array.isArray(result?.projects) ? result.projects : [];
+      projects = catalogEntries(
+        result?.projects,
+        (row) => row?.project_id,
+        'Project',
+      );
       projectOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
         : 0;
@@ -251,11 +256,11 @@ export function createAppSelection() {
     projectAgentId: selectedProjectAgentId,
   });
 
-  const syncAgents = (nextAgents = []) => {
+  const syncAgents = (nextAgents) => {
     // A published roster (including a child view's mutation result) replaces
     // the baseline of any older read still in flight from this owner.
+    agents = catalogEntries(nextAgents, (row) => row?.id, 'Agent');
     agentsSnapshotVersion += 1;
-    agents = Array.isArray(nextAgents) ? nextAgents : [];
     agentsLoaded = true;
     agentsError = null;
     if (
@@ -296,7 +301,7 @@ export function createAppSelection() {
     }
   };
 
-  const refreshAgents = (nextAgents = []) => {
+  const refreshAgents = (nextAgents) => {
     syncAgents(nextAgents);
     agentsRefreshToken += 1;
   };

@@ -19,6 +19,7 @@ from core.json_documents import (
     validate_format_version,
     warn_unknown_fields,
 )
+from core.secrets._crypto import valid_key_id
 
 Section = Literal[
     "credentials", "oauth_tokens", "webhook_secrets", "agent_secrets", "archive_revocations"
@@ -90,7 +91,7 @@ SECRET_STORE_SHAPE = json_document(
 )
 
 
-def validate_secret_store_data(data: Any) -> list[JsonDiagnostic]:
+def validate_secret_store_data(data: Any, *, check_values: bool = True) -> list[JsonDiagnostic]:
     """Validate the structure of a decoded store document (no decryption)."""
     if not isinstance(data, dict):
         return [error_diagnostic("$", f"Expected a JSON object, got {type(data).__name__}")]
@@ -105,7 +106,9 @@ def validate_secret_store_data(data: Any) -> list[JsonDiagnostic]:
     if not isinstance(key, dict):
         add_error(diagnostics, "$.key", "must be an object")
     else:
-        for name in ("id", "protection", "check"):
+        if not valid_key_id(key.get("id")):
+            add_error(diagnostics, "$.key.id", "must be a non-empty UTF-8 string")
+        for name in ("protection", "check"):
             if not isinstance(key.get(name), str) or not key[name]:
                 add_error(diagnostics, f"$.key.{name}", "must be a non-empty string")
         if "wrapped" in key and not isinstance(key["wrapped"], str):
@@ -118,7 +121,7 @@ def validate_secret_store_data(data: Any) -> list[JsonDiagnostic]:
         for name, value in entries.items():
             if ENTRY_NAME_PATTERN.fullmatch(name) is None:
                 add_error(diagnostics, f"$.{section}", f"has an invalid entry name: {name!r}")
-            if not isinstance(value, str):
+            if check_values and not isinstance(value, str):
                 add_error(diagnostics, f"$.{section}.{name}", "must be a sealed string")
     record = data.get(PLAINTEXT_IMPORT_FIELD)
     if record is not None:
@@ -158,11 +161,17 @@ def _is_import_source(value: Any) -> bool:
     return isinstance(entries, dict) and all(isinstance(item, str) for item in entries.values())
 
 
+def _validate_store_envelope(data: Any) -> list[JsonDiagnostic]:
+    # Each value authenticates independently. Keep unreadable entries verbatim
+    # until explicitly replaced, including values with the wrong JSON type.
+    return validate_secret_store_data(data, check_values=False)
+
+
 SECRET_STORE_FORMAT = JsonDocumentFormat(
     name="Secret Store",
     version=SECRET_STORE_FORMAT_VERSION,
     shape=SECRET_STORE_SHAPE,
-    validate=validate_secret_store_data,
+    validate=_validate_store_envelope,
     sort_keys=True,
 )
 
@@ -175,11 +184,11 @@ def _decode_document(raw: bytes) -> tuple[Any, str | None]:
         return None, f"$: File is not valid UTF-8: {exc}"
     except json.JSONDecodeError as exc:
         return None, f"$: Invalid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}"
-    except ValueError:
+    except ValueError, RecursionError:
         return None, "$: JSON exceeds decoder limits"
     problems = "; ".join(
         f"{diagnostic.path}: {diagnostic.message}"
-        for diagnostic in validate_secret_store_data(data)
+        for diagnostic in _validate_store_envelope(data)
         if diagnostic.severity == "error"
     )
     return data, problems or None

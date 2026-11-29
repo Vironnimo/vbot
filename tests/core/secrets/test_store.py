@@ -145,7 +145,7 @@ def test_a_store_is_created_only_by_a_valid_write_into_its_data_directory(
     assert not key_directory(tmp_path).exists()
 
 
-@pytest.mark.parametrize("tamper", ["flipped byte", "copied from another name"])
+@pytest.mark.parametrize("tamper", ["flipped byte", "copied from another name", "wrong type"])
 def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, tamper: str
 ) -> None:
@@ -159,6 +159,8 @@ def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
         sealed = bytearray(base64.b64decode(entries["OPENAI_API_KEY"]))
         sealed[-1] ^= 0x01
         entries["OPENAI_API_KEY"] = base64.b64encode(bytes(sealed)).decode("ascii")
+    elif tamper == "wrong type":
+        entries["OPENAI_API_KEY"] = None
     else:
         # A valid ciphertext of this store, bound to another name.
         entries["OPENAI_API_KEY"] = entries["ANTHROPIC_API_KEY"]
@@ -194,10 +196,16 @@ def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
         ("wrong key", "a different key was found"),
         ("foreign protection", "is not available on this system"),
         ("damaged document", "secrets.json failed to load"),
+        ("invalid key id", "secrets.json failed to load"),
+        ("missing encryption backend", "cryptography library"),
     ],
 )
 def test_a_store_that_cannot_be_opened_is_never_written(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, problem: str, reason: str
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+    reason: str,
 ) -> None:
     data_directory(tmp_path)
     store = open_store(tmp_path)
@@ -221,6 +229,15 @@ def test_a_store_that_cannot_be_opened_is_never_written(
     elif problem == "foreign protection":
         # A data directory copied from a Windows computer.
         document["key"]["protection"] = "dpapi"
+        store.path.write_text(json.dumps(document), encoding="utf-8")
+    elif problem == "missing encryption backend":
+
+        def unavailable_backend() -> None:
+            raise ImportError
+
+        monkeypatch.setattr("core.secrets.store.encryption_backend", unavailable_backend)
+    elif problem == "invalid key id":
+        document["key"]["id"] = "\ud800"
         store.path.write_text(json.dumps(document), encoding="utf-8")
     else:
         store.path.write_text(json.dumps(document)[:-20], encoding="utf-8")

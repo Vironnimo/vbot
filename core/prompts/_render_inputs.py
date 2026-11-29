@@ -8,7 +8,6 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from core.computers.ssh import SshDirectory
 from core.memory import (
@@ -49,6 +48,7 @@ from core.tools.on_demand import (
     ON_DEMAND_TOOL_LIST_PRODUCER,
 )
 from core.utils.paths import model_path
+from core.utils.timestamps import named_timezone
 
 
 class PromptRenderInputs:
@@ -296,4 +296,4 @@ class PromptRenderInputs:
 
 
 def _current_local_date(timezone_name: str) -> str:
-    return datetime.now(UTC).astimezone(ZoneInfo(timezone_name)).date().isoformat()
+    return datetime.now(UTC).astimezone(named_timezone(timezone_name)).date().isoformat()

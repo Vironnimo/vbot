@@ -67,7 +67,13 @@ from core.secrets._references import (
 from core.secrets._references import substitute as substitute_references
 from core.secrets._totp import TotpSeedError, totp_code
 from core.secrets.sources import SecretSource, SecretSourceError, SourceStatus
-from core.secrets.store import AGENT_SECRETS, SecretStore, SecretTransaction, credential_name_key
+from core.secrets.store import (
+    AGENT_SECRETS,
+    SecretStore,
+    SecretStoreError,
+    SecretTransaction,
+    credential_name_key,
+)
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
@@ -1021,8 +1027,13 @@ class AgentSecrets:
         now = self._clock()
         with self._lock:
             expired = [item for item in self._records.values() if item.expired(now)]
-            for secret in expired:
-                self._remove(secret)
+            try:
+                self._write_changes({item.id: None for item in expired})
+            except SecretStoreError as error:
+                _LOGGER.warning(
+                    "Expired Agent Secrets remain unusable; deletion will retry: %s", error
+                )
+                return 0
         for secret in expired:
             _LOGGER.info("Agent Secret %s expired", secret.name)
             self._notify(SecretChange("deleted", secret, "expiry"))

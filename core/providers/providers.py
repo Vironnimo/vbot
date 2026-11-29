@@ -40,6 +40,7 @@ _PROVIDER_CONFIG_ERRORS = (
     ConfigError,
     KeyError,
     OSError,
+    RecursionError,
     TypeError,
     UnicodeError,
     ValueError,
@@ -694,9 +695,7 @@ class ProviderRegistry:
         from core.providers.adapter_types import ADAPTER_TYPES
 
         raw = deepcopy(dict(definition))
-        for key in ("id", "name", "adapter", "base_url"):
-            if not isinstance(raw.get(key), str) or not raw[key].strip():
-                raise ConfigError(f"Provider {key} must be a non-empty string")
+        parsed = self._parse_config(raw)
         if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", raw["id"]) is None:
             raise ConfigError(
                 "Provider id must use lowercase letters and digits in hyphen-separated segments"
@@ -714,7 +713,7 @@ class ProviderRegistry:
         if adapter_type is None and raw["adapter"] not in ADAPTER_TYPES:
             raise ConfigError(f"Unknown Provider Adapter: {raw['adapter']}")
         config = replace(
-            self._parse_config(raw),
+            parsed,
             catalog_scope="instance",
             extension_adapter=adapter_type,
             registration_active=lambda: is_current() and self._configs.get(config.id) is config,
@@ -908,6 +907,9 @@ class ProviderRegistry:
         Returns:
             A fully-constructed ``ProviderConfig``.
         """
+        for key in ("id", "name", "adapter", "base_url"):
+            if not isinstance(data.get(key), str) or not data[key].strip():
+                raise ConfigError(f"Provider {key} must be a non-empty string")
         provider_id = data["id"]
         if ":" in provider_id:
             raise ConfigError(f"Provider id '{provider_id}' must not contain ':'")
@@ -964,9 +966,16 @@ class ProviderRegistry:
 
         if "connections" not in data:
             raise ConfigError(f"Provider '{provider_id}' is missing required field 'connections'")
-
+        if not isinstance(data["connections"], list):
+            raise ConfigError(f"Provider '{provider_id}' connections must be a list")
         for connection_data in data["connections"]:
+            if not isinstance(connection_data, Mapping):
+                raise ConfigError(f"Provider '{provider_id}' connection must be an object")
             local_id = connection_data["id"]
+            if not isinstance(local_id, str) or not local_id.strip():
+                raise ConfigError(
+                    f"Provider '{provider_id}' connection id must be a non-empty string"
+                )
             if "--" in local_id or ":" in local_id:
                 raise ConfigError(
                     f"Provider '{provider_id}' connection id '{local_id}' must not "
@@ -1067,7 +1076,7 @@ class ProviderRegistry:
         provider_id: str,
         local_id: str,
         connection_type: str,
-        connection_data: dict[str, Any],
+        connection_data: Mapping[str, Any],
     ) -> AuthConfig:
         auth_data = connection_data.get("auth")
         if auth_data is None:
@@ -1078,7 +1087,15 @@ class ProviderRegistry:
                 f"Provider '{provider_id}' connection '{local_id}' is missing required field 'auth'"
             )
 
+        if not isinstance(auth_data, Mapping):
+            raise ConfigError(
+                f"Provider '{provider_id}' connection '{local_id}' auth must be an object"
+            )
         credential_key = auth_data.get("credential_key", "")
+        if not isinstance(credential_key, str):
+            raise ConfigError(
+                f"Provider '{provider_id}' connection '{local_id}' credential_key must be a string"
+            )
         if connection_type == "api_key" and not credential_key:
             raise ConfigError(
                 f"Provider '{provider_id}' connection '{local_id}' api_key auth "
@@ -1104,7 +1121,7 @@ class ProviderRegistry:
     def _parse_oauth_config(
         provider_id: str,
         local_id: str,
-        connection_data: dict[str, Any],
+        connection_data: Mapping[str, Any],
     ) -> OAuthConfig | None:
         oauth_data = connection_data.get("oauth")
         if oauth_data is None:

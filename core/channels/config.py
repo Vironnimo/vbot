@@ -213,8 +213,9 @@ def validate_channel_data(data: Any) -> list[JsonDiagnostic]:
         data.get("dm_scope", _DEFAULT_DM_SCOPE),
         ALLOWED_CHANNEL_DM_SCOPES,
     )
-    _validate_platform_id_list(diagnostics, "$.allowed_chat_ids", data.get("allowed_chat_ids", []))
-    if data.get("platform") in ALLOWED_CHANNEL_PLATFORMS - {"whatsapp"}:
+    allowed_chat_ids = data.get("allowed_chat_ids", [])
+    _validate_platform_id_list(diagnostics, "$.allowed_chat_ids", allowed_chat_ids)
+    if isinstance(platform, str) and platform in ALLOWED_CHANNEL_PLATFORMS - {"whatsapp"}:
         validate_non_empty_string(
             diagnostics, "$.token_env_var", data.get("token_env_var"), required=True
         )
@@ -261,9 +262,12 @@ def validate_channel_data(data: Any) -> list[JsonDiagnostic]:
             )
     if data.get("platform") == "email":
         _validate_email_settings(diagnostics, "$.email", data.get("email"))
-        for index, chat_id in enumerate(data.get("allowed_chat_ids", [])):
-            if isinstance(chat_id, str) and normalize_email_address(chat_id) is None:
-                add_error(diagnostics, f"$.allowed_chat_ids[{index}]", "must be an email address")
+        if isinstance(allowed_chat_ids, list):
+            for index, chat_id in enumerate(allowed_chat_ids):
+                if isinstance(chat_id, str) and normalize_email_address(chat_id) is None:
+                    add_error(
+                        diagnostics, f"$.allowed_chat_ids[{index}]", "must be an email address"
+                    )
         if data.get("app_token_env_var") or data.get("server_url"):
             add_error(diagnostics, "$", "Email uses the email settings, not an app token or URL")
     elif data.get("email") is not None:
@@ -454,7 +458,7 @@ def _validate_regex_list(diagnostics: list[JsonDiagnostic], path: str, value: An
             continue
         try:
             re.compile(item)
-        except re.error as error:
+        except (re.error, OverflowError, RecursionError) as error:
             add_error(diagnostics, f"{path}[{index}]", f"must be a valid regex: {error}")
 
 

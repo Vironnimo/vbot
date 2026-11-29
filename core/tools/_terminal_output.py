@@ -12,10 +12,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from core.tools.terminal_backend import TerminalAdapter
-from core.tools.terminal_emulator import (
+from core.tools._terminal_vt_types import (
     EmulatorUpdate,
 )
+from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import settle_before_cancelling

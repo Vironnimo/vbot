@@ -145,7 +145,9 @@ def read_json(path: Path, *, limit: int = 1024 * 1024) -> dict[str, Any]:
         if path.stat().st_size > limit:
             raise ApplicationError(f"Application record is too large: {path.name}")
         value = json.loads(read_replaced_text(path))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except ApplicationError:
+        raise
+    except (OSError, ValueError, RecursionError) as exc:
         raise ApplicationError(f"Cannot read application record: {path.name}") from exc
     if not isinstance(value, dict):
         raise ApplicationError(f"Application record must be an object: {path.name}")

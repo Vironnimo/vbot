@@ -138,6 +138,8 @@ def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
     for attempt in range(_IO_RETRY_ATTEMPTS):
         try:
             data = json.loads(resolved_path.read_text(encoding="utf-8"))
+        except RecursionError as error:
+            raise ValueError("Desktop settings exceed the JSON decoder's nesting limit") from error
         except PermissionError:
             if attempt < _IO_RETRY_ATTEMPTS - 1:
                 time.sleep(_IO_RETRY_BASE_DELAY_SECONDS * (attempt + 1))

@@ -199,7 +199,11 @@ class LoopMonitor:
             name="vbot-performance-watchdog",
             daemon=True,
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError, OSError:
+            self._thread = None
+            _LOGGER.warning("Performance stall watchdog unavailable", exc_info=True)
 
     def stop(self) -> None:
         """Cancel the monitor task and join the watchdog thread."""
@@ -237,8 +241,7 @@ class LoopMonitor:
 
     async def _run(self) -> None:
         interval = self._interval_s
-        process = psutil.Process(os.getpid())
-        process.cpu_percent(None)
+        process = self._open_process()
         wall_mark = time.perf_counter()
         cpu_mark = time.thread_time()
         next_sample = wall_mark + self._sample_interval_s
@@ -261,8 +264,22 @@ class LoopMonitor:
                 )
             wall_mark, cpu_mark = woke, cpu_now
             next_sample = woke + self._sample_interval_s
-            self._sample_process(process)
+            if process is None:
+                process = self._open_process()
+            if process is not None:
+                self._sample_process(process)
+            self._record_gauge("process.python_threads", threading.active_count())
+            self._record_gauge("asyncio.tasks", len(asyncio.all_tasks()))
             self._sample_injected()
+
+    def _open_process(self) -> psutil.Process | None:
+        try:
+            process = psutil.Process(os.getpid())
+            process.cpu_percent(None)
+        except psutil.Error, OSError:
+            self._sampler_failed("process")
+            return None
+        return process
 
     def _sample_process(self, process: psutil.Process) -> None:
         # Only per-process queries run here, on the loop. The OS thread count
@@ -272,13 +289,11 @@ class LoopMonitor:
             with process.oneshot():
                 cpu_percent = process.cpu_percent(None)
                 rss_mb = process.memory_info().rss / _MEGABYTE
-        except psutil.Error:
+        except psutil.Error, OSError:
             self._sampler_failed("process")
             return
         self._record_gauge("process.cpu_percent", round(cpu_percent, 1))
         self._record_gauge("process.rss_mb", round(rss_mb, 1))
-        self._record_gauge("process.python_threads", threading.active_count())
-        self._record_gauge("asyncio.tasks", len(asyncio.all_tasks()))
 
     def _sample_injected(self) -> None:
         for name, sampler in self._samplers.items():

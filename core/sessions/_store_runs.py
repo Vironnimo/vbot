@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from core.chat.errors import ChatSessionError
+from core.chat.errors import ChatError, ChatSessionError
 from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import (
     _store_accessor_inputs,
@@ -29,9 +29,13 @@ from core.sessions._types import (
     SessionRunAdmission,
     SessionRunCompletion,
 )
+from core.sessions.errors import SessionStoreCorruptError
 from core.sessions.notifications import notification_allowed
+from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
 from core.utils.timestamps import utc_now_timestamp
+
+_LOGGER = get_logger("sessions")
 
 _OWNER_MISMATCH_ERROR = (
     "This Session no longer matches this Run. Ask the user to resume it through its Extension."
@@ -578,39 +582,64 @@ def recover_interrupted_runs(connection: sqlite3.Connection) -> tuple[RecoveredR
     ).fetchall()
     recovered: list[RecoveredRun] = []
     for row in rows:
-        started = datetime.fromisoformat(str(row["started_at"]))
-        completed = datetime.fromisoformat(now)
-        address = _store_values._address(row)
-        run_id = str(row["run_id"])
-        _store_accessor_inputs.materialize_unwritten_input(connection, address, run_id)
-        _materialize_stream_draft(connection, address, int(row["run_key"]), run_id, completed)
-        finish_run(
-            connection,
-            address,
-            SessionRunCompletion(
-                run_id=run_id,
-                status="interrupted",
-                contributes_to_activity=bool(row["contributes_to_activity"]),
-                work_id=row["work_id"],
-                iteration_count=int(row["iteration_count"] or 0),
-                completion_reason="process_restart",
-                timing={
-                    "started_at": str(row["started_at"]),
-                    "completed_at": now,
-                    "duration_ms": max(0, round((completed - started).total_seconds() * 1000)),
-                },
-            ),
-        )
-        recovered.append(
-            RecoveredRun(
-                address=address,
-                run_id=run_id,
-                run_kind=str(row["run_kind"]),
-                started_at=str(row["started_at"]),
-                iteration_count=int(row["iteration_count"] or 0),
+        connection.execute("SAVEPOINT recover_run")
+        try:
+            recovered.append(_recover_run(connection, row, now))
+        except (
+            ChatError,
+            SessionStoreCorruptError,
+            sqlite3.IntegrityError,
+            TypeError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            RecursionError,
+            OverflowError,
+        ) as exc:
+            # A partially materialized carrier must not outlive its failed settlement.
+            # Leave the original Run, draft and receipts intact for repair.
+            connection.execute("ROLLBACK TO recover_run")
+            _LOGGER.warning(
+                "Interrupted Run recovery deferred (run=%s error=%s)",
+                row["run_id"],
+                type(exc).__name__,
             )
-        )
+        connection.execute("RELEASE recover_run")
     return tuple(recovered)
+
+
+def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> RecoveredRun:
+    started = datetime.fromisoformat(str(row["started_at"]))
+    completed = datetime.fromisoformat(now)
+    address = _store_values._address(row)
+    run_id = str(row["run_id"])
+    iterations = int(row["iteration_count"] or 0)
+    _store_accessor_inputs.materialize_unwritten_input(connection, address, run_id)
+    _materialize_stream_draft(connection, address, int(row["run_key"]), run_id, completed)
+    finish_run(
+        connection,
+        address,
+        SessionRunCompletion(
+            run_id=run_id,
+            status="interrupted",
+            contributes_to_activity=bool(row["contributes_to_activity"]),
+            work_id=row["work_id"],
+            iteration_count=iterations,
+            completion_reason="process_restart",
+            timing={
+                "started_at": str(row["started_at"]),
+                "completed_at": now,
+                "duration_ms": max(0, round((completed - started).total_seconds() * 1000)),
+            },
+        ),
+    )
+    return RecoveredRun(
+        address=address,
+        run_id=run_id,
+        run_kind=str(row["run_kind"]),
+        started_at=str(row["started_at"]),
+        iteration_count=iterations,
+    )
 
 
 def _is_bootstrap_work(work_id: str | None) -> bool:

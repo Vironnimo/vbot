@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from importlib import import_module
+from types import ModuleType
 from typing import cast
-from zoneinfo import ZoneInfo
-
-from croniter import CroniterBadDateError, croniter  # type: ignore[import-untyped]
 
 from core.automation._cron_events import format_event_time
 from core.automation._cron_jobs import (
@@ -20,7 +19,6 @@ from core.automation._cron_jobs import (
     CronOccurrence,
     ParsedSchedule,
     _as_utc,
-    _cron_is_schedulable,
     _format_duration,
     _parse_duration_seconds,
     _parse_iso_datetime,
@@ -28,8 +26,38 @@ from core.automation._cron_jobs import (
 )
 
 
+def _cron_parser() -> ModuleType:
+    try:
+        return import_module("croniter")
+    except ImportError as error:
+        raise CronJobValidationError("Five-field Cron schedules require croniter") from error
+
+
+def _cron_is_schedulable(expression: str, reference: datetime) -> bool:
+    """Require deterministic valid syntax and a reachable fire within croniter's search horizon.
+
+    croniter's random (``R``) and hashed (``H``) tokens are refused: they pick
+    other times at every parse, so live scheduling, catch-up and projection
+    would disagree. No month or weekday name starts with either letter.
+    """
+    if any(
+        element[:1].upper() in {"H", "R"}
+        for field in expression.split()
+        for element in field.split(",")
+    ):
+        return False
+    parser = _cron_parser()
+    if not parser.croniter.is_valid(expression):
+        return False
+    try:
+        parser.croniter(expression, reference).get_next(datetime)
+    except parser.CroniterBadDateError:
+        return False
+    return True
+
+
 def parse_schedule(
-    timezone: ZoneInfo,
+    timezone: tzinfo,
     now: datetime,
     schedule: str,
     *,
@@ -85,9 +113,7 @@ def parse_schedule(
             "schedule must be an ISO 8601 timestamp, 'in <duration>', "
             "'every <duration>', a five-field cron expression, 'webhook' or 'email'"
         ) from error
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone)
-    return ParsedSchedule(schedule_type="once", run_at=parsed.astimezone(UTC).isoformat())
+    return ParsedSchedule(schedule_type="once", run_at=_once_utc(parsed, timezone).isoformat())
 
 
 # Earlier missed fires are counted up to this many; a count at the cap means "at least".
@@ -109,7 +135,7 @@ class OwedFire:
     """The UTC instant the first of those earlier fires was due."""
 
 
-def owed_fire(timezone: ZoneInfo, now: datetime, job: CronJob) -> OwedFire | None:
+def owed_fire(timezone: tzinfo, now: datetime, job: CronJob) -> OwedFire | None:
     """Return the most recent fire due at or before ``now`` that no Run covers yet.
 
     Fires due at or before :func:`covered_until` are not owed: the job was
@@ -178,7 +204,7 @@ def _owed_interval_fire(job: CronJob, after: datetime, now_utc: datetime) -> Owe
 
 
 def _owed_cron_fire(
-    timezone: ZoneInfo, expression: str, after: datetime, now_utc: datetime
+    timezone: tzinfo, expression: str, after: datetime, now_utc: datetime
 ) -> OwedFire | None:
     due_at = _previous_cron_fire_utc(timezone, expression, now_utc)
     if due_at is None or due_at <= after:
@@ -195,7 +221,7 @@ def _owed_cron_fire(
 
 
 def _previous_cron_fire_utc(
-    timezone: ZoneInfo, expression: str, reference_utc: datetime
+    timezone: tzinfo, expression: str, reference_utc: datetime
 ) -> datetime | None:
     """Return the latest cron fire at or before ``reference_utc``, stepping wall-clock time.
 
@@ -241,7 +267,7 @@ def _previous_cron_fire_utc(
                     if offset is None or prior_offset is None or offset <= prior_offset:
                         return previous_utc
                 latest = previous_utc if latest is None else max(latest, previous_utc)
-    except CroniterBadDateError, OverflowError:
+    except OverflowError:
         return latest
 
 
@@ -251,13 +277,17 @@ def _wall_ticks(
     """Step a five-field schedule on a Gregorian cycle within the platform timestamp range."""
     shift = (wall_clock.year - 2000) // 400 * 400
     surrogate = wall_clock.replace(year=wall_clock.year - shift, microsecond=0)
-    schedule = croniter(expression, surrogate)
+    parser = _cron_parser()
+    schedule = parser.croniter(expression, surrogate)
     step = schedule.get_prev if previous else schedule.get_next
     while True:
-        tick = cast(datetime, step(datetime))
+        try:
+            tick = cast(datetime, step(datetime))
+        except parser.CroniterBadDateError as error:
+            raise OverflowError("No Cron tick within the search horizon") from error
         year = tick.year + shift
         if not datetime.min.year <= year <= datetime.max.year:
-            raise CroniterBadDateError("Cron tick falls outside the datetime range")
+            raise OverflowError("Cron tick falls outside the datetime range")
         yield tick.replace(year=year)
 
 
@@ -279,7 +309,7 @@ def format_schedule(job: CronJob) -> str:
 
 
 def next_fire_at(
-    timezone: ZoneInfo, now: datetime, job: CronJob, *, reference_time: datetime | None = None
+    timezone: tzinfo, now: datetime, job: CronJob, *, reference_time: datetime | None = None
 ) -> str | None:
     """Project the next UTC fire instant from the canonical schedule rules.
 
@@ -307,12 +337,12 @@ def next_fire_at(
         reference_local = reference_utc.astimezone(timezone)
         next_fire_local = _next_cron_fire_local(timezone, job.cron_expression, reference_local)
         return next_fire_local.astimezone(UTC).isoformat()
-    except CroniterBadDateError, OverflowError:
+    except OverflowError:
         return None
 
 
 def _next_cron_fire_local(
-    timezone: ZoneInfo,
+    timezone: tzinfo,
     expression: str,
     reference_local: datetime,
 ) -> datetime:
@@ -374,7 +404,7 @@ def _next_cron_fire_local(
 
 
 def _project_job_occurrences(
-    timezone: ZoneInfo,
+    timezone: tzinfo,
     job: CronJob,
     window_start: datetime,
     window_end: datetime,
@@ -439,7 +469,7 @@ def _project_interval_ticks(
 
 
 def _project_cron_ticks(
-    timezone: ZoneInfo,
+    timezone: tzinfo,
     job: CronJob,
     window_start: datetime,
     window_end: datetime,
@@ -456,7 +486,7 @@ def _project_cron_ticks(
         step()
         try:
             fire_local = _next_cron_fire_local(timezone, job.cron_expression, cursor_local)
-        except CroniterBadDateError, OverflowError:
+        except OverflowError:
             return
         next_utc = fire_local.astimezone(UTC)
         if next_utc >= window_end:
@@ -466,14 +496,21 @@ def _project_cron_ticks(
         cursor_local = fire_local
 
 
-def _parse_run_at_utc(timezone: ZoneInfo, job: CronJob) -> datetime:
+def _parse_run_at_utc(timezone: tzinfo, job: CronJob) -> datetime:
     if job.run_at is None:
         raise CronJobValidationError("run_at is required for once jobs")
 
     parsed = _parse_iso_datetime(job.run_at, field_name="run_at", allow_naive=True)
+    return _once_utc(parsed, timezone)
+
+
+def _once_utc(parsed: datetime, timezone: tzinfo) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone)
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError as error:
+        raise CronJobValidationError("once schedule is outside the UTC datetime range") from error
 
 
 def _next_interval_fire_at(
@@ -499,7 +536,7 @@ def _next_interval_fire_at(
     return anchor_utc + offset
 
 
-def normalize_job_schedule(timezone: ZoneInfo, now: datetime, job: CronJob) -> None:
+def normalize_job_schedule(timezone: tzinfo, now: datetime, job: CronJob) -> None:
     if job.schedule_type != "email":
         job.email = None
     elif job.email is None:

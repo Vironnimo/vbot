@@ -831,6 +831,19 @@ def test_list_returns_valid_projects_sorted_by_id(data_dir: Path, tmp_path: Path
     bad_dir = data_dir / "projects" / "broken"
     bad_dir.mkdir(parents=True)
     (bad_dir / "project.json").write_text("{ not json", encoding="utf-8")
+    older = data_dir / "projects" / "older"
+    older.mkdir()
+    (older / "project.json").write_text(
+        json.dumps(
+            {
+                "format_version": PROJECT_FORMAT_VERSION,
+                "project_id": "older",
+                "cwd": str(tmp_path),
+                "source_format": ["claude"],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     assert _ids(store) == ["alpha", "mid", "zeta"]
     assert store.list_with_order().order_revision == 0

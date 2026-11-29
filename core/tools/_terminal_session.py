@@ -15,11 +15,11 @@ from core.secrets.agent_secrets import SecretMasker
 from core.storage.temp_files import TemporaryFileLease
 from core.tools import terminal_backend
 from core.tools._terminal_remote import RemoteStopError, RemoteTerminalAdapter
-from core.tools.terminal_backend import TerminalAdapter
-from core.tools.terminal_emulator import (
+from core.tools._terminal_vt_types import (
     EmulatorUpdate,
     ScreenObservation,
 )
+from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 

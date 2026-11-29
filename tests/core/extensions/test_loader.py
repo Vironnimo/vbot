@@ -215,6 +215,11 @@ def test_each_load_failure_fails_only_its_extension(
         manifest={"api_version": API_VERSION + 1},
     )
     write_extension(root, "import_boom", "raise RuntimeError('import boom')\n")
+    write_extension(root, "import_exited", "raise SystemExit(2)\n")
+    write_extension(root, "register_exited", "def register(api):\n    raise SystemExit(2)\n")
+    write_extension(
+        root, "lazy_register", "def __getattr__(name):\n    raise ImportError('module absent')\n"
+    )
     write_extension(root, "register_boom", "def register(api):\n    raise ValueError('nope')\n")
     write_extension(
         root,
@@ -248,6 +253,9 @@ def test_each_load_failure_fails_only_its_extension(
         "unreadable_manifest": "cannot read extension.json",
         "future": "api_version",
         "import_boom": "import failed: import boom",
+        "import_exited": "import failed:",
+        "register_exited": "register() raised:",
+        "lazy_register": "module absent",
         "register_boom": "register() raised: nope",
         "register_cancelled": "register() raised: CancelledError",
         "bad_settings": "Bad",

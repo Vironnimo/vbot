@@ -24,6 +24,7 @@ from cli.application.activity import JOURNAL_NAME, ActivityJournal
 from cli.application.availability import Availability, AvailableVersion
 from cli.application.monitor import MonitorStatus
 from cli.application.notifications import Toast
+from cli.application.server_exit import CrashedServer
 from cli.application.state import ApplicationError, Installation, Operation
 from cli.rpc_client import RpcPayload
 from core.access.config import access_config
@@ -508,6 +509,36 @@ def test_server_end_without_shutdown_is_logged_where_the_server_logs(
     journal = ActivityJournal(install.root / "logs" / JOURNAL_NAME)
     [crash] = [entry for entry in journal.entries() if entry.kind == "server_crashed"]
     assert str(os.getpid()) in crash.text
+
+
+@pytest.mark.parametrize(
+    "case", ["recover", "updated", "pending_update", "replaced", "busy", "foreign"]
+)
+def test_tray_rechecks_the_crashed_process_target_before_recovery(tmp_path, monkeypatch, case):
+    install = _install(tmp_path)
+    facade = host.ApplicationFacade(
+        install, running_version="other" if case == "updated" else install.version().name
+    )
+    target = host.processes.target(install)
+    record = create_server_control(target.data_dir, target.port, pid=75, process_create_time=1.0)
+    crash = CrashedServer(target, record.pid, record.process_create_time)
+    if case == "pending_update":
+        Operation(id="upd_check", phase="queued").save(install)
+    if case == "replaced":
+        create_server_control(target.data_dir, target.port, pid=75, process_create_time=2.0)
+    starts = []
+    monkeypatch.setattr(
+        host.processes,
+        "server_state",
+        lambda _: {"busy": "unresponsive", "foreign": "foreign"}.get(case, "absent"),
+    )
+    monkeypatch.setattr(
+        host.processes,
+        "start",
+        lambda selected: starts.append(selected) or SimpleNamespace(ok=True),
+    )
+    facade.recover_server(crash)
+    assert starts == ([install] if case == "recover" else [])
 
 
 def test_malformed_host_exit_request_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

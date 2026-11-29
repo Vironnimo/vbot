@@ -218,11 +218,12 @@ def test_skill_tools_follow_the_allowlist_and_authoring_needs_an_identity_agent(
     assert bool(maintenance and maintenance["included"]) is ("skill_manage" in offered)
 
 
+@pytest.mark.parametrize("failure", [RuntimeError, SystemExit])
 def test_extension_blocks_render_only_for_loaded_extensions_and_isolate_failures(
-    workspace: Path, tmp_path: Path
+    workspace: Path, tmp_path: Path, failure: type[BaseException]
 ) -> None:
     def boom(context: Any) -> str:
-        raise RuntimeError("render failed")
+        raise failure("render failed")
 
     blocks = [
         BlockDefinition(

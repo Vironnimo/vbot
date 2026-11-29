@@ -13,7 +13,12 @@ from core.agents.agents import Agent
 from core.channels import ChannelConfig
 from core.memory import MEMORY_PROMPT_MODE_AGENT_USER, MemoryPromptMode
 from core.prompts.blocks import BlockDefinition, LayoutEntry
-from core.prompts.prompts import PromptAgent, SkillPromptMetadata, SystemPromptManager
+from core.prompts.prompts import (
+    PromptAgent,
+    PromptFragmentReader,
+    SkillPromptMetadata,
+    SystemPromptManager,
+)
 from core.tools.availability import ToolAccess
 
 _RESOURCES_PROMPTS_DIR = Path(__file__).resolve().parents[3] / "resources" / "prompts"
@@ -240,7 +245,7 @@ def workspace(tmp_path: Path) -> Path:
 def _manager(
     tmp_path: Path,
     *,
-    storage: StubStorage | None = None,
+    storage: PromptFragmentReader | None = None,
     tools: Any | None = None,
     skills: StubSkills | None = None,
     channels: StubChannels | None = None,

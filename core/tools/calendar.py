@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
 
 from core.automation.cron import CronServiceError
 from core.calendar import (
@@ -49,6 +48,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
@@ -256,7 +256,7 @@ class _CalendarTool(_CalendarRead):
                 moment = datetime.fromisoformat(original)
                 if moment.tzinfo is not None:
                     moment = moment.astimezone(
-                        ZoneInfo(event.tz_name or self._calendar.system_timezone_name())
+                        named_timezone(event.tz_name or self._calendar.system_timezone_name())
                     )
                 key = (
                     moment.date().isoformat()

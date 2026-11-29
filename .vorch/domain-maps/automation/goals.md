@@ -104,7 +104,7 @@ goal paused after its first automatic turn under the former `no_progress` rule;
 user decision to drop it). Waiting for running work prevents idle turns, and the
 limit bounds the rest. A Runtime start pauses every `active`
 goal with `restart` before any Run starts (`pause_after_restart`), so no goal
-continues unattended after a crash or update.
+continues unattended after a crash or update. A temporary database outage defers the scan or individual pauses. Before a goal command, Tool update or Run completion processes a Session, it retries that Session's pending pause.
 
 ## Commands
 

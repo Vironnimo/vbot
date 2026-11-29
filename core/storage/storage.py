@@ -85,6 +85,7 @@ from core.storage.prompt_blocks import PromptBlockStore
 from core.storage.prompt_fragments import PromptFragmentStore
 from core.storage.temp_files import TemporaryFileManager
 from core.utils.config import build_environment_snapshot
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -158,6 +159,7 @@ class StorageManager:
         self.data_dir = self._resolve_data_dir(data_dir, config).expanduser()
         self.resources_dir = self._resolve_resources_dir(resources_dir)
         self.layout = DataDirectoryLayout(self.data_dir)
+        self._directory_conditions = LoggedConditions()
         #: The data directory's Secret Store; one instance per data directory and process.
         self.secrets = secrets if secrets is not None else SecretStore(self.data_dir)
         self._settings_lock = _settings_lock(self.layout.settings_file)
@@ -209,9 +211,17 @@ class StorageManager:
         return self.resources_dir / "prompts"
 
     def ensure_directories(self) -> None:
-        """Create the canonical data-directory structure if it is missing."""
+        """Prepare each service's directories independently in a running instance."""
 
-        initialize_data_directory(self.data_dir)
+        result = initialize_data_directory(self.data_dir, allow_unavailable_directories=True)
+        paths = tuple(
+            path.relative_to(self.data_dir).as_posix() for path in result.unavailable_directories
+        )
+        if paths:
+            if self._directory_conditions.started("unavailable", paths):
+                _LOGGER.warning("Data directories unavailable (directories=%s)", ",".join(paths))
+        elif self._directory_conditions.ended("unavailable"):
+            _LOGGER.info("Data directories available again")
 
     def load_environment(self) -> dict[str, str]:
         """Return a read-only snapshot of the data-directory credentials.

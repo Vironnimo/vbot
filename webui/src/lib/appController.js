@@ -57,6 +57,7 @@ import {
   sessionActivityFromSnapshot,
 } from './sessionActivity.js';
 import { appendSessionInvalidation } from './sessionInvalidation.js';
+import { isPlainObject } from './values.js';
 
 // The live statuses of background shell commands, oldest evicted first.
 // ChatView re-applies the whole map, so no per-event bookkeeping is needed.
@@ -66,6 +67,29 @@ const SERVER_UNAVAILABLE_NOTICE_DELAY_MS = 1000;
 const SERVER_RESTORED_NOTICE_DURATION_MS = 1400;
 const SERVER_NOTICE_OFFLINE = 'offline';
 const SERVER_NOTICE_RESTORED = 'restored';
+
+function validProviderObservation(entry) {
+  return (
+    typeof entry?.connection === 'string' &&
+    Array.isArray(entry.windows) &&
+    entry.windows.every(isPlainObject)
+  );
+}
+
+function approvalSnapshot(value) {
+  if (!Number.isSafeInteger(value?.revision) || !Array.isArray(value.requests))
+    return null;
+  return {
+    ...value,
+    requests: value.requests.filter(
+      (request) =>
+        typeof request?.id === 'string' &&
+        (request.ancestors == null ||
+          (Array.isArray(request.ancestors) &&
+            request.ancestors.every(isPlainObject))),
+    ),
+  };
+}
 
 // A `session.delete` names the archived Session and its landing in the
 // `sessions` scope. Every event yields a fresh object so a repeated deletion
@@ -324,6 +348,7 @@ export function createAppController({
     if (event.type === 'provider_usage_observed') {
       if (event.sequence > (state.connectionSnapshot?.last_sequence ?? 0)) {
         const snapshot = event.payload;
+        if (!validProviderObservation(snapshot)) return;
         const others = state.providerObservations.filter(
           (entry) =>
             entry.connection !== snapshot.connection ||
@@ -352,9 +377,13 @@ export function createAppController({
       onSpeechEvent(event);
       invalidateCatalogReads();
       state.connectionSnapshot = event;
-      state.providerObservations = event.provider_usage ?? [];
+      state.providerObservations = Array.isArray(event.provider_usage)
+        ? event.provider_usage.filter(validProviderObservation)
+        : [];
       // The hello is authoritative even after a server restart resets revision.
-      state.permissionApprovals = event.permissions_approvals ?? {
+      state.permissionApprovals = approvalSnapshot(
+        event.permissions_approvals,
+      ) ?? {
         revision: -1,
         requests: [],
       };
@@ -416,12 +445,8 @@ export function createAppController({
       return;
     }
     if (event.type === 'permissions_approvals') {
-      const snapshot = event.payload;
-      if (
-        Number.isInteger(snapshot?.revision) &&
-        snapshot.revision > state.permissionApprovals.revision &&
-        Array.isArray(snapshot.requests)
-      ) {
+      const snapshot = approvalSnapshot(event.payload);
+      if (snapshot && snapshot.revision > state.permissionApprovals.revision) {
         state.permissionApprovals = snapshot;
         onExtensionChange({
           owner: null,

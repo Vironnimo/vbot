@@ -24,6 +24,7 @@ from core.archive._operations import (
     reroot_agents,
     stored_path,
 )
+from core.database import DatabaseUnavailableError
 from core.projects import PROJECT_FORMAT_VERSION
 from core.sessions import (
     ARCHIVE_ENTRIES_DIR,
@@ -72,7 +73,12 @@ def recover(services: ArchiveServices) -> bool:
                 adoption.entries,
             )
             changed = True
-    for entry in ledger.unsettled():
+    try:
+        pending = ledger.unsettled()
+    except DatabaseUnavailableError as error:
+        _LOGGER.warning("Archive recovery deferred until the next start: %s", error)
+        return changed
+    for entry in pending:
         try:
             changed = _settle(services, entry) or changed
         except Exception:

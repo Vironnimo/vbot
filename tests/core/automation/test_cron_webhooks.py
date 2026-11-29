@@ -413,7 +413,7 @@ async def test_requests_during_a_run_start_one_follow_up_run_dropping_the_oldest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read_failure", [None, "io", "corrupt"])
+@pytest.mark.parametrize("read_failure", [None, "io", "corrupt", "invalid-timestamp"])
 async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -448,6 +448,8 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
                 raise PermissionError("temporarily unavailable")
             if read_failure == "corrupt":
                 return "not JSON"
+            if read_failure == "invalid-timestamp":
+                return json.dumps({**json.loads(saved), "last_received_at": "yesterday"})
         return original_read(target, *args, **kwargs)
 
     with monkeypatch.context() as blocked:

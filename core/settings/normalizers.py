@@ -737,6 +737,8 @@ def _coerce_extensions_section(extensions: Any) -> dict[str, Any]:
 def is_absolute_or_home_relative_path(path: str) -> bool:
     """Return whether *path* is absolute (POSIX or Windows form) or home-relative."""
 
+    if "\x00" in path:
+        return False
     if path == "~" or path.startswith(("~/", "~\\")):
         return True
     # Accept both POSIX and Windows absolute forms on any host so the same

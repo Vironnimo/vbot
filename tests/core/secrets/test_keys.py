@@ -76,6 +76,15 @@ def test_a_provisioned_key_file_is_adopted_or_created_where_it_is_named(
     assert _store(first.data_dir, environ).entry(CREDENTIALS, "OPENAI_API_KEY") == "sk-first"
     assert _store(second.data_dir, environ).entry(CREDENTIALS, "OPENAI_API_KEY") == "sk-second"
 
+    bad_path = {KEY_FILE_ENVIRONMENT_VARIABLE: "~vbot-no-such-account/key"}
+    unresolved = _store(first.data_dir, bad_path)
+    assert unresolved.status().state == "unavailable"
+    assert unresolved.status().new_key_location is None
+    assert unresolved.entries(CREDENTIALS) == {}
+    assert (
+        KeyFileProtection(environ=bad_path).key_paths() == KeyFileProtection(environ={}).key_paths()
+    )
+
     # A provisioned file that holds no vBot key is reported, never replaced.
     provisioned.write_text("not a key\n", encoding="utf-8")
     third = _store(data_directory(tmp_path, "third"), environ)

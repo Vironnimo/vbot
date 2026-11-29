@@ -228,21 +228,33 @@ def test_project_memory_selection_is_independent_of_personal_memory(
     assert updated.memory_prompt_mode == personal_mode
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": "Missing id"},
+        {"id": []},
+        {"id": "invalid", "builtin": {}},
+        {"id": "invalid", "workspace": "broken\x00path"},
+    ],
+    ids=["missing-id", "invalid-id", "invalid-builtin", "unusable-workspace"],
+)
 def test_list_skips_invalid_agent_without_hiding_valid_agents(
     store: AgentStore,
     caplog: pytest.LogCaptureFixture,
+    fields: dict[str, Any],
 ) -> None:
     store.create("valid", "Valid")
     invalid_dir = store.data_dir / "agents" / "invalid"
     invalid_dir.mkdir(parents=True)
-    (invalid_dir / "agent.json").write_text(
-        '{"format_version": 1, "name": "Missing id"}\n', encoding="utf-8"
-    )
+    document = json.dumps({"format_version": 1, **fields})
+    config = invalid_dir / "agent.json"
+    config.write_text(document, encoding="utf-8")
 
     agents = store.list()
 
     assert [agent.id for agent in agents] == ["valid"]
     assert store.exists("invalid") is False
+    assert config.read_text(encoding="utf-8") == document
     assert caplog.records
 
 
@@ -263,6 +275,20 @@ def test_ensure_bootstrap_avoids_invalid_main_directory(store: AgentStore) -> No
     assert data["tool_access"] == {"mode": "all"}
     assert data["allowed_skills"] == ["*"]
     assert data["permission_profile"] == "full_access"
+
+
+def test_bootstrap_defers_creation_while_identity_history_is_unreadable(store: AgentStore) -> None:
+    history = store.data_dir / "agents" / "retirements.json"
+    history.parent.mkdir(parents=True, exist_ok=True)
+    history.write_bytes(b"incomplete")
+
+    assert store.ensure_bootstrap() is None
+    assert not (history.parent / "main").exists()
+    assert history.read_bytes() == b"incomplete"
+
+    history.unlink()
+    assert store.ensure_bootstrap() is not None
+    assert store.exists("main")
 
 
 def test_a_new_agent_never_takes_an_id_that_secret_grants_still_name(

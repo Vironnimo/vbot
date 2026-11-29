@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, tzinfo
 from datetime import time as datetime_time
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfoNotFoundError
 
 from jsonschema import Draft202012Validator
 
@@ -61,6 +61,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 
 _LOGGER = get_logger("tools.session_search")
 
@@ -794,7 +795,7 @@ def _local_zone(timezone_name_loader: Callable[[], str] | None) -> _Zone:
         return _UTC_ZONE
     try:
         name = timezone_name_loader()
-        return _Zone(ZoneInfo(name), name)
+        return _Zone(named_timezone(name), name)
     except ZoneInfoNotFoundError, ValueError, OSError:
         _LOGGER.warning("session_search could not load the configured timezone; using UTC")
         return _UTC_ZONE

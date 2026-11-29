@@ -844,7 +844,14 @@ class Run:
         )
         self._next_sequence += 1
         if self.timeline is not None:
-            self.timeline.apply(event.to_dict())
+            try:
+                self.timeline.apply(event.to_dict())
+            except Exception:
+                if event_type not in TERMINAL_EVENT_TYPES:
+                    raise
+                # The outcome is already committed. A broken live projection
+                # must still wake subscribers and release the Session Queue.
+                _LOGGER.exception("Terminal timeline update failed for Run %s", self.id)
         changed, self._timeline_changed = self._timeline_changed, asyncio.Event()
         changed.set()
         self._event_stream.publish(event)

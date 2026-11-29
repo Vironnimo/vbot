@@ -312,6 +312,20 @@ def test_initialize_rejects_concurrently_created_non_directory(
         initialize_data_directory(data_dir)
 
 
+def test_runtime_prepares_other_directories_when_one_is_unavailable(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    statistics = root / "statistics"
+    statistics.write_bytes(b"keep")
+    storage = StorageManager(root)
+    storage.ensure_directories()
+
+    assert statistics.read_bytes() == b"keep"
+    assert storage.layout.channels.is_dir()
+    assert storage.layout.settings_file.is_file()
+    assert not storage.layout.data_store_marker_path.exists()
+
+
 def test_initialize_rejects_existing_non_directory_root(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     data_dir.write_bytes(b"not a directory")

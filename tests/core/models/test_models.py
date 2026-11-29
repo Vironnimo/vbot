@@ -429,6 +429,12 @@ _MANDATORY_FIELD = ["capabilities.reasoning.mandatory"]
             id="sampling-out-of-range",
         ),
         pytest.param(
+            {"recommended_temperature": 10**400, "recommended_top_p": -(10**400)},
+            "outside",
+            _SAMPLING_FIELDS,
+            id="sampling-beyond-float-range",
+        ),
+        pytest.param(
             {"recommended_temperature": True, "recommended_top_p": True},
             "not a number",
             _SAMPLING_FIELDS,

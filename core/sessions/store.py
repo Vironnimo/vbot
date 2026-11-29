@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
-from core.database import Database, DatabaseError, open_database
+from core.database import Database, DatabaseError, DatabaseUnavailableError, open_database
 from core.database.snapshots import read_retained_snapshot_members
 from core.secrets.store import SecretStore
 from core.sessions import (
@@ -189,6 +189,11 @@ class SessionStore:
                         transaction_finished=generations.publish,
                     )
                 except (sqlite3.Error, DatabaseError) as exc:
+                    if (
+                        isinstance(exc, sqlite3.IntegrityError)
+                        and str(exc) == _store_usage.HISTORY_DELETE_BLOCKED
+                    ):
+                        raise DatabaseUnavailableError(str(exc)) from exc
                     if fts_retried or not _is_fts_failure(exc):
                         raise
                     # The derived search index failed, not canonical storage:
@@ -235,6 +240,11 @@ class SessionStore:
 
     def forget_collected_attachment_ids(self, ids: Sequence[str]) -> None:
         self._execute_write(lambda connection: _store_attachments.forget(connection, ids))
+
+    def set_usage_history_protection(self, enabled: bool) -> None:
+        self._database.write(
+            lambda connection: _store_usage.set_history_protection(connection, enabled)
+        )
 
     def usage_history(self, after_entry_key: int, *, limit: int) -> tuple[JsonObject, ...]:
         return self._read_decoded(

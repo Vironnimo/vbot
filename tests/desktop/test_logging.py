@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import types
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,28 @@ def test_desktop_logging_writes_structured_daily_file(tmp_path: Path) -> None:
         assert "error (speech_to_text_unconfigured)" in content
     finally:
         desktop_logging.close_desktop_logging(handler)
+
+
+def test_daily_logging_retries_a_failed_rollover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    today = date(2026, 4, 10)
+    handler = desktop_logging._DesktopDailyFileHandler(
+        tmp_path, current_date_provider=lambda: today
+    )
+    record = logging.makeLogRecord({"msg": "test record"})
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    try:
+        handler.handle(record)
+        today = date(2026, 4, 11)
+        next_file = tmp_path / f"{today.isoformat()}.log"
+        next_file.mkdir()
+        handler.handle(record)
+        next_file.rmdir()
+        handler.handle(record)
+        assert next_file.read_text(encoding="utf-8").splitlines() == ["test record"]
+    finally:
+        handler.close()
 
 
 def test_desktop_crash_log_keeps_earlier_crashes_in_bounded_generations(

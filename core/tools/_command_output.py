@@ -37,7 +37,6 @@ from core.sessions import SessionAddress
 from core.storage.temp_files import TemporaryFileLease, TemporaryFileManager, artifact_owner
 from core.utils.workers import settle_before_cancelling
 
-from . import _command_cleaning, _command_decoding
 from ._command_cleaning import OutputCleaner, OutputLines
 from ._command_decoding import CommandOutputDecoder, DecoderState
 from ._command_types import (
@@ -62,7 +61,9 @@ _RECOVERY_CHUNK_BYTES = 64 * 1024
 def command_output_host(*, workers: int = DEFAULT_WORKERS) -> InterpreterHost:
     """A host that cleans commands' output on subinterpreter workers."""
     return InterpreterHost(
-        (_command_decoding, _command_cleaning), name="command output", workers=workers
+        (CommandOutputDecoder.__module__, OutputCleaner.__module__),
+        name="command output",
+        workers=workers,
     )
 
 

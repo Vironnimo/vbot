@@ -17,9 +17,9 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
-from core.database import Database, open_database
+from core.database import Database, DatabaseError, DatabaseUnavailableError, open_database
 from core.models.pricing import (
     TokenPricing,
     billing_details,
@@ -44,7 +44,11 @@ from core.usage._request_usage import (
 from core.usage._schema import HISTORY_IMPORT, usage_database_spec
 from core.utils.errors import FailureClass
 from core.utils.ids import new_id
+from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
+
+if TYPE_CHECKING:
+    from core.sessions import ChatSessionManager
 
 _COLUMNS = (
     "id,revision,timestamp,model,kind,status,usage_json,agent_id,project_id,"
@@ -56,6 +60,7 @@ _COUNTERS = TOKEN_COUNTERS
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated", "estimated")
 _CHAT_ORIGIN_IMPORT = "retained-chat-origins"
 READ_PAGE_SIZE = 1000
+_LOGGER = get_logger("usage")
 
 
 class UsageHistorySource(Protocol):
@@ -322,6 +327,11 @@ def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[st
     return merged
 
 
+class _OpenLedger(NamedTuple):
+    database: Database
+    calibration: InputEstimateCalibration
+
+
 class UsageRecorder:
     """Canonical accounting owner; the Statistics database remains disposable."""
 
@@ -332,8 +342,8 @@ class UsageRecorder:
         pricing_lookup: Callable[[str], TokenPricing | None] | None = None,
         session_source: UsageSessionSource | None = None,
         clock: Callable[[], float] = time.monotonic,
+        allow_unavailable: bool = False,
     ) -> None:
-        self.database = open_database(usage_database_spec(path))
         self._pricing_lookup = pricing_lookup
         self._session_source = session_source
         # Timings of calls not yet durably settled: only a call this process
@@ -341,12 +351,38 @@ class UsageRecorder:
         self._clock = clock
         self._dispatched: dict[str, _DispatchTiming] = {}
         self._import_lock = threading.Lock()
+        self._protected_history: ChatSessionManager | None = None
+        self._ledger: _OpenLedger | None = None
         try:
-            self.database.write(self._interrupt_unfinished)
-            self._calibration = InputEstimateCalibration(self.database)
-        except BaseException:
-            self.database.close()
-            raise
+            database = open_database(usage_database_spec(path))
+            try:
+                database.write(self._interrupt_unfinished)
+                self._ledger = _OpenLedger(database, InputEstimateCalibration(database))
+            except BaseException:
+                database.close()
+                raise
+        except (DatabaseError, OSError) as error:
+            if not allow_unavailable:
+                raise
+            _LOGGER.warning(
+                "Model Usage unavailable; Model requests paused until restart: %s", error
+            )
+
+    @property
+    def opened_database(self) -> Database | None:
+        """The handle to include when enumerating this Runtime's databases."""
+        return self._ledger.database if self._ledger is not None else None
+
+    @property
+    def database(self) -> Database:
+        return self._require_ledger().database
+
+    def _require_ledger(self) -> _OpenLedger:
+        if self._ledger is None:
+            raise DatabaseUnavailableError(
+                "Model Usage is unavailable; repair model-usage.db and restart vBot"
+            )
+        return self._ledger
 
     @property
     def ledger_id(self) -> str:
@@ -370,7 +406,8 @@ class UsageRecorder:
             )
 
     def close(self) -> None:
-        self.database.close()
+        if self._ledger is not None:
+            self._ledger.database.close()
 
     async def aclose(self) -> None:
         self.close()
@@ -513,7 +550,7 @@ class UsageRecorder:
         Multiply an estimate of a request to ``model`` (``provider/model``, an
         optional ``::`` Connection scope is ignored) by it. Cheap and lock-free.
         """
-        return self._calibration.factor(model)
+        return self._ledger.calibration.factor(model) if self._ledger is not None else 1.0
 
     def record_input_estimate(self, model: str, *, measured: int, estimated: int) -> None:
         """Learn from one request: its Provider-measured input and local estimate.
@@ -522,7 +559,7 @@ class UsageRecorder:
         measured request. Tiny requests and implausible ratios are ignored.
         Blocking (one small database write): call it off the Event Loop.
         """
-        self._calibration.record(model, measured, estimated)
+        self._require_ledger().calibration.record(model, measured, estimated)
 
     async def _settle_save(
         self,
@@ -555,6 +592,7 @@ class UsageRecorder:
         settlement: _Settlement | None,
         input_estimate: tuple[str, int] | None,
     ) -> dict[str, Any]:
+        ledger = self._require_ledger()
         if usage is not None:
             usage = normalize_request_usage(usage)
         incoming = _usage_fields(usage)
@@ -651,7 +689,7 @@ class UsageRecorder:
                 and measured_usage.get("input_tokens_estimated") is not True
             ):
                 model, estimated = input_estimate
-                learned = self._calibration.write(connection, model, measured, estimated)
+                learned = ledger.calibration.write(connection, model, measured, estimated)
             if (
                 encoded != row["usage_json"]
                 or new_status != row["status"]
@@ -689,8 +727,8 @@ class UsageRecorder:
             }
             return {**result, **merged}, learned
 
-        saved, learned = self.database.write(operation)
-        self._calibration.adopt(learned)
+        saved, learned = ledger.database.write(operation)
+        ledger.calibration.adopt(learned)
         return saved
 
     async def execution_totals(
@@ -812,6 +850,21 @@ class UsageRecorder:
                 return
             position = records[-1].revision
 
+    def prepare_session_history(self, sessions: ChatSessionManager, *, strict: bool) -> None:
+        """Catch up before admitting work, preserving the source if the startup import fails."""
+        if self.opened_database is not None:
+            try:
+                self.import_session_history(sessions)
+                return
+            except (DatabaseError, OSError) as error:
+                if strict:
+                    raise
+                _LOGGER.warning(
+                    "Session deletion paused after a Model Usage import failure: %s", error
+                )
+        sessions.set_usage_history_protection(True)
+        self._protected_history = sessions
+
     def import_session_history(self, sessions: UsageHistorySource) -> None:
         """Resumable named import of retained own-audit Usage, including archives.
 
@@ -826,6 +879,10 @@ class UsageRecorder:
         with self._import_lock:
             self._import_history(sessions)
             self._import_chat_origins(sessions)
+            if self._protected_history is sessions:
+                self._protected_history.set_usage_history_protection(False)
+                self._protected_history = None
+                _LOGGER.info("Session deletion resumed after Model Usage import")
 
     def _import_history(self, sessions: UsageHistorySource) -> None:
         source = sessions.database

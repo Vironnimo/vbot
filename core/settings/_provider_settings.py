@@ -266,10 +266,15 @@ def normalize_custom_provider_settings(
 
 def _normalize_custom_provider_base_url(value: Any, *, path: str) -> str:
     base_url = _non_empty_string(value, f"{path}.base_url").rstrip("/")
-    parts = urlsplit(base_url)
+    try:
+        parts = urlsplit(base_url)
+        # Reading the port validates its syntax and range.
+        _ = parts.port
+    except ValueError as error:
+        raise StorageError(f"{path}.base_url must be a valid absolute HTTP(S) URL") from error
     if (
         parts.scheme not in {"http", "https"}
-        or not parts.netloc
+        or not parts.hostname
         or parts.username is not None
         or parts.password is not None
         or parts.query

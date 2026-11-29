@@ -317,7 +317,8 @@ def create_app(
                 resolved_server_bind["listen_port"],
             )
             app_runtime.activate_bootstrap()
-            await start_services(app.state)
+            if effective_safe_mode is None:
+                await start_services(app.state)
             if on_ready is not None:
                 on_ready(app_runtime)
             yield

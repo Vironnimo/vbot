@@ -79,11 +79,13 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(tmp_path: Path) 
 
     try:
         logging.getLogger("vbot.runtime.direct").info("Inherited handler path")
+        # Config coerces a mistyped numeric LOG_LEVEL (such as "1.5") to a float.
         inner = LogManager(
-            level="INFO",
+            level=1.5,
             data_dir=tmp_path / "inner",
             current_date_provider=lambda: date(2026, 5, 10),
         )
+        assert inner.get_logger("core").level == logging.INFO
         inner.get_logger("core").warning("Structured warning")
         inner.close()
         logging.getLogger("vbot.cli").info("Outer pipeline again")

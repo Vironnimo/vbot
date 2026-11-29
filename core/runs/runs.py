@@ -85,14 +85,11 @@ def _decide_completion_activity(run: Run, status: RunStatus, result: object) -> 
     decision keeps the flag the Run was admitted with. A Run that completed
     with the silent answer never counts: no one is shown that answer.
     """
-    if status is RunStatus.COMPLETED and is_silent_answer(_answer_text(result)):
-        run.contributes_to_agent_activity = False
-        return
-    decide = run.completion_activity
-    if decide is None:
-        return
     try:
-        run.contributes_to_agent_activity = bool(decide(status, result))
+        if status is RunStatus.COMPLETED and is_silent_answer(_answer_text(result)):
+            run.contributes_to_agent_activity = False
+        elif run.completion_activity is not None:
+            run.contributes_to_agent_activity = bool(run.completion_activity(status, result))
     except Exception, asyncio.CancelledError:
         _LOGGER.warning("Completion activity decision failed for Run %s", run.id, exc_info=True)
 
@@ -1126,9 +1123,13 @@ class ChatRunManager:
                 "duration_ms": duration_ms,
             }
             reader = self._work_span_reader
-            work_started_at = None if reader is None else reader(address)
-            if work_started_at is not None:
-                timing["work_started_at"] = format_canonical_timestamp(work_started_at)
+            if reader is not None:
+                try:
+                    work_started_at = reader(address)
+                    if work_started_at is not None:
+                        timing["work_started_at"] = format_canonical_timestamp(work_started_at)
+                except Exception, asyncio.CancelledError:
+                    _LOGGER.warning("Work span unavailable for Run %s", run.id, exc_info=True)
             return timing
 
         def terminal_extras() -> JsonObject:
@@ -1182,9 +1183,12 @@ class ChatRunManager:
                 abort = exc
                 notification_errors = [error_message(exc) or type(exc).__name__]
             payload = terminal_extras()
-            usage = getattr(result, "usage", None)
-            if usage:
-                payload["usage"] = usage
+            try:
+                usage = getattr(result, "usage", None)
+                if usage:
+                    payload["usage"] = usage
+            except Exception, asyncio.CancelledError:
+                _LOGGER.warning("Result usage unavailable for Run %s", run.id, exc_info=True)
             try:
                 if self._persistence is not None and run._admitted.is_set():  # noqa: SLF001
                     if status == RunStatus.CANCELLED:

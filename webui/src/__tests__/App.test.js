@@ -87,6 +87,7 @@ describe('App', () => {
 
   it('replaces keyed Extension toasts, opens their detail route and refreshes navigation badges', async () => {
     let badge = 3;
+    let catalogAvailable = true;
     const route = 'extension:fixture:main';
     const pageButton = () =>
       Array.from(
@@ -97,20 +98,30 @@ describe('App', () => {
     rpcMock.mockImplementation(
       createAppRpcMock({
         methods: {
-          'extensions.pages': () => ({
-            pages: [
-              {
-                extension: 'fixture',
-                page: 'main',
-                title: 'Fixture page',
-                icon: 'workflow',
-                route,
-                entry_url: '/api/files/fixture',
-                epoch: 'epoch-a',
-                badge,
-              },
-            ],
-          }),
+          'extensions.pages': () =>
+            catalogAvailable
+              ? {
+                  pages: [
+                    null,
+                    {
+                      extension: 'fixture',
+                      page: 'main',
+                      title: 'Fixture page',
+                      icon: 'workflow',
+                      route,
+                      entry_url: '/api/files/fixture',
+                      epoch: 'epoch-a',
+                      badge,
+                    },
+                    {
+                      extension: 'fixture',
+                      page: 'main',
+                      title: 'Duplicate',
+                      route,
+                    },
+                  ],
+                }
+              : {},
         },
       }),
     );
@@ -185,6 +196,11 @@ describe('App', () => {
         ([value]) => value.type === 'vbot.extension.invalidate',
       ),
     ).toEqual([]);
+    catalogAvailable = false;
+    await connection.onEvent({ type: 'connection_ready', active_runs: [] });
+    flushSync();
+    expect(pageButton().getAttribute('aria-label')).toContain('125');
+    catalogAvailable = true;
     badge = 0;
     connection.onEvent({ type: 'connection_ready', active_runs: [] });
     await waitForCondition(() =>
@@ -542,6 +558,7 @@ describe('App', () => {
           'extensions.contributions': () =>
             declarations?.promise ?? {
               contributions: [
+                null,
                 {
                   id: 'extension:computer_use:control',
                   local_id: 'control',

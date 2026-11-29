@@ -20,9 +20,9 @@ import hashlib
 import itertools
 import json
 from dataclasses import dataclass
+from datetime import tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
-from zoneinfo import ZoneInfo
 
 from core.automation._cron_delivery import _local, _record
 from core.automation._cron_jobs import (
@@ -217,7 +217,7 @@ def compare(
     return WatchComparison(output, digest, diff, cut)
 
 
-def change_note(change: WatchChange, timezone: ZoneInfo) -> str:
+def change_note(change: WatchChange, timezone: tzinfo) -> str:
     """The part of a Run's context note that says what the check found, with the data."""
     since = (
         None
@@ -293,7 +293,7 @@ def read_baseline(
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         _LOGGER.warning(
             "Cron watch baseline unreadable; the next check records a new one (job=%s): %s",
             job_id,

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import base64
-import warnings
 from collections.abc import Iterator
 from typing import Any
 
-from PIL import Image
-
-from core.attachments.images import ImageConversionError, ImageConverter, ImageTarget, open_raster
+from core.attachments.images import (
+    ImageConversionError,
+    ImageConverter,
+    ImageTarget,
+    raster_dimensions,
+)
 from core.providers.errors import ProviderError
 from core.providers.wire_profile import MediaRules
 
@@ -120,10 +122,8 @@ def _dimensions(encoded: Any) -> tuple[int, int] | None:
     for candidate in (prefix, encoded) if len(prefix) < len(encoded) else (encoded,):
         try:
             header = base64.b64decode(candidate, validate=True)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-                with open_raster(header) as image:
-                    return image.size
-        except OSError, ValueError, SyntaxError, Image.DecompressionBombError:
-            pass
+        except ValueError:
+            continue
+        if size := raster_dimensions(header):
+            return size
     return None

@@ -756,7 +756,10 @@ class ConnectionController:
             )
             return state._failed(result, result.status)
 
-        self._remember(address, label)
+        try:
+            self._remember(address, label)
+        except (OSError, ValueError) as error:
+            logger.warning("Could not remember the Desktop server (%s)", type(error).__name__)
         if attempt.failure is not None:
             logger.warning(
                 "Desktop sign-in to %s failed (%s)%s", address.display, attempt.failure, waited_note
@@ -839,9 +842,21 @@ class ConnectionController:
         with guard as allowed:
             if not allowed or (document_is_current is not None and not document_is_current()):
                 return False
-            servers.select_server(
-                address.bridge_host, address.port, settings_file=self._settings_file
-            )
+            try:
+                servers.select_server(
+                    address.bridge_host, address.port, settings_file=self._settings_file
+                )
+            except (OSError, ValueError) as error:
+                with self._window_lock:
+                    if (
+                        self._active_address is not None
+                        and self._active_address.origin != address.origin
+                    ):
+                        # Keep the current server's native work on a failed switch.
+                        raise
+                logger.warning(
+                    "Could not save the last-used Desktop server (%s)", type(error).__name__
+                )
             with self._window_lock:
                 self._active_address = address
                 self._landing = landing

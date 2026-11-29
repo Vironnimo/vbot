@@ -298,6 +298,10 @@ def _serve_until(cause: str) -> Callable[[Any], None]:
     ("cause", "stop_fields"),
     [
         ("control", "[INFO] vbot.server - Server stopped (reason=control initiator=tray_quit "),
+        (
+            "control_without_timing",
+            "[INFO] vbot.server - Server stopped (reason=control initiator=tray_quit ",
+        ),
         ("signal", "[INFO] vbot.server - Server stopped (reason=signal signal=SIGINT "),
         ("startup_failed", "[WARN] vbot.server - Server stopped (reason=startup_failed "),
         ("startup_failed_bind", "[WARN] vbot.server - Server stopped (reason=startup_failed "),
@@ -341,10 +345,16 @@ def test_main_logs_one_start_line_and_one_stop_line_with_its_reason(
         "time",
         SimpleNamespace(time=lambda: 1_000.0, strftime=server_main.time.strftime),
     )
+
+    def create_time() -> float:
+        if cause == "control_without_timing":
+            raise PermissionError("creation time unavailable")
+        return 995.0
+
     monkeypatch.setattr(
         server_main,
         "psutil",
-        SimpleNamespace(Process=lambda: SimpleNamespace(create_time=lambda: 995.0)),
+        SimpleNamespace(Process=lambda: SimpleNamespace(create_time=create_time), Error=OSError),
     )
     data_dir = tmp_path / "data"
     # Supervisors such as the generated systemd unit do not restart for these statuses.
@@ -377,7 +387,12 @@ def test_main_logs_one_start_line_and_one_stop_line_with_its_reason(
         assert started[0].endswith(" tools=3)")
         # Readiness includes the heap preparation; the phases account for the
         # whole startup, distinguishing interpreter/import cost from app work.
-        assert " startup=11.0s pre_main=5.000s setup=2.000s app=4.000s " in started[0]
+        initial = (
+            "startup=6.0s pre_main=0.000s"
+            if cause == "control_without_timing"
+            else "startup=11.0s pre_main=5.000s"
+        )
+        assert f" {initial} setup=2.000s app=4.000s " in started[0]
     assert len(stopped) == 1
     assert stop_fields in stopped[0]
     assert " uptime=" in stopped[0]

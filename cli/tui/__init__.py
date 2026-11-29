@@ -25,9 +25,15 @@ async def run_tui(
     from cli.tui.app import ConversationApp
     from cli.tui.drafts import DraftStore
     from cli.tui.transport import TerminalClient
+    from core.config_validation import JsonConfigValidationError
 
     store = DraftStore(target.url)
-    restored = await asyncio.to_thread(store.load)
+    draft_error = None
+    try:
+        restored = await asyncio.to_thread(store.load)
+    except (JsonConfigValidationError, OSError) as exc:
+        restored = {}
+        draft_error = f"Local drafts could not be loaded. {exc}"
     async with TerminalClient(target) as client:
         app = ConversationApp(
             client,
@@ -37,6 +43,7 @@ async def run_tui(
             ssh_directory=ssh_directory,
             draft_store=store,
             restored_drafts=restored,
+            draft_error=draft_error,
             setup_state={},
         )
         try:

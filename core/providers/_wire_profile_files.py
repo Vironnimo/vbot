@@ -162,8 +162,8 @@ def _parameter_groups() -> _Leaf:
         return isinstance(value, list) and all(
             isinstance(group, list)
             and len(group) >= 2
-            and len(set(group)) == len(group)
             and all(isinstance(name, str) and bool(name) for name in group)
+            and len(set(group)) == len(group)
             for group in value
         )
 
@@ -898,7 +898,7 @@ def load_wire_profile_files(
         provider_id = path.stem
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+        except (OSError, RecursionError, ValueError) as exc:
             report(f"{path.name}: cannot read wire profile file ({exc}), ignoring it")
             continue
         connection_ids, protocols = limits(provider_id) if limits is not None else (None, None)

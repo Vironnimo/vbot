@@ -149,7 +149,7 @@ class AgentRoster:
             materialized = _AgentOrderDocument(agent_ids=effective_ids, revision=1)
             try:
                 self._write_agent_order(materialized)
-            except OSError as error:
+            except (AgentError, OSError) as error:
                 _LOGGER.warning("Could not persist Identity Agent order: %s", error)
             else:
                 order = materialized
@@ -160,7 +160,7 @@ class AgentRoster:
             )
             try:
                 self._write_agent_order(reconciled)
-            except OSError as error:
+            except (AgentError, OSError) as error:
                 _LOGGER.warning("Could not reconcile Identity Agent order: %s", error)
             else:
                 order = reconciled

@@ -4,6 +4,8 @@ Read this reference only when adding or changing an Extension capability or its 
 
 ## Declaration model
 
+After registration, the loader diagnoses and skips individual Tools, Prompt blocks, interaction handlers and Recall backends whose identifier is not a string. Other declarations from the same Extension still apply.
+
 Every `ExtensionAPI` registration method only appends to that Extension's `ExtensionDeclarations`. Hooks and channel interaction handlers are applied by `ExtensionRegistry.load()` after every Extension has registered; Commands, Tools, Recall backends, and Prompt blocks are applied later by Runtime at the owning registry's bootstrap point.
 
 `HookContext` is the common frozen context for Chat hooks: `session_id`, `agent_id`, `run_id`, and `add_note(text)`. Chat constructs it and wires `add_note` to the active Session's kernel-note path; a context constructed without a Session uses a no-op sink.

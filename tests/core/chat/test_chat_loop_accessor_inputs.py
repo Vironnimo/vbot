@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any, cast, override
@@ -235,6 +236,20 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
         active = await _submit(loop, "active", "active input", new_session=True)
         await asyncio.wait_for(adapter.entered.wait(), 3)
         address = active.record.address
+        for input_id in ("unsupported", "broken-notes", "broken-steering"):
+            await runtime.chat_sessions.accept_accessor_input_async(
+                address,
+                input_id,
+                request_hash=input_id,
+                queue_id=f"queue-{input_id}",
+                payload={
+                    "format_version": 1 if input_id == "broken-steering" else 9,
+                    "message": ChatMessage.user("saved").to_dict(),
+                    "steering": "false" if input_id == "broken-steering" else False,
+                    "attachment_id": "att_retained",
+                },
+                fallback_input=ChatMessage.user("retained"),
+            )
         edited = await _submit(
             loop,
             "edit",
@@ -254,11 +269,18 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
         stable_ids = {edited.record.queue_id, selected.record.queue_id}
         assert {item.item_id for _, item in runtime.chat_runs.all_queued()} == stable_ids
 
+    with sqlite3.connect(tmp_path / "sessions.db") as db:
+        db.execute(
+            "UPDATE session_accessor_input_carriers SET notes_json = '[null]' "
+            "WHERE input_key = (SELECT input_key FROM session_accessor_inputs WHERE input_id = ?)",
+            ("broken-notes",),
+        )
     resumed = StubAdapter([{"content": "selected answer"}, {"content": "edited answer"}])
     async with _harness(tmp_path, resumed) as (runtime, loop):
         started = asyncio.Queue()
         runtime.chat_runs.add_run_started_callback(started.put_nowait)
-        await loop.restore_accessor_inputs()
+        loop.prepare_accessor_inputs()
+        await loop.restore_accessor_inputs()  # No duplicate admission after synchronous boot.
         first = await asyncio.wait_for(started.get(), 3)
         await first.wait()
         first_input = await runtime.chat_sessions.lookup_accessor_input_async("selected")
@@ -276,6 +298,18 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
         } == stable_ids
         assert records[0].run_status == "cancelled"
         assert len(resumed.requests) == 2
+        for input_id in ("unsupported", "broken-notes", "broken-steering"):
+            record = await runtime.chat_sessions.lookup_accessor_input_async(input_id)
+            assert (record.state, record.run_id) == ("unavailable", None)
+        assert "att_retained" in runtime.chat_sessions.referenced_attachment_ids()
+        with sqlite3.connect(tmp_path / "sessions.db") as db:
+            [(payload, notes)] = db.execute(
+                "SELECT p.payload_json, c.notes_json FROM session_accessor_inputs i "
+                "JOIN session_accessor_input_payloads p USING(input_key) "
+                "JOIN session_accessor_input_carriers c USING(input_key) WHERE i.input_id = ?",
+                ("broken-notes",),
+            )
+            assert json.loads(payload)["format_version"] == 9 and json.loads(notes) == [None]
         assert resumed.requests[1]["model_id"] == "recovered"
         assert resumed.requests[1]["kwargs"]["thinking_effort"] == "high"
         history = runtime.chat_sessions.get(records[0].address).load()

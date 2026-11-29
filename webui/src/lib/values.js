@@ -13,6 +13,19 @@ export function isPlainObject(value) {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
 
+// A malformed catalog cannot replace a usable snapshot. Inside a list, keep
+// the first row with each usable key so sibling rows still render.
+export function catalogEntries(entries, keyOf, name) {
+  if (!Array.isArray(entries)) throw new TypeError(`Invalid ${name} catalog`);
+  const seen = new Set();
+  return entries.filter((entry) => {
+    const key = keyOf(entry);
+    if (typeof key !== 'string' || !key.trim() || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function asText(value) {
   return value === null || value === undefined ? '' : String(value);
 }

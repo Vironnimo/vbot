@@ -9,12 +9,12 @@ from typing import Any, Literal
 
 from core.computers import ComputerError
 from core.runs import RunExecutionOwner
-from core.tools.terminal_backend import TerminalAdapter
-from core.tools.terminal_emulator import (
+from core.tools._terminal_vt_types import (
     FOCUS_IN_REPORT,
     FOCUS_OUT_REPORT,
     EmulatorUpdate,
 )
+from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 
 from ._terminal_activity import (

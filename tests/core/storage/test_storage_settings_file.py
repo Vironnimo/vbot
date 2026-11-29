@@ -441,6 +441,60 @@ def test_settings_written_by_a_newer_vbot_are_not_used_or_overwritten(tmp_path: 
                 ),
             ]
         ],
+        pytest.param(
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "providers": {
+                        "connections": None,
+                        "openrouter": {"routing": None},
+                        "custom": {
+                            "local": {
+                                "name": "Local",
+                                "adapter": "openai_compatible",
+                                "base_url": "http://localhost/v1",
+                            },
+                            "broken": {
+                                "name": "Broken",
+                                "adapter": "openai_compatible",
+                                "base_url": "http://[bad",
+                            },
+                        },
+                    },
+                    "extensions": {"disabled": [False, "disabled"], "config": {" ": {}, "ok": {}}},
+                    "model_tasks": {
+                        "speech_to_text": {},
+                        "text_to_speech": {"target": "local/speaker"},
+                    },
+                    "speech": {"transcription_audio": {"format": "flac"}},
+                    "recall": {"backend": None},
+                    "web_search": {"provider": None, "default_count": None},
+                }
+            ),
+            {
+                "providers": {
+                    "custom": {
+                        "local": {
+                            "name": "Local",
+                            "adapter": "openai_compatible",
+                            "base_url": "http://localhost/v1",
+                        }
+                    }
+                },
+                "extensions": {"disabled": ["disabled"], "config": {"ok": {}}},
+                "model_tasks": {"text_to_speech": {"target": "local/speaker"}},
+            },
+            id="isolated-provider-task-and-extension-records",
+        ),
+        pytest.param(
+            '{"format_version":1,"keep_awake":true,"extensions":{"config":{"unused":{"value":'
+            + "[" * 160
+            + "0"
+            + "]" * 160
+            + "}}}}",
+            None,
+            id="excessive-option-nesting",
+        ),
         pytest.param(b'{"appearance":{"language":"\xff"}}', {}, id="non-utf8"),
         pytest.param(
             '{"format_version": 1, "server_port": 8500, "compaction": {"enabled": "yes"}}',

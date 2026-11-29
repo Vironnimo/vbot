@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, tzinfo
 from functools import partial
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
 
 from core.chat.commands import (
     _COMMAND_WORKERS,
@@ -45,6 +44,7 @@ from core.sessions import (
     SessionAddress,
 )
 from core.settings.settings import effective_timezone_name
+from core.utils.timestamps import named_timezone
 
 if TYPE_CHECKING:
     from core.agents import AgentStore
@@ -509,11 +509,11 @@ def _model_origin(project_id: str | None, source: str | None) -> str:
     return _PROJECT_MODEL_ORIGINS.get(source, _MODEL_ORIGIN_NOT_CONFIGURED)
 
 
-def _status_timezone(*, storage: Any | None) -> ZoneInfo | None:
+def _status_timezone(*, storage: Any | None) -> tzinfo | None:
     if storage is None:
         return None
     try:
-        return ZoneInfo(effective_timezone_name(storage.load_settings()))
+        return named_timezone(effective_timezone_name(storage.load_settings()))
     except AttributeError, OSError, ValueError:
         _LOGGER.warning("Failed to load application timezone", exc_info=True)
         return None

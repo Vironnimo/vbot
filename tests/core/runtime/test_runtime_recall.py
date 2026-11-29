@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -28,9 +30,10 @@ from tests.core.runtime.runtime_test_support import write_settings
     [
         ("team_backend", SqliteFtsRecallBackend),
         ("broken_backend", SqliteFtsRecallBackend),
+        ("exited_backend", SqliteFtsRecallBackend),
         ("vector", VectorRecallBackend),
     ],
-    ids=["unknown-falls-back", "failing-factory-falls-back", "vector"],
+    ids=["unknown-falls-back", "failing-factory-falls-back", "exited-factory-falls-back", "vector"],
 )
 def test_runtime_selects_the_configured_recall_backend_at_start(
     config: Config,
@@ -40,14 +43,16 @@ def test_runtime_selects_the_configured_recall_backend_at_start(
     expected: type,
 ) -> None:
     write_settings(config.data_dir, {"recall": {"backend": configured}})
-    if configured == "broken_backend":
+    if configured in {"broken_backend", "exited_backend"}:
         registry = RecallBackendRegistry()
         registry.register("sqlite_fts", SqliteFtsRecallBackend)
 
         def create_broken_backend(_context: Any) -> Any:
+            if configured == "exited_backend":
+                raise SystemExit(2)
             raise RuntimeError("broken derived index")
 
-        registry.register("broken_backend", create_broken_backend)
+        registry.register(configured, create_broken_backend)
         monkeypatch.setattr(
             RecallBackendRegistry, "with_builtins", classmethod(lambda _cls, **_kwargs: registry)
         )
@@ -129,7 +134,13 @@ def test_reload_recall_backend_swaps_backend_and_tools_and_keeps_the_shared_inde
         runtime.stop()
 
 
-def test_runtime_start_removes_files_of_earlier_recall_indexes(config: Config) -> None:
+@pytest.mark.parametrize("readable", [True, False])
+def test_runtime_start_removes_files_of_earlier_recall_indexes(
+    config: Config,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+    readable: bool,
+) -> None:
     directory = config.data_dir / "recall"
     (directory / "kept").mkdir(parents=True)
     stale = [
@@ -140,16 +151,19 @@ def test_runtime_start_removes_files_of_earlier_recall_indexes(config: Config) -
     ]
     for name in stale:
         (directory / name).write_bytes(b"stale")
+    if not readable:
+        deny_access(directory)
     runtime = Runtime(config, safe_startup_mode="test")
 
     runtime.start()
     try:
-        remaining = sorted(path.name for path in directory.iterdir())
+        assert isinstance(runtime.recall_backend, SqliteFtsRecallBackend)
     finally:
         runtime.stop()
 
     # Recall owns the directory: only files of the current index may stay.
-    assert remaining == ["kept"]
+    monkeypatch.undo()
+    assert {path.name for path in directory.iterdir()} == {"kept", *(stale if not readable else [])}
 
 
 def _session_passages(session_id: str, text: str) -> SessionPassages:

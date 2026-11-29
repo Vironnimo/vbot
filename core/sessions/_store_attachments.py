@@ -133,7 +133,7 @@ def _unfinished_references(connection: sqlite3.Connection) -> frozenset[str]:
         for row in connection.execute(
             f"SELECT {', '.join('p.' + column for column in columns)} FROM {table} AS p "
             "JOIN session_accessor_inputs AS i ON i.input_key = p.input_key "
-            "WHERE i.state IN ('queued', 'started')"
+            "WHERE i.state IN ('queued', 'started', 'unavailable')"
         ):
             for value in row:
                 if value is not None:

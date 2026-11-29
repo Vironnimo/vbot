@@ -411,6 +411,16 @@ def test_prepare_connect_returns_url_without_replacing_calling_document(tmp_path
     controller.prepare_connect("pi.lan", 9000)
     assert controller.list_servers() == [ServerEntry("pi.lan", 9000, "Pi")]
 
+    # A fresh Desktop still connects when its existing preferences are unreadable.
+    controller = ConnectionController(
+        settings_file=settings_file, window=window, probe=probe_returning(PROBE_WEBUI_AVAILABLE)
+    )
+    settings_file.write_bytes(b"{")
+    prepared = controller.prepare_connect(*NAS)
+    assert prepared.navigation_url is not None
+    assert controller.active_target() == NAS
+    assert settings_file.read_bytes() == b"{"
+
 
 def test_prepare_connect_returns_inline_error_without_replacing_calling_document(
     tmp_path: Path,

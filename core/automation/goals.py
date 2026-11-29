@@ -22,6 +22,7 @@ from core.chat import ReplySurface, reply_surface_from_note
 from core.chat.commands import CommandExecutionContext, CommandFeedback, CommandOutcome, CommandRun
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, ChatMessage, GoalEvent, MessageSender
 from core.chat.wire_shaping import quote_external_value
+from core.database import DatabaseUnavailableError
 from core.runs import (
     ActiveRunError,
     ChatRunManager,
@@ -185,6 +186,8 @@ class GoalService:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
+        self._restart_pauses: set[SessionAddress] | None = set()
+        self._restart_scan_lock = asyncio.Lock()
         # State transitions and automatic admission share one Session boundary.
         self._locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = WeakValueDictionary()
         self._automatic_runs: WeakValueDictionary[SessionAddress, Run] = WeakValueDictionary()
@@ -217,15 +220,20 @@ class GoalService:
 
     def pause_after_restart(self) -> int:
         """Pause every goal a previous Runtime left active; returns how many. Blocking."""
-        addresses = self._sessions.live_addresses_with_metadata_field(
-            SESSION_GOAL_META_KEY, "status", "active"
-        )
+        try:
+            addresses = self._active_goal_addresses()
+        except DatabaseUnavailableError as error:
+            self._restart_pauses = None
+            _LOGGER.warning("Restart goal scan deferred until goal processing resumes: %s", error)
+            return 0
+        self._restart_pauses = set()
         paused = 0
         for address in addresses:
             try:
                 if self._pause_sync(address, "restart"):
                     paused += 1
             except Exception:
+                self._restart_pauses.add(address)
                 _LOGGER.warning(
                     "Could not pause a goal after restart (agent=%s session=%s)",
                     address.agent_id,
@@ -233,6 +241,31 @@ class GoalService:
                     exc_info=True,
                 )
         return paused
+
+    def _active_goal_addresses(self) -> list[SessionAddress]:
+        return self._sessions.live_addresses_with_metadata_field(
+            SESSION_GOAL_META_KEY, "status", "active"
+        )
+
+    async def _finish_restart_pause(self, address: SessionAddress) -> None:
+        """Finish a deferred startup pause before this Session can change or continue a goal."""
+        if self._restart_pauses is None:
+            async with self._restart_scan_lock:
+                if self._restart_pauses is None:
+                    self._restart_pauses = set(
+                        await self._sessions.run_async(self._active_goal_addresses)
+                    )
+                    _LOGGER.info(
+                        "Restart goal scan recovered (goals=%d)", len(self._restart_pauses)
+                    )
+        if address not in self._restart_pauses:
+            return
+        async with self._lock(address):
+            if address not in self._restart_pauses:
+                return
+            previous = await self._sessions.run_async(self._pause_metadata, address, "restart")
+            self._restart_pauses.remove(address)
+        await self._record_pause(address, "restart", previous)
 
     async def aclose(self) -> None:
         self._closed = True
@@ -263,6 +296,7 @@ class GoalService:
         direct_user_input: bool = False,
     ) -> dict[str, Any]:
         """Set a goal in a Run with direct user input, without starting another Run."""
+        await self._finish_restart_pause(address)
         objective = objective.strip()
         if not objective:
             raise GoalOperationError(
@@ -327,6 +361,7 @@ class GoalService:
         blocked_reason: str | None = None,
     ) -> GoalUpdate:
         """Apply the Agent's ``update_goal`` call. Raises ``NoGoalError`` without a goal."""
+        await self._finish_restart_pause(address)
         outcome: dict[str, bool] = {}
 
         def mutate(metadata: dict[str, Any]) -> None:
@@ -491,6 +526,7 @@ class GoalService:
     ) -> CommandOutcome:
         """Run one ``/goal`` command for the context's Session."""
         address = SessionAddress(context.project_id, context.agent_id, context.session_id)
+        await self._finish_restart_pause(address)
         text = (argument or "").strip()
         word = text.casefold()
         if not text:
@@ -669,6 +705,7 @@ class GoalService:
         # Status and cancel_reason on the Run are the facts decided here.
         with contextlib.suppress(Exception):
             await run.wait()
+        await self._finish_restart_pause(address)
         goal = await self.goal(address)
         if goal is None or self._closed:
             return
@@ -1014,7 +1051,9 @@ def _reactivates(run: Run, goal: dict[str, Any]) -> bool:
 
 def _pause_goal_metadata(metadata: dict[str, Any], reason: PauseReason) -> dict[str, Any] | None:
     # Blocked waits for the user anyway; only work in progress fails or runs out.
-    pausable = ("active",) if reason in ("run_failed", "limit") else ("active", "blocked")
+    pausable = (
+        ("active",) if reason in ("run_failed", "limit", "restart") else ("active", "blocked")
+    )
     goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
     if goal is None or goal["status"] not in pausable:
         return None

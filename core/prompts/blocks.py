@@ -202,7 +202,7 @@ def render_dynamic_block(
         if isinstance(value, str):
             return RenderedBlock(value)
         raise TypeError(f"render returned {type(value).__name__}, not text")
-    except Exception as exc:  # noqa: BLE001 - one block drops, never the run
+    except (Exception, SystemExit) as exc:  # one broken block drops, the Run continues
         _LOGGER.warning("Dropping dynamic block %r: render failed: %s", definition.id, exc)
         return None
 

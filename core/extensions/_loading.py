@@ -186,7 +186,7 @@ def _register_extension(
             if discovered.entry_path.name != _MANIFEST_FILENAME
             else None
         )
-    except Exception as exc:
+    except (Exception, SystemExit, asyncio.CancelledError) as exc:
         _LOGGER.error(
             "Failed to load extension %r from %s: %s",
             name,
@@ -204,8 +204,6 @@ def _register_extension(
         manifest=manifest,
     )
 
-    register_fn = getattr(module, "register", None)
-
     bound_config_provider = (lambda: config_provider(name)) if config_provider is not None else None
     api = ExtensionAPI(
         name,
@@ -216,6 +214,7 @@ def _register_extension(
         credential_resolver=credential_resolver,
     )
     try:
+        register_fn = getattr(module, "register", None)
         if manifest is not None:
             for page in manifest.pages:
                 api.register_page(**page)
@@ -224,7 +223,7 @@ def _register_extension(
                 contribution_id = fields.pop("id", None)
                 api.register_contribution(contribution_id, **fields)
         result = register_fn(api) if register_fn is not None else None
-    except (Exception, asyncio.CancelledError) as exc:
+    except (Exception, SystemExit, asyncio.CancelledError) as exc:
         _LOGGER.error("Extension %r register() raised: %s", name, exc, exc_info=True)
         record.status = "failed"
         record.error = f"register() raised: {str(exc) or type(exc).__name__}"
@@ -270,7 +269,9 @@ def _await_pending_registers(pending: list[tuple[ExtensionRecord, Any]]) -> None
     """Drive every async ``register()`` coroutine to completion, fail-open."""
     for record, coro in pending:
         try:
-            _run_coroutine_to_completion(coro, _ASYNC_REGISTER_TIMEOUT_SECONDS)
+            _run_coroutine_to_completion(
+                _finish_registration(coro), _ASYNC_REGISTER_TIMEOUT_SECONDS
+            )
         except _AsyncRegisterTimeoutError as exc:
             _LOGGER.error("Extension %r %s", record.name, exc)
             record.status = "failed"
@@ -281,6 +282,15 @@ def _await_pending_registers(pending: list[tuple[ExtensionRecord, Any]]) -> None
             )
             record.status = "failed"
             record.error = f"async register() raised: {str(exc) or type(exc).__name__}"
+
+
+async def _finish_registration(coro: Any) -> None:
+    # asyncio propagates SystemExit out of a Task's step before a waiter can
+    # inspect its result. Translate it inside the Extension's own Task.
+    try:
+        await coro
+    except SystemExit as exc:
+        raise RuntimeError("Extension registration called sys.exit()") from exc
 
 
 def _detach_register_task(task: asyncio.Task[None], record: ExtensionRecord) -> None:
@@ -301,7 +311,9 @@ async def _await_pending_registers_async(pending: list[tuple[ExtensionRecord, An
     """
     loop = asyncio.get_running_loop()
     for index, (record, coro) in enumerate(pending):
-        task = loop.create_task(coro, name=f"extension-register:{record.name}")
+        task = loop.create_task(
+            _finish_registration(coro), name=f"extension-register:{record.name}"
+        )
         try:
             done, _ = await asyncio.wait({task}, timeout=_ASYNC_REGISTER_TIMEOUT_SECONDS)
         except asyncio.CancelledError:
@@ -572,7 +584,7 @@ def _import_extension_module(discovered: _DiscoveredExtension) -> types.ModuleTy
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception:
+    except BaseException:
         if previous_module is None:
             sys.modules.pop(module_name, None)
         else:
@@ -598,9 +610,15 @@ def resolve_pages(
     for record in records:
         if record.status != "loaded":
             continue
-        root = record.root_path.resolve()
         for declaration in record.declarations.pages:
-            entry = (record.root_path / declaration.entry).resolve()
+            try:
+                root = record.root_path.resolve()
+                entry = (root / declaration.entry).resolve()
+            except OSError, ValueError:
+                _diagnose_capability(
+                    record, f"page {declaration.page_id!r} skipped: cannot resolve its entry"
+                )
+                continue
             try:
                 entry.relative_to(root)
             except ValueError:

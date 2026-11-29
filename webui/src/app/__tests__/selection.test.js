@@ -51,7 +51,10 @@ describe('App selection', () => {
     const older = deferred();
     listAgents
       .mockReturnValueOnce(older.promise)
-      .mockResolvedValueOnce({ agents: [{ id: 'beta' }] });
+      .mockResolvedValueOnce({
+        agents: [null, { id: 'beta' }, { id: 'beta' }, {}],
+      })
+      .mockResolvedValueOnce({ agents: {} });
     const initial = selection.reloadAgentsFromServer();
     await selection.reloadAgentsFromServer();
     older.resolve({ agents: [{ id: 'deleted' }] });
@@ -59,6 +62,10 @@ describe('App selection', () => {
     expect(selection.agents).toEqual([{ id: 'beta' }]);
     expect(selection.selectedAgentId).toBe('beta');
     expect(selection.agentsRefreshToken).toBe(1);
+    await selection.reloadAgentsFromServer();
+    expect(selection.agentsError).toBeTruthy();
+    expect(selection.agents).toEqual([{ id: 'beta' }]);
+    expect(selection.selectedAgentId).toBe('beta');
   });
 
   it.each(['syncAgents', 'refreshAgents'])(
@@ -137,7 +144,15 @@ describe('App selection', () => {
     const stale = deferred();
     listProjects
       .mockReturnValueOnce(stale.promise)
-      .mockResolvedValueOnce({ projects: [{ project_id: 'newest-project' }] })
+      .mockResolvedValueOnce({
+        projects: [
+          null,
+          { project_id: 'newest-project' },
+          { project_id: 'newest-project' },
+          {},
+        ],
+      })
+      .mockResolvedValueOnce({ projects: {} })
       .mockRejectedValueOnce(new Error('temporary project failure'));
     const projectIds = () =>
       selection.projects.map((project) => project.project_id);
@@ -154,6 +169,8 @@ describe('App selection', () => {
     await expect(initial).resolves.toBe(false);
     expect(projectIds()).toEqual(['newest-project']);
 
+    await expect(selection.loadProjects()).resolves.toBe(false);
+    expect(projectIds()).toEqual(['newest-project']);
     await expect(selection.loadProjects()).resolves.toBe(false);
     expect(projectIds()).toEqual(['newest-project']);
   });

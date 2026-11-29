@@ -38,7 +38,7 @@ Blob-backed original-file storage, attachment-specific message shaping, and shar
 
 ## Agent-facing text
 
-This domain owns the image-conversion note `PreparedImage.note` (`core/attachments/images.py`). Before you change, add or delete a sentence of it, read `attachments/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
+This domain owns the decoder availability error and image-conversion note `PreparedImage.note` (`core/attachments/images.py`). Before you change, add or delete a sentence of it, read `attachments/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
 
 ## References
 

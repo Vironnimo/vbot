@@ -661,7 +661,7 @@ class LogManager:
 
     def __init__(
         self,
-        level: int | str = logging.INFO,
+        level: object = logging.INFO,
         *,
         data_dir: str | Path | None = None,
         current_date_provider: Callable[[], date] | None = None,
@@ -821,17 +821,13 @@ class LogManager:
         return normalize_logger_name(name)
 
     @staticmethod
-    def _resolve_level(level: int | str) -> int:
-        """Normalise a log level name (string) or int to an int.
-
-        ``logging.getLevelName()`` is annotated ``-> int`` for string
-        input but can return a string for unrecognised level names
-        (e.g. ``"Level GARBAGE"``).  We guard against that by falling
-        back to ``logging.INFO`` when the result is not an ``int``.
-        """
+    def _resolve_level(level: object) -> int:
+        """Use INFO for an unrecognized configured level, including non-string values."""
         if isinstance(level, int):
             return level
-        return logging.getLevelNamesMapping().get(level.upper(), logging.INFO)
+        if isinstance(level, str):
+            return logging.getLevelNamesMapping().get(level.upper(), logging.INFO)
+        return logging.INFO
 
     @staticmethod
     def _console_logging_enabled_from_env() -> bool:

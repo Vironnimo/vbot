@@ -76,12 +76,14 @@ async def test_async_register_completes_before_declarations_apply(
         "import asyncio\nasync def register(api):\n    raise asyncio.CancelledError()\n",
     )
     write_extension(root, "async_ext", marker_source(marker, "async_ext", asynchronous=True))
+    write_extension(root, "a_exited", "async def register(api):\n    raise SystemExit(2)\n")
 
     registry = await _load(loader, root)
 
     cancelled = record(registry, "a_cancelled")
     assert cancelled.status == "failed"
     assert cancelled.error == "async register() raised: CancelledError"
+    assert record(registry, "a_exited").status == "failed"
     assert record(registry, "async_ext").status == "loaded"
     await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
     assert marker_lines(marker) == ["async_ext"]
@@ -391,16 +393,26 @@ def test_declarations_land_on_the_loaded_record(tmp_path: Path) -> None:
 
 
 def test_page_declarations_are_checked_and_scoped_to_the_live_registry_epoch(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     package = write_package(
         tmp_path / "extensions",
         "page_owner",
-        "def register(api):\n    api.register_page('board', 'Board', 'ui/index.html')\n",
+        "def register(api):\n"
+        "    api.register_page('board', 'Board', 'ui/index.html')\n"
+        "    api.register_page('offline', 'Offline', 'offline.html')\n",
     )
     entry = package / "ui" / "index.html"
     entry.parent.mkdir()
     entry.write_text("<!doctype html>", encoding="utf-8")
+    original_resolve = Path.resolve
+
+    def resolve(path: Path, strict: bool = False) -> Path:
+        if path == package / "offline.html":
+            raise PermissionError
+        return original_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
 
     registry = ExtensionRegistry.load(tmp_path / "extensions")
 
@@ -409,6 +421,8 @@ def test_page_declarations_are_checked_and_scoped_to_the_live_registry_epoch(
     assert registry.is_registration_current(identity)
     assert registry.registration_identity("page_owner") == identity
     assert registry.current_page(identity, "board") == (page, path)
+    assert registry.current_page(identity, "offline") is None
+    assert record(registry, identity.name).capability_errors
     assert registry.current_page(identity, "other") is None
     # The declaration is registration-bound; only listings require the entry file.
     entry.unlink()
@@ -494,7 +508,7 @@ def register(api):
     assert len(events) == 2
 
 
-@pytest.mark.parametrize("failure", ["RuntimeError", "asyncio.CancelledError"])
+@pytest.mark.parametrize("failure", ["RuntimeError", "asyncio.CancelledError", "SystemExit"])
 def test_lifecycle_handlers_fire_in_load_order_and_fail_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
 ) -> None:

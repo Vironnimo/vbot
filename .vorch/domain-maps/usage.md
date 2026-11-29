@@ -155,6 +155,14 @@ Runtime and offline tools register `model_usage`, so snapshots, health and recov
 include it. Every changed call receives a monotonically increasing revision;
 there is no Session-triggered deletion or retention pruning.
 
+If the ledger cannot open, a serving Runtime keeps the Channels and operator
+commands available. Model requests fail before dispatch, accounting reads and
+archive purges report the failure, and the next start retries the canonical open.
+If only the startup history import fails, new requests can still record Usage.
+In either case the Session writer protects history from physical deletion
+until a successful import or shutdown; the next startup repeats the check.
+Update verification requires both the ledger and the import.
+
 On open, an indexed check finds previously recorded oversized token measurements,
 including those written after a downgrade. Corrected rows receive new Usage
 revisions, and the same transaction publishes corrected owned-group totals.

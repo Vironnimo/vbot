@@ -44,6 +44,8 @@ The effective launch target seeds their server URL; every successful in-window c
 
 Remembered-server mutations serialize their complete read-modify-write and last-used updates within the Desktop process, so simultaneous bridge calls cannot discard another call's change.
 
+A failed history write leaves the first connection, same-server reconnect and sign-in or pairing flow usable. A switch away from an active server still requires saving the new selection before releasing the old server's native work. Explicit history edits report persistence failures.
+
 ## Server switches from the WebUI
 
 Connected-server management lives in `webui/src/components/settings/DesktopConnectionSettings.svelte`, a Desktop-only bridge client applying prepared switches via `window.location.assign` after the Promise resolves. During a live outage AppShell's availability popup opens the same picker in a modal outside the inert content. First run and launch-time failure stay shell-owned - no WebUI exists yet.

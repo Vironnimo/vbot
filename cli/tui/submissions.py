@@ -482,7 +482,7 @@ class SubmissionController:
                 view.draft = text
                 self.changed(view)
                 self.app._notice(
-                    f"The pending submission could not be saved: {exc}. Your message was not sent.",
+                    f"Could not save the local draft. Your message was not sent. {exc}",
                     error=True,
                 )
                 return

@@ -13,6 +13,7 @@ import pytest
 
 from cli.application.notifications import Toast
 from cli.application.operations import ServerRequest
+from cli.application.server_exit import CrashedServer
 from cli.application.tray import (
     TrayActions,
     TrayController,
@@ -20,6 +21,7 @@ from cli.application.tray import (
     TraySink,
     TrayState,
 )
+from cli.server_management import resolve_instance
 
 
 class Actions(TrayActions):
@@ -49,6 +51,10 @@ class Actions(TrayActions):
     @override
     def start_server(self) -> None:
         self._call("start_server")
+
+    @override
+    def recover_server(self, crash: CrashedServer) -> None:
+        self._call(f"recover:{crash.pid}")
 
     @override
     def stop_server(self) -> None:
@@ -693,6 +699,28 @@ def test_quit_stops_the_view_only_after_the_facade_quits_successfully():
     assert view.stopped is False  # queued, not run yet
     _run_queued(controller)
     assert (actions.calls, view.stopped) == (["quit", "quit"], True)
+
+
+@pytest.mark.parametrize("case", ["crash", "update", "quit", "restart", "operator"])
+def test_tray_queues_crash_recovery_only_without_a_competing_action(tmp_path, case):
+    target = resolve_instance(host="127.0.0.1", port=8420, data_dir=tmp_path)
+    actions = Actions(
+        TrayState(
+            "stopped",
+            "server",
+            crashed_server=CrashedServer(target, 123, 1.0),
+            exit_requested=case == "quit",
+            restart_pending=case == "restart",
+            update_phase="stopping" if case == "update" else None,
+        )
+    )
+    controller = TrayController(actions)
+    controller.attach_view(View())
+    if case == "operator":
+        controller._queue("stop_server", actions.stop_server)
+    controller._poll_state()
+    _run_queued(controller)
+    assert ("recover:123" in actions.calls) == (case == "crash")
 
 
 def test_pending_restart_waits_for_an_idle_tray_and_retries_ten_minutes_after_a_failure():

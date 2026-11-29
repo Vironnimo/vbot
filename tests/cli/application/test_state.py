@@ -43,7 +43,22 @@ def test_desktop_client_round_trip_has_no_server_data(tmp_path: Path):
     )
 
 
-@pytest.mark.parametrize("content", [b"{broken", b"[]", b"\xff", None])
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{broken",
+        b"[]",
+        b"\xff",
+        pytest.param(
+            b'{"future":' + b"9" * (sys.get_int_max_str_digits() + 1) + b"}",
+            marks=pytest.mark.skipif(
+                sys.get_int_max_str_digits() == 0, reason="integer decoder limit disabled"
+            ),
+            id="decoder-limit",
+        ),
+        None,
+    ],
+)
 def test_installation_save_preserves_unreadable_existing_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes | None
 ):

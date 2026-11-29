@@ -710,6 +710,17 @@ async def test_failed_tree_kill_retains_orphan_after_root_eof_for_retry(
     assert terminal_info(manager, started.terminal_id).state == "exited"
 
 
+def test_synchronous_stop_closes_the_manager_owned_renderer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = TerminalRenderHost.in_process()
+    monkeypatch.setattr(terminal_module, "TerminalRenderHost", lambda: host)
+    manager = TerminalManager()
+    manager.stop()
+    with pytest.raises(RuntimeError):
+        host.open_screen(10, 10, scrollback_lines=10)
+
+
 @pytest.mark.asyncio
 async def test_shutdown_attempts_other_terminals_and_retains_failed_tree_for_retry(
     terminal_manager: tuple[TerminalManager, AdapterFactory],

@@ -72,7 +72,7 @@ def validate_oauth_token_data(data: Any) -> list[JsonDiagnostic]:
     if expires_at is not None:
         try:
             _parse_datetime(expires_at)
-        except TypeError, ValueError:
+        except OverflowError, TypeError, ValueError:
             add_error(diagnostics, "$.expires_at", "must be an ISO 8601 timestamp or null")
     extra = data.get("extra", {})
     if not isinstance(extra, dict) or any(not isinstance(value, str) for value in extra.values()):
@@ -347,7 +347,7 @@ def _decode_token(text: str) -> dict[str, Any]:
     """Decode and validate one stored token document."""
     try:
         data = json.loads(text)
-    except ValueError as error:
+    except (RecursionError, ValueError) as error:
         raise OAuthTokenFileError(f"OAuth token is not valid JSON. {_RESET_HINT}") from error
     errors = [item for item in validate_oauth_token_data(data) if item.severity == "error"]
     if errors:

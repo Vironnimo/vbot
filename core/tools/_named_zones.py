@@ -57,7 +57,7 @@ def offset_changes(zone: tzinfo, now: datetime) -> list[datetime]:
     return [moment for moment in changes if moment > now]
 
 
-def server_shifts(zone: tzinfo, server: ZoneInfo, now: datetime) -> set[timedelta]:
+def server_shifts(zone: tzinfo, server: tzinfo, now: datetime) -> set[timedelta]:
     """Every difference between server time and ``zone`` time over the coming year.
 
     The difference changes only where one of the zones changes its offset, so it
@@ -67,9 +67,9 @@ def server_shifts(zone: tzinfo, server: ZoneInfo, now: datetime) -> set[timedelt
     return {offset(server, moment) - offset(zone, moment) for moment in moments}
 
 
-def same_zone(zone: tzinfo, server: ZoneInfo, now: datetime) -> bool:
+def same_zone(zone: tzinfo, server: tzinfo, now: datetime) -> bool:
     """Whether ``zone`` shows the same wall-clock time as the server all year."""
-    if isinstance(zone, ZoneInfo) and zone.key == server.key:
+    if zone == server:
         return True
     return server_shifts(zone, server, now) == {timedelta(0)}
 
@@ -119,14 +119,14 @@ def unclear_local_time(
     return reason, labeled
 
 
-def server_text(moment: datetime, server: ZoneInfo) -> str:
+def server_text(moment: datetime, server: tzinfo) -> str:
     """Render an aware moment as server-local ISO time with its offset."""
     return moment.astimezone(server).replace(microsecond=0).isoformat()
 
 
 @lru_cache(maxsize=64)
 def _changes_from(zone: tzinfo, day: date) -> tuple[datetime, ...]:
-    if not isinstance(zone, ZoneInfo):
+    if not isinstance(zone, tzinfo):
         # UTC and fixed offsets never change.
         return ()
     begin = datetime.combine(day, time.min, UTC)

@@ -20,9 +20,9 @@ import hmac
 import json
 import secrets
 from dataclasses import dataclass
+from datetime import tzinfo
 from typing import Any, Literal
 from urllib.parse import parse_qsl
-from zoneinfo import ZoneInfo
 
 from core.automation._cron_delivery import _local
 from core.automation._cron_inbox import InboxBatch, InboxKind, InboxState
@@ -262,7 +262,7 @@ def render_body(content_type: str, body: bytes) -> tuple[Any, bool]:
     return _cut(pretty, WEBHOOK_BODY_MAX_CHARS)
 
 
-def webhook_note(batch: WebhookBatch, timezone: ZoneInfo) -> str:
+def webhook_note(batch: WebhookBatch, timezone: tzinfo) -> str:
     """The part of a Run's context note that says which requests started it, with the data."""
     count = len(batch.items)
     if count == 1:

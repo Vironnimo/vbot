@@ -28,7 +28,7 @@ import queue
 import sys
 import threading
 from collections.abc import Callable, Sequence
-from types import ModuleType
+from importlib import import_module
 from typing import Any, Protocol
 
 from core.utils.logging import get_logger
@@ -70,7 +70,7 @@ class InterpreterHost:
 
     def __init__(
         self,
-        modules: Sequence[ModuleType],
+        modules: Sequence[str],
         *,
         name: str,
         workers: int = DEFAULT_WORKERS,
@@ -386,7 +386,7 @@ def _resolve(
         loop.call_soon_threadsafe(settle)
 
 
-def _bootstrap_source(modules: Sequence[ModuleType]) -> str:
+def _bootstrap_source(modules: Sequence[str]) -> str:
     """Load only the hosted modules, each from its file under its canonical name.
 
     Importing their package would run all of it, and its dependencies need not
@@ -394,7 +394,8 @@ def _bootstrap_source(modules: Sequence[ModuleType]) -> str:
     types by their usual names.
     """
     lines = ["import importlib.util, sys", f"sys.path[:] = {list(sys.path)!r}"]
-    for module in (_hosted_objects, *modules):
+    for name in (_hosted_objects.__name__, *modules):
+        module = import_module(name)
         lines += [
             "spec = importlib.util.spec_from_file_location("
             f"{module.__name__!r}, {module.__file__!r})",

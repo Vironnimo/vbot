@@ -388,9 +388,11 @@ async def test_a_failed_adapter_start_rolls_back_the_enabling_change(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rollback_start_fails", [False, True])
 async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    rollback_start_fails: bool,
 ) -> None:
     storage = ChannelStorage(tmp_path)
     original = make_config(enabled=True)
@@ -412,12 +414,17 @@ async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter
         reset_backoff: bool = True,
         config_override: ChannelConfig | None = None,
     ) -> None:
+        nonlocal rollback_start_fails
         if config_override is not None and config_override.token_env_var != original.token_env_var:
             raise ChannelConfigError("start failed")
+        if rollback_start_fails:
+            rollback_start_fails = False
+            raise ChannelConfigError("rollback start temporarily unavailable")
         real_start_channel(channel_id, reset_backoff=reset_backoff, config_override=config_override)
 
     monkeypatch.setattr(service, "_create_adapter", create_adapter)
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
+    _record_restart_delays(service, monkeypatch)
     service.start()
     try:
         await asyncio.wait_for(adapters[0].started.wait(), timeout=1)
@@ -434,6 +441,35 @@ async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter
         assert storage.get(original.id).to_dict() == original.to_dict()
         assert service.is_running(original.id)
         assert service._pending_config_changes == set()
+    finally:
+        await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_channel_removal_resumes_the_saved_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config()
+    ChannelStorage(tmp_path).save(config)
+    service = make_service(tmp_path)
+    before, after = BlockingAdapter(), BlockingAdapter()
+    adapters = iter([before, after])
+    monkeypatch.setattr(service, "_create_adapter", lambda _config: next(adapters))
+    _record_restart_delays(service, monkeypatch)
+
+    def unavailable(_channel_id: str) -> None:
+        raise ChannelConfigError("Channel directory unavailable")
+
+    monkeypatch.setattr(service._storage, "delete", unavailable)
+    try:
+        service.start()
+        await before.started.wait()
+        with pytest.raises(ChannelConfigError):
+            await service.delete_channel(config.id)
+        await asyncio.wait_for(after.started.wait(), timeout=1)
+        assert before.stopped.is_set()
+        assert (await service.get_channel(config.id)).enabled
     finally:
         await service.aclose()
         service.close()
@@ -595,6 +631,38 @@ async def test_construction_failure_does_not_end_automatic_recovery(
         assert not service.is_failed(config.id)
         # Only the outage's first failure is logged above DEBUG, not each failed restart.
         assert len([r for r in caplog.records if r.name == "vbot.channels"]) == 1
+    finally:
+        await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_automatic_recovery_refreshes_a_config_after_a_failed_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config(enabled=True)
+    ChannelStorage(tmp_path).save(config)
+    service = make_service(tmp_path)
+    recovered = BlockingAdapter()
+    adapters = iter([CrashingAdapter(), recovered])
+    monkeypatch.setattr(service, "_create_adapter", lambda _config: next(adapters))
+    delays = _record_restart_delays(service, monkeypatch)
+    read = service._storage._read_config
+    reads = 0
+
+    def read_after_outage(path: Path) -> ChannelConfig:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise ChannelConfigError("configuration temporarily unreadable")
+        return read(path)
+
+    monkeypatch.setattr(service._storage, "_read_config", read_after_outage)
+    try:
+        service.start()
+        await asyncio.wait_for(recovered.started.wait(), timeout=1)
+        assert delays == [1.0, 2.0]
+        assert not service.is_failed(config.id)
     finally:
         await service.aclose()
         service.close()

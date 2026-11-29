@@ -54,8 +54,8 @@ from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from ._terminal_state import TerminalState
+from ._terminal_vt_types import ViewChange
 from .process_tree import IDLE_CPU_SECONDS
-from .terminal_emulator import ViewChange
 
 _Phase = Literal["ready", "repainting", "working", "exited", "error"]
 _Origin = Literal["start", "input", "output"]
