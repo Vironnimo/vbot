@@ -277,7 +277,10 @@ def test_a_failed_claim_keeps_its_lifetime_and_a_slow_claim_gets_a_full_retry_gr
     asyncio.run(scenario())
 
 
-def test_expiry_cascades_to_ticket_browsers_but_keeps_independent_pairings(tmp_path: Path) -> None:
+@pytest.mark.parametrize("repaired", [False, True])
+def test_expiry_cascades_to_ticket_browsers_but_keeps_independent_pairings(
+    tmp_path: Path, repaired: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     now = datetime(2026, 1, 1, tzinfo=UTC)
     store = DeviceStore(tmp_path)
     store.load()
@@ -296,11 +299,29 @@ def test_expiry_cascades_to_ticket_browsers_but_keeps_independent_pairings(tmp_p
         )
         store.add(child)
 
+    original = store.path.read_bytes()
+    if repaired:
+        store.path.write_text("{", encoding="utf-8")
+        monkeypatch.setattr("server.access._service._DEVICE_RECHECK_SECONDS", 0)
+
     # An older store can contain a newer child without having renewed its issuer.
     async def scenario() -> None:
+        changed = asyncio.Event()
         service = _service(utc_now=lambda: now + timedelta(days=91))
-        await service.start(tmp_path)
-        assert [device["via"] for device in service.list_devices(_HOST)["devices"]] == ["pairing"]
-        await service.close()
+        await service.start(tmp_path, on_change=changed.set)
+        try:
+            if repaired:
+                with pytest.raises(AccessError) as blocked:
+                    service.list_devices(_HOST)
+                assert blocked.value.code == "devices_unavailable"
+                store.path.write_bytes(original)
+                async with asyncio.timeout(2):
+                    await changed.wait()
+                assert store.path.read_bytes() == original
+            assert [device["via"] for device in service.list_devices(_HOST)["devices"]] == [
+                "pairing"
+            ]
+        finally:
+            await service.close()
 
     asyncio.run(scenario())
