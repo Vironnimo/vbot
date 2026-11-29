@@ -257,7 +257,7 @@ def _write_summary(directory: Path, recording_id: str, day: int) -> Path:
 
 
 def test_listing_returns_complete_recordings_newest_first(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_summary(tmp_path, "perf_000000000001", 1)
     _write_summary(tmp_path, "perf_000000000002", 2)
@@ -265,6 +265,16 @@ def test_listing_returns_complete_recordings_newest_first(
         (tmp_path / f"{recording_id}{TRACE_SUFFIX}").write_text("{}", encoding="utf-8")
     (tmp_path / f"perf_000000000003{SUMMARY_SUFFIX}").write_text("{broken", encoding="utf-8")
     _write_summary(tmp_path, "perf_000000000004", 4)
+    bad_summary = tmp_path / f"perf_000000000005{SUMMARY_SUFFIX}"
+    bad_summary.write_text("decoder-limit", encoding="utf-8")
+    load = json.loads
+
+    def decode(source: str, **kwargs: Any) -> Any:
+        if source == "decoder-limit":
+            raise RecursionError()
+        return load(source, **kwargs)
+
+    monkeypatch.setattr(json, "loads", decode)
 
     with caplog.at_level(logging.WARNING, logger="vbot.performance"):
         entries = list_recordings(tmp_path, limit=10)

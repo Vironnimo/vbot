@@ -193,7 +193,7 @@ def _parse_window(line: bytes) -> tuple[datetime, datetime, dict[str, Any]] | No
         record = json.loads(line.decode("utf-8"))
         started_at = datetime.fromisoformat(record["started_at"])
         ended_at = datetime.fromisoformat(record["ended_at"])
-    except ValueError, TypeError, KeyError:
+    except ValueError, TypeError, KeyError, RecursionError:
         return None
     if not isinstance(record, dict) or started_at.tzinfo is None or ended_at.tzinfo is None:
         return None

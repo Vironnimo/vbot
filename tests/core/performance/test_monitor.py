@@ -6,6 +6,7 @@ import asyncio
 import gc
 import json
 import logging
+import math
 import sys
 import threading
 import time
@@ -261,7 +262,11 @@ async def test_failing_sampler_is_reported_once_and_others_continue(
     def broken() -> float:
         raise RuntimeError("sampler broke")
 
-    service = _fast_service(tmp_path, samplers={"broken": broken, "runs.active": lambda: 1})
+    latest = math.nan
+    service = _fast_service(
+        tmp_path,
+        samplers={"broken": broken, "optional": lambda: latest, "runs.active": lambda: 1},
+    )
     with caplog.at_level(logging.WARNING, logger="vbot.performance"):
         service.start()
         try:
@@ -271,11 +276,19 @@ async def test_failing_sampler_is_reported_once_and_others_continue(
                 return gauges.get("runs.active") == 1
 
             await _wait_for(sampled_twice)
-            await asyncio.sleep(0.15)
+            assert "optional" not in (await service.snapshot())["gauges"]
+            latest = 7
+
+            async def recovered() -> bool:
+                gauges: dict[str, float] = (await service.snapshot())["gauges"]
+                return gauges.get("optional") == 7
+
+            await _wait_for(recovered)
         finally:
             await service.aclose()
 
     assert caplog.text.count("gauge=broken") == 1
+    assert caplog.text.count("gauge=optional") == 1
     assert caplog.text.count("gauge=process") == 1
     assert attempts >= 2
 
