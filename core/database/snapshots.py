@@ -652,10 +652,12 @@ def create_data_snapshot(
         _record_snapshot_health(data_dir, "degraded", reason=f"{type(exc).__name__}: {exc}")
         return None
     finally:
-        if partial is not None:
-            with suppress(OSError):
-                remove_tree(partial, within=root)
-        lock.release()
+        try:
+            if partial is not None:
+                with suppress(OSError):
+                    remove_tree(partial, within=root)
+        finally:
+            lock.release()
 
 
 def _reuse_offline_snapshot(
