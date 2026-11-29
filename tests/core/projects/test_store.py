@@ -573,6 +573,8 @@ def test_project_update_keeps_unknown_fields_on_disk(data_dir: Path, repo: Path)
     store.create("vbot", "vBot", repo)
     config_path = data_dir / "projects" / "vbot" / "project.json"
     payload = json.loads(config_path.read_text("utf-8"))
+    payload["cwd"] = "/work"
+    payload["ssh_directory"] = {"host": "test", "path": "/work", "future": 4}
     payload["future_field"] = [1, 2]
     payload["overrides"] = {
         "builder": {"model": "openai/gpt-5", "future_override": True},
@@ -588,6 +590,7 @@ def test_project_update_keeps_unknown_fields_on_disk(data_dir: Path, repo: Path)
     rewritten = json.loads(config_path.read_text("utf-8"))
     assert rewritten["format_version"] == PROJECT_FORMAT_VERSION
     assert rewritten["future_field"] == [1, 2]
+    assert rewritten["ssh_directory"]["future"] == 4
     assert rewritten["overrides"] == {
         "builder": {
             "model": "openai/gpt-5",

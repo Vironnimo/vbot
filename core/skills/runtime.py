@@ -14,6 +14,7 @@ from core.agents import AgentStore, app_chat_profile
 from core.extensions import ExtensionRegistry
 from core.projects import (
     Project,
+    ProjectError,
     ProjectNotFoundError,
     ProjectStore,
     effective_project_allowed_skills,
@@ -53,6 +54,7 @@ from core.skills.skills import (
 )
 from core.storage import StorageManager
 from core.utils.log_conditions import LoggedConditions
+from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 
 
 @dataclass(frozen=True)
@@ -303,7 +305,49 @@ class SkillRuntime:
         ):
             yield
 
-    def prepare_skill_merge(self, owner_id: str, name: str, target: str) -> tuple[str, ...]:
+    def _private_merge_is_project_independent(
+        self, registry: SkillRegistry, policy: SkillPolicy, owner_id: str, name: str, target: str
+    ) -> bool:
+        owner = self._agents.find(owner_id)
+        return (
+            owner is not None
+            and name not in owner.excluded_skills
+            and not policy.shared.get(owner_id, {}).get(name)
+            and registry.get(name).requirements.required is None
+            and registry.get(target).requirements.required is None
+            and SkillPackageRef("agent", target, owner_id) not in policy.disabled_packages
+        )
+
+    def verify_merge_projects(self, owner: str, name: str, target: str) -> dict[str, Project]:
+        """Verify relevant authorized SSH catalogs before taking mutation locks."""
+        authority = ssh_work_authority()
+        if authority is False:
+            return {}
+        own = SkillRegistry.load(self.agent_skills_dir(owner))
+        try:
+            if self._private_merge_is_project_independent(
+                own, self._policy.load(), owner, name, target
+            ):
+                return {}
+        except KeyError:
+            return {}
+        verified = {}
+        for project in self._projects.list():
+            directory = project.ssh_directory
+            if directory is None or (authority is not True and authority != directory):
+                continue
+            try:
+                with ssh_work_scope(directory):
+                    verified[project.project_id] = self._projects.refresh_sources(
+                        project.project_id
+                    )
+            except (OSError, ValueError, ProjectError) as error:
+                raise SkillMergeAccessError([(owner, None, "unknown_project_access")]) from error
+        return verified
+
+    def prepare_skill_merge(
+        self, owner_id: str, name: str, target: str, *, verified: dict[str, Project] | None = None
+    ) -> tuple[str, ...]:
         """Refuse lost access before a merge, otherwise snapshot its actual users.
 
         Build the same registries as activation with the proposed share/selection
@@ -333,10 +377,26 @@ class SkillRuntime:
             )
             projects: list[Project | None] = [None]
             candidates = self._projects.list()
-            available = self._inventory.available_projects(scan, candidates=candidates)
-            if len(available) != len(candidates):
-                raise SkillMergeAccessError([(owner_id, None, "unknown_project_access")])
-            projects.extend(available)
+            # Private packages outrank every Project package. If both packages
+            # are independently usable by their owner, a remote Project cannot
+            # change this replacement's access and it never needs to be contacted.
+            private_merge = self._private_merge_is_project_independent(
+                own, policy, owner_id, name, target
+            )
+            local = [project for project in candidates if project.ssh_directory is None]
+            projects.extend(self._inventory.available_projects(scan, candidates=local))
+            if not private_merge:
+                for remote in candidates:
+                    if remote.ssh_directory is not None:
+                        checked = (verified or {}).get(remote.project_id)
+                        if checked is None or (
+                            remote.ssh_directory != checked.ssh_directory
+                            or remote.sources != checked.sources
+                        ):
+                            raise SkillMergeAccessError(
+                                [(owner_id, None, "unknown_project_access")]
+                            )
+                        projects.append(replace(remote, source_snapshot=checked.source_snapshot))
             permitted: set[str] = set()
             blocked: list[tuple[str, str | None, str]] = []
             for agent_id in sorted({owner_id, *receivers}):
@@ -1103,6 +1163,7 @@ class SkillRuntime:
         # (``skills_project_disabled``), never by the Skill Policy.
         if project.ssh_directory is not None:
             registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
+            self._inventory.remember_catalog(project, registry)
         names = scan_project_skill_names(project.skill_roots, environment, scan=scan)
         return _ProjectSkillBundle(registry=registry, names=names, project=project)
 

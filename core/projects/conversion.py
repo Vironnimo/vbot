@@ -1,4 +1,4 @@
-"""The converter of ``project.json`` from format versions 1 and 2 to version 3.
+"""The converter of ``project.json`` from format versions 1 through 3 to version 4.
 
 A document passes each step from its own version on.
 
@@ -29,7 +29,11 @@ Team members without a Tool override start from their repository Profile's
 Tools from then on (``core/projects/sources/profile.py``), so a whitelist
 narrower than that set does not carry over.
 
-Only this module knows versions 1 and 2. It runs in an update's verification
+Version 4 fences standalone Anchors and Archive Entries from old readers that
+would otherwise treat an SSH repository's path as a server directory. The step
+from version 3 changes only the version, including for existing SSH Projects.
+
+Only this module knows versions 1 through 3. It runs in an update's verification
 start and through ``vbot data-store convert``, never in normal startup
 (``json-documents.md``).
 """
@@ -56,7 +60,7 @@ from core.utils.atomic import atomic_write_text
 from core.utils.file_status import is_file_strict
 
 #: The format versions this module converts from.
-CONVERTED_PROJECT_FORMAT_VERSIONS = frozenset({1, 2})
+CONVERTED_PROJECT_FORMAT_VERSIONS = frozenset({1, 2, 3})
 
 # The removed instruction Sources and the files each loaded, in the order it
 # loaded them, as vBot read them up to format version 1.
@@ -96,7 +100,9 @@ def converted_project_document(data: Any) -> dict[str, Any] | None:
         return None
     if version == 1:
         data = _version_2(data)
-    return _version_3(data)
+    if version in (1, 2):
+        data = _version_3(data)
+    return {**data, FORMAT_VERSION_FIELD: PROJECT_FORMAT_VERSION}
 
 
 def _version_3(data: dict[str, Any]) -> dict[str, Any]:
@@ -117,7 +123,7 @@ def _version_3(data: dict[str, Any]) -> dict[str, Any]:
         result["overrides"] = {
             agent_id: _bounded_override(override, names) for agent_id, override in overrides.items()
         }
-    return {FORMAT_VERSION_FIELD: PROJECT_FORMAT_VERSION, **result}
+    return {FORMAT_VERSION_FIELD: 3, **result}
 
 
 def _bounded_override(override: Any, ceiling: list[str]) -> Any:
@@ -252,6 +258,11 @@ def convert_project_documents(data_dir: Path) -> ProjectConversion:
             converted.append(relative)
         elif outcome == "invalid":
             invalid.append(relative)
+    if converted:
+        from core.projects._source_cache import remove_unleased_legacy_workspaces
+        from core.storage.layout import DataDirectoryLayout
+
+        remove_unleased_legacy_workspaces(DataDirectoryLayout(data_dir).temporary)
     return ProjectConversion(tuple(converted), tuple(invalid))
 
 

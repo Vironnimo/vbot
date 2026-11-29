@@ -664,7 +664,7 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
 def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult:
     """Convert the documents an older vBot wrote to the current format.
 
-    Today these are the Project configurations of format version 1, live and
+    These include Project configurations of format versions 1 through 3, live and
     archived (``core/projects/conversion.py``). The application updater converts
     them in its verification start; this serves data directories it does not
     update, such as a checkout's. The exact target is stopped meanwhile and

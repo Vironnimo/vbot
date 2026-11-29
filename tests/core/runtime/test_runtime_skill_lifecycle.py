@@ -344,17 +344,18 @@ async def test_merge_keeps_its_access_check_with_deletion(
         )
         if operation == "project":
             runtime.projects.update("p", ssh_directory=SshDirectory("offline", "/repo"))
+            write_agent_skill(data, "main", "private-draft", "Draft.")
             with monkeypatch.context() as no_remote:
                 no_remote.setattr(
                     SshDirectory, "sftp", lambda *_: pytest.fail("unexpected SSH connection")
                 )
-                refused = await runtime.tools.dispatch(
+                merged = await runtime.tools.dispatch(
                     context,
-                    {"action": "delete", "name": "deploy-web", "absorbed_into": "deploy"},
+                    {"action": "delete", "name": "private-draft", "absorbed_into": "deploy"},
                     [SKILL_MANAGE_TOOL_NAME],
                 )
-            assert refused["error"]["code"] == "skill_merge_blocked"
-            assert (runtime.agent_skills_dir("main") / "deploy-web/SKILL.md").is_file()
+            assert merged["ok"] is True
+            assert not (runtime.agent_skills_dir("main") / "private-draft").exists()
             runtime.projects.update("p", cwd=tmp_path / "repo")
         loop = asyncio.get_running_loop()
         prepared = asyncio.Event()

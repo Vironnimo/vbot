@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.agents import Agent
 from core.projects import Project, effective_project_allowed_skills
+from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
 from core.skills._global_scanning import _origin_layers
 from core.skills.authoring import SkillRecord
@@ -25,6 +27,8 @@ from core.skills.skills import (
     project_skill_origin,
     scan_skill_names,
 )
+from core.storage.layout import DataDirectoryLayout
+from core.utils.atomic import atomic_write_bytes
 from core.utils.ssh_authority import ssh_work_scope
 
 if TYPE_CHECKING:
@@ -34,6 +38,107 @@ if TYPE_CHECKING:
 class SkillInventory:
     def __init__(self, owner: SkillRuntime) -> None:
         self._owner = owner
+
+    def _catalog_path(self, project: Project) -> Path:
+        return (
+            DataDirectoryLayout(self._owner._projects.data_dir).artifacts
+            / "ssh-skill-catalogs"
+            / f"{project.project_id}.json"
+        )
+
+    @staticmethod
+    def _catalog_binding(project: Project) -> dict[str, Any]:
+        assert project.ssh_directory is not None
+        return {
+            "directory": [
+                project.ssh_directory.host,
+                project.ssh_directory.path,
+                project.ssh_directory.platform,
+            ],
+            "sources": [source.to_dict() for source in project.sources],
+        }
+
+    def remember_catalog(self, project: Project, registry: SkillRegistry) -> None:
+        """Persist only human inventory metadata from a completed SSH configuration scan."""
+        directory = project.ssh_directory
+        assert directory is not None
+        require_source_access(directory)
+        entries = []
+        root = project.repository_root()
+        for skill in registry.list_all():
+            ref = skill.package_ref
+            if not skill.path.is_relative_to(root) or ref is None or ref.location is None:
+                continue
+            remote = directory.resolve(skill.path.relative_to(root).as_posix())
+            document = f"ssh://{directory.host}{remote}"
+            identity = hashlib.sha256(f"{ref.location}\0{document}\0".encode()).hexdigest()
+            entries.append(
+                {
+                    "id": identity,
+                    "name": skill.name,
+                    "description": skill.description,
+                    "package": ref.to_dict(),
+                }
+            )
+        data = json.dumps(
+            {"binding": self._catalog_binding(project), "skills": entries}, ensure_ascii=False
+        ).encode()
+        path = self._catalog_path(project)
+        try:
+            if path.is_file() and path.read_bytes() == data:
+                return
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic_write_bytes(path, data, owner_only=True)
+        except OSError:
+            # This disposable display cache cannot block a live Skill scan.
+            return
+
+    def _last_seen(self, project: Project) -> list[dict[str, Any]] | None:
+        if project.ssh_directory is None:
+            return None
+        try:
+            require_source_access(project.ssh_directory)
+            with self._catalog_path(project).open("rb") as source:
+                data = json.loads(source.read(8 * 1024 * 1024 + 1))
+            if not isinstance(data, dict) or data.get("binding") != self._catalog_binding(project):
+                return None
+            entries = data["skills"]
+            if not isinstance(entries, list) or len(entries) > 4096:
+                return None
+            rows = []
+            for entry in entries:
+                if not isinstance(entry, dict) or not all(
+                    isinstance(entry.get(key), str) for key in ("id", "name", "description")
+                ):
+                    return None
+                package = SkillPackageRef.from_dict(entry["package"])
+                if package.source != "folder":
+                    return None
+                rows.append(
+                    {
+                        "id": entry["id"],
+                        "package": package.to_dict(),
+                        "name": entry["name"],
+                        "description": entry["description"],
+                        "origin": project_skill_origin(project.display_name),
+                        "project_id": project.project_id,
+                        "source_kind": "project",
+                        "source_label": None,
+                        "editable_scope": None,
+                        "owner_id": None,
+                        "shared": False,
+                        "shared_with": [],
+                        "disabled": entry["name"] in project.skills_project_disabled,
+                        "status": "last_scanned",
+                        "missing": [],
+                        "optional_missing": [],
+                        "warnings": [],
+                        **_record_fields(None),
+                    }
+                )
+            return rows
+        except SshProjectAccessError, OSError, KeyError, TypeError, ValueError, RecursionError:
+            return None
 
     def available_projects(
         self, scan: SkillScan | None = None, *, candidates: list[Project] | None = None
@@ -101,7 +206,17 @@ class SkillInventory:
         Raises ``ValueError`` when no current package has that inventory id.
         """
         environment = self._owner._skill_environment(self._owner._storage.load_environment())
-        for source in self._manager_sources():
+        projects = self.available_projects()
+        available = {project.project_id for project in projects}
+        for project in self._owner._projects.list():
+            if project.project_id not in available and any(
+                row["id"] == entry_id for row in self._last_seen(project) or []
+            ):
+                assert project.ssh_directory is not None
+                with ssh_work_scope(project.ssh_directory):
+                    projects.append(self._owner._projects.refresh_sources(project.project_id))
+                break
+        for source in self._manager_sources(projects):
             registry = SkillRegistry.load(source.root, environment=environment)
             packages = [(skill.path, skill.name) for skill in registry.list_all()]
             if not loadable_only:
@@ -312,6 +427,30 @@ class SkillInventory:
                 key=lambda project: (project.display_name.casefold(), project.project_id),
             )
         ]
+        for cold in self._owner._projects.list():
+            if cold.project_id in projects_by_id:
+                continue
+            rows = self._last_seen(cold)
+            if rows is not None:
+                skills.extend(rows)
+                project_pools.append(
+                    {
+                        "project_id": cold.project_id,
+                        "name": cold.display_name,
+                        "skills_project_disabled": list(cold.skills_project_disabled),
+                        "skills_global_enabled": list(cold.skills_global_enabled),
+                        "skills_bundled_enabled": list(cold.skills_bundled_enabled),
+                        "skills": [
+                            {
+                                "name": row["name"],
+                                "package_id": row["id"],
+                                "source": "project",
+                                "active": not row["disabled"],
+                            }
+                            for row in rows
+                        ],
+                    }
+                )
         return {
             "skills": skills,
             "archived": self._archived_entries(agents),

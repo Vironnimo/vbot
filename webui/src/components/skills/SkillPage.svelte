@@ -240,7 +240,7 @@
       <Banner variant="warn" class="skills-page-off"
         >{t('skills.detail.offBanner')}</Banner
       >
-    {:else}
+    {:else if entry.status !== 'last_scanned'}
       <SkillAccessSection
         {entry}
         {agents}

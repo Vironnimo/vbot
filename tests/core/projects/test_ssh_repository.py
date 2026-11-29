@@ -1,0 +1,171 @@
+"""Confined SSH configuration inputs, reader lifetimes and concurrent Project writes."""
+
+from __future__ import annotations
+
+import gc
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.computers.ssh import SshDirectory
+from core.projects import _ssh_repository
+from core.projects._ssh_repository import SshProjectSources
+from core.projects.projects import SshProjectAccessError
+from core.projects.store import ProjectStore
+from core.utils.ssh_authority import ssh_work_scope
+from tests.core.projects.ssh_repository_support import Files
+from tests.directory_links import link_directory
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_snapshot_materializes_only_repo_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    directory = SshDirectory(
+        "host", "/C:/repo" if windows else "/repo", "windows" if windows else "linux"
+    )
+    files = Files(directory.path)
+    files.files.update(
+        {
+            files.key(directory.resolve("AGENTS.md")): b"hello",
+            "opencode.json": json.dumps(
+                {
+                    "agent": {
+                        "a": {"prompt": "{file:~/.config/x}"},
+                        "b": {"prompt": "{file:src/good}"},
+                    }
+                }
+            ).encode(),
+            "src/good": b"read me",
+            ".codex/config.toml": b'[agents.mine]\nconfig_file="/elsewhere"',
+            ".agents/skills/x/SKILL.md".lower() if windows else ".agents/skills/x/SKILL.md": b"one",
+        }
+    )
+    files.links.update(
+        {
+            files.key(directory.resolve("CLAUDE.md")): "AGENTS.md",
+            "outside": "/sensitive",
+            ".agents/skills/loop": ".agents/skills",
+        }
+    )
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+    data = tmp_path / "real"
+    data.mkdir()
+    alias = tmp_path / "alias"
+    link_directory(alias, data)
+    cache = SshProjectSources(alias)
+    root = cache.root(directory, ["outside"], [])
+    assert root == root.resolve() and root.is_relative_to(data.resolve())
+    assert (root / "CLAUDE.md").read_bytes() == b"hello"
+    assert (root / "AGENTS.md").read_bytes() == b"hello"
+    assert (root / "src/good").read_bytes() == b"read me"
+    assert not (root / "outside").exists()
+    assert not (root / ".agents/skills/loop").exists()
+    assert all(path.startswith(directory.path + "/") for path in files.reads)
+    assert cache.source_path(directory, (root / "src/good").resolve()) == directory.resolve(
+        "src/good"
+    )
+    # A failed bounded refresh invalidates the picker while a running reader
+    # can still finish using its original immutable version.
+    monkeypatch.setattr(_ssh_repository, "_MAX_FILE", 1)
+    with pytest.raises(OSError, match="size limit"):
+        cache.root(directory, ["outside"], [], refresh=True)
+    assert cache.cached(directory, ["outside"], []) is None
+    assert (root / "AGENTS.md").read_bytes() == b"hello"
+    cache.close()
+
+
+@pytest.mark.parametrize("violation", ["file count", "nesting", "case"])
+def test_bounded_snapshot_refuses_ambiguous_or_excessive_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, violation: str
+) -> None:
+    directory = SshDirectory("host", "/repo")
+    cache = SshProjectSources(tmp_path)
+    files = Files()
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+    if violation == "file count":
+        monkeypatch.setattr(_ssh_repository, "_MAX_ENTRIES", 16)
+        files.files.update({f".opencode/agents/{i}.md": b"x" for i in range(40)})
+    elif violation == "nesting":
+        files.files[".opencode/agents/" + "a/" * 64 + "agent.md"] = b"x"
+    else:
+        files.files.update({".opencode/agents/Same.md": b"one", ".opencode/agents/same.md": b"two"})
+        if os.path.normcase("A") != os.path.normcase("a"):
+            root = cache.root(directory, [], [])
+            assert (root / ".opencode/agents/Same.md").read_bytes() == b"one"
+            assert (root / ".opencode/agents/same.md").read_bytes() == b"two"
+            return
+    with pytest.raises(OSError, match="limit|collide"):
+        cache.root(directory, [], [])
+    assert cache.cached(directory, [], []) is None
+
+
+def test_snapshot_cache_releases_unused_versions_and_crashed_workspaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = tmp_path / "ssh-project-v2-crashed"
+    stale.mkdir()
+    (stale / ".owner").touch()
+    files = Files()
+    directory = SshDirectory("host", "/repo")
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+    monkeypatch.setattr(_ssh_repository, "_MAX_CACHED", 1)
+    first = SshProjectSources(tmp_path)
+    files.files["AGENTS.md"] = b"first"
+    reader = (first.root(directory, [], []) / "AGENTS.md").resolve()
+    plain = Path(reader)
+    assert not stale.exists()
+    second = SshProjectSources(tmp_path)
+    second.root(directory, [], [])
+    assert reader.read_bytes() == b"first"
+    files.files["AGENTS.md"] = b"second"
+    latest = first.root(directory, [], [], refresh=True)
+    assert latest == first.root(directory, [], [], refresh=True)
+    first.root(directory, ["different"], [])
+    assert first.cached(directory, [], []) is None
+    first.close()
+    assert reader.read_bytes() == b"first" and (latest / "AGENTS.md").read_bytes() == b"second"
+    del reader
+    gc.collect()
+    assert not plain.exists()
+    second.close()
+
+
+def test_remote_discovery_does_not_serialize_other_hosts_or_store_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ProjectStore(tmp_path)
+    stalled, other = SshDirectory("slow", "/repo"), SshDirectory("fast", "/repo")
+    entered, proceed = threading.Event(), threading.Event()
+
+    def open_files(target: SshDirectory) -> Any:
+        if target == stalled:
+            entered.set()
+            assert proceed.wait(5)
+        return nullcontext(Files())
+
+    monkeypatch.setattr(SshDirectory, "sftp", open_files)
+    store.create("slow", "Slow", "/repo", ssh_directory=stalled, sources=[])
+    with ssh_work_scope(False):
+        with pytest.raises(SshProjectAccessError):
+            store.create("denied", "Denied", "/repo", ssh_directory=other, sources=[])
+        store.create("local", "Local", tmp_path, sources=[])
+        with pytest.raises(SshProjectAccessError):
+            store.update("local", ssh_directory=other, sources=[])
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        blocked = workers.submit(store.update, "slow", sources=None)
+        try:
+            assert entered.wait(5)
+            created = workers.submit(store.create, "fast", "Fast", "/repo", ssh_directory=other)
+            assert created.result(timeout=2).ssh_directory == other
+            assert store.get("local").local_cwd == tmp_path
+        finally:
+            proceed.set()
+        assert blocked.result(timeout=2).ssh_directory == stalled
+    store.close()

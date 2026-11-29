@@ -654,13 +654,25 @@ class Runtime(RuntimeServiceGraph):
         """
         if self._skill_policy is None:
             raise RuntimeError("Skill policy service not available")
+        from functools import partial
+
+        from core.tools.tools import run_tool_worker
+
+        operations = self._skill_operations()
+        prepare_access = operations.prepare_skill_merge
+        if target is not None:
+            verified = await run_tool_worker(
+                operations.verify_merge_projects, owner_id, name, target
+            )
+            if verified:
+                prepare_access = partial(operations.prepare_skill_merge, verified=verified)
         services = SkillMergeServices(
             policy=self._skill_policy,
             automation=self.automation_references,
             agent_name=self._agent_name,
             shares_changed=lambda: self.invalidate_agent_skills(None),
             mutation_guard=self._skill_operations().merge_guard,
-            prepare_access=self._skill_operations().prepare_skill_merge,
+            prepare_access=prepare_access,
             preserve_access=self._skill_operations().preserve_merged_skill_access,
         )
         return await follow_skill_merge(services, owner_id, name, target, delete)
