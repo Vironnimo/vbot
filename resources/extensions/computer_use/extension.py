@@ -542,6 +542,9 @@ class ComputerUseService:
         """Hold the desktop for one call under desktop control, interruptible."""
         async with self._lock:
             self._admit(context, desktop)
+            executor = self._executor
+            if executor is None:
+                raise TargetError("Computer Use has stopped.", "computer_use_unavailable")
             if app is not None:
                 self._check_app(desktop.access, app)
             owner = new_id("call")
@@ -560,7 +563,9 @@ class ComputerUseService:
                 except BaseException:
                     # The native start must settle before cleanup: cancellation
                     # cannot abandon a global hook before it has an owner.
-                    await settle_before_cancelling(asyncio.to_thread(hotkey.close))
+                    await settle_before_cancelling(
+                        asyncio.wrap_future(executor.submit(hotkey.close))
+                    )
                     raise
                 self._hotkey = hotkey
             # Native hook startup and the desktop lock can both wait while the
@@ -574,7 +579,9 @@ class ComputerUseService:
             except BaseException:
                 if self._control_id is None and self._hotkey is not None:
                     hotkey, self._hotkey = self._hotkey, None
-                    await settle_before_cancelling(asyncio.to_thread(hotkey.close))
+                    await settle_before_cancelling(
+                        asyncio.wrap_future(executor.submit(hotkey.close))
+                    )
                 raise
             with self._control_lock:
                 self._check_run(run_id)
