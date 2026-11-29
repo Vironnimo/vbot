@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -65,6 +66,7 @@ from core.settings._raw_schema import (
     WEB_SEARCH_SEARXNG_FIELDS,
 )
 from core.settings._raw_sections import (
+    MISSING_TASK_TARGET,
     _validate_appearance,
     _validate_archive,
     _validate_compaction,
@@ -106,7 +108,13 @@ def validate_settings_document(data: Any) -> list[JsonDiagnostic]:
     diagnostics: list[JsonDiagnostic] = []
     if not validate_format_version(diagnostics, data, SETTINGS_FORMAT_VERSION):
         return diagnostics
-    return diagnostics + validate_settings_data(data)
+    # A stored binding without a target is editable through settings.patch.
+    # Runtime and patch candidates still reject it as an executable binding.
+    diagnostics.extend(
+        replace(item, severity="warning") if item.code == MISSING_TASK_TARGET else item
+        for item in validate_settings_data(data)
+    )
+    return diagnostics
 
 
 SETTINGS_FORMAT = JsonDocumentFormat(

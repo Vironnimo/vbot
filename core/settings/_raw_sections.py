@@ -547,6 +547,9 @@ def _validate_web_search(diagnostics: list[JsonDiagnostic], value: Any) -> None:
         _error(diagnostics, "$.web_search.searxng.base_url", "must be a non-empty string")
 
 
+MISSING_TASK_TARGET = "missing_task_target"
+
+
 def _validate_model_tasks(diagnostics: list[JsonDiagnostic], value: Any) -> None:
     if value is None:
         return
@@ -581,7 +584,16 @@ def _validate_model_tasks(diagnostics: list[JsonDiagnostic], value: Any) -> None
             except StorageError as error:
                 _error(diagnostics, _child_path(task_path, "fallbacks"), str(error))
         target = binding.get("target")
-        if not isinstance(target, str) or not target.strip():
+        if "target" not in binding:
+            diagnostics.append(
+                JsonDiagnostic(
+                    "error",
+                    _child_path(task_path, "target"),
+                    "binding has no target",
+                    code=MISSING_TASK_TARGET,
+                )
+            )
+        elif not isinstance(target, str) or not target.strip():
             _error(diagnostics, _child_path(task_path, "target"), "must be a non-empty string")
         options = binding.get("options")
         if "options" in binding and not isinstance(options, Mapping):
