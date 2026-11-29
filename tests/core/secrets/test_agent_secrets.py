@@ -312,7 +312,11 @@ def test_substitution_replaces_references_in_nested_values_and_reports_uses(
     ]
 
 
-def test_lifetimes_bound_where_and_how_long_a_secret_is_usable(tmp_path: Path) -> None:
+def test_lifetimes_bound_where_and_how_long_a_secret_is_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.secrets import SecretStore, SecretStoreError
+
     clock = Clock()
     secrets = _secrets(tmp_path, clock)
     changes: list[str] = []
@@ -389,6 +393,15 @@ def test_lifetimes_bound_where_and_how_long_a_secret_is_usable(tmp_path: Path) -
         "[redacted] [redacted] [redacted]"
     )
     assert [item.name for item in secrets.usable(SessionAddress(None, "main", "s1"))] == ["API"]
+    with monkeypatch.context() as patch:
+
+        def locked(*_args: object, **_kwargs: object) -> None:
+            raise SecretStoreError("store is read-only")
+
+        patch.setattr(SecretStore, "update", locked)
+        secrets.reload()
+        assert [item.name for item in secrets.usable(address)] == ["API"]
+        assert secrets.lookup(address, "TEMP") is None
     assert secrets.sweep() == 1
     assert secrets.masker.mask("temporary-value") == "[redacted]"
     changes.clear()

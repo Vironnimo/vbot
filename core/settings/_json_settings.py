@@ -24,7 +24,7 @@ def settings_values_equal(before: Any, after: Any) -> bool:
     return bool(before == after)
 
 
-def normalize_json_object(value: Any, path: str) -> dict[str, Any]:
+def normalize_json_object(value: Any, path: str, *, _depth: int = 0) -> dict[str, Any]:
     """Return a deep-validated JSON object, rejecting non-JSON values."""
 
     if not isinstance(value, Mapping):
@@ -33,19 +33,25 @@ def normalize_json_object(value: Any, path: str) -> dict[str, Any]:
     for key, item in value.items():
         if not isinstance(key, str) or not key:
             raise StorageError(f"Expected {path} keys to be non-empty strings")
-        normalized[key] = normalize_json_value(item, f"{path}.{key}")
+        normalized[key] = normalize_json_value(item, f"{path}.{key}", _depth=_depth + 1)
     return normalized
 
 
-def normalize_json_value(value: Any, path: str) -> Any:
+def normalize_json_value(value: Any, path: str, *, _depth: int = 0) -> Any:
     """Return a deep-validated copy of any JSON value, rejecting non-JSON values."""
 
+    if _depth > 128:
+        # These values also have to survive deep copies in Settings readers.
+        raise StorageError(f"JSON nesting exceeds 128 levels at {path}")
     if isinstance(value, float) and not math.isfinite(value):
         raise StorageError(f"Expected {path} to be a finite number")
     if value is None or isinstance(value, str | int | float | bool):
         return value
     if isinstance(value, list):
-        return [normalize_json_value(item, f"{path}[{index}]") for index, item in enumerate(value)]
+        return [
+            normalize_json_value(item, f"{path}[{index}]", _depth=_depth + 1)
+            for index, item in enumerate(value)
+        ]
     if isinstance(value, Mapping):
-        return normalize_json_object(value, path)
+        return normalize_json_object(value, path, _depth=_depth)
     raise StorageError(f"Unsupported JSON value at {path}")

@@ -153,8 +153,9 @@ def load_runtime_settings_json(
     Syntax, root-shape, and ``format_version`` failures cannot be isolated and
     therefore raise. Schema failures are isolated at their top-level Settings key:
     the invalid section or scalar is omitted, valid siblings remain live, and
-    diagnostics are returned without mutating the source file. Usable named
-    Permission Profiles survive a malformed sibling and default Permission Rules
+    diagnostics are returned without mutating the source file. Independent Providers,
+    Task Model bindings, Extension settings and named Permission Profiles survive a
+    malformed sibling. Default Permission Rules
     retain their fail-closed state. ``format_version`` and unknown fields are left out.
     """
 
@@ -193,24 +194,91 @@ def decode_runtime_settings_json(
         details = "; ".join(f"error {item.path}: {item.message}" for item in version_errors)
         raise SettingsValidationError(f"{path}: {details}")
 
-    errors = tuple(
-        diagnostic for diagnostic in validate_settings_data(data) if diagnostic.severity == "error"
-    )
+    fields, diagnostics = _read_settings_fields(data)
+    return fields, tuple(item for item in diagnostics if item.severity == "error")
+
+
+def _read_settings_fields(data: JsonObject) -> tuple[JsonObject, list[JsonDiagnostic]]:
+    try:
+        return _interpret_settings(data)
+    except RecursionError:
+        # JSON can decode deeper input than a validator or a copy of an opaque
+        # field can handle. Isolate that failure without losing independent Settings.
+        fields: JsonObject = {}
+        diagnostics: list[JsonDiagnostic] = []
+        for key, value in data.items():
+            try:
+                section, findings = _interpret_settings({key: value})
+            except RecursionError:
+                _error(diagnostics, _child_path("$", key), "JSON nesting exceeds reader limits")
+                if key == "defaults" and isinstance(value, dict):
+                    agent = value.get("agent")
+                    if isinstance(agent, dict) and agent.get("permission_rules") is not None:
+                        fields[key] = {"agent": {"permission_rules": INVALID_PERMISSION_RULES}}
+            else:
+                fields.update(section)
+                diagnostics.extend(findings)
+        return fields, diagnostics
+
+
+def _interpret_settings(data: JsonObject) -> tuple[JsonObject, list[JsonDiagnostic]]:
+    diagnostics = _raw_diagnostics(data)
+    errors = tuple(item for item in diagnostics if item.severity == "error")
+    if not errors:
+        return _settings_fields(data), diagnostics
     invalid_keys = {_settings_top_level_key(diagnostic.path) for diagnostic in errors}
     usable = {key: value for key, value in data.items() if key not in invalid_keys}
+    invalid_paths = {item.path for item in errors}
+    for key in invalid_keys & {"providers", "model_tasks", "extensions"}:
+        section = _usable_collection(data[key], f"$.{key}", invalid_paths)
+        if section:
+            usable[key] = section
     if "defaults" in invalid_keys:
         defaults = _usable_defaults(data.get("defaults"), errors)
         if defaults is not None:
             usable["defaults"] = defaults
     if "permission_profiles" in invalid_keys and isinstance(data["permission_profiles"], dict):
         # A missing reference stops its Agent. Independent profiles remain usable.
-        invalid_paths = {item.path for item in errors}
         usable["permission_profiles"] = {
             name: rules
             for name, rules in data["permission_profiles"].items()
             if _child_path("$.permission_profiles", name) not in invalid_paths
         }
-    return _settings_fields(usable), errors
+    return _settings_fields(usable), diagnostics
+
+
+# Descend only where entries are independent. A defective Provider or Task Model
+# binding is omitted as a unit, including the rest of that record's options.
+_INDEPENDENT_COLLECTIONS = {
+    "$.providers",
+    "$.providers.custom",
+    "$.providers.connections",
+    "$.model_tasks",
+    "$.extensions",
+    "$.extensions.config",
+}
+
+
+def _usable_collection(value: Any, path: str, invalid_paths: set[str]) -> JsonObject:
+    if not isinstance(value, dict) or path in invalid_paths:
+        return {}
+    kept: JsonObject = {}
+    for name, item in value.items():
+        child = _child_path(path, name)
+        if child in invalid_paths:
+            continue
+        if child in _INDEPENDENT_COLLECTIONS:
+            if entries := _usable_collection(item, child, invalid_paths):
+                kept[name] = entries
+        elif child == "$.extensions.disabled" and isinstance(item, list):
+            kept[name] = [
+                entry
+                for index, entry in enumerate(item)
+                if f"{child}[{index}]" not in invalid_paths
+            ]
+        elif not any(problem.startswith((f"{child}.", f"{child}[")) for problem in invalid_paths):
+            kept[name] = item
+    return kept
 
 
 _PERMISSION_RULES_KEY = "permission_rules"
@@ -441,10 +509,13 @@ def validate_settings_data(data: Any) -> list[JsonDiagnostic]:
     :func:`validate_settings_document`.
     """
 
-    diagnostics: list[JsonDiagnostic] = []
     if not isinstance(data, dict):
         return [_error_diagnostic("$", f"Expected a JSON object, got {type(data).__name__}")]
+    return _read_settings_fields(data)[1]
 
+
+def _raw_diagnostics(data: JsonObject) -> list[JsonDiagnostic]:
+    diagnostics: list[JsonDiagnostic] = []
     _warn_unknown_keys(diagnostics, "$", data, KNOWN_RAW_SETTINGS_KEYS, "settings key")
     _validate_port_settings(diagnostics, data)
     _validate_timezone(diagnostics, data.get("timezone"))

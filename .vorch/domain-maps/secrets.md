@@ -26,7 +26,7 @@ The encrypted document of a data directory plus its data key (Data Model). Not t
 The one random AES key per store that encrypts its entries; created with the store, never rotated in place (Keys, States).
 
 ### Damaged entry
-An entry that fails authentication under the store's key, name and section; it reads as missing and stays reported and untouched until replaced or removed (States).
+An entry whose sealed value is malformed or fails authentication under the store's key, name and section; it reads as missing and stays reported and untouched until replaced or removed (States).
 
 ### Import record
 The record of an unfinished plaintext conversion: which files it imported and the keyed fingerprint of each value it stored, which decides what it may still replace or remove (`secrets/plaintext-conversion.md`).
@@ -80,8 +80,8 @@ The document is in `DURABLE_DOCUMENTS` (`"secrets"`, validated by `validate_secr
 ## States
 
 - `absent`: no document. Reads are empty; the first write creates the store and its key. A write never creates a missing data directory, and the data-directory check runs before a key is created.
-- `available`: the key opens the key check. Damaged entries are left out of bulk reads (`entry` raises), listed in `status().damaged` and logged once.
-- `unavailable`: the document fails to load or validate, its protection is not available on this system, or the key is missing or wrong. Reads are empty, `entry` raises, every write raises `SecretStoreUnavailableError`, and the files stay byte-identical. One WARN names the reason and `vbot data-store secrets reset --yes`; the server keeps starting, credentials report as not configured, `doctor` reports an error on `$.key`, and the data-store status degrades.
+- `available`: the key opens the key check. A wrong JSON type for an individual sealed value also counts as damaged. Damaged entries are left out of bulk reads (`entry` raises), listed in `status().damaged` and logged once.
+- `unavailable`: the document envelope fails to load or validate, the encryption library or key protection is unavailable, or the key is missing or wrong. Reads are empty, `entry` raises, every write raises `SecretStoreUnavailableError`, and the files stay byte-identical. One WARN names the reason and `vbot data-store secrets reset --yes`; the server keeps starting, credentials report as not configured, `doctor` reports an error on `$.key`, and the data-store status degrades.
 - A read that fails with an I/O error (a scanner or backup tool holding `secrets.json`, a key file that cannot be read now) is retried after 50 ms and 200 ms; when it keeps failing, the store reads as unavailable for that access only (`_View.transient`, never cached), logs its own WARN, and the next access tries again. Format and validation failures can be cached until the document changes; key-file-backed views are rechecked on every access. Loading a new document version also repairs inherited file permissions from earlier releases.
 - `reset()` refuses a store this process opens and a transient failure. It saves a private copy at `<data-dir>/quarantine/secret-store/<UTC stamp>-<hex>/secrets.json` before it atomically replaces the original with an empty store. The copy opens again with its key (for example with `SecretStore(<that folder>)`).
 

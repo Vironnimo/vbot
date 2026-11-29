@@ -8,8 +8,6 @@ from collections.abc import Mapping
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from tzlocal import get_localzone_name
-
 from core.settings.agent_defaults import MAX_TEMPERATURE, MAX_TOP_P, MIN_TEMPERATURE, MIN_TOP_P
 
 JsonObject = dict[str, Any]
@@ -201,9 +199,11 @@ def validate_timezone_name(value: Any, *, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise SettingsValidationError(f"{label} must be a non-empty IANA timezone name")
     normalized = value.strip()
+    if normalized == "UTC":
+        return normalized
     try:
         ZoneInfo(normalized)
-    except (ZoneInfoNotFoundError, ValueError) as error:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as error:
         raise SettingsValidationError(f"{label} is not a known IANA timezone") from error
     return normalized
 
@@ -211,8 +211,10 @@ def validate_timezone_name(value: Any, *, label: str) -> str:
 def default_timezone_name() -> str:
     """Return the host IANA zone used when Settings has no explicit override."""
     try:
+        from tzlocal import get_localzone_name
+
         return validate_timezone_name(get_localzone_name(), label="system timezone")
-    except SettingsValidationError, OSError:
+    except ImportError, ZoneInfoNotFoundError, SettingsValidationError, OSError:
         return "UTC"
 
 
@@ -229,7 +231,7 @@ def is_archive_retention_days(value: Any) -> bool:
 
 def available_timezone_names() -> tuple[str, ...]:
     """Return the runtime's deterministic IANA timezone catalog."""
-    return tuple(sorted(available_timezones()))
+    return tuple(sorted(available_timezones() | {"UTC"}))
 
 
 def effective_timezone_name(settings: Mapping[str, Any]) -> str:

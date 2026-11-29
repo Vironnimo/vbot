@@ -284,7 +284,6 @@ def bootstrap(runtime: Runtime) -> None:
             session_secrets_reserved=session_secrets_reserved,
         )
         runtime._agent_secrets.reload()
-        runtime._agent_secrets.sweep()
         runtime._agent_secrets.set_system_values(data_dir_credentials)
         runtime._secret_requests = SecretRequests(
             runtime._agent_secrets, clock=lambda: datetime.now(UTC)

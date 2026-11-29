@@ -60,6 +60,7 @@ from core.json_documents import (
 from core.secrets._crypto import (
     SealedEntryError,
     associated_data,
+    encryption_backend,
     fingerprint,
     key_check,
     key_matches,
@@ -416,11 +417,15 @@ class SecretStore:
             store_id = view.store_id
             location = None
             locations: tuple[str, ...] = ()
-            if isinstance(protection, str) and isinstance(store_id, str):
-                found = self._protection(protection)
-                if found is not None:
-                    location = found.location(store_id)
-                    locations = found.locations(store_id)
+            with suppress(KeyUnavailableError):
+                if isinstance(protection, str) and isinstance(store_id, str):
+                    found = self._protection(protection)
+                    if found is not None:
+                        location = found.location(store_id)
+                        locations = found.locations(store_id)
+            new_location = None
+            with suppress(KeyUnavailableError):
+                new_location = self._protections[0].new_key_location()
             return SecretStoreStatus(
                 state=view.state,
                 reason=view.reason,
@@ -440,7 +445,7 @@ class SecretStore:
                     and (record.get("sources") or record.get("retiring_sources"))
                 ),
                 key_locations=locations,
-                new_key_location=self._protections[0].new_key_location(),
+                new_key_location=new_location,
             )
 
     def entries(self, section: Section) -> dict[str, str]:
@@ -726,6 +731,12 @@ class SecretStore:
                 document=document,
             )
         try:
+            encryption_backend()
+        except ImportError, OSError:
+            return _View(
+                "unavailable", reason="the cryptography library cannot be loaded", document=document
+            )
+        try:
             key = self._open_key(protection, document["store_id"], key_record)
         except KeyUnavailableError as exc:
             if exc.transient:
@@ -781,6 +792,12 @@ class SecretStore:
 
     def _create_key(self, document: dict[str, Any]) -> bytes:
         """Give an absent store its identity and key; the caller writes the document."""
+        try:
+            encryption_backend()
+        except (ImportError, OSError) as error:
+            raise SecretStoreUnavailableError(
+                "the cryptography library cannot be loaded"
+            ) from error
         store_id = new_identifier()
         protection = self._protections[0]
         try:

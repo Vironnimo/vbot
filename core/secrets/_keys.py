@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
-from core.secrets._crypto import is_data_key, new_data_key, new_identifier
+from core.secrets._crypto import is_data_key, new_data_key, new_identifier, valid_key_id
 from core.utils import dpapi
 from core.utils.file_status import exists_strict
 from core.utils.owner_only import OWNER_ONLY_MODE, restrict_to_owner
@@ -301,7 +301,11 @@ class KeyFileProtection:
 
     def key_paths(self) -> tuple[Path, ...]:
         """Where any store's key can lie: the named key file and every key directory."""
-        explicit = self._explicit_path()
+        try:
+            explicit = self._explicit_path()
+        except KeyUnavailableError:
+            # This configuration cannot designate a usable external key.
+            explicit = None
         named = (explicit,) if explicit is not None else ()
         return tuple(dict.fromkeys((*named, *self._key_directories())))
 
@@ -311,7 +315,12 @@ class KeyFileProtection:
         if self._directories is not None:
             return None
         value = self._env().get(KEY_FILE_ENVIRONMENT_VARIABLE, "")
-        return Path(value).expanduser() if value else None
+        try:
+            return Path(value).expanduser() if value else None
+        except RuntimeError as error:
+            raise KeyUnavailableError(
+                "the configured key file's home directory cannot be resolved"
+            ) from error
 
     def _candidates(self, store_id: str) -> list[Path]:
         explicit = self._explicit_path()
@@ -367,13 +376,12 @@ def _read_key_file(path: Path) -> tuple[str, bytes]:
         ) from exc
     try:
         payload = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise KeyUnavailableError(f"the key file {path} is not valid JSON") from exc
     if (
         not isinstance(payload, dict)
         or payload.get("format_version") != KEY_FILE_FORMAT_VERSION
-        or not isinstance(payload.get("key_id"), str)
-        or not payload["key_id"]
+        or not valid_key_id(payload.get("key_id"))
         or not isinstance(payload.get("key"), str)
     ):
         raise KeyUnavailableError(f"the key file {path} is not a vBot secret key file")

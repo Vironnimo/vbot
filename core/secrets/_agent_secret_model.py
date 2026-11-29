@@ -387,7 +387,7 @@ def decode_record(secret_id: str, text: str) -> AgentSecret:
     """Parse one sealed record; :class:`SecretRecordError` names what is wrong."""
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SecretRecordError(f"Secret {secret_id} is not valid JSON") from exc
     if not isinstance(data, dict):
         raise SecretRecordError(f"Secret {secret_id} is not an object")

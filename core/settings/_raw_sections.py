@@ -13,6 +13,7 @@ from core.config_validation import warn_unknown_keys as _warn_unknown_keys
 from core.json_documents import json_object, strip_unknown_fields, warn_unknown_fields
 from core.model_tasks._binding_config import normalize_fallbacks
 from core.model_tasks.constants import (
+    DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS,
     SUPPORTED_TASK_TYPES,
     SUPPORTED_TRANSCRIPTION_AUDIO_FORMATS,
     SUPPORTED_TRANSCRIPTION_AUDIO_PROFILES,
@@ -131,10 +132,8 @@ def _validate_speech(diagnostics: list[JsonDiagnostic], value: Any) -> None:
         "transcription_audio field",
     )
 
-    profile = audio.get("profile")
-    if profile is not None and (
-        not isinstance(profile, str) or profile not in SUPPORTED_TRANSCRIPTION_AUDIO_PROFILES
-    ):
+    profile = audio.get("profile", DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS["profile"])
+    if not isinstance(profile, str) or profile not in SUPPORTED_TRANSCRIPTION_AUDIO_PROFILES:
         allowed = ", ".join(sorted(SUPPORTED_TRANSCRIPTION_AUDIO_PROFILES))
         _error(
             diagnostics,
@@ -143,7 +142,7 @@ def _validate_speech(diagnostics: list[JsonDiagnostic], value: Any) -> None:
         )
 
     audio_format = audio.get("format")
-    if audio_format is not None and (
+    if "format" in audio and (
         not isinstance(audio_format, str)
         or audio_format not in SUPPORTED_TRANSCRIPTION_AUDIO_FORMATS
     ):
@@ -155,7 +154,7 @@ def _validate_speech(diagnostics: list[JsonDiagnostic], value: Any) -> None:
         )
 
     sample_rate_hz = audio.get("sample_rate_hz")
-    if sample_rate_hz is not None and (
+    if "sample_rate_hz" in audio and (
         not isinstance(sample_rate_hz, int)
         or isinstance(sample_rate_hz, bool)
         or sample_rate_hz not in SUPPORTED_TRANSCRIPTION_AUDIO_SAMPLE_RATES
@@ -449,7 +448,7 @@ def _validate_recall(diagnostics: list[JsonDiagnostic], value: Any) -> None:
 
     _warn_unknown_keys(diagnostics, "$.recall", value, RECALL_FIELDS, "recall field")
     backend = value.get("backend")
-    if backend is None:
+    if "backend" not in value:
         return
     if not isinstance(backend, str) or not backend.strip():
         _error(diagnostics, "$.recall.backend", "must be a non-empty string")
@@ -488,6 +487,9 @@ def _validate_extensions(diagnostics: list[JsonDiagnostic], value: Any) -> None:
         return
     for key, item in config.items():
         item_path = _child_path("$.extensions.config", str(key))
+        if not isinstance(key, str) or not key.strip():
+            _error(diagnostics, item_path, "Extension name must be a non-empty string")
+            continue
         if not isinstance(item, Mapping):
             _error(diagnostics, item_path, "must be an object")
             continue
@@ -506,7 +508,7 @@ def _validate_web_search(diagnostics: list[JsonDiagnostic], value: Any) -> None:
 
     _warn_unknown_keys(diagnostics, "$.web_search", value, WEB_SEARCH_FIELDS, "web_search field")
     provider = value.get("provider")
-    if provider is not None and (
+    if "provider" in value and (
         not isinstance(provider, str) or provider not in FIRST_PARTY_WEB_SEARCH_PROVIDERS
     ):
         allowed = ", ".join(sorted(FIRST_PARTY_WEB_SEARCH_PROVIDERS))
@@ -515,7 +517,7 @@ def _validate_web_search(diagnostics: list[JsonDiagnostic], value: Any) -> None:
     if problem := fallback_provider_error(value.get("fallback_provider", "none")):
         _error(diagnostics, "$.web_search.fallback_provider", problem)
     default_count = value.get("default_count")
-    if default_count is not None and (
+    if "default_count" in value and (
         isinstance(default_count, bool)
         or not isinstance(default_count, int)
         or not (MIN_WEB_SEARCH_COUNT <= default_count <= MAX_WEB_SEARCH_COUNT)
@@ -579,7 +581,7 @@ def _validate_model_tasks(diagnostics: list[JsonDiagnostic], value: Any) -> None
             except StorageError as error:
                 _error(diagnostics, _child_path(task_path, "fallbacks"), str(error))
         target = binding.get("target")
-        if "target" in binding and (not isinstance(target, str) or not target.strip()):
+        if not isinstance(target, str) or not target.strip():
             _error(diagnostics, _child_path(task_path, "target"), "must be a non-empty string")
         options = binding.get("options")
         if "options" in binding and not isinstance(options, Mapping):
@@ -683,12 +685,12 @@ def _validate_providers(diagnostics: list[JsonDiagnostic], value: Any) -> None:
 
     _warn_unknown_keys(diagnostics, "$.providers", value, PROVIDERS_FIELDS, "providers field")
     connections = value.get("connections")
-    if connections is not None:
+    if "connections" in value:
         if not isinstance(connections, Mapping):
             _error(diagnostics, "$.providers.connections", "must be an object")
         else:
             for key, enabled in connections.items():
-                key_path = f"$.providers.connections['{key}']"
+                key_path = _child_path("$.providers.connections", str(key))
                 if not isinstance(key, str) or ":" not in key or not key.strip():
                     _error(diagnostics, key_path, "key must be a '<provider>:<connection>' string")
                     continue
@@ -713,6 +715,8 @@ def _validate_providers(diagnostics: list[JsonDiagnostic], value: Any) -> None:
                     normalized = normalize_custom_provider_settings(
                         str(provider_id), strip_unknown_fields(provider, CUSTOM_PROVIDER_SHAPE)
                     )
+                except RecursionError:
+                    _error(diagnostics, provider_path, "JSON nesting exceeds reader limits")
                 except StorageError as exc:
                     _error(
                         diagnostics,
@@ -742,7 +746,7 @@ def _validate_providers(diagnostics: list[JsonDiagnostic], value: Any) -> None:
             _error(diagnostics, "$.providers.claude_agent", str(exc))
 
     openrouter = value.get("openrouter")
-    if openrouter is None:
+    if "openrouter" not in value:
         return
     if not isinstance(openrouter, Mapping):
         _error(diagnostics, "$.providers.openrouter", "must be an object")
@@ -755,7 +759,7 @@ def _validate_providers(diagnostics: list[JsonDiagnostic], value: Any) -> None:
         "providers.openrouter field",
     )
     routing = openrouter.get("routing")
-    if routing is None:
+    if "routing" not in openrouter:
         return
     warn_unknown_fields(
         diagnostics,
