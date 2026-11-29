@@ -123,6 +123,7 @@ def run(
     patch_config_fn: Callable[[ServerInstance, list[dict[str, Any]]], CommandResult] | None = None,
     doctor_settings_fn: Callable[..., CommandResult] | None = None,
     doctor_config_fn: Callable[..., CommandResult] | None = None,
+    doctor_report_fn: Callable[..., CommandResult] | None = None,
     launch_desktop_fn: Callable[[Sequence[str]], None] | None = None,
 ) -> int:
     """Run the CLI and return an automation-safe process exit code."""
@@ -185,6 +186,7 @@ def run(
             args,
             doctor_settings_fn=doctor_settings_fn or doctor.doctor_settings,
             doctor_config_fn=doctor_config_fn or doctor.doctor_config,
+            doctor_report_fn=doctor_report_fn or doctor.doctor_report,
         )
         print_management_command_result(result)
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE

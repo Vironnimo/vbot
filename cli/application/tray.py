@@ -43,7 +43,9 @@ _TRANSITIONS = frozenset({"starting", "stopping", "restarting"})
 #: Actions that open a folder or only ask the update channel: they run at once
 #: on their own thread instead of waiting behind a server start or update on the
 #: action thread, and never clear the last error.
-_OPEN_ACTIONS = frozenset({"open_logs", "open_server_logs", "check_for_updates"})
+_OPEN_ACTIONS = frozenset(
+    {"open_logs", "open_server_logs", "open_recovery_report", "check_for_updates"}
+)
 _SERVER_LINES = {
     "running": "Server running",
     "starting": "Server starting…",
@@ -77,7 +79,8 @@ class TrayState:
     version. ``server_request`` is a server start or restart another process
     handed to the tray, reported once for the controller to run as an action.
     ``available_update`` names the newer version the update channel publishes,
-    empty when none is known.
+    empty when none is known. ``recovery_report`` is the path of the report a
+    failed start of this tray wrote, empty when its last start succeeded.
     """
 
     server_state: str
@@ -95,6 +98,7 @@ class TrayState:
     server_request: ServerRequest | None = None
     available_update: str = ""
     crashed_server: CrashedServer | None = None
+    recovery_report: str = ""
 
 
 class TraySink(Protocol):
@@ -145,6 +149,8 @@ class TrayActions(Protocol):
     def open_logs(self) -> None: ...
 
     def open_server_logs(self) -> None: ...
+
+    def open_recovery_report(self) -> None: ...
 
     def restart(self) -> None: ...
 
@@ -357,6 +363,8 @@ class TrayController:
         )
         if state.install_shape in _SERVER_SHAPES:
             items.append(TrayMenuItem("Server logs", "open_server_logs"))
+            if state.recovery_report and server != "running":
+                items.append(TrayMenuItem("Open recovery report", "open_recovery_report"))
         items.extend((separator, TrayMenuItem("Quit vBot", "quit", enabled=not update_active)))
         return tuple(items)
 
@@ -385,7 +393,14 @@ class TrayController:
             item
             for item in menu
             if item.action
-            in {"start_server", "restart_server", "start_update", "check_for_updates", "open_logs"}
+            in {
+                "start_server",
+                "restart_server",
+                "start_update",
+                "check_for_updates",
+                "open_logs",
+                "open_recovery_report",
+            }
         )
         rows = state.details
         if error:

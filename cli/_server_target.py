@@ -121,6 +121,7 @@ class CommandResult:
     """Automation-safe outcome returned by lifecycle commands.
 
     ``refused`` marks a command the CLI itself refused before any request or change.
+    ``recovery_report`` is the report a failed server start wrote (``cli.recovery_report``).
     """
 
     ok: bool
@@ -134,6 +135,7 @@ class CommandResult:
     attention: tuple[str, ...] = ()
     failure: RpcFailure | None = None
     refused: bool = False
+    recovery_report: Path | None = None
 
 
 def resolve_instance(

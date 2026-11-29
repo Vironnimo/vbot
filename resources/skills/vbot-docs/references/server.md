@@ -150,12 +150,14 @@ From a development checkout, it opens the Desktop window for a local or remote s
 ```bash
 vbot doctor settings [--data-dir <path>]
 vbot doctor config [--data-dir <path>]
+vbot doctor report [--data-dir <path>]
 ```
 
 Local validation of the data directory's files; no server needed. Run `doctor config` after any manual edit of a JSON file in the data directory. Doctor proposes repairs but changes nothing. Treat an unknown-field cleanup as a proposal: remove it only when it is obsolete, because another vBot version can still need it.
 
 - `settings` checks `settings.json` only.
 - `config` checks every JSON document vBot keeps in the data directory: `settings.json`, Agent configs and the Agent order, Project files, Channel configs, Cron and Bootstrap jobs, Calendar events, the Skill policy, Terminal groups and launch history, System Prompt layouts, the Secret Store, MCP connections, and attachment and speech metadata, and it warns about plaintext credential files vBot ignores. It does not check the databases; `vbot data-store status` reports their health (`data-store.md`).
+- `report` writes a recovery report: one Markdown file with the newest server start attempt and its errors, the data-store status, the configuration check and repair steps. A failed `vbot server start` writes one automatically and prints its path as `recovery_report:`. When the server does not start, read that file; it names the cause. The user can also give it to any AI assistant.
 
 Reading the `doctor config` report:
 

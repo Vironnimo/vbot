@@ -47,6 +47,7 @@ def dispatch_doctor_command(
     *,
     doctor_settings_fn: Callable[..., CommandResult],
     doctor_config_fn: Callable[..., CommandResult],
+    doctor_report_fn: Callable[..., CommandResult],
 ) -> CommandResult:
     """Dispatch one parsed local doctor command."""
 
@@ -58,6 +59,8 @@ def dispatch_doctor_command(
         return doctor_config_fn(
             args.data_dir, json_output=args.json_output, limit=args.limit, offset=args.offset
         )
+    if args.command == "report":
+        return doctor_report_fn(args.data_dir, json_output=args.json_output)
     raise ValueError(f"Unsupported doctor command: {args.command}")
 
 

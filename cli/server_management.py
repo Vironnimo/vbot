@@ -246,13 +246,15 @@ def start_server(
                     process.pid,
                     instance.url,
                 )
-                return CommandResult(
-                    ok=False,
-                    message="server process exited before readiness",
-                    instance=instance,
-                    health=health,
-                    log_path=instance.log_path,
-                    process_id=process.pid,
+                return _with_recovery_report(
+                    CommandResult(
+                        ok=False,
+                        message="server process exited before readiness",
+                        instance=instance,
+                        health=health,
+                        log_path=instance.log_path,
+                        process_id=process.pid,
+                    )
                 )
             if health.is_vbot and _spawned_server_is_ready(instance, process):
                 logger.info(
@@ -303,18 +305,28 @@ def start_server(
                 instance.url,
                 time.monotonic() - started_at,
             )
-            result = CommandResult(
-                ok=False,
-                message="server readiness timed out",
-                instance=instance,
-                health=health,
-                log_path=instance.log_path,
-                process_id=process.pid,
+            _cleanup_spawned_process(process, timeout_seconds=DEFAULT_PROBE_TIMEOUT_SECONDS)
+            return _with_recovery_report(
+                CommandResult(
+                    ok=False,
+                    message="server readiness timed out",
+                    instance=instance,
+                    health=health,
+                    log_path=instance.log_path,
+                    process_id=process.pid,
+                )
             )
         _cleanup_spawned_process(process, timeout_seconds=DEFAULT_PROBE_TIMEOUT_SECONDS)
         return result
     finally:
         manager.close()
+
+
+def _with_recovery_report(result: CommandResult) -> CommandResult:
+    """Write the recovery report of a server process that did not become ready."""
+    from cli.recovery_report import attach_recovery_report
+
+    return attach_recovery_report(result, trigger="server_start")
 
 
 def _recorded_target(instance: ServerInstance) -> tuple[ServerInstance, tuple[str, ...]]:

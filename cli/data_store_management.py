@@ -67,9 +67,7 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
     health = probe_health(instance)
     if health.reachable or instance.host not in _LOOPBACK_HOSTS:
         return payload.to_command_result()
-    projection = _local_status(instance.data_dir, verify_search=verify_search)
-    projection["source"] = "local"
-    projection["data_dir"] = instance.data_dir.as_posix()
+    projection = local_data_store_status(instance.data_dir, verify_search=verify_search)
     return CommandResult(
         ok=projection["state"] not in _FAILED_STATES,
         message=_dump(projection),
@@ -1016,6 +1014,14 @@ def _verify_restored(restored: Iterable[str], specs: dict[str, DatabaseSpec]) ->
             database.verify_read_write()
         finally:
             database.close()
+
+
+def local_data_store_status(data_dir: Path, *, verify_search: bool = False) -> dict[str, Any]:
+    """The data-store status read from *data_dir* itself, for a stopped server."""
+    projection = _local_status(data_dir, verify_search=verify_search)
+    projection["source"] = "local"
+    projection["data_dir"] = data_dir.as_posix()
+    return projection
 
 
 def _local_status(data_dir: Path, *, verify_search: bool = False) -> dict[str, Any]:

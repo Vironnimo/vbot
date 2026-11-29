@@ -154,7 +154,7 @@ def start(
             webui=probe_webui(instance) if ready else None,
         )
     if not verification and version_id in {None, install.version().name} and owned_unit(install):
-        return _start_unit(install, instance, timeout)
+        return _with_recovery_report(_start_unit(install, instance, timeout))
     executable = install.interpreter(version_id, "Server")
     args = [
         str(executable),
@@ -240,7 +240,7 @@ def start(
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=10)
-    return CommandResult(
+    failed = CommandResult(
         ok=False,
         message=(
             f"The vBot server did not become ready; inspect {startup_log} "
@@ -248,6 +248,15 @@ def start(
         ),
         instance=instance,
     )
+    # A failed verification start is the updater's to handle: it rolls back.
+    return failed if verification else _with_recovery_report(failed)
+
+
+def _with_recovery_report(result: CommandResult) -> CommandResult:
+    """Write the recovery report of a normal start that did not become ready."""
+    from cli.recovery_report import attach_recovery_report
+
+    return attach_recovery_report(result, trigger="server_start")
 
 
 def _start_unit(install: Installation, instance: ServerInstance, timeout: float) -> CommandResult:
@@ -352,6 +361,7 @@ def start_or_restart(install: Installation, command: str) -> CommandResult:
             instance = target(install)
             ok = answer.get("ok") is True
             process_id = answer.get("process_id")
+            report = answer.get("recovery_report")
             return CommandResult(
                 ok=ok,
                 message=str(answer.get("message") or ("started" if ok else "failed")),
@@ -359,6 +369,7 @@ def start_or_restart(install: Installation, command: str) -> CommandResult:
                 health=probe_health(instance),
                 webui=probe_webui(instance) if ok else None,
                 process_id=process_id if type(process_id) is int else None,
+                recovery_report=Path(report) if isinstance(report, str) and report else None,
             )
     with exclusive(install.root):
         if command == "restart":

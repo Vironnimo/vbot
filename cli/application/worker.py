@@ -46,6 +46,7 @@ from cli.application.state import (
     load_operation,
     read_json,
 )
+from cli.recovery_report import attach_recovery_report, report_sentence
 from cli.rpc_client import rpc_call
 from core.database import (
     DatabaseError,
@@ -720,7 +721,7 @@ def execute(install: Installation, operation: Operation) -> None:
                     if not restarted.ok:
                         raise ApplicationError(
                             f"The current version could not restart: {restarted.message}. "
-                            f"{data_note}"
+                            f"{data_note}{report_sentence(restarted)}"
                         ) from exc
                 operation.transition(
                     install,
@@ -729,9 +730,11 @@ def execute(install: Installation, operation: Operation) -> None:
                     "The previous version startup was verified and kept",
                 )
                 return
+            # A verification start writes no report itself: here no version starts.
+            old_check = attach_recovery_report(old_check, trigger="update")
             raise ApplicationError(
                 f"Candidate and previous version could not open the data. {data_note} "
-                "Recovery needs attention"
+                f"Recovery needs attention.{report_sentence(old_check)}"
             ) from exc
         else:
             # From here on the snapshot is stale: it is never restored automatically.

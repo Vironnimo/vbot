@@ -351,7 +351,13 @@ def _server_completion_message(command: str, result: CommandResult) -> str:
             "restart": "restart",
             "status": "determine the status of",
         }
-        return f"Could not {actions[command]} the vBot server at {url}: {reason}."
+        failure = f"Could not {actions[command]} the vBot server at {url}: {reason}."
+        if result.recovery_report is not None:
+            failure += (
+                " The recovery report names the cause and the repair steps; "
+                "the user can give it to any AI assistant."
+            )
+        return failure
 
     if command == "start":
         if result.message == "already running":
@@ -420,6 +426,8 @@ def _start_like_output_lines(result: CommandResult) -> list[str]:
     if _is_non_vbot_conflict(result):
         lines.append("conflict: port occupied by non-vBot process")
     lines.extend(f"warning: {note}" for note in result.attention)
+    if result.recovery_report is not None:
+        lines.append(f"recovery_report: {result.recovery_report}")
     return lines
 
 
