@@ -2,6 +2,7 @@ import { listExtensionPages, listExtensionContributions } from '$lib/api.js';
 import { onDestroy, onMount, tick } from 'svelte';
 import { t } from '$lib/i18n.js';
 import { EXTENSION_THEME_TOKENS } from '$lib/extensionTheme.js';
+import { catalogEntries } from '$lib/values.js';
 
 export function createAppExtensions(context) {
   let extensionPages = $state([]);
@@ -122,7 +123,22 @@ export function createAppExtensions(context) {
   async function loadPageDescriptors(signal) {
     const result = await listExtensionPages({ signal });
     if (signal.aborted) return false;
-    extensionPages = Array.isArray(result?.pages) ? result.pages : [];
+    extensionPages = catalogEntries(
+      result?.pages,
+      (page) => {
+        if (
+          typeof page?.extension !== 'string' ||
+          !page.extension ||
+          typeof page.page !== 'string' ||
+          !page.page ||
+          typeof page.title !== 'string' ||
+          page.route !== `extension:${page.extension}:${page.page}`
+        )
+          return null;
+        return page.route;
+      },
+      'Extension page',
+    );
     context.onPagesLoaded?.();
     return true;
   }
@@ -131,7 +147,11 @@ export function createAppExtensions(context) {
     // An unavailable catalog restores built-ins instead of keeping an
     // Extension replacement whose registration may have been retired.
     contributions = Array.isArray(result?.contributions)
-      ? result.contributions
+      ? catalogEntries(
+          result.contributions,
+          (item) => (typeof item?.surface === 'string' ? item.id : null),
+          'Extension contribution',
+        )
       : [];
     apiCapabilities = {
       version: result?.api_version ?? null,

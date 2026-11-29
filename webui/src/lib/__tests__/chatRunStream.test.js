@@ -43,7 +43,9 @@ describe('server conversation projection transport', () => {
       message: { role: 'user', content: 'Earlier' },
     };
     session.timelineItems = [historical];
-    h.stream.applyConnectionSnapshot({ active_runs: [activeRun('run-one')] });
+    h.stream.applyConnectionSnapshot({
+      active_runs: [null, {}, activeRun('run-one')],
+    });
     h.stream.applyConnectionSnapshot({ active_runs: [activeRun('run-one')] });
     expect(h.subscriptions).toHaveLength(1);
     expect(h.subscriptions[0]).toMatchObject({

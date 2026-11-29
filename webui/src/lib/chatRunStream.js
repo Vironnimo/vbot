@@ -280,11 +280,14 @@ export function createChatRunStream({
 
   function applyConnectionSnapshot(snapshot) {
     if (!Array.isArray(snapshot?.active_runs)) return;
-    const runs = snapshot.active_runs.filter((run) =>
-      acceptsSession(
-        formatAgentAddress(run?.agent_id, run?.project_id),
-        run?.session_id,
-      ),
+    const runs = snapshot.active_runs.filter(
+      (run) =>
+        typeof run?.run_id === 'string' &&
+        run.run_id &&
+        acceptsSession(
+          formatAgentAddress(run.agent_id, run.project_id),
+          run.session_id,
+        ),
     );
     const activeIds = new Set(runs.map((run) => run.run_id));
     for (const session of Object.values(chatState.sessions)) {
@@ -298,7 +301,7 @@ export function createChatRunStream({
     }
     activity.applySnapshot(runs);
     for (const run of runs) {
-      if (!run?.run_id || !run.agent_id || !run.session_id) continue;
+      if (!run.agent_id || !run.session_id) continue;
       const address = formatAgentAddress(run.agent_id, run.project_id);
       const session = ensureSessionState(chatState, address, run.session_id);
       if (session.currentRun?.runId !== run.run_id) startRun(session, run);

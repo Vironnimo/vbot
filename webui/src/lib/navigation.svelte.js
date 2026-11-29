@@ -131,11 +131,18 @@ export function locationFromHash(hash) {
   return createLocation(view, place);
 }
 
+const isStoredLocation = (value) =>
+  typeof value?.view === 'string' &&
+  Boolean(value.view) &&
+  Array.isArray(value.place) &&
+  value.place.every((part) => typeof part === 'string');
+
 const isOwnState = (value) =>
   Boolean(value) &&
   value.marker === STATE_MARKER &&
-  Number.isInteger(value.index) &&
-  (value.floor === true || (typeof value.view === 'string' && value.view));
+  Number.isSafeInteger(value.index) &&
+  value.index >= 0 &&
+  (value.floor === true || isStoredLocation(value));
 
 const stateFor = (location, index) => ({
   marker: STATE_MARKER,
@@ -224,9 +231,10 @@ export function createNavigator({
   let topIndex = baseIndex;
   // The entry of the displayed Location.
   let shownIndex = baseIndex;
-  // Known Locations by entry index; unknown entries (another document, a
-  // lost mirror) stay null.
-  let entries = [];
+  // A reload can restore a short slice at a high absolute history index.
+  // Only the entries actually seen in this document take space.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- private browser history; views react to displayed
+  const entries = new Map();
   let synced = true;
   // The index a revert or floor bounce will land on; its popstate is ours.
   let expectedPopIndex = null;
@@ -253,10 +261,14 @@ export function createNavigator({
 
   function persistStack() {
     try {
-      const start = Math.max(0, entries.length - MAX_STORED_ENTRIES);
+      const start = Math.max(0, topIndex + 1 - MAX_STORED_ENTRIES);
+      const recent = Array.from(
+        { length: topIndex - start + 1 },
+        (_, offset) => entries.get(start + offset) ?? null,
+      );
       stackStorage()?.setItem(
         STACK_STORAGE_KEY,
-        JSON.stringify({ start, entries: entries.slice(start) }),
+        JSON.stringify({ start, entries: recent }),
       );
     } catch {
       // Without session storage only this page load remembers the stack.
@@ -273,30 +285,42 @@ export function createNavigator({
     } catch {
       stored = null;
     }
-    entries = [];
+    entries.clear();
+    topIndex = index;
     if (
       stored &&
-      Number.isInteger(stored.start) &&
-      Array.isArray(stored.entries)
+      Number.isSafeInteger(stored.start) &&
+      stored.start >= 0 &&
+      stored.start <= index &&
+      Array.isArray(stored.entries) &&
+      stored.entries.length <= MAX_STORED_ENTRIES &&
+      index - stored.start < stored.entries.length
     ) {
       stored.entries.forEach((entry, offset) => {
-        entries[stored.start + offset] = entry
-          ? createLocation(entry.view, entry.place, entry.extra)
-          : null;
+        if (isStoredLocation(entry))
+          entries.set(
+            stored.start + offset,
+            createLocation(entry.view, entry.place, entry.extra),
+          );
       });
+      if (sameLocation(entries.get(index), location))
+        topIndex = stored.start + stored.entries.length - 1;
+      else entries.clear();
     }
-    if (!sameLocation(entries[index] ?? null, location)) {
-      entries = [];
-    }
-    entries[index] = location;
-    for (let position = 0; position < entries.length; position += 1) {
-      entries[position] ??= null;
-    }
-    topIndex = Math.max(index, entries.length - 1);
+    entries.set(index, location);
     // The main navigation keeps returning each view to its last place.
-    for (const entry of entries.slice(0, index)) {
-      if (entry) memory[entry.view] = entry;
+    for (const [position, entry] of entries) {
+      if (position < index) memory[entry.view] = entry;
     }
+  }
+
+  function replaceForwardHistory(index) {
+    if (index <= topIndex) {
+      for (const position of entries.keys()) {
+        if (position >= index) entries.delete(position);
+      }
+    }
+    topIndex = index;
   }
 
   function writeEntry(location, index, replace) {
@@ -337,14 +361,11 @@ export function createNavigator({
     if (sameLocation(location, displayed) && synced) {
       return false;
     }
-    if (replace) {
-      entries[entryIndex] = location;
-    } else {
+    if (!replace) {
       entryIndex += 1;
-      entries.length = entryIndex;
-      entries[entryIndex] = location;
-      topIndex = entryIndex;
+      replaceForwardHistory(entryIndex);
     }
+    entries.set(entryIndex, location);
     writeEntry(location, entryIndex, replace);
     synced = true;
     shownIndex = entryIndex;
@@ -400,7 +421,7 @@ export function createNavigator({
   // (so Forward returns to the child), otherwise a new step.
   function up(view, place = [], { extra = null } = {}) {
     const parent = createLocation(view, place, extra);
-    if (synced && sameLocation(entries[entryIndex - 1] ?? null, parent)) {
+    if (synced && sameLocation(entries.get(entryIndex - 1), parent)) {
       return back();
     }
     return navigate(view, place, { extra, origin: 'view' });
@@ -450,7 +471,7 @@ export function createNavigator({
         if (settle !== null && settle !== expected) {
           bounce(settle, settle - expected);
         } else if (synced && expected === shownIndex) {
-          syncBrowserEntry(state, entries[shownIndex], shownIndex);
+          syncBrowserEntry(state, entries.get(shownIndex), shownIndex);
         }
         return;
       }
@@ -465,16 +486,17 @@ export function createNavigator({
     let target;
     if (isOwnState(state)) {
       index = state.index;
+      topIndex = Math.max(topIndex, index);
       // The mirror holds the entry as `remapAll` last corrected it; the
       // browser keeps the state the entry was written with.
       target =
-        entries[index] ?? createLocation(state.view, state.place, state.extra);
+        entries.get(index) ??
+        createLocation(state.view, state.place, state.extra);
     } else {
       // A typed or linked hash made a new entry after the current one.
       index = entryIndex + 1;
       target = locationFromHash(browserWindow?.location?.hash ?? '');
-      entries.length = index;
-      topIndex = index;
+      replaceForwardHistory(index);
       writeEntry(target, index, true);
     }
 
@@ -488,7 +510,7 @@ export function createNavigator({
 
     pendingStart = null;
     entryIndex = index;
-    entries[index] = target;
+    entries.set(index, target);
     synced = false;
     persistStack();
     gate(() => applyHistoryEntry(index));
@@ -498,10 +520,10 @@ export function createNavigator({
   // the gate has corrected it meanwhile.
   function applyHistoryEntry(index) {
     if (index !== entryIndex) return false;
-    const target = entries[index];
+    const target = entries.get(index);
     const location = resolvable(target);
     if (!sameLocation(location, target)) {
-      entries[index] = location;
+      entries.set(index, location);
       persistStack();
     }
     syncBrowserEntry(browserHistory?.state, location, index);
@@ -560,7 +582,7 @@ export function createNavigator({
       // A reload keeps the entry's state; an edited hash wins over it.
       if (
         !hashLocation.view ||
-        locationHash(hashLocation) === locationHash(stateLocation)
+        sameLocation(hashLocation, { ...stateLocation, extra: null })
       ) {
         location = stateLocation;
       }
@@ -610,7 +632,7 @@ export function createNavigator({
     const available = isKnownView(location.view);
     const next = available ? resolvable(location) : displayed;
     const plain = createLocation(next.view, next.place, next.extra);
-    entries[entryIndex] = plain;
+    entries.set(entryIndex, plain);
     writeEntry(plain, entryIndex, true);
     synced = true;
     shownIndex = entryIndex;
@@ -666,7 +688,8 @@ export function createNavigator({
     for (const [view, location] of Object.entries(memory)) {
       memory[view] = remapped(location);
     }
-    entries = entries.map((entry) => (entry ? remapped(entry) : entry));
+    for (const [position, entry] of entries)
+      entries.set(position, remapped(entry));
     const current = createLocation(
       displayed.view,
       displayed.place,
@@ -674,7 +697,7 @@ export function createNavigator({
     );
     const next = remapped(current);
     if (!sameLocation(next, current)) {
-      entries[shownIndex] = next;
+      entries.set(shownIndex, next);
       if (synced && expectedPopIndex === null)
         writeEntry(next, shownIndex, true);
       display(next, displayed.origin);

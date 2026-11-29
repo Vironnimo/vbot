@@ -77,7 +77,7 @@ describe('App controller', () => {
     const request = { id: 'one' };
     await controller.handleServerEvent({
       type: 'connection_ready',
-      permissions_approvals: { revision: 3, requests: [] },
+      permissions_approvals: { revision: 3, requests: [null] },
     });
     await controller.handleServerEvent({
       type: 'permissions_approvals',
@@ -87,7 +87,10 @@ describe('App controller', () => {
     expect(onExtensionChange).not.toHaveBeenCalled();
     await controller.handleServerEvent({
       type: 'permissions_approvals',
-      payload: { revision: 4, requests: [request] },
+      payload: {
+        revision: 4,
+        requests: [request, { id: 'broken', ancestors: [null] }],
+      },
     });
     expect(state.permissionApprovals.requests).toEqual([request]);
     expect(onExtensionChange).toHaveBeenCalledExactlyOnceWith({
@@ -115,7 +118,17 @@ describe('App controller', () => {
     await controller.handleServerEvent({
       type: 'connection_ready',
       last_sequence: 8,
-      provider_usage: [snapshot, other],
+      provider_usage: [
+        null,
+        snapshot,
+        { connection: 'broken', windows: [null] },
+        other,
+      ],
+    });
+    await controller.handleServerEvent({
+      type: 'provider_usage_observed',
+      sequence: 9,
+      payload: { windows: null },
     });
     const empty = { ...snapshot, credits: null };
     for (const sequence of [7, 9]) {
