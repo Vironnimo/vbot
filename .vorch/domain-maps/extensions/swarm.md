@@ -902,7 +902,7 @@ Session binding again (idempotent), so a Session a failed or interrupted Start
 created without recording it still receives Board delivery afterwards
 (`test_resume_records_a_participant_session_whose_binding_start_lost`). Resume
 is rejected while initial preparation or Stop is still in progress. Background wake failures
-retain pending delivery and expose needs_attention with ids-only diagnostics.
+retain pending delivery and expose needs_attention with ids-only diagnostics. Each participant's prepared receipt fences its wake admission independently. A temporary storage or host admission failure schedules another wake scan after 30 seconds. Stop and shutdown cancel pending wake retries.
 
 Start and Resume persist admitted Run results in their existing request receipt;
 replaying that request returns the saved outcome without preparing Sessions or

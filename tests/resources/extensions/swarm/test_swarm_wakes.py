@@ -37,6 +37,12 @@ async def test_close_cancels_pending_wake_schedulers_and_their_shielded_workers(
         await pending
 
     service = lifecycle.service
+
+    async def unavailable():
+        raise OSError("Storage busy")
+
+    await service._run_background("unavailable", unavailable())
+    retry = service._wake_retries["unavailable"]
     monkeypatch.setattr(service, "_drain_wakes", drain)
     service._enqueue_wakes("running")
     async with asyncio.timeout(SWARM_COORDINATION_TIMEOUT_SECONDS):
@@ -44,6 +50,8 @@ async def test_close_cancels_pending_wake_schedulers_and_their_shielded_workers(
         service._enqueue_wakes("not-started")
         await service.close()
     assert pending.cancelled()
+    assert retry.cancelled()
+    service._enqueue_wakes("late")
     assert not service._cleanup_tasks
     assert not service._wake_tasks
     assert service.store is None
@@ -239,13 +247,13 @@ def delivered_messages(request, marker):
 async def test_wake_failure_retains_pending_and_reports_attention(
     lifecycle, tmp_path, monkeypatch, caplog
 ):
-    lifecycle.runtime.adapter = StubAdapter([{"content": "Run finished"}])
+    lifecycle.runtime.adapter = StubAdapter([{"content": "Run finished"}] * 4)
     profile = await lifecycle.service.store.save_profile(
         {
             "schema_version": 1,
             "slug": "failed-wake",
             "name": "Failed wake",
-            "participants": [{"model": "fixture/model", "count": 1}],
+            "participants": [{"model": "fixture/model", "count": 2}],
             "working_directory": {"kind": "directory", "path": str(tmp_path)},
             "tool_access": {"mode": "selected", "allowed": []},
         },
@@ -254,30 +262,48 @@ async def test_wake_failure_retains_pending_and_reports_attention(
     started = await lifecycle.service.management.operation(
         "swarms.start", {"profile_id": profile["id"], "prompt": "goal", "request_id": "start"}
     )
-    await lifecycle.runtime.chat_run_manager.get(started["runs"][0]["run_id"]).wait()
+    for initial in started["runs"]:
+        await lifecycle.runtime.chat_run_manager.get(initial["run_id"]).wait()
+    first = started["runs"][0]["participant_id"]
+    start = lifecycle.groups.start
+    unavailable = True
+    timers = QuietTimers()
+    loop = asyncio.get_running_loop()
+    call_later = loop.call_later
 
-    async def fail_admission(*_args, **_kwargs):
-        raise RuntimeError("private-exception-content-sentinel")
+    def hold_retry(delay, callback, *args, **kwargs):
+        if callback == lifecycle.service._retry_wakes:
+            return timers.call_later(delay, callback, *args)
+        return call_later(delay, callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_later", hold_retry)
+
+    async def fail_admission(handle, participant_id, input):
+        if participant_id == first and unavailable:
+            raise OSError("private-exception-content-sentinel")
+        return await start(handle, participant_id, input)
 
     monkeypatch.setattr(lifecycle.groups, "start", fail_admission)
     await lifecycle.service.management.operation(
         "board.post",
         {"swarm_id": started["swarm_id"], "text": "pending-sentinel", "request_id": "post"},
     )
-    async with asyncio.timeout(SWARM_COORDINATION_TIMEOUT_SECONDS):
-        while True:
-            snapshot = await lifecycle.service.store.get_swarm(started["swarm_id"])
-            if snapshot["state"] == "needs_attention":
-                break
-            await asyncio.sleep(0.01)
-    pending = await lifecycle.service.store.prepare_inbox_delivery(
-        started["swarm_id"], snapshot["participants"][0]["id"]
-    )
-    assert [entry["text"] for entry in pending["entries"]] == ["pending-sentinel"]
-    assert len(lifecycle.runtime.adapter.requests) == 1
+    await settled(lifecycle)
+    assert len(lifecycle.runtime.adapter.requests) == 3
+    assert len(timers.timers) == 1
+    snapshot = await lifecycle.service.store.get_swarm(started["swarm_id"])
+    assert snapshot["state"] == "needs_attention"
+    assert [peer["pending_count"] for peer in snapshot["participants"]] == [1, 0]
     assert started["swarm_id"] in caplog.text
     assert "private-exception-content-sentinel" not in caplog.text
     assert "pending-sentinel" not in caplog.text
+
+    unavailable = False
+    timers.timers[0].fire()
+    await settled(lifecycle)
+    assert len(lifecycle.runtime.adapter.requests) == 4
+    snapshot = await lifecycle.service.store.get_swarm(started["swarm_id"])
+    assert [peer["pending_count"] for peer in snapshot["participants"]] == [0, 0]
 
 
 @pytest.mark.asyncio
