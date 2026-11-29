@@ -21,11 +21,13 @@ from typing import TYPE_CHECKING
 
 from core.debug import drain_debug_traces
 from core.utils.logging import get_logger
+from core.utils.workers import OwnerWorkerPools
 
 if TYPE_CHECKING:
     from core.runtime.runtime import Runtime
 
 _LOGGER = get_logger("core")
+_SHUTDOWN_WORKERS = OwnerWorkerPools[str](name="runtime-shutdown", max_workers=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +122,7 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
     yield _Step(
         "extension_databases",
         runtime._close_extension_databases,
-        runtime._close_extension_databases,
+        runtime._aclose_extension_databases,
     )
     if (provider_usage := runtime._provider_usage) is not None:
         # A sample reads Provider credentials through the Runtime, which refuses
@@ -187,6 +189,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
             provider_runtime.abort_transports,
             provider_runtime.aclose_transports,
         )
+    if (token_store := runtime._token_store) is not None:
+        yield _Step("provider_tokens", token_store.close, token_store.close)
     # Every Provider call has ended; persist the Debug traces they handed off.
     yield _Step("debug_traces", None, drain_debug_traces)
     if provider_runtime is not None:
@@ -195,7 +199,7 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step(
             "wire_observations",
             close_observations,
-            partial(asyncio.to_thread, close_observations),
+            partial(_SHUTDOWN_WORKERS.for_owner("wire-observations").run, close_observations),
         )
     if (performance := runtime._performance) is not None:
         yield _Step("performance", performance.stop, performance.aclose)
@@ -234,7 +238,11 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
     if (usage := runtime._usage_recorder) is not None:
         yield _Step("model_usage", usage.close, usage.aclose)
     if (projects := runtime._projects) is not None:
-        yield _Step("projects", projects.close, partial(asyncio.to_thread, projects.close))
+        yield _Step(
+            "projects",
+            projects.close,
+            partial(_SHUTDOWN_WORKERS.for_owner("projects").run, projects.close),
+        )
     if (sessions := runtime._chat_sessions) is not None:
         if (attachments := runtime._attachment_store) is not None:
             # Only async shutdown has drained admission, Runs and producers.

@@ -39,6 +39,7 @@ from core.tools import (
 from core.tools.session_search import SkillCheck
 from core.tools.tools import ToolRegistry
 from core.utils.file_status import is_link_status, stat_or_none
+from core.utils.workers import OwnerWorkerPools
 
 # Index cleanup is best-effort: the index is disposable and catches up later.
 _INDEX_FAILURES = (OSError, sqlite3.Error, DatabaseError)
@@ -81,6 +82,7 @@ class RecallIntegration:
         self._models = models
         self._embeddings = embeddings
         self._extensions = extensions
+        self._cleanup_workers = OwnerWorkerPools[str](name="recall-cleanup", max_workers=1)
         self.logger = logger
         self._remove_stale_recall_files(storage.data_dir / INDEX_DIR_NAME)
         self.index = PassageIndex(storage.data_dir, secret_masker=lambda: self._tools.secret_masker)
@@ -370,7 +372,7 @@ class RecallIntegration:
                 if inspect.iscoroutinefunction(remove_session):
                     await remove_session(agent_id, session_id, project_id)
                 else:
-                    result = await asyncio.to_thread(
+                    result = await self._cleanup_workers.for_owner(self.backend_name).run(
                         remove_session,
                         agent_id,
                         session_id,
