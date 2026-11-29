@@ -141,9 +141,12 @@ def test_project_tool_reports_unreadable_memory_without_loading_partial_context(
     repo.mkdir()
     projects = ProjectStore(tmp_path / "data")
     projects.create("atlas", "Atlas", repo)
+    instructions = repo / "AGENTS.md"
+    instructions.write_text("Use the Project's build script.", encoding="utf-8")
     anchor = projects.memory_workspace("atlas")
     (anchor / "MEMORY.md").write_bytes(b"\xff")
-    registry = _registry(projects, memory_service=MemoryService())
+    state = FileReadState()
+    registry = _registry(projects, file_state=state, memory_service=MemoryService())
     context = _context(tmp_path, project_memory_enabled=True)
 
     result = asyncio.run(dispatch_as_executor(registry, context, {"project_id": "atlas"}))
@@ -151,6 +154,7 @@ def test_project_tool_reports_unreadable_memory_without_loading_partial_context(
     assert result["ok"] is False
     assert result["error"]["code"] == "project_memory_unavailable"
     assert result["error"]["retryable"] is False
+    assert state.check_stale(context.session_id, instructions) is StaleReason.NEVER_READ
 
 
 @pytest.mark.parametrize(

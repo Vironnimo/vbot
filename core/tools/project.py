@@ -203,6 +203,7 @@ def make_project_handler(
                         ("project",),
                         memory_tool="memory" if context.can_call("memory") else None,
                         on_read=read_paths.append,
+                        strict=True,
                     )
                     rendered_memory = (
                         f"Project {project.project_id!r}:\n{rendered_memory}"

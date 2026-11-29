@@ -657,11 +657,12 @@ class FilePinnedMemoryBackend:
         *,
         memory_tool: str | None,
         on_read: Callable[[FileRead], None] | None = None,
+        strict: bool = False,
     ) -> str:
-        """Render the selected scopes with the same bounded prompt projection."""
+        """Render selected scopes, failing an explicit load if a file is unreadable."""
         blocks = (
             self._render_prompt_scope(
-                Path(workspace), validate_memory_scope(scope), memory_tool, on_read
+                Path(workspace), validate_memory_scope(scope), memory_tool, on_read, strict=strict
             )
             for scope in scopes
         )
@@ -683,6 +684,8 @@ class FilePinnedMemoryBackend:
         scope: MemoryScope,
         memory_tool: str | None,
         on_read: Callable[[FileRead], None] | None,
+        *,
+        strict: bool,
     ) -> str:
         """Render one scope for the System Prompt, cut to the scope's budget."""
         path = self._path(workspace, scope)
@@ -690,6 +693,8 @@ class FilePinnedMemoryBackend:
         try:
             entries = _decode_entries(path, _read_file(path, on_read=reads.append))
         except (MemoryError, OSError) as error:
+            if strict:
+                raise MemoryError(str(error)) from error
             if _UNREADABLE_PROMPT_FILES.started(path):
                 _LOGGER.warning(
                     "Omitted unreadable Memory from the prompt (path=%s error=%s)",
