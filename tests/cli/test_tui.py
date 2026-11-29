@@ -208,7 +208,11 @@ class Server(TerminalClient):
                         "id": "session-two",
                         "agent_address": "main",
                         "title": "Two",
-                        "ssh_directory": {"host": "devbox", "path": "/shop"},
+                        "ssh_directory": {
+                            "host": "devbox",
+                            "path": "/C:/shop",
+                            "platform": "windows",
+                        },
                     },
                 ]
             }
@@ -301,7 +305,7 @@ async def test_terminal_send_stream_navigation_and_detach() -> None:
         await pilot.press("ctrl+p")
         await pilot.pause()
         assert isinstance(app.screen, Picker)
-        assert "devbox:/shop" in app.screen.choices[1][0]
+        assert "devbox:C:/shop" in app.screen.choices[1][0]
         await pilot.press("down", "enter")
         await pilot.pause()
         assert app.conversation.session == "session-two"

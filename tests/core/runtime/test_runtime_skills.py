@@ -794,3 +794,75 @@ async def test_ssh_project_inventory_survives_restart_without_dialling_or_exposi
         assert "/repo/.agents/skills/ship/SKILL.md" in files.reads
     finally:
         await second.aclose()
+
+
+def test_ssh_skill_availability_follows_each_package_host_and_manager_uses_its_last_scan(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import Iterable
+    from contextlib import nullcontext
+
+    from core.computers.ssh import SshDirectory
+    from core.skills import runtime as skill_runtime
+    from core.skills._ssh_requirements import SshRequirements
+    from core.skills.requirements import RequirementCheck, SkillRequirements
+    from tests.core.projects.ssh_repository_support import Files
+
+    def document(name: str, requirements: str) -> bytes:
+        return (
+            f"---\nname: {name}\ndescription: Check {name}\nmetadata:\n"
+            f"  vbot:\n    requirements: {requirements}\n---\nInstructions"
+        ).encode()
+
+    local_root = runtime.global_skills_dir / "local-dep"
+    local_root.mkdir(parents=True, exist_ok=True)
+    (local_root / "SKILL.md").write_bytes(document("local-dep", "{env: PATH}"))
+    runtime.reload_skills()
+    remote_files = Files()
+    prefix = ".agents/skills/"
+    remote_files.files[prefix + "remote/SKILL.md"] = document(
+        "remote", "{all: [{binary: remote-only}, {skill: local-dep}], optional: [{env: PATH}]}"
+    )
+    remote_files.files[prefix + "denied/SKILL.md"] = document("denied", "{env: PATH}")
+    target = SshDirectory("work", "/repo")
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(remote_files))
+    verified = SshRequirements(
+        frozenset({RequirementCheck("binary", "remote-only")}),
+        frozenset({RequirementCheck("env", "PATH")}),
+    )
+    calls = []
+
+    def probe(
+        directory: SshDirectory, requirements: Iterable[SkillRequirements]
+    ) -> SshRequirements:
+        assert directory == target
+        assert list(requirements)
+        calls.append(directory)
+        return verified
+
+    monkeypatch.setattr(skill_runtime, "probe_requirements", probe)
+    project = runtime.projects.create("p", "Remote", "/repo", ssh_directory=target)
+    runtime.refresh_project_skills(project)
+    for agent in (None, "main"):
+        registry = runtime.skills_for("p", agent)
+        available = registry.availability_for("remote", ["*"])
+        assert available.state == "available"
+        assert available.optional_missing == (
+            "missing environment variable 'PATH' on the SSH host",
+        )
+        assert registry.availability_for("denied", ["*"]).state == "unavailable"
+    manager = {
+        entry["name"]: entry
+        for entry in runtime.skill_inventory()["skills"]
+        if entry["project_id"] == "p"
+    }
+    assert manager["remote"]["status"] == "available"
+    assert manager["denied"]["status"] == "unavailable"
+    assert calls == [target]
+    verified = SshRequirements()
+    runtime.refresh_project_skills(runtime.projects.get("p"))
+    missing = runtime.skills_for("p", "main").availability_for("denied", ["*"])
+    assert missing.missing == ("could not verify environment variable 'PATH' on the SSH host",)
+    assert (
+        runtime.skills_for(None, "main").availability_for("local-dep", ["*"]).state == "available"
+    )

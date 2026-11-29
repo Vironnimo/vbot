@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from core.extensions._api import (
@@ -1158,7 +1158,7 @@ class ExtensionRegistry:
         *,
         command: str,
         shell: str,
-        cwd: Path,
+        cwd: Path | PurePosixPath,
         environment: Mapping[str, str],
     ) -> bool:
         """Review one final prepared invocation before Secrets or execution."""

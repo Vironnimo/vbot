@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from core.runs import RunExecutionOwner
@@ -155,7 +155,8 @@ class CommandReport:
     pid: int
     command: str
     description: str | None
-    workdir: Path
+    # A local Path or a lexical path in the remote host's own filesystem dialect.
+    workdir: PurePath
     # The command ended: its shell exited - on its own, stopped by vBot or killed
     # from outside - and every process it left running ended or went quiet.
     ended: bool

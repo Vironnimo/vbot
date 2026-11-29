@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.skills._availability import RequirementEvaluator
+from core.skills._ssh_requirements import UNCHECKED, SshRequirements
 from core.skills.policy import SkillPackageRef
 from core.skills.requirements import (
     RequirementParseError,
@@ -296,6 +297,7 @@ class SkillRegistry:
     ) -> None:
         self._skills = skills
         self._selection_ceiling: frozenset[str] | None = None
+        self._ssh_requirements: dict[Path, SshRequirements] = {}
         self._environment_source: SkillRegistry | None = None
         self._diagnostics = list(diagnostics or [])
         self._environment = _requirement_environment(
@@ -400,6 +402,7 @@ class SkillRegistry:
         """Whether replacing this registry would leave its complete catalog unchanged."""
         return (
             self._skills == other._skills
+            and self._ssh_requirements == other._ssh_requirements
             and self._diagnostics == other._diagnostics
             and (self._environment_source or self)._environment
             == (other._environment_source or other)._environment
@@ -424,8 +427,11 @@ class SkillRegistry:
         self._environment = _requirement_environment(environment)
         self._environment_source = None
 
-    def bind_ssh_resources(self, snapshot: Path, directory: SshDirectory) -> None:
+    def bind_ssh_resources(
+        self, snapshot: Path, directory: SshDirectory, facts: SshRequirements = UNCHECKED
+    ) -> None:
         """Use executable remote paths and stable package references for SSH Skills."""
+        self._ssh_requirements[snapshot] = facts
         for name, skill in self._skills.items():
             if not skill.path.is_relative_to(snapshot):
                 continue
@@ -535,7 +541,10 @@ class SkillRegistry:
     def _requirement_evaluator(self, allowed_names: set[str]) -> RequirementEvaluator:
         environment = (self._environment_source or self)._environment
         return RequirementEvaluator(
-            self._skills, allowed_names, lambda name: environment.get(_environment_key(name))
+            self._skills,
+            allowed_names,
+            lambda name: environment.get(_environment_key(name)),
+            self._ssh_requirements,
         )
 
     def _allowed_names(self, allowed_skills: Sequence[str] | None) -> set[str]:

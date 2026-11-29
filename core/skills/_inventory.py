@@ -339,6 +339,19 @@ class SkillInventory:
             origins=merged_origins,
             scan=scan,
         )
+        bundles = {
+            project.project_id: self._owner._build_project_skill_bundle(
+                project.project_id, project=project, scan=scan, probe_ssh=False
+            )
+            for project in projects
+        }
+        for project in projects:
+            if project.ssh_directory is not None:
+                merged.bind_ssh_resources(
+                    project.repository_root(),
+                    project.ssh_directory,
+                    bundles[project.project_id].ssh_requirements,
+                )
         global_root = scan.resolve(self._owner.global_skills_dir)
         records = self._home_records(agents)
         skills: list[dict[str, Any]] = []
@@ -414,12 +427,6 @@ class SkillInventory:
                 }
             )
         projects_by_id = {project.project_id: project for project in projects}
-        bundles = {
-            project.project_id: self._owner._build_project_skill_bundle(
-                project.project_id, project=project, scan=scan
-            )
-            for project in projects
-        }
         project_pools = [
             self._project_skill_access(project, package_ids, bundles[project.project_id])
             for project in sorted(

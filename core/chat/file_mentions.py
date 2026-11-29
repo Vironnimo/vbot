@@ -180,7 +180,9 @@ def resolve_mention_root(
     return default_workspace_dir(runtime.storage.data_dir, agent_id)
 
 
-async def _run_ssh_listing[T](listing: Callable[..., T], root: SshDirectory, *args: str) -> T:
+async def _run_ssh_listing[T](
+    listing: Callable[..., T], root: SshDirectory, *args: str | bool
+) -> T:
     deadline = time.monotonic() + MENTION_FILE_LIST_TIMEOUT_SECONDS
     async with asyncio.timeout(MENTION_FILE_LIST_TIMEOUT_SECONDS) as admission:
 
@@ -197,7 +199,7 @@ async def _run_ssh_listing[T](listing: Callable[..., T], root: SshDirectory, *ar
             raise
 
 
-async def list_mention_files(root: Path | SshDirectory) -> MentionIndex:
+async def list_mention_files(root: Path | SshDirectory, *, ssh_draft: bool = False) -> MentionIndex:
     """Index the files and directories under ``root`` for the ``@`` picker.
 
     The index stops at ``MENTION_FILE_LIST_LIMIT`` files or after
@@ -208,7 +210,7 @@ async def list_mention_files(root: Path | SshDirectory) -> MentionIndex:
         from core.chat._ssh_file_picker import list_index
 
         try:
-            return await _run_ssh_listing(list_index, root)
+            return await _run_ssh_listing(list_index, root, ssh_draft)
         except TimeoutError:
             return MentionIndex((), (), True)
         except (ValueError, OSError) as error:
@@ -216,7 +218,9 @@ async def list_mention_files(root: Path | SshDirectory) -> MentionIndex:
     return await _LISTING_WORKERS.run(_index, root)
 
 
-async def list_mention_directory(root: Path | SshDirectory, directory: str) -> MentionDirectory:
+async def list_mention_directory(
+    root: Path | SshDirectory, directory: str, *, ssh_draft: bool = False
+) -> MentionDirectory:
     """List the direct entries of ``directory`` under ``root`` for the ``@`` picker.
 
     ``directory`` is relative to ``root`` (``""`` is the root) and must stay inside
@@ -231,7 +235,7 @@ async def list_mention_directory(root: Path | SshDirectory, directory: str) -> M
         from core.chat._ssh_file_picker import list_entries
 
         try:
-            return await _run_ssh_listing(list_entries, root, directory)
+            return await _run_ssh_listing(list_entries, root, directory, ssh_draft)
         except TimeoutError as error:
             raise DirectoryListingError(
                 "timeout", "The SSH directory listing timed out."
@@ -356,15 +360,15 @@ def expand_file_mentions(
         [TextBlock(type="text", text=content)] if isinstance(content, str) else list(content)
     )
     if isinstance(root, SshDirectory):
-        from core.chat._ssh_file_picker import snapshot
+        from core.chat._ssh_file_picker import _PickerRoot, snapshot
 
         try:
             with root.sftp() as client:
-                base = client.realpath(root.path)
-                if not stat.S_ISDIR(client.stat(base).mode):
+                anchor = _PickerRoot(client, root, draft=False)
+                if not stat.S_ISDIR(client.stat(anchor.path).mode):
                     raise ChatError("The SSH working directory is unavailable.")
                 for mention in unique_mentions:
-                    block, captured = snapshot(root, base, client, mention)
+                    block, captured = snapshot(anchor, mention)
                     blocks.append(block)
                     if captured is not None:
                         record_mention_reads(file_state, generation_id, (captured,))

@@ -2,7 +2,7 @@
 
 Each answer belongs to the Agent invocation the server is serving. Sampling uses
 that Agent's configured Model with only the context the server supplied, never
-Session history or other connections; roots are the invocation's work directory;
+Session history or other connections; roots are the invocation's server directory;
 elicitation becomes a pending input of the invocation's Session. Without an
 invocation, sampling is refused and the roots are empty.
 
@@ -216,7 +216,11 @@ class ServerRequests:
     async def roots(self, context: Any) -> Any:
         roots = []
         invocation = self._invocation()
-        if invocation is not None and self._config().get("roots") == "workspace":
+        if (
+            invocation is not None
+            and invocation.ssh_directory is None
+            and self._config().get("roots") == "workspace"
+        ):
             cwd = Path(invocation.effective_cwd)
             # A hint, not a limit: MCP servers act outside the Permission Rules, but a
             # restricted Session announces its working directory only where it may read.

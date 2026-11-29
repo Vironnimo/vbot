@@ -29,6 +29,7 @@ from mcp.server import Server
 from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler, ResourceUpdated
 from mcp.shared.exceptions import MCPDeprecationWarning
 
+from core.computers.ssh import SshDirectory
 from core.extensions.operations import PENDING_INPUTS_RESOURCE
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.secrets.agent_secrets import AgentSecrets
@@ -1288,7 +1289,9 @@ async def test_unanswered_server_requests_expire_but_a_sign_in_keeps_its_own_dea
     "transport, keys, expected, refused",
     [
         # The transport carries each call into its server requests.
-        pytest.param("memory", ["a", "b"], {"a": ["a"], "b": ["b"]}, "", id="carried"),
+        pytest.param(
+            "memory", ["a", "b", "ssh"], {"a": ["a"], "b": ["b"], "ssh": []}, "", id="carried"
+        ),
         # A stream does not; a server request belongs to the only call in flight ...
         pytest.param("stream", ["a"], {"a": ["a"]}, "", id="only-call"),
         # ... and to no Agent while several run.
@@ -1345,7 +1348,12 @@ async def test_calls_run_concurrently_and_server_requests_belong_to_their_call(
             runner.invoke(
                 "tools/call",
                 {"name": "roots", "arguments": {"key": key}},
-                replace(context(host), cwd=tmp_path / key, permissions=permissions),
+                replace(
+                    context(host),
+                    cwd=tmp_path / key,
+                    permissions=permissions,
+                    ssh_directory=SshDirectory("repo-host", "/work") if key == "ssh" else None,
+                ),
             )
         )
         for key in keys

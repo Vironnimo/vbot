@@ -112,14 +112,22 @@ class SshPipe:
             return SshError("The SSH host refused the connection.")
         return SshError("The SSH connection ended before the operation completed.")
 
+    def wait_for_eof(self) -> None:
+        self.close()
+        if not self._expired.is_set():
+            with suppress(subprocess.TimeoutExpired):
+                self.process.wait(timeout=1)
+
     def finish(self) -> None:
-        self._timer.cancel()
-        self._stop_drain.set()
         try:
+            if self.process.poll() is not None:
+                return
             with suppress(ProcessLookupError):
                 self.process.kill()
             self.process.wait()
         finally:
+            self._timer.cancel()
+            self._stop_drain.set()
             self.close()
             self.reader.close()
             self._drain.join(timeout=0.5)
@@ -144,7 +152,11 @@ def open_ssh(argv: list[str], *, timeout: float) -> Iterator[SshPipe]:
         startup.pop_all()
     try:
         yield channel
-    finally:
+    except BaseException:
+        with suppress(Exception):
+            channel.finish()
+        raise
+    else:
         channel.finish()
 
 

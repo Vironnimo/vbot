@@ -1,3 +1,4 @@
+import { sshLocation } from '$lib/computers.svelte.js';
 import { t } from '$lib/i18n.js';
 import { needsRePoint } from '$lib/projectsView.js';
 import { formatMoment } from '$lib/timeText.js';
@@ -17,8 +18,7 @@ export function formatLabel(formatKey) {
 }
 
 export function projectLocation(project) {
-  const remote = project?.ssh_directory;
-  return remote ? `${remote.host}:${remote.path}` : project?.cwd || '';
+  return sshLocation(project?.ssh_directory) || project?.cwd || '';
 }
 
 /**

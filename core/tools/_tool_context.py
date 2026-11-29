@@ -200,7 +200,7 @@ ToolCallCancelRegistrar = Callable[[str, ToolCancelCallback], None]
 ToolCallCancelCheck = Callable[[str], bool]
 ToolNoteHook = Callable[[str], None]
 ToolApprovalHook = Callable[
-    ["ToolContext", str, Sequence[ApprovalRequirement], JsonObject, Path | None],
+    ["ToolContext", str, Sequence[ApprovalRequirement], JsonObject, Path | PurePosixPath | None],
     Awaitable[ApprovalAnswer],
 ]
 ToolApprovalRefreshHook = Callable[[bool], Awaitable[tuple[PermissionBoundary, JsonObject]]]
@@ -487,10 +487,10 @@ class ToolContext:
         """Ask for this prepared invocation, without holding execution slots."""
         if self.approval_hook is None or self.is_cancelled():
             return False
-        invocation = self._approval_identity(arguments, cwd)
+        invocation, display_cwd = self._approval_invocation(arguments, cwd)
         object.__setattr__(self, "_approval_waited", True)
         waiting = asyncio.ensure_future(
-            self.approval_hook(self, reason, requirements, arguments, cwd)
+            self.approval_hook(self, reason, requirements, arguments, display_cwd)
         )
         # The wrapper includes slot reacquisition; stopping the Tool must also
         # interrupt that wait after the approval Future has already settled.
@@ -535,26 +535,31 @@ class ToolContext:
 
     def invocation_approved(self, arguments: JsonObject, *, cwd: Path | None = None) -> bool:
         """Whether the operator approved this exact invocation in this Tool call."""
-        return self._approval_identity(arguments, cwd) in self._approved_invocations
+        invocation, _ = self._approval_invocation(arguments, cwd)
+        return invocation in self._approved_invocations
 
-    def _approval_identity(self, arguments: JsonObject, cwd: Path | None) -> str:
-        if cwd is None:
-            working_directory = None
-        elif self.ssh_directory and self.tool_name in {"bash", "terminal"}:
-            working_directory = self.ssh_directory.resolve(arguments.get("workdir") or ".")
+    def _approval_invocation(
+        self, arguments: JsonObject, cwd: Path | None
+    ) -> tuple[str, Path | PurePosixPath | None]:
+        display_cwd: Path | PurePosixPath | None = cwd
+        if (
+            self.ssh_directory is not None
+            and self.tool_name in {"bash", "terminal"}
+            and (cwd is not None or isinstance(arguments.get("workdir"), str))
+        ):
+            # The shell reviewer supplies the expanded SSH workdir in the arguments.
+            # An SSH path stays in the target's dialect even on a Windows server.
+            display_cwd = PurePosixPath(self.ssh_directory.resolve(arguments.get("workdir") or "."))
+            directory: str | None = display_cwd.as_posix()
         else:
-            working_directory = str(cwd.resolve())
-        return json.dumps(
-            [
-                self.tool_name,
-                arguments,
-                working_directory,
-                self.permission_access.computer_id,
-            ],
+            directory = str(cwd.resolve()) if cwd is not None else None
+        identity = json.dumps(
+            [self.tool_name, arguments, directory, self.permission_access.computer_id],
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         )
+        return identity, display_cwd
 
     def mask_prepared_secrets[T](self, value: T, *, include_keys: bool = False) -> T:
         """Mask exact values prepared for this call, including short values and TOTP."""
@@ -614,8 +619,8 @@ class ToolContext:
             self.authority_recheck()
         # A Tool round can outlive its SSH Project binding or Full Access grant.
         # This also runs on worker admission and for each programmatic child call.
-        force_refresh = force_refresh or self._approval_waited or self.ssh_directory is not None
-        if not self._permission_rechecks and not force_refresh:
+        force_refresh = force_refresh or self._approval_waited
+        if not self._permission_rechecks and not force_refresh and self.ssh_directory is None:
             return
         if self.approval_refresh_hook is not None:
             boundary, execution = await self.approval_refresh_hook(force_refresh)
@@ -687,7 +692,8 @@ class ToolContext:
         """Refuse server-only path consumers before they interpret a remote path locally."""
         if self.ssh_directory is not None:
             raise ToolContractError(
-                f"{self.tool_name} cannot use files on the SSH host {self.ssh_directory.host}."
+                f"{self.model_tool_name()} cannot open files on {self.ssh_directory.host}. "
+                "No file was opened. Use this Tool in a Session with a server working directory."
             )
 
     def path_target(self, path: str | Path, *, access: PathResolveAccess) -> Path:

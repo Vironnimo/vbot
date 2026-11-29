@@ -10,6 +10,7 @@ Unicode output.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import errno
@@ -29,10 +30,11 @@ import pytest
 import pytest_asyncio
 
 from core.computers.ssh import SshDirectory, ssh_client_cwd
+from core.database import write_bootstrap_marker
 from core.permissions import PermissionBoundary
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress
 from core.storage.temp_files import TemporaryFileManager
 from core.subagents import SubAgentState
 from core.tools import _command_decoding as command_decoding_module
@@ -78,6 +80,7 @@ from tests.core.tools.command_manager_helpers import (
     OWNER,
     FakeLauncher,
     FakeSink,
+    command_harness,
 )
 from tests.core.tools.shell_test_support import (
     COMPANIONS,
@@ -113,6 +116,13 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
             shell.registry,
             dataclasses.replace(context, ssh_directory=ssh),
             {"command": "build", "workdir": "project:local"},
+            [SHELL_TOOL_NAME],
+        )
+        assert invalid["error"]["message"].startswith(f"{ssh.shell_name} was not run:")
+        invalid = await dispatch_as_executor(
+            shell.registry,
+            dataclasses.replace(context, ssh_directory=ssh),
+            {"command": "build", "workdir": "ssh://other/directory"},
             [SHELL_TOOL_NAME],
         )
         assert invalid["error"]["message"].startswith(f"{ssh.shell_name} was not run:")
@@ -161,12 +171,93 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
 
     with ssh_work_scope(False):
         blocked = await shell.call({"command": "must not start"})
-    assert blocked["error"]["code"] == "command_not_started"
+        unavailable = await shell.call({"command": "must not start", "workdir": "~/src"})
+    assert unavailable["error"]["code"] == blocked["error"]["code"] == "command_not_started"
+    assert unavailable["error"]["message"].startswith(f"{target.shell_name} was not run:")
     assert report.exit_code == 255
     assert len(shell.launcher.processes) == 1
     refused = await shell.call({"command": "ignored", "env_keys": ["API_TOKEN"]})
     assert not refused["ok"]
     assert len(shell.launcher.processes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "home", "argument", "expected", "stored"),
+    [
+        (SshDirectory("build", "/srv"), "/home/dev", r"~/a\b", r"/home/dev/a\b", r"/home/dev/a\b"),
+        (
+            SshDirectory("build", "C:/src", "windows"),
+            "/D:/Users/dev",
+            "~/new",
+            "/D:/Users/dev/new",
+            "D:/Users/dev/new",
+        ),
+    ],
+    ids=["posix-literal-backslash", "windows-drive"],
+)
+async def test_ssh_home_workdir_survives_review_launch_and_checkpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: SshDirectory,
+    home: str,
+    argument: str,
+    expected: str,
+    stored: str,
+) -> None:
+    homes = []
+
+    def realpath(path: str) -> str:
+        homes.append(path)
+        return home
+
+    monkeypatch.setattr(
+        SshDirectory,
+        "sftp",
+        lambda _self: contextlib.nullcontext(SimpleNamespace(realpath=realpath)),
+    )
+    reviewed = []
+
+    async def review(_context: ToolContext, _arguments: JsonObject, **prepared: Any) -> bool:
+        reviewed.append(prepared["cwd"].as_posix())
+        return True
+
+    data_dir = tmp_path / "sessions"
+    write_bootstrap_marker(data_dir)
+    with contextlib.closing(ChatSessionManager(data_dir)) as sessions:
+        sessions.create(OWNER.agent_id, OWNER.session_id, OWNER.project_id)
+        async with command_harness(tmp_path, checkpoint_store=sessions) as commands:
+            harness = Shell(commands, review_shell=review)
+            worked: list[Any] = []
+            context = dataclasses.replace(
+                harness.context(),
+                ssh_directory=target,
+                worked_paths_hook=lambda _call, paths: worked.extend(paths),
+            )
+            args = {"command": "build", "workdir": argument, "run_in_background": True}
+            result = await dispatch_as_executor(harness.registry, context, args, [SHELL_TOOL_NAME])
+            command_id = data(result)["command_id"]
+            context._commit_worked_paths()
+            assert worked == [(target.host, expected)] and reviewed == [expected]
+            assert homes == ["."]
+            assert sessions.background_command_read()[0]["checkpoint"]["workdir"] == stored
+            request = harness.launcher.requests[0]
+            if request is not None:
+                lines = request.splitlines()
+                assert base64.b64decode(lines[2]).decode() == stored
+                harness.launcher.processes[0].exit(int(lines[1]) + 1)
+            else:
+                assert harness.launcher.argv[0] == target.shell_argv("build", cwd=expected)
+                harness.launcher.processes[0].exit(0)
+            await commands.finish(command_id)
+
+        async with command_harness(tmp_path, checkpoint_store=sessions) as restored:
+            await restored.manager.wait_recovered()
+            report = restored.manager.report(command_id)
+            assert report.workdir.as_posix() == stored
+            if target.platform == "windows":
+                problem = shell_results.not_run_problem(report)
+                assert problem and f"enter {stored} on {target.host}" in problem[0]
 
 
 @pytest.mark.asyncio
@@ -177,8 +268,10 @@ async def test_ssh_command_submitted_before_access_changed_withholds_output(
     target = SshDirectory("devbox", "/srv/remote")
     execution = {"computer_id": target.computer_id, "allowed_computer_ids": [target.computer_id]}
     changed = False
+    refreshes: list[bool] = []
 
-    async def refresh(_force: bool) -> tuple[PermissionBoundary, JsonObject]:
+    async def refresh(force: bool) -> tuple[PermissionBoundary, JsonObject]:
+        refreshes.append(force)
         if changed and change_target:
             return PermissionBoundary.UNRESTRICTED, {**execution, "computer_id": "another"}
         return (
@@ -191,8 +284,18 @@ async def test_ssh_command_submitted_before_access_changed_withholds_output(
     monkeypatch.setattr(shell, "context", lambda: context)
     call = shell.call({"command": "build"})
     process = await shell.started()
+    for line in ("first", "second", "third"):
+        count = len(refreshes)
+        process.write(f"{line}\n")
+        await shell.commands.advance(0.5)
+        await eventually(lambda line=line: line in str(shell.live_output))
+        assert refreshes[count:] == [False]
     changed = True
+    count = len(refreshes)
     process.write("private result\n")
+    await shell.commands.advance(0.5)
+    await eventually(lambda: len(refreshes) > count)
+    assert "private result" not in str(shell.live_output)
     process.exit(0)
     result = await shell.returned(call)
     assert result["error"]["code"] == "command_output_withheld"

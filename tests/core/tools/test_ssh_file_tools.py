@@ -106,6 +106,66 @@ class _Host:
 
 
 @pytest.mark.asyncio
+async def test_ssh_listing_resolves_each_symlink_once_and_reports_lost_connections(
+    tmp_path, monkeypatch
+):
+    directory = SshDirectory("devbox", "/repo")
+    host = _Host(directory)
+    host.files["/repo/file"] = b"abc"
+    host.dirs.add("/repo/sub")
+    host.links.update(
+        {
+            "/repo/doc": "file",
+            "/repo/dir": "sub",
+            "/repo/dangling": "missing",
+            "/repo/loop": "loop",
+            "/repo/opaque": "file",
+        }
+    )
+
+    def target_stat(name, *, follow_symlinks=True):
+        if name == "/repo/opaque" and follow_symlinks:
+            # SSH_FX_FAILURE can reach the caller as OSError with no errno.
+            raise OSError("Failure")
+        return host.stat(name, follow_symlinks=follow_symlinks)
+
+    host.client.stat.side_effect = target_stat
+    host.client.listdir_attr.side_effect = lambda _: [
+        (name, host.stat("/repo/" + name, follow_symlinks=False))
+        for name in ("file", "doc", "dir", "dangling", "loop", "opaque")
+    ]
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(host.client))
+    tools = registry(read=True)
+    result = await call(tmp_path, {"path": "."}, tools=tools, name="read", ssh_directory=directory)
+    assert result["ok"], result
+    assert result["data"]["content"].splitlines()[1:] == [
+        "dangling",
+        "dir/",
+        "doc  3 B",
+        "file  3 B",
+        "loop",
+        "opaque",
+    ]
+    target_stats = [
+        args[0]
+        for args, kwargs in host.client.stat.call_args_list
+        if args[0] in host.links and kwargs.get("follow_symlinks", True)
+    ]
+    assert sorted(target_stats) == sorted(host.links)
+
+    def disconnect(name, *, follow_symlinks=True):
+        if name == "/repo/doc":
+            raise SshError("SFTP connection lost during stat")
+        return host.stat(name, follow_symlinks=follow_symlinks)
+
+    host.client.stat.side_effect = disconnect
+    failed = await call(tmp_path, {"path": "."}, tools=tools, name="read", ssh_directory=directory)
+    assert not failed["ok"] and failed["data"] is None
+    assert failed["error"]["code"] == "file_read_error"
+    assert "SFTP connection lost during stat" in failed["error"]["message"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("platform", ["linux", "windows"])
 async def test_ssh_file_tools_share_remote_content_and_host_scoped_read_authority(
     tmp_path, monkeypatch, platform

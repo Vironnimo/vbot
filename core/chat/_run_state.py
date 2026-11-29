@@ -983,31 +983,40 @@ async def refresh_run_permissions(
         if live_directory != remote:
             raise ChatError("The SSH working directory changed during this Run. Start a new Run.")
 
-    if check_target:
+    # A Team Agent may have to read its remote policy inputs during this check.
+    # Confirm its current target and inherited Computer grant before that read.
+    if remote is not None and current.address.project_id is not None:
         await check_directory()
-    if metadata is None:
-        metadata = await dependencies.sessions.get_metadata_async(context.session.address)
-    context.execution = working_directory_execution(metadata.get("execution"), remote)
-    if not (force or await current.changed(dependencies)):
-        return False
-    with ssh_work_scope(remote if remote is not None else False):
-        rebuilt = await live_run_permission_boundary(
-            dependencies,
-            context.run,
-            partial(resolve_run_agent, dependencies, context.run, context.request),
-            generation_id=context.session_snapshot.cursor.generation_id,
-            address=current.address,
-            project_root=current.project_root,
-            skill_registry=context.skill_registry,
-            sources=current.inputs.sources,
-            ssh_work=remote is not None,
+        working_directory_execution(
+            await dependencies.sessions.metadata_value_async(context.session.address, "execution"),
+            remote,
         )
-    if check_target:
+    require_ssh_work(remote)
+    rebuilt = None
+    with ssh_work_scope(remote if remote is not None else False):
+        if force or await current.changed(dependencies):
+            rebuilt = await live_run_permission_boundary(
+                dependencies,
+                context.run,
+                partial(resolve_run_agent, dependencies, context.run, context.request),
+                generation_id=context.session_snapshot.cursor.generation_id,
+                address=current.address,
+                project_root=current.project_root,
+                skill_registry=context.skill_registry,
+                sources=current.inputs.sources,
+                ssh_work=remote is not None,
+            )
+    if check_target or (rebuilt is not None and context.run.working_project_id is not None):
         await check_directory()
+    if metadata is None or check_target:
         latest = await dependencies.sessions.metadata_value_async(
             context.session.address, "execution"
         )
-        context.execution = working_directory_execution(latest, remote)
+    else:
+        latest = metadata.get("execution")
+    context.execution = working_directory_execution(latest, remote)
+    if rebuilt is None:
+        return False
     context.permission_sources = rebuilt
     context.permissions = rebuilt.boundary
     return True

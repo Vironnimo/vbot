@@ -16,7 +16,9 @@ the Run rebuilds it.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import stat
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -42,6 +44,7 @@ from core.permissions import (
     PermissionRules,
     ScopedArtifactReads,
 )
+from core.projects._ssh_repository import ssh_rule_sources_changed
 from core.prompts import (
     BLOCK_KIND_DATA,
     BLOCK_OWNER_ALWAYS,
@@ -315,20 +318,28 @@ async def _session_overrides(
         raise ChatError(_INVALID_CEILING) from error
 
 
-# A rule source file's state: (modification time, size), or None when missing.
-_Stamp = tuple[int, int] | None
+# SSH authority also verifies the contents of the two local configuration documents.
+_Stamp = tuple[int, int, bytes | None] | None
 
 
-def _stamps(paths: Sequence[Path]) -> tuple[_Stamp, ...]:
+def _stamps(paths: Sequence[Path], verify_documents: bool = False) -> tuple[_Stamp, ...]:
     """Blocking: the state of each rule source file."""
     stamps: list[_Stamp] = []
-    for path in paths:
+    for index, path in enumerate(paths):
         try:
             status = os.stat(path)
+        except FileNotFoundError:
+            stamps.append(None)
         except OSError:
+            if verify_documents:
+                raise
             stamps.append(None)
         else:
-            stamps.append((status.st_mtime_ns, status.st_size))
+            digest = None
+            if verify_documents and index < 2 and stat.S_ISREG(status.st_mode):
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").digest()
+            stamps.append((status.st_mtime_ns, status.st_size, digest))
     return tuple(stamps)
 
 
@@ -339,6 +350,7 @@ class PermissionInputs:
     sources: tuple[Path, ...]
     stamps: tuple[_Stamp, ...]
     overrides: AgentOverrides
+    verify_documents: bool = False
 
     def matches(self, other: PermissionInputs) -> bool:
         """Only the Session overrides governing permissions affect a live boundary."""
@@ -351,6 +363,14 @@ class PermissionInputs:
             and self.overrides.permission_grants == other.overrides.permission_grants
             and self.overrides.read_folders == other.overrides.read_folders
         )
+
+    async def is_current(self, dependencies: ChatLoopDependencies, address: SessionAddress) -> bool:
+        if await ssh_rule_sources_changed(self.sources):
+            return False
+        latest = await self.read(
+            dependencies, address, self.sources, verify_documents=self.verify_documents
+        )
+        return self.matches(latest)
 
     @staticmethod
     def files(
@@ -370,12 +390,14 @@ class PermissionInputs:
         dependencies: ChatLoopDependencies,
         address: SessionAddress,
         sources: tuple[Path, ...] = (),
+        *,
+        verify_documents: bool = False,
     ) -> PermissionInputs:
         if not sources:
             sources = cls.files(Path(dependencies.storage.data_dir), address)
         overrides = await _session_overrides(dependencies, address)
-        stamps = await _CHAT_TRANSFORM_WORKERS.run(_stamps, sources)
-        return cls(sources, stamps, overrides)
+        stamps = await _CHAT_TRANSFORM_WORKERS.run(_stamps, sources, verify_documents)
+        return cls(sources, stamps, overrides, verify_documents)
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,8 +423,10 @@ class RunPermissions:
         """Whether a rule source or the Session's stored rules may have changed since the build."""
         if documents_written() != self.documents:
             return True
-        latest = await PermissionInputs.read(dependencies, self.address, self.inputs.sources)
-        return not self.inputs.matches(latest)
+        return (
+            not await self.inputs.is_current(dependencies, self.address)
+            or documents_written() != self.documents
+        )
 
 
 async def run_permission_boundary(
@@ -415,6 +439,7 @@ async def run_permission_boundary(
     address: SessionAddress,
     project_root: Path | None,
     skill_registry: SkillRegistry,
+    ssh_work: bool = False,
 ) -> RunPermissions:
     """Build the boundary of one Run: the Agent's rules plus every inherited ceiling.
 
@@ -434,13 +459,13 @@ async def run_permission_boundary(
     )
     if not permissions.restricted:
         sources = PermissionInputs.files(data_dir, address, permissions.rule_files)
-        stamps = await _CHAT_TRANSFORM_WORKERS.run(_stamps, sources)
+        stamps = await _CHAT_TRANSFORM_WORKERS.run(_stamps, sources, ssh_work)
         return RunPermissions(
             PermissionBoundary.UNRESTRICTED,
             documents,
             address,
             project_root,
-            PermissionInputs(sources, stamps, overrides),
+            PermissionInputs(sources, stamps, overrides, ssh_work),
         )
     scratch_root: Path | None = None
     scratch = dependencies.scratch_areas
@@ -495,7 +520,9 @@ async def live_run_permission_boundary(
     while True:
         if resolved is None:
             revision = documents_written()
-            before = await PermissionInputs.read(dependencies, address, sources)
+            before = await PermissionInputs.read(
+                dependencies, address, sources, verify_documents=ssh_work
+            )
             agent = await resolve_agent(session_overrides=before.overrides)
         else:
             revision, before, agent = resolved
@@ -511,6 +538,7 @@ async def live_run_permission_boundary(
             address=address,
             project_root=project_root,
             skill_registry=skill_registry,
+            ssh_work=ssh_work,
         )
         sources = permissions.inputs.sources
         # Retry when resolution discovers more rule files, an operator revokes
@@ -519,7 +547,7 @@ async def live_run_permission_boundary(
         if (
             before.matches(permissions.inputs)
             and (retried or revision == documents_written())
-            and before.matches(await PermissionInputs.read(dependencies, address, sources))
+            and await permissions.inputs.is_current(dependencies, address)
         ):
             return permissions
         retried = True

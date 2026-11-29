@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -29,7 +30,7 @@ from core.sessions import SUBAGENT_PARENT_META_KEY, SessionAddress, is_prompt_bl
 from core.skills.policy import SkillPackageRef
 from core.skills.skills import SkillMetadata, SkillRegistry
 from core.storage.layout import DataDirectoryLayout
-from core.tools import ToolContext, ToolRegistry, tool_success
+from core.tools import ToolContext, ToolNotAllowedError, ToolRegistry, tool_success
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -725,6 +726,50 @@ async def test_ssh_tool_checks_the_project_and_permissions_after_the_model_reque
     [refusal] = [m for m in history(runtime, session.id) if m.role == "tool"]
     assert json.loads(cast(str, refusal.content))["error"]["code"] == "tool_not_allowed"
     assert len(runtime.adapter.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_ssh_reuses_permissions_until_the_local_rule_contents_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime, _ = _runtime(
+        tmp_path, None, turns=[tool_turn(("stream", "stream_probe")), final("Done")]
+    )
+    target = SshDirectory("devbox", "/work")
+    session = runtime.chat_sessions.create("coder", ssh_directory=target)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text('{"rules": "a"}', encoding="utf-8")
+    timestamp = settings.stat().st_mtime_ns
+    resolve = runtime.agent_resolver.resolve_agent_async
+    resolutions = 0
+    checks: list[int] = []
+
+    async def count_resolutions(*args: Any, **kwargs: Any) -> Any:
+        nonlocal resolutions
+        resolutions += 1
+        return await resolve(*args, **kwargs)
+
+    async def stream(context: ToolContext, _arguments: Any) -> Any:
+        start = resolutions
+        for _ in range(3):
+            await context.revalidate_permissions()
+            checks.append(resolutions - start)
+        runtime.agents._agent = replace(
+            runtime.agents._agent, permission_rules=normalize_permission_rules({"write": "scratch"})
+        )
+        settings.write_text('{"rules": "b"}', encoding="utf-8")
+        os.utime(settings, ns=(timestamp, timestamp))
+        with pytest.raises(ToolNotAllowedError, match="requires Full access"):
+            await context.revalidate_permissions()
+        checks.append(resolutions - start)
+        return tool_success({})
+
+    runtime.tools.register("stream_probe", "Probe.", {"type": "object"}, stream)
+    monkeypatch.setattr(runtime.agent_resolver, "resolve_agent_async", count_resolutions)
+    with pytest.raises(ChatError, match="requires Full access"):
+        await build_chat_loop(runtime).send("coder", "Run the probe", session_id=session.id)
+    assert checks == [0, 0, 0, 1]
 
 
 @pytest.mark.asyncio

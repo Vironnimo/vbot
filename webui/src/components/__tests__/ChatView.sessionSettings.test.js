@@ -316,7 +316,7 @@ describe('ChatView Session settings', () => {
       });
 
     it('starts a one-off SSH Session without replacing the Agent default Project', async () => {
-      const sshDirectory = { host: 'devbox', path: '/srv/shop' };
+      const sshDirectory = { host: 'devbox', path: 'C:/shop' };
       rpcMock.mockImplementation(
         settingsRpcMock({
           agents: [draftAgent()],
@@ -329,16 +329,37 @@ describe('ChatView Session settings', () => {
       getSessionMock.mockResolvedValue({
         session: {
           id: 'created-ssh',
-          ssh_directory: sshDirectory,
+          ssh_directory: {
+            ...sshDirectory,
+            path: '/C:/shop',
+            platform: 'windows',
+          },
           execution: {
             computer_id: 'ssh_test',
             allowed_computer_ids: ['ssh_test'],
           },
         },
       });
-      const props = reactiveProps({ projects: PROJECTS, active: true });
+      const props = reactiveProps({
+        projects: [
+          PROJECTS[0],
+          {
+            ...PROJECTS[1],
+            ssh_directory: { host: 'build', path: '/D:', platform: 'windows' },
+          },
+        ],
+        active: true,
+      });
       await chat.mountChat(props, { ready: null });
-      await choose('Project', 'Choose SSH directory…');
+      await openPicker('Project');
+      expect(
+        listedOptions().find((option) => optionLabel(option) === 'Docs')
+          .textContent,
+      ).toContain('build:D:/');
+      listedOptions()
+        .find((option) => optionLabel(option) === 'Choose SSH directory…')
+        .click();
+      await settle();
       props.active = false;
       await waitForCondition(
         () => !document.querySelector('[role="dialog"] form'),
@@ -353,10 +374,10 @@ describe('ChatView Session settings', () => {
       flushSync();
       form.querySelector('button[type="submit"]').click();
       flushSync();
-      expect(pickerText('Project')).toBe('devbox:/srv/shop');
+      expect(pickerText('Project')).toBe('devbox:C:/shop');
       sendComposerMessage('Check this folder');
       await waitForCondition(() =>
-        readOnlyProject()?.textContent.includes('devbox:/srv/shop'),
+        readOnlyProject()?.textContent.includes('devbox:C:/shop'),
       );
       expect(document.querySelector('[data-more-changed]')).toBeNull();
       expect(rpcCalls('chat.stream')[0].new_session).toEqual({

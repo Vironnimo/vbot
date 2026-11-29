@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.attachments import AttachmentError, AttachmentTooLargeError, sniff_media_type
+from core.computers.ssh import SshError
 from core.model_tasks import SpeechError
 from core.storage.layout import DataDirectoryLayout
 from core.tools._path_suggestions import missing_file_message
@@ -166,9 +167,9 @@ def _read_file_bytes_with_limit(resolved: FileTarget, max_bytes: int) -> bytes:
     """Read at most one byte beyond a full-file consumer's input ceiling."""
     with resolved.open("rb") as handle:
         raw = handle.read(max_bytes + 1)
-    if len(raw) > max_bytes:
-        raise _FileInputTooLargeError(max_bytes)
-    return raw
+        if len(raw) > max_bytes:
+            raise _FileInputTooLargeError(max_bytes)
+        return raw
 
 
 def _attachment_input_limit(attachment_store: Any, file_size: int) -> int:
@@ -287,6 +288,8 @@ def make_read_handler(
                 return tool_failure("file_not_found", f"File not found: {arguments['path']}.")
             except ValueError as error:
                 return tool_failure("invalid_path", str(error))
+            except SshError:
+                raise  # Report the connection failure at the SSH boundary.
             except OSError as error:
                 return tool_failure(
                     "file_read_error",
@@ -715,28 +718,30 @@ def _read_video(label: str, media_type: str) -> JsonObject:
 
 @dataclass(frozen=True)
 class _RemoteEntry:
-    path: SshFile
     name: str
     mode: int
-    st_size: int
+    st_size: int | None
 
     def is_dir(self) -> bool:
-        if stat.S_ISLNK(self.mode):
-            return stat.S_ISDIR(self.path.info().mode)
         return stat.S_ISDIR(self.mode)
 
     def stat(self) -> _RemoteEntry:
-        if stat.S_ISLNK(self.mode):
-            info = self.path.info()
-            return replace(self, mode=info.mode, st_size=info.size)
         return self
 
 
 def _list_ssh_directory(resolved: SshFile, arguments: JsonObject, label: str) -> JsonObject:
-    entries = [
-        _RemoteEntry(resolved / name, name, attributes.mode, attributes.size)
-        for name, attributes in resolved.files.client.listdir_attr(str(resolved))
-    ]
+    entries = []
+    for name, attributes in resolved.files.client.listdir_attr(str(resolved)):
+        if stat.S_ISLNK(attributes.mode):
+            try:
+                attributes = (resolved / name).info()
+            except SshError:
+                raise
+            except OSError:
+                # SFTP v3 can report a target error without a specific errno.
+                entries.append(_RemoteEntry(name, attributes.mode, None))
+                continue
+        entries.append(_RemoteEntry(name, attributes.mode, attributes.size))
     try:
         return tool_success(render_directory_listing(entries, arguments, label).data())
     except ValueError as error:

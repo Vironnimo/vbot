@@ -9,7 +9,7 @@ import shutil
 import stat
 from contextlib import nullcontext
 from pathlib import Path
-from subprocess import Popen, check_output
+from subprocess import Popen, TimeoutExpired, check_output
 from unittest.mock import MagicMock
 
 import paramiko
@@ -67,6 +67,7 @@ def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
         "user:password@dev",
         "dev\nname",
         "[::1",
+        "deadbeef%x",
         "::1]",
         "[dev]",
         "::::",
@@ -194,6 +195,7 @@ def _ssh_process_double(monkeypatch, stdout=b"", stderr=b"", code=0):
     with os.fdopen(wfd, "wb") as diagnostic:
         diagnostic.write(stderr)
     process.wait.return_value = code
+    process.poll.return_value = None
     monkeypatch.setattr(_ssh_process.subprocess, "Popen", lambda *args, **kwargs: process)
     return process
 
@@ -245,6 +247,33 @@ def _packet(kind: int, body: Message) -> bytes:
     return len(packet).to_bytes(4) + packet
 
 
+@pytest.mark.parametrize("end", ["eof", "stalled", "error"])
+def test_sftp_process_exits_on_eof_and_aborts_promptly_on_failure(monkeypatch, end) -> None:
+    process = _ssh_process_double(monkeypatch, _packet(sftp.CMD_VERSION, Message().add_int(3)))
+    waits = []
+
+    def wait(timeout=None):
+        waits.append(timeout)
+        if timeout is not None:
+            assert process.stdin.close.called
+            if end == "stalled":
+                raise TimeoutExpired("ssh", timeout)
+        process.poll.return_value = 0
+        return 0
+
+    process.wait.side_effect = wait
+    with pytest.raises(ValueError) if end == "error" else nullcontext(), open_sftp(["ssh"]):
+        if end == "error":
+            raise ValueError("read failed")
+    if end == "error":
+        assert waits == [None]
+    else:
+        assert 0 < waits[0] <= 1
+        assert waits[1:] == ([None] if end == "stalled" else [])
+    assert process.kill.call_count == (end != "eof")
+    assert process.stdout.closed and process.stderr.closed
+
+
 @pytest.mark.parametrize("failure", ["pipe", sftp.SFTP_CONNECTION_LOST, sftp.SFTP_NO_CONNECTION])
 def test_interrupted_wire_write_preserves_uncertain_outcome_without_cleanup(
     monkeypatch, failure
@@ -282,6 +311,35 @@ def _reply(*values: str) -> Message:
     return Message(bytes(message))
 
 
+@pytest.mark.parametrize("failure", ["broken_pipe", "invalid_packet"])
+@pytest.mark.parametrize("directory", [False, True])
+def test_broken_sftp_releases_open_handles_without_further_requests(
+    monkeypatch, failure, directory
+) -> None:
+    packets = _packet(sftp.CMD_VERSION, Message().add_int(3))
+    packets += _packet(sftp.CMD_HANDLE, Message().add_int(1).add_string("file"))
+    if directory:
+        packets += _packet(sftp.CMD_HANDLE, Message().add_int(2).add_string("directory"))
+    if failure == "invalid_packet":
+        packets += _packet(sftp.CMD_HANDLE, Message().add_int(3 if directory else 2))
+    process = _ssh_process_double(monkeypatch, packets)
+    with open_sftp(["ssh"]) as client:
+        with client.open_read("/file") as stream:
+            with pytest.raises(SshError):
+                if directory:
+                    client.scandir("/dir", limit=2)
+                else:
+                    stream.read(1)
+            with pytest.raises(SshError):
+                client.stat("/another-file")
+        assert stream.closed
+    sent = [call.args[0][4] for call in process.stdin.write.call_args_list]
+    expected = [sftp.CMD_OPENDIR, sftp.CMD_READDIR] if directory else [sftp.CMD_READ]
+    assert sent == [sftp.CMD_INIT, sftp.CMD_OPEN, *expected]
+    process.kill.assert_called_once()
+    process.wait.assert_called_once_with()
+
+
 def test_sftp_bounded_directory_read_closes_partial_listing() -> None:
     names = Message()
     names.add_int(3)
@@ -302,6 +360,58 @@ def test_sftp_bounded_directory_read_closes_partial_listing() -> None:
     assert [(name, info.size) for name, info in entries] == [("alpha", 3)]
     assert truncated
     assert wire._request.call_args.args == (sftp.CMD_CLOSE, b"directory")
+
+    for read_status, expected in [
+        (EOFError(), PermissionError),
+        (FileNotFoundError(), FileNotFoundError),
+    ]:
+        wire._request.side_effect = [
+            (sftp.CMD_HANDLE, _reply("directory")),
+            read_status,
+            PermissionError("close refused"),
+        ]
+        with pytest.raises(expected):
+            SftpClient(wire).scandir("/repo", limit=1)
+        assert wire._request.call_args.args == (sftp.CMD_CLOSE, b"directory")
+
+
+@pytest.mark.parametrize("mode", ["raw", "bounded", "rb", "r"])
+@pytest.mark.parametrize("read_status", [sftp.SFTP_PERMISSION_DENIED, sftp.SFTP_EOF])
+def test_sftp_read_reports_first_failure_and_closes_once(monkeypatch, mode, read_status) -> None:
+    from core.tools._ssh_files import SshFile, SshFiles
+
+    def status(request, code):
+        return _packet(
+            sftp.CMD_STATUS,
+            Message().add_int(request).add_int(code).add_string("status").add_string(""),
+        )
+
+    packets = _packet(sftp.CMD_VERSION, Message().add_int(3))
+    packets += _packet(sftp.CMD_HANDLE, Message().add_int(1).add_string("file"))
+    read_id = 2
+    if mode == "bounded":
+        attrs = paramiko.SFTPAttributes()
+        attrs.st_size = attrs.st_atime = attrs.st_mtime = 1
+        attrs.st_mode = stat.S_IFREG | 0o600
+        reply = Message().add_int(2)
+        attrs._pack(reply)  # type: ignore[attr-defined]
+        packets += _packet(sftp.CMD_ATTRS, reply)
+        read_id += 1
+    packets += status(read_id, read_status) + status(read_id + 1, sftp.SFTP_NO_SUCH_FILE)
+    process = _ssh_process_double(monkeypatch, packets)
+    expected = PermissionError if read_status == sftp.SFTP_PERMISSION_DENIED else FileNotFoundError
+    with pytest.raises(expected), open_sftp(["ssh"]) as files:
+        if mode == "bounded":
+            files.read_bytes("/file", limit=3)
+        elif mode == "raw":
+            with files.open_read("/file") as raw:
+                raw.read(3)
+        else:
+            path = SshFile(SshFiles(SshDirectory("test", "/"), files), "/file")
+            with path.open(mode) as stream:
+                stream.read(3)
+    sent = [call.args[0][4] for call in process.stdin.write.call_args_list]
+    assert sent[-2:] == [sftp.CMD_READ, sftp.CMD_CLOSE] and sent.count(sftp.CMD_CLOSE) == 1
 
 
 def test_sftp_write_observes_close_failure_and_never_replays_lost_mutation() -> None:

@@ -66,7 +66,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from core.permissions import PermissionBoundary
 from core.runs import RunExecutionOwner
@@ -384,7 +384,7 @@ class CommandManager:
         *,
         command: str,
         description: str | None,
-        cwd: Path,
+        cwd: PurePath,
         env: Mapping[str, str],
         origin_run_id: str,
         formatter: CommandReportFormatter,
@@ -402,6 +402,8 @@ class CommandManager:
 
         *argv* runs exactly, in *cwd*, with exactly *env* (the complete
         environment); *command* and *description* are what the Agent asked for.
+        For SSH, *cwd* is the remote command's path, and *ssh_client_cwd* is
+        the local directory in which the OpenSSH client starts.
         *request*, when given, is what the shell reads from stdin before it runs
         the command (``CommandLauncher.launch``): *env* is then its start
         environment, and the request carries the rest. *warm* False marks an
@@ -829,7 +831,7 @@ class CommandManager:
         *,
         command: str,
         description: str | None,
-        cwd: Path,
+        cwd: PurePath,
         env: dict[str, str],
         origin_run_id: str,
         formatter: CommandReportFormatter,
@@ -855,6 +857,8 @@ class CommandManager:
                     raise CommandNotStartedError("The Session that owned this command closed")
             try:
                 process_cwd = ssh_client_cwd if ssh_client_cwd is not None else cwd
+                if not isinstance(process_cwd, Path):
+                    raise CommandLaunchError("The SSH client needs a directory on the server.")
                 directory = await self._run_blocking(is_dir_strict, process_cwd)
             except OSError as error:
                 raise CommandLaunchError("The workdir could not be checked") from error

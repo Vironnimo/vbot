@@ -21,6 +21,15 @@ export function normalizeExecution(value) {
   };
 }
 
+export function sshLocation(directory) {
+  if (!directory) return '';
+  const path =
+    directory.platform === 'windows'
+      ? directory.path.replace(/^\/([A-Za-z]:)(?:\/|$)/, '$1/')
+      : directory.path;
+  return `${directory.host}:${path}`;
+}
+
 export function computerName(computer) {
   return (
     computer?.name ||

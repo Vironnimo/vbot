@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import weakref
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, Self, override
@@ -80,10 +81,12 @@ class Snapshot:
         temporary: TemporaryDirectory[str],
         *,
         windows_target: bool,
+        rule_sources_changed: Callable[[set[str]], bool],
     ) -> None:
         self.workspace = workspace
         self.temporary = temporary
         self.windows_target = windows_target
+        self.rule_sources_changed = rule_sources_changed
 
     def path(self) -> SnapshotPath:
         path = SnapshotPath(self.temporary.name) / "repository"

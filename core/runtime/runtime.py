@@ -10,7 +10,7 @@ import asyncio
 import os
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
 from core.agents.description import suggest_agent_description
@@ -233,7 +233,7 @@ class Runtime(RuntimeServiceGraph):
         *,
         command: str,
         shell: str,
-        cwd: Path,
+        cwd: Path | PurePosixPath,
         environment: Mapping[str, str],
     ) -> bool:
         registry = self._extensions
