@@ -11,6 +11,7 @@ import pytest
 
 from core.database import (
     APPLICATION_IDS,
+    Database,
     DatabaseUnavailableError,
     read_marker,
     write_bootstrap_marker,
@@ -122,6 +123,65 @@ def test_close_closes_every_handle_and_refuses_later_opens(databases) -> None:
     with pytest.raises(ExtensionUnavailableError):
         asyncio.run(databases.open(_identity("late_ext"), "notes", SCHEMA))
     asyncio.run(databases.release(_identity()))  # a late release stays harmless
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire", ["release", "close", "aclose"])
+async def test_cold_opens_cannot_hold_other_owners_or_shutdown(
+    databases, data_dir: Path, monkeypatch: pytest.MonkeyPatch, retire: str
+) -> None:
+    slow = _identity("slow")
+    already_open = await databases.open(slow, "current", SCHEMA)
+    loop = asyncio.get_running_loop()
+    arrived = [asyncio.Event(), asyncio.Event()]
+    release = threading.Event()
+    old_handles: dict[str, Database] = {}
+    real_open = databases_module.open_database
+
+    def opening(spec):
+        if spec.name in old_handles:
+            assert old_handles[spec.name].is_closed()
+            return real_open(spec)
+        handle = real_open(spec)
+        if spec.name.startswith("ext.slow."):
+            slot = int(spec.name[-1])
+            old_handles[spec.name] = handle
+            loop.call_soon_threadsafe(arrived[slot].set)
+            assert release.wait(5)
+        return handle
+
+    monkeypatch.setattr(databases_module, "open_database", opening)
+    cold = [asyncio.create_task(databases.open(slow, f"cold{i}", SCHEMA)) for i in range(2)]
+    replacement = databases if retire == "release" else ExtensionDatabases(data_dir)
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in arrived)), 2)
+        if retire == "release":
+            released = asyncio.create_task(databases.release(slow))
+            healthy = await asyncio.wait_for(databases.open(_identity("other"), "good", SCHEMA), 2)
+            await asyncio.wait_for(released, 2)
+            assert databases.open_databases() == (healthy,)
+        elif retire == "aclose":
+            await asyncio.wait_for(databases.aclose(), 2)
+        else:
+            databases.close()
+        assert already_open.is_closed()
+        results = await asyncio.wait_for(asyncio.gather(*cold, return_exceptions=True), 2)
+        assert all(isinstance(item, ExtensionUnavailableError) for item in results)
+        reopening = asyncio.create_task(
+            replacement.open(_identity("slow", "epoch-2"), "cold0", SCHEMA)
+        )
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        await asyncio.gather(*cold, return_exceptions=True)
+    try:
+        assert (await asyncio.wait_for(reopening, 2)).name == "ext.slow.cold0"
+        async with asyncio.timeout(2):
+            while not all(handle.is_closed() for handle in old_handles.values()):
+                await asyncio.sleep(0.001)
+    finally:
+        if replacement is not databases:
+            await replacement.aclose()
 
 
 def test_unregister_is_refused_while_open_and_releases_after_the_owner_is_released(

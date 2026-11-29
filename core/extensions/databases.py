@@ -19,8 +19,11 @@ while an Extension has it open.
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import weakref
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -41,7 +44,7 @@ from core.database import (
 from core.extensions._declarations import ExtensionUnavailableError
 from core.utils.ids import is_safe_id
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.secrets.store import SecretStore
@@ -60,6 +63,12 @@ __all__ = [
 ]
 
 _LOGGER = get_logger("extensions")
+# A restarted Runtime can inherit a data directory before a retired open
+# physically returns. Serialize only I/O on the same canonical database.
+_FILE_LOCKS: weakref.WeakValueDictionary[tuple[Path, str], threading.Lock] = (
+    weakref.WeakValueDictionary()
+)
+_FILE_LOCKS_GUARD = threading.Lock()
 
 # Extension databases are format generation 1 of the shared Extension identity;
 # an Extension evolves its schema additively and through named migrations.
@@ -155,9 +164,11 @@ class ExtensionDatabases:
         self._open: dict[str, _OpenDatabase] = {}
         self._pending: dict[str, Any] = {}
         self._unregistering: set[str] = set()
+        self._closing: set[str] = set()
         self._released: set[Any] = set()
         self._closed = False
-        self._workers = BoundedWorkerPool(name="extension-databases", max_workers=2)
+        self._workers = OwnerWorkerPools[str](name="extension-databases", max_workers=2)
+        self._open_waiters: dict[Any, set[Future[None]]] = {}
 
     def protection(self, owner: Any, store: SecretStore) -> ExtensionDataProtection:
         """Share the database lifetime so a shutdown handler can save its final result."""
@@ -167,6 +178,10 @@ class ExtensionDatabases:
                 self._require_admission(owner)
 
         return OwnerDataProtection(store, owner.name, require_current)
+
+    def _file_lock(self, name: str) -> threading.Lock:
+        with _FILE_LOCKS_GUARD:
+            return _FILE_LOCKS.setdefault((self._data_dir.absolute(), name), threading.Lock())
 
     def opener(self, owner: Any) -> ExtensionDatabaseOpener:
         """The ``host.open_database`` capability of one owner registration."""
@@ -206,14 +221,46 @@ class ExtensionDatabases:
         )
         with self._changed:
             self._require_admission(owner)
-        # Admission, opening and registration run together on a worker, so a
-        # caller cancelled mid-open never leaves an untracked handle behind.
-        return await self._workers.run(self._open_blocking, owner, spec)
+            workers = self._workers.for_owner(owner.name)
+            revoked: Future[None] = Future()
+            self._open_waiters.setdefault(owner, set()).add(revoked)
+
+        async def submit() -> Database:
+            worker = await workers.submit_guarded(None, self._open_blocking, owner, spec)
+            # The worker owns publication or disposal even after its loop exits.
+            worker.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            return await asyncio.shield(worker)
+
+        async def finish() -> Database:
+            task = asyncio.create_task(submit())
+            retired = asyncio.wrap_future(revoked)
+            try:
+                await asyncio.wait((task, retired), return_when=asyncio.FIRST_COMPLETED)
+                if revoked.done():
+                    raise ExtensionUnavailableError("Extension registration is no longer current")
+                return task.result()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                with self._changed:
+                    waiters = self._open_waiters.get(owner)
+                    if waiters is not None:
+                        waiters.discard(revoked)
+                        if not waiters:
+                            del self._open_waiters[owner]
+                retired.cancel()
+
+        return await settle_before_cancelling(finish())
 
     def _open_blocking(self, owner: Any, spec: DatabaseSpec) -> Database:
         with self._changed:
             # An open racing an operator unregister waits, then creates anew.
-            while spec.name in self._unregistering:
+            while (
+                spec.name in self._unregistering
+                or spec.name in self._closing
+                or (spec.name in self._pending and self._pending[spec.name] in self._released)
+            ):
+                self._require_admission(owner)
                 self._changed.wait()
             self._require_admission(owner)
             if spec.name in self._open or spec.name in self._pending:
@@ -223,23 +270,21 @@ class ExtensionDatabases:
                 )
             self._pending[spec.name] = owner
         try:
-            database = open_database(spec)
-        except BaseException:
+            with self._file_lock(spec.name):
+                with self._changed:
+                    self._require_admission(owner)
+                database = open_database(spec)
+                with self._changed:
+                    if not self._closed and owner not in self._released:
+                        self._open[spec.name] = _OpenDatabase(owner, database)
+                        _LOGGER.debug("Extension database opened (name=%s)", spec.name)
+                        return database
+                database.close()
+                raise ExtensionUnavailableError("Extension registration is no longer current")
+        finally:
             with self._changed:
                 del self._pending[spec.name]
                 self._changed.notify_all()
-            raise
-        with self._changed:
-            del self._pending[spec.name]
-            current = not self._closed and owner not in self._released
-            if current:
-                self._open[spec.name] = _OpenDatabase(owner, database)
-            self._changed.notify_all()
-        if not current:
-            database.close()
-            raise ExtensionUnavailableError("Extension registration is no longer current")
-        _LOGGER.debug("Extension database opened (name=%s)", spec.name)
-        return database
 
     def _require_admission(self, owner: Any) -> None:
         if self._closed or owner in self._released:
@@ -250,18 +295,20 @@ class ExtensionDatabases:
         with self._changed:
             if self._closed:
                 return
-        await self._workers.run(self._release_blocking, owner)
-
-    def _release_blocking(self, owner: Any) -> None:
-        with self._changed:
             self._released.add(owner)
-            # An open already running for this owner finishes first, then closes
-            # itself because the owner is released.
-            while owner in self._pending.values():
-                self._changed.wait()
+            for waiter in self._open_waiters.pop(owner, ()):
+                waiter.set_result(None)
             names = [name for name, entry in self._open.items() if entry.owner == owner]
             databases = [self._open.pop(name).database for name in names]
-        self._close_all(databases)
+            self._closing.update(names)
+            self._changed.notify_all()
+        if databases:
+            try:
+                await settle_before_cancelling(self._close_async(databases))
+            finally:
+                with self._changed:
+                    self._closing.difference_update(names)
+                    self._changed.notify_all()
 
     async def unregister(self, name: str) -> UnregisteredDatabase:
         """Release registered Extension database ``name`` whose Extension was removed.
@@ -275,21 +322,39 @@ class ExtensionDatabases:
         with self._changed:
             if self._closed:
                 raise DatabaseUnavailableError("Extension databases are shut down")
-        return await self._workers.run(self._unregister_blocking, name)
+            # Route only canonical Extension ids to individual pools. Let the
+            # database kernel produce its normal refusal for other targets.
+            prefix, sep, rest = name.partition(".")
+            owner_name = rest.partition(".")[0]
+            owner_name = (
+                owner_name if prefix == "ext" and sep and is_safe_id(owner_name) else "unregister"
+            )
+            workers = self._workers.for_owner(owner_name)
+        return await workers.run(self._unregister_blocking, name)
 
     def _unregister_blocking(self, name: str) -> UnregisteredDatabase:
         with self._changed:
+            if self._closed:
+                raise DatabaseUnavailableError("Extension databases are shut down")
             if name in self._unregistering:
                 raise DatabaseUnavailableError(f"the {name} database is already being unregistered")
             entry = self._open.get(name)
-            if name in self._pending or (entry is not None and not entry.database.is_closed()):
+            if (
+                name in self._pending
+                or name in self._closing
+                or (entry is not None and not entry.database.is_closed())
+            ):
                 raise DatabaseUnavailableError(
                     f"the {name} database is open by its Extension; disable the Extension "
                     "before unregistering the database"
                 )
             self._unregistering.add(name)
         try:
-            return unregister_database(self._data_dir, name)
+            with self._file_lock(name):
+                with self._changed:
+                    if self._closed:
+                        raise DatabaseUnavailableError("Extension databases are shut down")
+                return unregister_database(self._data_dir, name)
         finally:
             with self._changed:
                 self._unregistering.remove(name)
@@ -303,22 +368,36 @@ class ExtensionDatabases:
 
     def close(self) -> None:
         """Close every remaining handle and stop admitting opens (Runtime shutdown)."""
+        self._close_all(self._stop_admission())
+
+    async def aclose(self) -> None:
+        """Retire cold opens immediately and close published handles off the serving loop."""
+        await settle_before_cancelling(self._close_async(self._stop_admission()))
+
+    async def _close_async(self, databases: Sequence[Database]) -> None:
+        async def close(database: Database) -> None:
+            if not database.is_closed():
+                await self._workers.for_owner(database.name).run(self._close_all, [database])
+
+        await asyncio.gather(*(close(database) for database in databases))
+
+    def _stop_admission(self) -> list[Database]:
         with self._changed:
             self._closed = True
-            while self._pending:
-                self._changed.wait()
+            for waiters in self._open_waiters.values():
+                for waiter in waiters:
+                    waiter.set_result(None)
+            self._open_waiters.clear()
             databases = [entry.database for entry in self._open.values()]
             self._open.clear()
-        try:
-            self._close_all(databases)
-        finally:
-            self._workers.shutdown(wait=False)
+            self._changed.notify_all()
+            return databases
 
-    @staticmethod
-    def _close_all(databases: Sequence[Database]) -> None:
+    def _close_all(self, databases: Sequence[Database]) -> None:
         for database in databases:
             try:
-                database.close()
+                with self._file_lock(database.name):
+                    database.close()
             except Exception:
                 _LOGGER.exception("Extension database close failed (name=%s)", database.name)
             else:
