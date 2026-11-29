@@ -55,6 +55,9 @@ Bundled skills:
 
 ## vBot requirements metadata
 
+For a package owned by an SSH Project, `binary` and `env` conditions describe that host. An explicit Project Skill scan checks executable resolution and nonempty exported variables in batches on one Bash or PowerShell connection with a shared 15-second timeout. Each response contains presence bits only. Missing requirements and unverified checks (connection failure, malformed reply, unsupported name) remain distinct. Required checks gate activation, optional ones report diagnostics, and every `skill` dependency uses its own package's host. Server credentials and PATH do not participate in SSH Project checks. No-argument catalog reads and the global Skill manager reuse observations for the matching source snapshot without contacting other hosts.
+
+
 vBot requirements live under `metadata.vbot.requirements` (never `compatibility`):
 
 ```yaml

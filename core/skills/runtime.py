@@ -31,6 +31,7 @@ from core.skills._global_scanning import (
     load_global_skill_registry,
 )
 from core.skills._inventory import SkillInventory
+from core.skills._ssh_requirements import UNCHECKED, SshRequirements, probe_requirements
 from core.skills.authoring import (
     ArchivedSkill,
     SkillAuthoringService,
@@ -63,6 +64,7 @@ class _ProjectSkillBundle:
     names: frozenset[str]
     # The Project record the bundle was built from, Sources included.
     project: Project
+    ssh_requirements: SshRequirements = UNCHECKED
 
     def matches_configuration(self, project: Project) -> bool:
         """Whether the current record still resolves the same Skill roots and grants.
@@ -338,9 +340,9 @@ class SkillRuntime:
                 continue
             try:
                 with ssh_work_scope(directory):
-                    verified[project.project_id] = self._projects.refresh_sources(
-                        project.project_id
-                    )
+                    checked = self._projects.refresh_sources(project.project_id)
+                    self.refresh_project_skills(checked)
+                    verified[project.project_id] = checked
             except (OSError, ValueError, ProjectError) as error:
                 raise SkillMergeAccessError([(owner, None, "unknown_project_access")]) from error
         return verified
@@ -409,7 +411,9 @@ class SkillRuntime:
                 for project in projects:
                     project_id = project.project_id if project is not None else None
                     bundle = (
-                        self._build_project_skill_bundle(project_id, project=project, scan=scan)
+                        self._build_project_skill_bundle(
+                            project_id, project=project, scan=scan, probe_ssh=False
+                        )
                         if project_id is not None
                         else None
                     )
@@ -868,10 +872,11 @@ class SkillRuntime:
                 ("folder", root.resolve().as_posix()) for root in project.skill_roots
             )
             origins.extend([project_skill_origin(project.display_name)] * len(project.skill_roots))
+            project_bundle = project_bundle or self._project_skill_bundle(project_id)
             project_allowed_names.update(
                 effective_project_allowed_skills(
                     project,
-                    (project_bundle or self._project_skill_bundle(project_id)).names,
+                    project_bundle.names,
                 )
             )
         # Shared layer (own > project > shared > global > bundled): every other
@@ -927,7 +932,10 @@ class SkillRuntime:
         )
 
         if project is not None and project.ssh_directory is not None:
-            registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
+            assert project_bundle is not None
+            registry.bind_ssh_resources(
+                project.repository_root(), project.ssh_directory, project_bundle.ssh_requirements
+            )
         return registry
 
     def _receives_shared_skills(self, receiver_agent_id: str) -> bool:
@@ -1139,7 +1147,12 @@ class SkillRuntime:
                     return self._project_skills.setdefault(project_id, bundle)
 
     def _build_project_skill_bundle(
-        self, project_id: str, *, project: Project | None = None, scan: SkillScan | None = None
+        self,
+        project_id: str,
+        *,
+        project: Project | None = None,
+        scan: SkillScan | None = None,
+        probe_ssh: bool = True,
     ) -> _ProjectSkillBundle:
         scan = scan or SkillScan()
         project = project or self._projects.refresh_sources(project_id, skill_scan=scan)
@@ -1161,11 +1174,30 @@ class SkillRuntime:
         )
         # A Project's own Skills are turned off by the Project itself
         # (``skills_project_disabled``), never by the Skill Policy.
+        facts = UNCHECKED
         if project.ssh_directory is not None:
-            registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
+            if probe_ssh:
+                # Include same-named and disabled packages for the human manager,
+                # which reports each package independently of runtime precedence.
+                packages = (
+                    skill.requirements
+                    for root in project.skill_roots
+                    for skill in SkillRegistry.load(
+                        root, scan=scan, environment=environment
+                    ).list_all()
+                )
+                facts = probe_requirements(project.ssh_directory, packages)
+            else:
+                with self._cache_lock:
+                    cached = self._project_skills.get(project_id)
+                    if cached is not None and cached.matches_configuration(project):
+                        facts = cached.ssh_requirements
+            registry.bind_ssh_resources(project.repository_root(), project.ssh_directory, facts)
             self._inventory.remember_catalog(project, registry)
         names = scan_project_skill_names(project.skill_roots, environment, scan=scan)
-        return _ProjectSkillBundle(registry=registry, names=names, project=project)
+        return _ProjectSkillBundle(
+            registry=registry, names=names, project=project, ssh_requirements=facts
+        )
 
 
 __all__ = ["load_global_skill_registry"]

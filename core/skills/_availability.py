@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from io import StringIO
 from typing import TYPE_CHECKING
 
+from core.skills._ssh_requirements import SshRequirements
 from core.skills.requirements import (
     AVAILABLE,
     RequirementCheck,
@@ -51,10 +52,12 @@ class RequirementEvaluator:
         skills: Mapping[str, SkillMetadata],
         allowed: set[str],
         environment_value: Callable[[str], str | None],
+        ssh_requirements: Mapping[Path, SshRequirements],
     ) -> None:
         self._skills = skills
         self._allowed = allowed
         self._environment_value = environment_value
+        self._ssh_requirements = ssh_requirements
         # Distinct names can resolve to one file. A check through either name
         # can hit the other name's path on a later walk even without a back edge
         # on this walk.
@@ -70,12 +73,13 @@ class RequirementEvaluator:
 
     def availability(self, skill: SkillMetadata) -> SkillAvailability:
         missing = tuple(_render(reason) for reason in self._evaluate(skill).missing)
+        remote = self._host_for(skill)
         # Optional edges start a new walk, so they cannot make this Skill a
         # required ancestor of a Skill that happens to depend on it.
         optional_missing = tuple(
             _render(reason)
             for optional in skill.requirements.optional
-            for reason in self._evaluate(optional).missing
+            for reason in self._evaluate(optional, remote).missing
         )
         if missing:
             return SkillAvailability("unavailable", missing, optional_missing)
@@ -83,14 +87,24 @@ class RequirementEvaluator:
             return SkillAvailability("available", (), optional_missing)
         return AVAILABLE
 
-    def _evaluate(self, root: _Node) -> _Evaluation:
+    def _host_for(self, skill: SkillMetadata) -> SshRequirements | None:
+        return next(
+            (
+                facts
+                for snapshot, facts in self._ssh_requirements.items()
+                if skill.path.is_relative_to(snapshot)
+            ),
+            None,
+        )
+
+    def _evaluate(self, root: _Node, host: SshRequirements | None = None) -> _Evaluation:
         # Every scheduled node leaves one result. An expanded node consumes
         # its children's results first, in their original declaration order.
-        pending: list[tuple[_Node, bool]] = [(root, False)]
+        pending: list[tuple[_Node, bool, SshRequirements | None]] = [(root, False, host)]
         results: list[_Evaluation] = []
         active: dict[Path, str] = {}
         while pending:
-            node, expanded = pending.pop()
+            node, expanded, host = pending.pop()
             if expanded:
                 if isinstance(node, RequirementGroup):
                     first = len(results) - len(node.children)
@@ -109,11 +123,11 @@ class RequirementEvaluator:
                 continue
 
             if isinstance(node, RequirementGroup):
-                pending.append((node, True))
-                pending.extend((child, False) for child in reversed(node.children))
+                pending.append((node, True, host))
+                pending.extend((child, False, host) for child in reversed(node.children))
             elif isinstance(node, RequirementCheck):
                 if node.kind != "skill":
-                    results.append(self._check_environment(node))
+                    results.append(self._check_environment(node, host))
                 elif (dependency := self._skills.get(node.name)) is None:
                     results.append(_Evaluation((f"missing skill '{node.name}'",)))
                 elif node.name not in self._allowed:
@@ -121,7 +135,7 @@ class RequirementEvaluator:
                         _Evaluation((f"skill '{node.name}' is not allowed for this agent",))
                     )
                 else:
-                    pending.extend(((node, True), (dependency, False)))
+                    pending.extend(((node, True, host), (dependency, False, host)))
             elif node.path in active:
                 cycle = " -> ".join((*active.values(), node.name))
                 results.append(_Evaluation((f"skill dependency cycle: {cycle}",), reusable=False))
@@ -131,7 +145,9 @@ class RequirementEvaluator:
                 results.append(self._complete(node, _SATISFIED))
             else:
                 active[node.path] = node.name
-                pending.extend(((node, True), (node.requirements.required, False)))
+                pending.extend(
+                    ((node, True, host), (node.requirements.required, False, self._host_for(node)))
+                )
         return results.pop()
 
     def _complete(self, skill: SkillMetadata, result: _Evaluation) -> _Evaluation:
@@ -142,7 +158,15 @@ class RequirementEvaluator:
             self._required_results[id(skill)] = result
         return result
 
-    def _check_environment(self, check: RequirementCheck) -> _Evaluation:
+    def _check_environment(
+        self, check: RequirementCheck, remote: SshRequirements | None
+    ) -> _Evaluation:
+        if remote is not None:
+            if check in remote.present:
+                return _SATISFIED
+            if check in remote.absent:
+                return _Evaluation((f"missing {check.describe()} on the SSH host",))
+            return _Evaluation((f"could not verify {check.describe()} on the SSH host",))
         if check.kind == "binary":
             path = self._environment_value("PATH")
             if shutil.which(check.name, path=os.defpath if path is None else path) is None:
