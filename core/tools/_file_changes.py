@@ -17,6 +17,7 @@ others are written.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -41,7 +42,7 @@ from core.tools._patch_entries import (
     _Snapshot,
     _snapshot,
 )
-from core.tools._patch_report import _FileReport, file_report
+from core.tools._patch_report import _FileReport, file_report, interrupted_result
 from core.tools._patch_syntax import _Operation, _PatchError
 from core.tools._path_suggestions import missing_file_message
 from core.tools._read_text import add_line_numbers, plain_line_end
@@ -474,11 +475,20 @@ def _commit(
                 "code": "file_read_error",
                 "message": _UNCONFIRMED.format(path=batch.shown(path), reason=reason),
             }
+        mode_changed = target.mode is not None and target.mode != actual.mode
         if (
-            actual.payload != target.payload
-            or actual.link != target.link
-            or (target.mode is not None and actual.mode != target.mode)
+            mode_changed
+            and isinstance(path, SshFile)
+            and path.files.directory.platform == "windows"
         ):
+            # Windows OpenSSH synthesizes POSIX permissions from native attributes.
+            # Of those bits only the owner's write bit represents the read-only flag.
+            mode_changed = (
+                target.mode is not None
+                and actual.mode is not None
+                and bool((target.mode ^ actual.mode) & stat.S_IWUSR)
+            )
+        if actual.payload != target.payload or actual.link != target.link or mode_changed:
             batch.blocked.update(before)
             return completed, _error_data(_PatchError("file_changed", path=path), batch)
         pending[path] = expected[path] = batch.after[path] = batch.observed[path] = actual
@@ -650,6 +660,7 @@ def _skipped_changes(
     state: FileReadState,
     batch: ChangeBatch,
     source: FileTarget,
+    snapshot: _Snapshot,
     failures: list[_PatchError],
     operations: list[_Operation],
 ) -> list[JsonObject]:
@@ -664,7 +675,7 @@ def _skipped_changes(
         if elsewhere:
             data["message"] += " " + elsewhere
     mismatch = next((data for data in skipped if data["code"] in _MISMATCH_CODES), None)
-    if mismatch and state.check_stale(context.session_generation_id, source) in _UNREAD_CHANGES:
+    if mismatch and _staleness(state, context, source, snapshot) in _UNREAD_CHANGES:
         mismatch["message"] += " " + _STALE_FAILURE.format(path=batch.shown(source))
     return skipped
 
@@ -703,6 +714,7 @@ def _run_step(
         return
     adds = any(operation.action == "add" for operation in operations)
     moving = len(operations) == 1 and first.destination is not None
+    before: dict[FileTarget, _Snapshot] = {}
     try:
         before = {path: _snapshot(path) for path in resolved}
         for path, snapshot in before.items():
@@ -731,7 +743,9 @@ def _run_step(
                 adds = any(
                     op.action == "add" and op.label not in failed_labels for op in operations
                 )
-            skipped = _skipped_changes(context, state, batch, source, failures or [], operations)
+            skipped = _skipped_changes(
+                context, state, batch, source, before[source], failures or [], operations
+            )
             if unchanged:
                 outcome["unchanged"] = unchanged
             if skipped and pending == before:
@@ -756,8 +770,7 @@ def _run_step(
                     raise _PatchError("file_changed", path=path)
             # Moving the file does not show the content a previous change merged over.
             moved_unseen = (
-                moving
-                and state.check_stale(context.session_generation_id, source) in _UNREAD_CHANGES
+                moving and _staleness(state, context, source, before[source]) in _UNREAD_CHANGES
             )
             completed, failure = _commit(
                 context, state, batch, before, pending, warnings, moved_unseen=moved_unseen
@@ -812,7 +825,8 @@ def _run_step(
         if (
             isinstance(error, _PatchError)
             and error.code in _MISMATCH_CODES
-            and state.check_stale(context.session_generation_id, source) in _UNREAD_CHANGES
+            and source in before
+            and _staleness(state, context, source, before[source]) in _UNREAD_CHANGES
         ):
             outcome["error"]["message"] += " " + _STALE_FAILURE.format(path=batch.shown(source))
     if outcome["status"] == "failed":
@@ -854,7 +868,7 @@ def run_operations(
     operations: list[_Operation],
     *,
     one_write: bool = False,
-) -> None:
+) -> JsonObject | None:
     """Apply ``operations`` in order under their path locks; outcomes go to ``batch.results``.
 
     Each hunk, Add, Delete and Move is its own step, so the steps that succeed
@@ -972,8 +986,15 @@ def run_operations(
                         error={"code": "previous_operation_failed", "message": message},
                     )
                 else:
-                    _run_step(context, state, batch, step, paths, outcome, one_write=one_write)
+                    try:
+                        _run_step(context, state, batch, step, paths, outcome, one_write=one_write)
+                    except SshOutcomeUnknown:
+                        labels = [batch.shown(paths[name]) for name in names]
+                        return interrupted_result(
+                            context, file_reports(context, batch), labels, batch.results[:-1]
+                        )
                 operation_failed |= outcome["status"] in {"failed", "skipped", "partial"}
+    return None
 
 
 def _current_path(

@@ -612,7 +612,9 @@ class ToolContext:
             raise ToolApprovalCancelledError
         if self.authority_recheck is not None:
             self.authority_recheck()
-        force_refresh = force_refresh or self._approval_waited
+        # A Tool round can outlive its SSH Project binding or Full Access grant.
+        # This also runs on worker admission and for each programmatic child call.
+        force_refresh = force_refresh or self._approval_waited or self.ssh_directory is not None
         if not self._permission_rechecks and not force_refresh:
             return
         if self.approval_refresh_hook is not None:
@@ -624,6 +626,8 @@ class ToolContext:
             object.__setattr__(self, "permissions", boundary)
             self.permission_access.boundary = boundary
             object.__setattr__(self, "_approval_waited", False)
+        if self.ssh_directory is not None:
+            self.permissions.require_ssh_access()
         for callback in self._permission_rechecks:
             await callback()
         if enforce_cancel and self.is_cancelled():
@@ -672,6 +676,13 @@ class ToolContext:
         self.require_local_filesystem()
         return self.cwd if self.cwd is not None else self.workspace
 
+    def model_tool_name(self, name: str | None = None) -> str:
+        """Spell a registry Tool name for the working host of this call."""
+        return model_tool_name(
+            self.tool_name if name is None else name,
+            shell_name=self.ssh_directory.shell_name if self.ssh_directory else None,
+        )
+
     def require_local_filesystem(self) -> None:
         """Refuse server-only path consumers before they interpret a remote path locally."""
         if self.ssh_directory is not None:
@@ -683,7 +694,7 @@ class ToolContext:
         """Interpret an explicit Tool path while retaining its lexical identity."""
         self.require_local_filesystem()
         if "\x00" in str(path):
-            name = model_tool_name(self.tool_name)
+            name = self.model_tool_name()
             raise ToolContractError(
                 f"{name} was not run: the path {json.dumps(str(path))} contains a NUL "
                 f"character (U+0000), which no file path can contain. Remove it and call "
