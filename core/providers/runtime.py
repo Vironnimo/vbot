@@ -10,6 +10,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
@@ -105,7 +106,12 @@ class ProviderRuntime:
         self._catalog_refresh_closed = False
         self._external_catalog_task: asyncio.Task[None] | None = None
         self._external_refresh_at: dict[str, float] = {}
-        self._account_catalog_lock = asyncio.Lock()
+        self._account_catalog_locks: WeakValueDictionary[Account, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
+        self._account_catalog_slots: WeakValueDictionary[tuple[str, str], asyncio.Semaphore] = (
+            WeakValueDictionary()
+        )
         self._auto_catalog_task: asyncio.Task[None] | None = None
         self._account_catalog_at: dict[Account, tuple[str, float]] = {}
         self._external_refresh_lock = asyncio.Lock()

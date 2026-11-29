@@ -42,7 +42,7 @@ from core.utils.errors import ConfigError, VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.providers.runtime import ProviderRuntime
@@ -53,6 +53,7 @@ _LOGGER = get_logger("providers.catalog_refresh")
 LOCAL_CATALOG_REFRESH_TTL_SECONDS = 30.0
 EXTERNAL_CATALOG_REFRESH_TTL_SECONDS = 3600.0
 EXTERNAL_CATALOG_RETRY_SECONDS = 30.0
+_ACCOUNT_IO = OwnerWorkerPools[tuple[int, str]](name="account-catalog", max_workers=1)
 _sleep = asyncio.sleep
 _external_now = time.monotonic
 
@@ -146,25 +147,20 @@ async def refresh_model_database(
 
 
 def _account_catalog_targets(
-    runtime: ProviderRuntime, provider_id: str | None
+    runtime: ProviderRuntime, provider_id: str
 ) -> list[tuple[Account, str]]:
     targets: list[tuple[Account, str]] = []
-    for candidate in runtime._providers.list_ids():
-        if candidate not in WORKSPACE_CATALOG_PROVIDERS or (
-            provider_id and candidate != provider_id
+    for connection in runtime._providers.get(provider_id).connections:
+        if not runtime._credentials.is_connection_enabled(
+            provider_id, f"{provider_id}:{connection.id}"
         ):
             continue
-        for connection in runtime._providers.get(candidate).connections:
-            if not runtime._credentials.is_connection_enabled(
-                candidate, f"{candidate}:{connection.id}"
-            ):
-                continue
-            for slot in runtime._credentials.list_accounts(candidate, connection.id):
-                if slot.usable:
-                    account = Account(candidate, connection.id, slot.id)
-                    fingerprint = runtime._credentials.account_catalog_fingerprint(account)
-                    if fingerprint is not None:
-                        targets.append((account, fingerprint))
+        for slot in runtime._credentials.list_accounts(provider_id, connection.id):
+            if slot.usable:
+                account = Account(provider_id, connection.id, slot.id)
+                fingerprint = runtime._credentials.account_catalog_fingerprint(account)
+                if fingerprint is not None:
+                    targets.append((account, fingerprint))
     return targets
 
 
@@ -172,19 +168,21 @@ async def refresh_account_catalogs(
     runtime: ProviderRuntime, *, provider_id: str | None = None, force: bool = False
 ) -> list[JsonObject]:
     """Refresh private memberships independently of the published Model database."""
-    catalogs = getattr(runtime._credentials, "account_catalogs", None)
-    if catalogs is None:
+    credentials = runtime._credentials
+    catalogs = getattr(credentials, "account_catalogs", None)
+    if catalogs is None or runtime._catalog_refresh_closed:
         return []
-    async with runtime._account_catalog_lock:
-        if runtime._catalog_refresh_closed:
-            return []
-        targets = await PROVIDER_ACCESS_WORKERS.run(_account_catalog_targets, runtime, provider_id)
-        errors: list[JsonObject] = []
-        changed = False
-        limit = asyncio.Semaphore(4)
+    errors: list[JsonObject] = []
 
-        async def refresh(account: Account, fingerprint: str) -> None:
-            nonlocal changed
+    async def refresh(account: Account, fingerprint: str) -> None:
+        # Calls for one Account publish in order. A stuck endpoint retains only
+        # its own Connection's network slots, including across simultaneous sweeps.
+        lock = runtime._account_catalog_locks.setdefault(account, asyncio.Lock())
+        if not force and lock.locked():
+            return
+        async with lock:
+            if runtime._catalog_refresh_closed or runtime._credentials is not credentials:
+                return
             previous = runtime._account_catalog_at.get(account)
             if (
                 not force
@@ -193,11 +191,15 @@ async def refresh_account_catalogs(
                 and time.monotonic() - previous[1] < 300
             ):
                 return
-            provider = runtime._providers.get(account.provider_id)
-            connection = provider.get_connection(account.local_connection_id)
+            workers = _ACCOUNT_IO.for_owner((id(credentials), account.connection_id))
             try:
+                provider = runtime._providers.get(account.provider_id)
+                connection = provider.get_connection(account.local_connection_id)
+                slots = runtime._account_catalog_slots.setdefault(
+                    (account.provider_id, account.local_connection_id), asyncio.Semaphore(4)
+                )
                 async with (
-                    limit,
+                    slots,
                     _runtime_provider_credential(
                         runtime, account.provider_id, account.connection_id, connection
                     ) as credential,
@@ -206,17 +208,25 @@ async def refresh_account_catalogs(
                         token, ids = await discovery.fetch_account_model_ids(
                             provider, connection, credential
                         )
-                observed = await PROVIDER_ACCESS_WORKERS.run(
-                    runtime._credentials.account_catalog_fingerprint, account, used_token=token
+                observed = await workers.run(
+                    credentials.account_catalog_fingerprint, account, used_token=token
                 )
-                if observed is None or observed != fingerprint:
+                if (
+                    runtime._catalog_refresh_closed
+                    or observed != fingerprint
+                    or runtime._credentials is not credentials
+                    or runtime._providers.get(account.provider_id) is not provider
+                ):
                     return
-                updated = await PROVIDER_ACCESS_WORKERS.run(
-                    catalogs.replace, account, fingerprint, ids
-                )
-                changed |= updated
+                if (
+                    await workers.run(catalogs.replace, account, fingerprint, ids)
+                    and runtime._credentials is credentials
+                    and not runtime._catalog_refresh_closed
+                ):
+                    runtime._notify_catalog_changed()
             except (
                 ConfigError,
+                KeyError,
                 ModelDiscoveryError,
                 ProviderError,
                 NetworkError,
@@ -237,12 +247,24 @@ async def refresh_account_catalogs(
                         "error": str(exc),
                     }
                 )
-            runtime._account_catalog_at[account] = (fingerprint, time.monotonic())
+            if runtime._credentials is credentials:
+                runtime._account_catalog_at[account] = (fingerprint, time.monotonic())
 
+    async def refresh_provider(candidate: str) -> None:
+        targets = await _ACCOUNT_IO.for_owner((id(credentials), candidate)).run(
+            _account_catalog_targets, runtime, candidate
+        )
         await asyncio.gather(*(refresh(account, fingerprint) for account, fingerprint in targets))
-        if changed:
-            runtime._notify_catalog_changed()
-        return errors
+
+    await asyncio.gather(
+        *(
+            refresh_provider(candidate)
+            for candidate in runtime._providers.list_ids()
+            if candidate in WORKSPACE_CATALOG_PROVIDERS
+            and (not provider_id or candidate == provider_id)
+        )
+    )
+    return errors
 
 
 async def maybe_refresh_local_catalogs(runtime: ProviderRuntime, *, force: bool = False) -> None:
@@ -1083,17 +1105,16 @@ async def _runtime_provider_credential(
     connection_id: str,
     connection: ConnectionConfig,
 ) -> AsyncIterator[str | TokenGetter]:
+    workers = _ACCOUNT_IO.for_owner((id(runtime._credentials), connection_id))
     if connection.type != "oauth" or connection.oauth is None:
         yield str(
-            await PROVIDER_ACCESS_WORKERS.run(
-                runtime._credentials.get_credentials, provider_id, connection_id
-            )
+            await workers.run(runtime._credentials.get_credentials, provider_id, connection_id)
         )
         return
 
     token_store = runtime._token_store
     _local_connection_id, requested_account_id = split_connection_id(provider_id, connection_id)
-    account_id = await PROVIDER_ACCESS_WORKERS.run(
+    account_id = await workers.run(
         runtime._credentials.resolve_account_id,
         provider_id,
         connection.id,

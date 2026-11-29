@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any, cast
@@ -134,7 +135,34 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
         return httpx.Response(200, json={"data": [{"id": model} for model in ids]})
 
     endpoint = respx.get("https://opencode.ai/inference/v1/models").mock(side_effect=models)
-    assert await catalog_refresh.refresh_account_catalogs(runtime, provider_id=provider) == []
+    started, release = asyncio.Event(), asyncio.Event()
+    held_accounts: set[str] = set()
+
+    async def hold_go(request: httpx.Request) -> httpx.Response:
+        held_accounts.add(request.headers["Authorization"])
+        if len(held_accounts) == len(memberships):
+            started.set()
+        await release.wait()
+        return models(request)
+
+    respx.get("https://opencode.ai/inference/go/v1/models").mock(side_effect=hold_go)
+    slow = asyncio.create_task(
+        catalog_refresh.refresh_account_catalogs(runtime, provider_id="opencode-go")
+    )
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            assert (
+                await catalog_refresh.refresh_account_catalogs(runtime, provider_id="opencode-go")
+                == []
+            )
+            assert (
+                await catalog_refresh.refresh_account_catalogs(runtime, provider_id=provider) == []
+            )
+        assert not slow.done()
+    finally:
+        release.set()
+        await slow
     assert endpoint.call_count == 2
     choices = account_model_routes(credentials, provider, route)
     assert choices("one") == route + ":default"
