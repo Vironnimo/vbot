@@ -60,7 +60,7 @@ def _read_media_outputs(
     return outputs
 
 
-def _tool_display_payload(
+async def _tool_display_payload(
     registry: Any,
     tool_name: str,
     arguments: Any,
@@ -68,12 +68,12 @@ def _tool_display_payload(
     context: ToolContext | None = None,
     result: JsonObject | None = None,
 ) -> JsonObject:
-    display_for_call = getattr(registry, "display_for_call", None)
+    display_for_call = getattr(registry, "display_for_chat", None)
     if not callable(display_for_call):
         return _empty_tool_display_payload()
 
     try:
-        payload = display_for_call(tool_name, arguments, context=context, result=result)
+        payload = await display_for_call(tool_name, arguments, context=context, result=result)
     except ToolNotFoundError, TypeError, ValueError:
         return _empty_tool_display_payload()
 

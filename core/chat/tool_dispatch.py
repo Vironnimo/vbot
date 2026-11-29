@@ -423,7 +423,7 @@ async def _fail_tool_calls_without_dispatch(
             if contract is not None
             else _safe_schema_fingerprint(context.registry, tool_call.name)
         )
-        display = _tool_display_payload(
+        display = await _tool_display_payload(
             context.registry,
             tool_call.name,
             tool_call.arguments,

@@ -4,6 +4,8 @@ What a Tool records for the user's view of a call (`ToolDisplay`, `core/tools/_t
 
 ## Display metadata
 
+Chat projects computed summaries, parts, facts, detail blocks and filesystem path displays off the Event Loop. An Extension display shares the owner's four physical callback workers, with one optional display at a time. If a builder raises or misses its 250 ms budget, Chat uses the declarative visibility rules and execution-recorded details without calling it again while it is still running. Builders receive detached arguments and results. A late display never replaces the events or history already delivered. Pure declarative displays without path inspection need no worker.
+
 A call that shows an Agent widget records `widget_reference` `{id, title}` via `ToolContext.show_display_widget()`; projection turns it into `widget: {id, title, url}` (`tools/show_widget.md`).
 
 `ToolDisplay` is presentation-only per-invocation data: typed facts (counts, line ranges, +/- changes) recorded via `ToolContext.add_display_count()`/`add_display_line_changes()` plus the images, videos and audio the user can open from the Tool row - files it read, looked at or produced, and with `source=True` files it started from such as a generation's reference images - recorded via `ToolContext.add_display_media(path, media_type, filename=None, source=False)` (`media_type` a media type or only its kind `image`/`video`/`audio`, other kinds ignored; `filename` for a file whose path does not name it, such as a download; persisted as internal `media_files` of absolute `path`, `kind`, `filename` and optional `role: source`, projected by the server into signed `media` URLs; every Tool uses this one path, so the WebUI shows all Tool media alike).

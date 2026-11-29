@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 
@@ -126,6 +127,83 @@ _WEATHER_TURN = tool_turn(
     reasoning_meta={"encrypted_content": "opaque-current-turn"},
     usage={"input_tokens": 11, "output_tokens": 7},
 )
+
+
+@pytest.mark.asyncio
+async def test_stalled_extension_display_allows_own_tool_and_an_independent_chat(
+    tmp_path: Path,
+) -> None:
+    from core.extensions._callbacks import on_extension_worker
+    from tests.core.chat.chat_loop_adapter_support import StubAdapter
+
+    entered = asyncio.Event()
+    release = threading.Event()
+    finished = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    builds = []
+    handled = []
+
+    def summary(arguments: JsonObject) -> str:
+        builds.append(on_extension_worker("display_fixture"))
+        arguments["city"] = "changed by display"
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            assert release.wait(WAIT_SECONDS)
+            return "late summary"
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    def weather(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        handled.append(arguments["city"])
+        context.add_display_count(1, "results")
+        return tool_success({"city": arguments["city"]})
+
+    class Replies(StubAdapter):
+        @override
+        async def send(
+            self, messages: list[JsonObject], *, model_id: str, **kwargs: Any
+        ) -> JsonObject:
+            if any(message["role"] == "tool" for message in messages):
+                return final("Weather reported")
+            if any(message.get("content") == "Other chat" for message in messages):
+                return final("Independent reply")
+            return tool_turn(
+                *((f"weather_{index}", "get_weather", {"city": "Berlin"}) for index in range(4))
+            )
+
+    tools = ToolRegistry()
+    tools.register(
+        "get_weather",
+        "Weather.",
+        {"type": "object"},
+        weather,
+        extension="display_fixture",
+        display=ToolDisplay(summary_builder=summary, hidden_argument_keys=("city",), details=True),
+    )
+    runtime = tool_runtime(tmp_path, tools, [], adapter=Replies([]))
+    chat = build_chat_loop(runtime)
+    first = asyncio.create_task(chat.send("coder", "Weather?", session_id="session-one"))
+    try:
+        async with asyncio.timeout(WAIT_SECONDS):
+            await entered.wait()
+            other = await chat.send("coder", "Other chat", session_id="session-two")
+            assert other.content == "Independent reply"
+            assert (await first).content == "Weather reported"
+        assert builds == [True] and handled == ["Berlin"] * 4
+        messages = [item for item in history(runtime) if item.role == "tool"]
+        assert len(messages) == 4
+        for message in messages:
+            assert message.tool_display is not None
+            assert message.tool_display["summary"] == ""
+            assert message.tool_display["hidden_argument_keys"] == ["city"]
+            assert message.tool_display["facts"] == [
+                {"kind": "count", "unit": "results", "value": 1, "at_least": False}
+            ]
+            assert "late summary" not in json.dumps(message.to_dict())
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+        await asyncio.wait_for(finished.wait(), WAIT_SECONDS)
 
 
 @pytest.mark.asyncio

@@ -94,6 +94,7 @@ from core.tools._tool_display import (
     display_text,
     result_count_fact_builder,
 )
+from core.tools._tool_display_workers import observe_display
 from core.tools._tool_execution import (
     DEFAULT_TOOL_CONCURRENCY_LIMIT as DEFAULT_TOOL_CONCURRENCY_LIMIT,
 )
@@ -565,6 +566,66 @@ class ToolRegistry:
         result: JsonObject | None = None,
     ) -> JsonObject:
         """Return display metadata for a concrete tool invocation."""
+        return self._display_payload(self.get(name).display, arguments, context, result)
+
+    async def display_for_chat(
+        self,
+        name: str,
+        arguments: Any,
+        *,
+        context: ToolContext | None = None,
+        result: JsonObject | None = None,
+    ) -> JsonObject:
+        """Render optional callbacks and path inspection without blocking the chat loop."""
+        tool = self.get(name)
+        display = tool.display
+        dynamic = any(
+            builder is not None
+            for builder in (
+                display.summary_builder,
+                display.parts_builder,
+                display.fact_builder,
+                display.detail_builder,
+            )
+        )
+        paths = context is not None and any(
+            field.kind == "path"
+            for field in (*display.primary_candidates, *display.secondary_fields)
+        )
+        if not dynamic and not paths and type(display) is ToolDisplay:
+            return self._display_payload(display, arguments, context, result)
+
+        owner = (
+            ("extension", tool.extension)
+            if tool.extension is not None
+            else ("session", context.project_id or "", context.agent_id, context.session_id)
+            if context is not None
+            else ("builtin", tool.name)
+        )
+
+        def build() -> JsonObject:
+            # Only an admitted builder needs copies. It may outlive the call and
+            # must never modify handler arguments or the result entering history.
+            detached_arguments, detached_result = copy.deepcopy((arguments, result))
+            return self._display_payload(display, detached_arguments, context, detached_result)
+
+        payload = await observe_display(owner, tool.extension, build)
+        if payload is not None:
+            return payload
+        fallback = ToolDisplay(
+            hidden_argument_keys=display.hidden_argument_keys,
+            details=display.details or display.detail_builder is not None,
+            recorded_details_first=display.recorded_details_first,
+        )
+        return self._display_payload(fallback, {}, context, result)
+
+    def _display_payload(
+        self,
+        display: ToolDisplay,
+        arguments: Any,
+        context: ToolContext | None,
+        result: JsonObject | None,
+    ) -> JsonObject:
         facts = context.presentation_facts if context is not None else ()
         if context is not None:
             masker = self.secret_masker_for(context)
@@ -574,7 +635,6 @@ class ToolRegistry:
             result = masker.mask_value(
                 context.mask_prepared_secrets(result, include_keys=True), include_keys=True
             )
-        display = self.get(name).display
         payload = display.to_payload(
             arguments,
             context=context,
