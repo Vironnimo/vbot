@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import io
 import logging
-from collections.abc import Buffer, Iterator
-from contextlib import contextmanager
+from collections.abc import Buffer, Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from types import TracebackType
 from typing import Any, cast, override
 
 import paramiko
 from paramiko import sftp
+from paramiko.file import BufferedFile
 from paramiko.message import Message
 
 from ._ssh_process import open_ssh
@@ -18,7 +20,14 @@ from .ssh import SshError, SshOutcomeUnknown
 
 _MAX_LIST_ENTRIES = 100_000
 _CHUNK = 32 * 1024
-_LINK_FAILURES = (SshError, paramiko.SSHException, EOFError, ConnectionError, paramiko.SFTPError)
+_LINK_FAILURES = (
+    SshError,
+    paramiko.SSHException,
+    EOFError,
+    ConnectionError,
+    paramiko.SFTPError,
+    UnicodeDecodeError,
+)
 
 
 class _WireClient(paramiko.SFTPClient):
@@ -46,10 +55,14 @@ class SftpStat:
 
 
 @contextmanager
-def _operation(*, mutation: bool = False) -> Iterator[None]:
+def _operation(client: SftpClient | None = None, *, mutation: bool = False) -> Iterator[None]:
+    if client is not None and not client._usable:
+        raise SshError("The SFTP connection did not complete the operation.")
     try:
         yield
     except _LINK_FAILURES as exc:
+        if client is not None:
+            client._usable = False
         if mutation:
             raise SshOutcomeUnknown(
                 "The SFTP operation was interrupted. Inspect the remote file before repeating it."
@@ -59,9 +72,46 @@ def _operation(*, mutation: bool = False) -> Iterator[None]:
         raise SshError("The SFTP connection did not complete the operation.") from exc
 
 
+@contextmanager
+def _closing_handle(close: Callable[[], object]) -> Iterator[None]:
+    try:
+        yield
+    except BaseException:
+        with suppress(Exception):
+            close()
+        raise
+    else:
+        close()
+
+
+def _exit_read(
+    stream: io.IOBase,
+    exc_type: type[BaseException] | None,
+    error: BaseException | None,
+    traceback: TracebackType | None,
+) -> None:
+    # Each outer buffering/decoding layer owns the raw handle's close.
+    if error is None:
+        stream.close()
+    else:
+        with suppress(Exception):
+            stream.close()
+
+
+class SftpBufferedReader(io.BufferedReader):
+    __exit__ = _exit_read
+
+
+class SftpTextReader(io.TextIOWrapper):
+    __exit__ = _exit_read
+
+
 class SftpReadFile(io.RawIOBase):
-    def __init__(self, handle: paramiko.SFTPFile) -> None:
+    __exit__ = _exit_read
+
+    def __init__(self, client: SftpClient, handle: paramiko.SFTPFile) -> None:
         super().__init__()
+        self._client = client
         self._handle = handle
 
     @override
@@ -74,7 +124,7 @@ class SftpReadFile(io.RawIOBase):
 
     @override
     def seek(self, offset: int, whence: int = 0) -> int:
-        with _operation():
+        with _operation(self._client):
             self._handle.seek(offset, whence)
             return self._handle.tell()
 
@@ -85,21 +135,24 @@ class SftpReadFile(io.RawIOBase):
     @override
     def readinto(self, b: Buffer, /) -> int:
         view = memoryview(b).cast("B")
-        with _operation():
+        with _operation(self._client):
             data = self._handle.read(min(len(view), _CHUNK))
         view[: len(data)] = data
         return len(data)
 
     def stat(self) -> SftpStat:
-        with _operation():
+        with _operation(self._client):
             return SftpStat.from_attrs(self._handle.stat())
 
     @override
     def close(self) -> None:
         if not self.closed:
             try:
-                with _operation():
-                    self._handle.close()
+                # Paramiko's SFTPFile.close() discards EOF and OSError from
+                # CLOSE. Retire its read-only handle before sending a checked
+                # request so its finalizer cannot close a reused handle.
+                BufferedFile.close(self._handle)
+                self._client._close_handle(cast(bytes, self._handle.handle))
             finally:
                 super().close()
 
@@ -109,6 +162,7 @@ class SftpClient:
 
     def __init__(self, client: paramiko.SFTPClient) -> None:
         self._client = client
+        self._usable = True
 
     def _request(self, opcode: int, *values: Any) -> tuple[int, Message]:
         # Low-level requests for operations absent from Paramiko's public API:
@@ -116,19 +170,26 @@ class SftpClient:
         # observing errors from CLOSE on a mutating handle.
         return cast(tuple[int, Message], self._client._request(opcode, *values))  # type: ignore[attr-defined]
 
+    def _close_handle(self, handle: bytes) -> None:
+        # After a broken pipe or invalid response, even a cleanup request can
+        # hang. The SSH process owns the remaining remote handles until exit.
+        if self._usable:
+            with _operation(self):
+                self._request(sftp.CMD_CLOSE, handle)
+
     def realpath(self, path: str) -> str:
-        with _operation():
+        with _operation(self):
             return self._client.normalize(path)
 
     def readlink(self, path: str) -> str:
-        with _operation():
+        with _operation(self):
             target = self._client.readlink(path)
             if target is None:
                 raise SshError("The SFTP server did not return a symbolic link target.")
             return target
 
     def stat(self, path: str, *, follow_symlinks: bool = True) -> SftpStat:
-        with _operation():
+        with _operation(self):
             query = self._client.stat if follow_symlinks else self._client.lstat
             return SftpStat.from_attrs(query(path))
 
@@ -136,33 +197,31 @@ class SftpClient:
         if limit < 0 or limit > _MAX_LIST_ENTRIES:
             raise ValueError(f"Directory entry limit must be between 0 and {_MAX_LIST_ENTRIES}.")
         result: list[tuple[str, SftpStat]] = []
-        with _operation():
+        with _operation(self):
             kind, reply = self._request(sftp.CMD_OPENDIR, path)
             if kind != sftp.CMD_HANDLE:
                 raise SshError("The SFTP server did not open the directory.")
             handle = reply.get_string()
-            try:
-                while True:
-                    try:
-                        kind, reply = self._request(sftp.CMD_READDIR, handle)
-                    except EOFError:  # SSH_FX_EOF. Pipe loss raises SshError instead.
-                        return result, False
-                    count = reply.get_int()
-                    if kind != sftp.CMD_NAME or not 0 < count <= _MAX_LIST_ENTRIES:
-                        raise SshError("The SFTP server returned an invalid directory listing.")
-                    for _ in range(count):
-                        name = reply.get_text()
-                        reply.get_string()  # longname is presentation text only
-                        attrs = paramiko.SFTPAttributes._from_msg(reply)  # type: ignore[attr-defined]
-                        if name in {".", ".."}:
-                            continue
-                        if not name or "/" in name or "\0" in name:
-                            raise SshError("The SFTP server returned an invalid directory entry.")
-                        if len(result) >= limit:
-                            return result, True
-                        result.append((name, SftpStat.from_attrs(attrs)))
-            finally:
-                self._request(sftp.CMD_CLOSE, handle)
+        with _closing_handle(lambda: self._close_handle(handle)), _operation(self):
+            while True:
+                try:
+                    kind, reply = self._request(sftp.CMD_READDIR, handle)
+                except EOFError:  # SSH_FX_EOF. Pipe loss raises SshError instead.
+                    return result, False
+                count = reply.get_int()
+                if kind != sftp.CMD_NAME or not 0 < count <= _MAX_LIST_ENTRIES:
+                    raise SshError("The SFTP server returned an invalid directory listing.")
+                for _ in range(count):
+                    name = reply.get_text()
+                    reply.get_string()  # longname is presentation text only
+                    attrs = paramiko.SFTPAttributes._from_msg(reply)  # type: ignore[attr-defined]
+                    if name in {".", ".."}:
+                        continue
+                    if not name or "/" in name or "\0" in name:
+                        raise SshError("The SFTP server returned an invalid directory entry.")
+                    if len(result) >= limit:
+                        return result, True
+                    result.append((name, SftpStat.from_attrs(attrs)))
 
     def listdir_attr(self, path: str) -> list[tuple[str, SftpStat]]:
         entries, truncated = self.scandir(path, limit=_MAX_LIST_ENTRIES)
@@ -174,8 +233,8 @@ class SftpClient:
         return [name for name, _ in self.listdir_attr(path)]
 
     def open_read(self, path: str) -> SftpReadFile:
-        with _operation():
-            return SftpReadFile(self._client.open(path, "rb", bufsize=0))
+        with _operation(self):
+            return SftpReadFile(self, self._client.open(path, "rb", bufsize=0))
 
     def read_bytes(self, path: str, *, limit: int) -> bytes:
         if limit < 0:
@@ -183,16 +242,16 @@ class SftpClient:
         with self.open_read(path) as raw:
             if raw.stat().size > limit:
                 raise ValueError(f"The remote file exceeds the {limit}-byte read limit.")
-            with io.BufferedReader(raw, buffer_size=_CHUNK) as buffered:
+            with SftpBufferedReader(raw, buffer_size=_CHUNK) as buffered:
                 data = buffered.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError(f"The remote file exceeds the {limit}-byte read limit.")
+                if len(data) > limit:
+                    raise ValueError(f"The remote file exceeds the {limit}-byte read limit.")
         return data
 
     def write_bytes(
         self, path: str, data: bytes, *, exclusive: bool = False, create_mode: int = 0o600
     ) -> None:
-        with _operation(mutation=True):
+        with _operation(self, mutation=True):
             flags = sftp.SFTP_FLAG_CREATE | sftp.SFTP_FLAG_WRITE
             flags |= sftp.SFTP_FLAG_EXCL if exclusive else sftp.SFTP_FLAG_TRUNC
             attrs = paramiko.SFTPAttributes()
@@ -226,23 +285,23 @@ class SftpClient:
                 raise
 
     def mkdir(self, path: str) -> None:
-        with _operation(mutation=True):
+        with _operation(self, mutation=True):
             self._client.mkdir(path)
 
     def remove(self, path: str) -> None:
-        with _operation(mutation=True):
+        with _operation(self, mutation=True):
             self._client.remove(path)
 
     def rename(self, source: str, destination: str) -> None:
-        with _operation(mutation=True):
+        with _operation(self, mutation=True):
             self._client.rename(source, destination)
 
     def replace(self, source: str, destination: str) -> None:
-        with _operation(mutation=True):
+        with _operation(self, mutation=True):
             self._client.posix_rename(source, destination)
 
     def chmod(self, path: str, mode: int) -> None:
-        with _operation(mutation=True):
+        with _operation(self, mutation=True):
             self._client.chmod(path, mode)
 
 
@@ -253,7 +312,11 @@ def open_sftp(argv: list[str], *, timeout: float = 120) -> Iterator[SftpClient]:
             # Paramiko accepts a socket-like channel that already speaks SFTP.
             client = _WireClient(cast(paramiko.Channel, channel))
         client.logger = logging.Logger("ssh.sftp", level=logging.CRITICAL + 1)
+        files = SftpClient(client)
         try:
-            yield SftpClient(client)
+            yield files
+            # The pipe owns stdin/stdout. A normal subsystem ends on stdin EOF.
+            if files._usable:
+                channel.wait_for_eof()
         finally:
-            client.close()
+            files._usable = False

@@ -42,6 +42,12 @@ on the SSH host. vBot installs nothing there.
   transport failures. Each write and its handle close require a success reply. A dropped
   mutation raises `SshOutcomeUnknown`; reconnecting never replays it. No operation
   falls back to a server-side path or process. Setup and SFTP each have bounded waits.
+  File and directory reads report a handle-close failure after a successful read.
+  If the read already failed, its original error survives cleanup. A broken pipe or
+  invalid protocol response retires the connection and its open handles locally.
+  Further requests, including handle closes, never reach that connection. After a successful
+  SFTP session, closing stdin lets OpenSSH exit on EOF. A stalled client is killed
+  after a short grace period. Failed sessions skip this wait.
   SSH stderr is drained independently, retains at most 4 KiB for classification,
   and can be released without waiting for EOF from a local SSH helper.
 - File Tools and the Project source reader own their path scopes, read limits,

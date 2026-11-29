@@ -290,10 +290,12 @@ class SshFile(PurePosixPath):
     def open(self, mode: Literal["r"], **options: Any) -> IO[str]: ...
 
     def open(self, mode: str, **options: Any) -> IO[Any]:
+        from core.computers._sftp import SftpBufferedReader, SftpTextReader
+
         if self.read_snapshot is not None:
             raw: IO[bytes] = io.BytesIO(self.read_snapshot)
         else:
-            raw = io.BufferedReader(self.files.client.open_read(str(self)), buffer_size=64 * 1024)
+            raw = SftpBufferedReader(self.files.client.open_read(str(self)), buffer_size=64 * 1024)
         if mode == "rb":
             return raw
-        return io.TextIOWrapper(raw, **options)
+        return SftpTextReader(raw, **options)
