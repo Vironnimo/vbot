@@ -556,3 +556,43 @@ async def test_an_unavailable_history_database_fails_soft(
     assert stored is False
     assert delay == 0.0
     assert [record.levelno for record in caplog.records] == [logging.WARNING] * 2
+
+
+@pytest.mark.asyncio
+async def test_unavailable_history_at_start_preserves_live_usage_and_recovers(
+    tmp_path: Path, deny_access: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_bootstrap_marker(tmp_path)
+    history = ProviderUsageHistoryStore.open(tmp_path)
+    identity = history.database.database_id
+    path = history.database.path
+    try:
+        await history.append("2026-07-01T12:00:00+00:00", [_snapshot()])
+    finally:
+        history.close()
+    deny_access(path)
+
+    with pytest.raises(DatabaseUnavailableError):
+        ProviderUsageService(usage_runtime("openai"), data_root=tmp_path)
+    service = ProviderUsageService(
+        usage_runtime("openai"),
+        transport=FakeTransport(FakeResponse(payload=OPENAI_BODY)),
+        data_root=tmp_path,
+        require_history=False,
+    )
+    try:
+        assert service.history_database is None
+        assert (await service.report()).providers[0].error is None
+        assert not await service.collect_history_sample()
+        with pytest.raises(DatabaseUnavailableError):
+            await service.clear_history()
+        with pytest.raises(DatabaseUnavailableError):
+            await service.history_report()
+        monkeypatch.undo()
+        assert len((await service.history_report()).samples) == 1
+        reopened = service.history_database
+        assert reopened is not None and reopened.database_id == identity
+        assert await service.collect_history_sample()
+        assert len((await service.history_report()).samples) == 2
+    finally:
+        await service.aclose()

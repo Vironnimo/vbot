@@ -75,7 +75,7 @@ from core.utils.workers import BoundedWorkerPool
 if TYPE_CHECKING:
     from core.models.query import ModelQuery
 
-_MODEL_DATA_ERRORS = (AttributeError, KeyError, OSError, TypeError, UnicodeError, ValueError)
+_MODEL_DATA_ERRORS = (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError)
 # ``reload_async`` reads and assembles the catalog files here, off the Event Loop.
 _RELOAD_WORKERS = BoundedWorkerPool(name="model-registry", max_workers=1)
 

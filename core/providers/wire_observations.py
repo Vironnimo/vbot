@@ -611,7 +611,7 @@ def _read(
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}, {}
-    except (OSError, ValueError) as exc:
+    except (OSError, RecursionError, ValueError) as exc:
         logger.warning("Ignoring unreadable wire observations %s: %s", path, exc)
         return {}, {}
     if not isinstance(raw, Mapping) or raw.get("format_version") != OBSERVATIONS_FORMAT_VERSION:
@@ -729,7 +729,7 @@ def _rejections(value: Any, now: datetime) -> dict[str, datetime]:
                 parsed = datetime.fromisoformat(stamp)
             except ValueError:
                 parsed = None
-            if parsed is not None and parsed.tzinfo is not None:
+            if parsed is not None and parsed.tzinfo is not None and parsed <= now:
                 learned_at = parsed
         rejections[name] = learned_at
     return rejections

@@ -513,7 +513,14 @@ def test_bundled_registry_is_cached_per_resources_directory(tmp_path: Path) -> N
 def test_tolerant_load_skips_invalid_configs_and_keeps_valid_ones(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    resources = _write_providers(tmp_path, _provider())
+    resources = _write_providers(
+        tmp_path,
+        _provider(),
+        _provider(id="bad-auth", connections=[_connection(auth="api_key")]),
+        _provider(id="bad-connection", connections=[_connection(id="")]),
+        _provider(id=["bad-id"]),
+        _provider(id="bad-credential", connections=[_connection(auth={"credential_key": ["key"]})]),
+    )
     corrupt_path = resources / "providers" / "corrupt.json"
     corrupt_path.write_text('{"id":', encoding="utf-8")
     shadowing = {

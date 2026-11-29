@@ -15,6 +15,7 @@ takes a narrow, locally-defined runtime protocol so it never imports
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
@@ -26,7 +27,7 @@ from typing import Any
 
 import httpx
 
-from core.database import Database, DatabaseError
+from core.database import Database, DatabaseError, DatabaseUnavailableError
 from core.providers._usage_parsers import (
     _parse_copilot_usage,
     _parse_minimax_usage,
@@ -81,10 +82,11 @@ from core.providers.usage_history import (
     UsageHistoryReport,
 )
 from core.utils.errors import ConfigError
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 from core.utils.tls import shared_ssl_context
-from core.utils.workers import cancel_and_wait
+from core.utils.workers import BoundedWorkerPool, cancel_and_wait, settle_before_cancelling
 
 __all__ = [
     "CLAUDE_AGENT_USAGE_CONNECTION",
@@ -119,6 +121,7 @@ __all__ = [
 ]
 
 _LOGGER = get_logger("providers.usage")
+_HISTORY_OPEN_WORKERS = BoundedWorkerPool(name="provider-usage-open", max_workers=1)
 
 DEFAULT_USAGE_TIMEOUT_SECONDS = 8.0
 
@@ -181,6 +184,7 @@ class ProviderUsageService:
         transport: UsageTransport | None = None,
         history_store: ProviderUsageHistoryStore | None = None,
         data_root: str | Path | None = None,
+        require_history: bool = True,
         timeout: float = DEFAULT_USAGE_TIMEOUT_SECONDS,
         cache_ttl: float = DEFAULT_USAGE_CACHE_TTL_SECONDS,
         error_cache_ttl: float = DEFAULT_USAGE_ERROR_CACHE_TTL_SECONDS,
@@ -193,10 +197,17 @@ class ProviderUsageService:
         self._transport = transport or HttpxUsageTransport()
         # A store opened here from ``data_root`` is owned and closed by this
         # service; an injected store stays with its caller.
-        self._owns_history = history_store is None and data_root is not None
-        self._history = history_store or (
-            ProviderUsageHistoryStore.open(data_root) if data_root is not None else None
-        )
+        self._history_root = data_root if history_store is None else None
+        self._history = history_store
+        self._history_closed = False
+        self._history_lock = threading.Lock()
+        self._history_open_failures = LoggedConditions()
+        if self._history_root is not None:
+            try:
+                self._open_owned_history()
+            except DatabaseError:
+                if require_history:
+                    raise
         self._timeout = timeout
         self._cache_ttl = cache_ttl
         self._error_cache_ttl = error_cache_ttl
@@ -224,7 +235,9 @@ class ProviderUsageService:
     def start(self) -> None:
         """Start the automatic history sampler on the current event loop."""
 
-        if self._history_started or self._history is None:
+        if self._history_started or self._history_closed:
+            return
+        if self._history is None and self._history_root is None:
             return
         self._history_started = True
         self._history_task = asyncio.create_task(
@@ -261,7 +274,11 @@ class ProviderUsageService:
         try:
             await self.astop()
         finally:
-            self._close_history()
+            if self._history is None and self._history_root is not None:
+                # A history RPC may still be reopening the file on this worker.
+                await settle_before_cancelling(_HISTORY_OPEN_WORKERS.run(self._close_history))
+            else:
+                self._close_history()
 
     @property
     def history_database(self) -> Database | None:
@@ -270,8 +287,35 @@ class ProviderUsageService:
         return self._history.database if self._history is not None else None
 
     def _close_history(self) -> None:
-        if self._owns_history and self._history is not None:
-            self._history.close()
+        with self._history_lock:
+            self._history_closed = True
+            if self._history_root is not None and self._history is not None:
+                self._history.close()
+
+    def _open_owned_history(self) -> ProviderUsageHistoryStore:
+        with self._history_lock:
+            if self._history_closed:
+                raise DatabaseUnavailableError("Provider usage history is closed")
+            if self._history is None:
+                assert self._history_root is not None
+                try:
+                    self._history = ProviderUsageHistoryStore.open(self._history_root)
+                except (DatabaseError, OSError) as exc:
+                    if self._history_open_failures.started("open", str(exc)):
+                        _LOGGER.warning("Provider usage history is unavailable: %s", exc)
+                    if isinstance(exc, DatabaseError):
+                        raise
+                    raise DatabaseUnavailableError(
+                        f"Provider usage history is unavailable: {exc}"
+                    ) from exc
+                if self._history_open_failures.ended("open"):
+                    _LOGGER.info("Provider usage history became available")
+            return self._history
+
+    async def _history_store(self) -> ProviderUsageHistoryStore | None:
+        if self._history is None and self._history_root is not None:
+            return await _HISTORY_OPEN_WORKERS.run(self._open_owned_history)
+        return self._history
 
     def observations(self) -> list[dict[str, Any]]:
         """Last known limits per Connection and Account. Reading never starts a probe."""
@@ -335,26 +379,33 @@ class ProviderUsageService:
     ) -> UsageHistoryReport:
         """Return durable automatic samples, never the 10-second live polls."""
 
-        if self._history is None:
+        history = await self._history_store()
+        if history is None:
             return UsageHistoryReport(generated_at=self._now_iso())
-        samples = await self._history.samples(since=since, until=until)
+        samples = await history.samples(since=since, until=until)
         return UsageHistoryReport(generated_at=self._now_iso(), samples=samples)
 
     async def clear_history(self) -> UsageHistoryClearResult:
         """Explicitly delete all durable automatic usage samples."""
 
-        if self._history is None:
+        history = await self._history_store()
+        if history is None:
             return UsageHistoryClearResult(deleted_samples=0)
-        return await self._history.clear()
+        return await history.clear()
 
     async def collect_history_sample(self) -> bool:
         """Fetch/coalesce live state and persist at most one automatic sample."""
 
-        if self._history is None:
+        try:
+            history = await self._history_store()
+        except DatabaseError:
+            # Reopening already reported the unavailable history.
+            return False
+        if history is None:
             return False
         try:
             report = await self.report()
-            return await self._history.append(
+            return await history.append(
                 report.generated_at,
                 [snapshot.to_dict() for snapshot in report.providers],
             )

@@ -535,18 +535,16 @@ def _coerce_recommended_temperature(value: Any, report: ModelDataIssueReport) ->
     """
     if value is None:
         return None
-    if isinstance(value, bool | int | float) and not isinstance(value, bool):
-        temperature = float(value)
-    else:
+    if not isinstance(value, int | float) or isinstance(value, bool):
         report(f"recommended_temperature is not a number ({value!r}); ignoring")
         return None
-    if not math.isfinite(temperature):
+    if isinstance(value, float) and not math.isfinite(value):
         report(f"recommended_temperature is not finite ({value!r}); ignoring")
         return None
-    if temperature < 0.0 or temperature > 2.0:
-        report(f"recommended_temperature {temperature:g} is outside [0.0, 2.0]; ignoring")
+    if not 0 <= value <= 2:
+        report(f"recommended_temperature {value!r} is outside [0.0, 2.0]; ignoring")
         return None
-    return temperature
+    return float(value)
 
 
 def _coerce_recommended_top_p(value: Any, report: ModelDataIssueReport) -> float | None:
@@ -559,18 +557,16 @@ def _coerce_recommended_top_p(value: Any, report: ModelDataIssueReport) -> float
     """
     if value is None:
         return None
-    if isinstance(value, bool | int | float) and not isinstance(value, bool):
-        top_p = float(value)
-    else:
+    if not isinstance(value, int | float) or isinstance(value, bool):
         report(f"recommended_top_p is not a number ({value!r}); ignoring")
         return None
-    if not math.isfinite(top_p):
+    if isinstance(value, float) and not math.isfinite(value):
         report(f"recommended_top_p is not finite ({value!r}); ignoring")
         return None
-    if top_p < 0.0 or top_p > 1.0:
-        report(f"recommended_top_p {top_p:g} is outside [0.0, 1.0]; ignoring")
+    if not 0 <= value <= 1:
+        report(f"recommended_top_p {value!r} is outside [0.0, 1.0]; ignoring")
         return None
-    return top_p
+    return float(value)
 
 
 def _freeze_metadata_value(value: Any) -> Any:

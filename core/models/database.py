@@ -24,7 +24,7 @@ import shutil
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -184,7 +184,7 @@ def read_model_database_manifest(
         if not is_file_strict(manifest_path):
             return None
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except FileNotFoundError, UnicodeError, json.JSONDecodeError:
+    except FileNotFoundError, RecursionError, ValueError:
         return None
     except OSError as exc:
         if report is None:
@@ -456,8 +456,8 @@ def _is_catalog_file_name(name: Any) -> bool:
         isinstance(name, str)
         and name.endswith(_JSON_SUFFIX)
         and not name.startswith(".")
-        and "/" not in name
-        and "\\" not in name
+        and not any(character in name for character in ("/", "\\", "\x00"))
+        and not PureWindowsPath(name).drive
         and (name == CANONICAL_FILE_NAME or is_provider_file(name))
     )
 

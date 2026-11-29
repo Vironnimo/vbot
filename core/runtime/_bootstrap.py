@@ -305,6 +305,7 @@ def bootstrap(runtime: Runtime) -> None:
         runtime._provider_usage = ProviderUsageService(
             runtime,
             data_root=runtime._storage.data_dir,
+            require_history=runtime.safe_startup_mode is not None,
             claude_usage=lambda: (
                 runtime._provider_runtime.current_claude_usage()
                 if runtime._provider_runtime is not None

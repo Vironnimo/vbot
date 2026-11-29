@@ -216,7 +216,10 @@ def load_canonical_layer(
         if existing is None:
             canonical[canonical_id] = dict(override_record)
         else:
-            canonical[canonical_id] = _merge_two(existing, override_record)
+            try:
+                canonical[canonical_id] = _merge_two(existing, override_record)
+            except RecursionError:
+                report(f"Ignoring overly nested Model DB override for '{canonical_id}'")
     return canonical
 
 
@@ -399,7 +402,7 @@ def _read_models_map(path: Path, report: ModelDataIssueReport) -> dict[str, Any]
             raise ValueError("'models' must be an object")
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeError, ValueError) as exc:
+    except (OSError, RecursionError, ValueError) as exc:
         report(f"Ignoring invalid Model DB canonical file '{path}': {exc}")
         return {}
 

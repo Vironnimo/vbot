@@ -10,7 +10,6 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, cast
-from zoneinfo import ZoneInfo
 
 from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
@@ -71,6 +70,7 @@ from core.settings.settings import effective_timezone_name
 from core.storage import StorageManager
 from core.utils.errors import ConfigError, StorageError
 from core.utils.logging import get_logger
+from core.utils.timestamps import named_timezone
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
 
 _LOGGER = get_logger("providers.runtime")
@@ -495,7 +495,7 @@ class ProviderRuntime:
         """The Settings timezone, in which Adapters name Provider-reported times."""
 
         try:
-            return ZoneInfo(effective_timezone_name(self._storage.load_settings()))
+            return named_timezone(effective_timezone_name(self._storage.load_settings()))
         except OSError, ValueError:
             _LOGGER.warning("Failed to load application timezone", exc_info=True)
             return UTC
