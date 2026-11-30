@@ -284,11 +284,18 @@ class CronExecution:
                             **start_options,
                         )
                     admitted = True
-                    await self._owner.remember_run_session(
-                        latest,
-                        getattr(run, "session_id", None),
-                        getattr(run, "expected_session_generation_id", None),
-                    )
+                    try:
+                        await self._owner.remember_run_session(
+                            latest,
+                            getattr(run, "session_id", None),
+                            getattr(run, "expected_session_generation_id", None),
+                        )
+                    except CronStorageError:
+                        # The binding is already in memory and the next Run checkpoint
+                        # includes it. Keep ownership of the admitted Run and its answer.
+                        _LOGGER.warning(
+                            "Cron Session binding awaits the Run checkpoint (job=%s)", job.id
+                        )
                     if queue is not None and batch is not None:
                         await settle_before_cancelling(queue.consume(job.id, batch))
                     if firing_once_at is not None:
