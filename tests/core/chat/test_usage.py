@@ -27,6 +27,7 @@ from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfi
 from core.utils.tokens import estimate_request_input_tokens
 from tests.core.providers.github_copilot_test_support import copilot_metadata
 from tests.core.providers.github_copilot_test_support import make_adapter as make_copilot_adapter
+from tests.core.providers.openai_test_support import codex_adapter, platform_adapter
 from tests.core.providers.opencode_go_test_support import GEMINI_MODEL as GO_GEMINI_MODEL
 from tests.core.providers.opencode_go_test_support import go_adapter
 from tests.core.providers.opencode_zen_test_support import (
@@ -569,6 +570,8 @@ _WIRES = {
     "chat-completions": lambda: (zen_adapter(), CHAT_MODEL),
     "messages": lambda: (zen_adapter(), MESSAGES_MODEL),
     "responses": lambda: (zen_adapter(), RESPONSES_MODEL),
+    "codex-responses": lambda: (codex_adapter(), "gpt-6.2-sol"),
+    "platform-responses": lambda: (platform_adapter(), "gpt-6.2-sol"),
     "gemini": lambda: (zen_adapter(), GEMINI_MODEL),
     "copilot-messages": lambda: (
         make_copilot_adapter(
@@ -697,7 +700,8 @@ class _Conversation:
 def test_every_request_counts_exactly_as_its_whole_wire_estimate(wire: str) -> None:
     """However a request continues or changes, its count equals counting it whole."""
     adapter, model = _WIRES[wire]()
-    conversation = _Conversation(wire)
+    # Compare both developer-item routes with the same history as the baseline Responses wire.
+    conversation = _Conversation("responses" if wire.endswith("-responses") else wire)
     reads: list[int] = []
 
     def routes() -> list[ContextRoute]:
