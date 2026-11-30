@@ -9,7 +9,10 @@ import os
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -28,7 +31,19 @@ def provision_search_runtime(root: Path = RESOURCE_ROOT, *, target: str | None =
     # Packaging also runs in a stdlib-only interpreter. Disable ambient proxies,
     # retain normal TLS verification/redirects, and bound the streamed archive.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(artifact["url"], timeout=60) as response:
+    url = artifact["url"]
+    try:
+        response = opener.open(url, timeout=60)
+    except urllib.error.HTTPError as error:
+        if error.code != 618:
+            raise
+        # GitHub's CDN can serve a cached redirect after its download token expires.
+        error.close()
+        original = urllib.parse.urlsplit(url)
+        query = original.query + "&" if original.query else ""
+        fresh = original._replace(query=f"{query}vbot_retry={uuid.uuid4().hex}")
+        response = opener.open(fresh.geturl(), timeout=60)
+    with response:
         data = bytearray()
         while chunk := response.read(64 * 1024):
             data.extend(chunk)

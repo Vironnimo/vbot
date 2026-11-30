@@ -126,9 +126,14 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             requests.append(self.path)
-            if self.path == "/redirect.zip":
+            if self.path.startswith("/redirect.zip"):
                 self.send_response(302)
-                self.send_header("Location", "/rg.zip")
+                self.send_header(
+                    "Location", "/expired" if self.path == "/redirect.zip" else "/rg.zip"
+                )
+                self.end_headers()
+            elif self.path == "/expired":
+                self.send_response(618, "jwt:expired")
                 self.end_headers()
             else:
                 self.send_response(200)
@@ -178,7 +183,9 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
         assert result.returncode == 0, result.stderr
         installed = destination / target.relative_to(root)
         assert installed.read_bytes() == executable
-        assert requests == ["/redirect.zip", "/rg.zip"]
+        first, expired, retry, download = requests
+        assert (first, expired, download) == ("/redirect.zip", "/expired", "/rg.zip")
+        assert retry.startswith("/redirect.zip?vbot_retry=")
     finally:
         server.shutdown()
         server.server_close()
