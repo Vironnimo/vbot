@@ -210,10 +210,10 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
                 model="chat/m",
                 at=_at(2),
                 content=None,
-                usage={"input_tokens": 4000, "output_tokens": 10, "cache_read_tokens": 0},
+                usage={"input_tokens": 4000, "output_tokens": 10, "cache_write_tokens": 3500},
             ),
             _tool(name="read", at=_at(3), envelope=tool_success({}), duration_ms=250),
-            # A cache read far below the previous prompt: a suspected cache break.
+            # A cache read far below the previous measured write.
             _assistant(
                 model="chat/m",
                 at=_at(4),
@@ -270,11 +270,15 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
         )
     )
     assert check() == before_program
-    alpha.append(_assistant(model="chat/m", at=_at(3599), usage={"input_tokens": 5000}))
+    alpha.append(
+        _assistant(
+            model="chat/m", at=_at(3599), usage={"input_tokens": 20000, "cache_read_tokens": 5376}
+        )
+    )
     check()
     alpha.append(
         _assistant(
-            model="chat/m", at=_at(3601), usage={"input_tokens": 5100, "cache_read_tokens": 100}
+            model="chat/m", at=_at(3601), usage={"input_tokens": 25000, "cache_read_tokens": 6144}
         )
     )
     check()

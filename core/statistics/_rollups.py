@@ -387,24 +387,22 @@ def judged_cache_turns_sql(source: str, where: str, unit: str) -> str:
 
     ``source`` is a FROM clause yielding ``stat_records r`` rows, ``where``
     filters them and ``unit`` names the partition the turns are ordered in.
-    Every turn with Usage counts, estimated counters included, and a cache
-    counter it does not report counts as zero. A Compaction checkpoint, an
+    Every turn with Usage contributes its accounting totals. A Compaction checkpoint, an
     Agent takeover or an Assistant record without Usage clears the baseline.
     A turn is evaluated against the immediately preceding turn when that turn
     used the same Model, had a large enough cache baseline and ran within the
-    cache lifetime. Previous reads plus writes establish that baseline, capped at
-    the previous input. A missing counter falls back to the previous input.
+    cache lifetime. Break detection uses measured cache counters of the final
+    physical requests, including a reported zero for the current read.
     """
     return f"""
         WITH stream AS (
-            SELECT {unit} AS unit, r.seq, r.timestamp, r.instant, c.model_key,
+            SELECT {unit} AS unit, r.seq, r.timestamp, r.instant,
+                CASE WHEN c.has_model = 1 THEN c.model_key END AS model_key,
                 COALESCE(c.input_tokens, 0) AS input_tokens,
                 COALESCE(c.cache_read_tokens, 0) AS cache_read_tokens,
                 COALESCE(c.cache_write_tokens, 0) AS cache_write_tokens,
-                COALESCE(
-                    MIN(c.input_tokens, c.cache_read_tokens + c.cache_write_tokens),
-                    c.input_tokens, 0
-                ) AS cache_baseline,
+                r.request_input_tokens, r.request_cache_read_tokens,
+                r.request_cache_baseline_tokens,
                 (r.role = 'assistant' AND COALESCE(c.has_usage, 0) = 1) AS turn
             FROM {source}
             LEFT JOIN stat_calls c
@@ -414,21 +412,23 @@ def judged_cache_turns_sql(source: str, where: str, unit: str) -> str:
         ),
         turns AS (
             SELECT unit, seq, timestamp, instant, model_key, input_tokens,
-                cache_read_tokens, cache_write_tokens, turn,
+                cache_read_tokens, cache_write_tokens, request_cache_read_tokens, turn,
                 LAG(turn) OVER turn_order AS previous_turn,
                 LAG(model_key) OVER turn_order AS previous_model_key,
-                LAG(input_tokens) OVER turn_order AS previous_input_tokens,
-                LAG(cache_baseline) OVER turn_order AS cache_baseline_tokens,
+                LAG(request_input_tokens) OVER turn_order AS previous_input_tokens,
+                LAG(request_cache_baseline_tokens) OVER turn_order AS cache_baseline_tokens,
                 LAG(instant) OVER turn_order AS previous_instant
             FROM stream
             WINDOW turn_order AS (PARTITION BY unit ORDER BY seq)
         ),
         judged AS (
             SELECT unit, seq, timestamp, instant, model_key, input_tokens,
-                cache_read_tokens, cache_write_tokens, previous_input_tokens, cache_baseline_tokens,
+                cache_read_tokens, cache_write_tokens, request_cache_read_tokens,
+                previous_input_tokens, cache_baseline_tokens,
                 COALESCE(
                     previous_turn = 1
                     AND previous_model_key = model_key
+                    AND request_cache_read_tokens IS NOT NULL
                     AND cache_baseline_tokens >= {CACHE_BREAK_MIN_BASELINE_TOKENS}
                     AND instant - previous_instant
                         BETWEEN 0 AND {CACHE_BREAK_MAX_GAP_SECONDS * _MICROSECONDS_PER_SECOND},
@@ -438,9 +438,10 @@ def judged_cache_turns_sql(source: str, where: str, unit: str) -> str:
             WHERE turn = 1
         )
         SELECT unit, seq, timestamp, instant, model_key, input_tokens, cache_read_tokens,
-            cache_write_tokens, previous_input_tokens, cache_baseline_tokens, evaluated,
+            cache_write_tokens, request_cache_read_tokens, previous_input_tokens,
+            cache_baseline_tokens, evaluated,
             (evaluated = 1
-                AND cache_read_tokens < cache_baseline_tokens * {CACHE_BREAK_READ_RATIO}
+                AND request_cache_read_tokens < cache_baseline_tokens * {CACHE_BREAK_READ_RATIO}
             ) AS incident
         FROM judged
     """
@@ -868,7 +869,8 @@ def _recompute_cache(connection: sqlite3.Connection, *, append: bool = False) ->
     if append:
         columns = (
             "unit, seq, timestamp, instant, model_key, input_tokens, cache_read_tokens, "
-            "cache_write_tokens, previous_input_tokens, cache_baseline_tokens, evaluated, incident"
+            "cache_write_tokens, request_cache_read_tokens, previous_input_tokens, "
+            "cache_baseline_tokens, evaluated, incident"
         )
         judged = (
             f"SELECT {', '.join('t.' + name for name in columns.split(', '))} "
@@ -909,7 +911,7 @@ def _recompute_cache(connection: sqlite3.Connection, *, append: bool = False) ->
             cache_read_tokens
         )
         SELECT t.unit, t.seq, t.instant, t.model_key, t.previous_input_tokens,
-            t.cache_baseline_tokens, t.cache_read_tokens
+            t.cache_baseline_tokens, t.request_cache_read_tokens
         FROM temp.rollup_cache_turns t WHERE t.incident = 1
         """
     )

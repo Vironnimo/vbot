@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
+import httpx
 import pytest
 import respx
 from PIL import Image
@@ -27,6 +28,7 @@ from . import anthropic_test_support as anthropic
 from . import ollama_test_support as ollama
 from . import openai_test_support as openai
 from . import opencode_go_test_support as go
+from . import openrouter_test_support as openrouter
 from . import wire_paths_test_support as paths
 
 _MESSAGES = [
@@ -209,10 +211,75 @@ async def test_body_and_header_rules_reach_every_request_path(
     assert body["vbot_default"] == {"tiers": ["flex"]}
     assert body[built] not in (None, "body-default")
     assert body["vbot_extra"] == {"on": True}
-    assert body[replaced] == extra_value
+    if replaced == "system" and isinstance(extra_value, str):
+        assert body[replaced] == [
+            {"type": "text", "text": extra_value, "cache_control": {"type": "ephemeral"}}
+        ]
+    else:
+        assert body[replaced] == extra_value
     if replaced == "instructions":
         assert all(item.get("role") != "developer" for item in body["input"])
     assert headers["X-Wire-Extra"] == "on"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        paths.MESSAGES,
+        paths.COPILOT_MESSAGES,
+        paths.RequestPath(
+            openrouter.openrouter_adapter,
+            openrouter.CHAT_URL,
+            "anthropic/claude-haiku-4.5",
+            lambda: httpx.Response(200, json=openrouter.CHAT_SUCCESS),
+        ),
+    ],
+    ids=["anthropic", "copilot", "openrouter"],
+)
+@pytest.mark.parametrize("marker_on", [None, "request", "system", "message", "tool"])
+@pytest.mark.asyncio
+async def test_prompt_caching_uses_overrides_and_preserves_the_callers_plan(
+    path: paths.RequestPath, marker_on: str | None
+) -> None:
+    messages_wire = path in (paths.MESSAGES, paths.COPILOT_MESSAGES)
+    marker = {"type": "ephemeral", "ttl": "1h"}
+    text = {"type": "text", "text": "Replacement system"}
+    system = [{**text, "cache_control": marker}] if marker_on == "system" else text["text"]
+    user = {"type": "text", "text": "Replacement history"}
+    schema = {"type": "object", "properties": {"cache_control": {"type": "string"}}}
+    tool: dict[str, Any] = (
+        {"name": "lookup", "input_schema": schema}
+        if messages_wire
+        else {"type": "function", "function": {"name": "lookup", "parameters": schema}}
+    )
+    if marker_on == "tool":
+        tool["cache_control"] = marker
+    history = [
+        {
+            "role": "user",
+            "content": [{**user, "cache_control": marker} if marker_on == "message" else user],
+        }
+    ]
+    extras: dict[str, Any] = {"messages": history, "tools": [tool]}
+    if messages_wire:
+        extras["system"] = system
+    else:
+        extras["messages"] = [{"role": "system", "content": system}, *history]
+    if marker_on == "request":
+        extras["cache_control"] = marker
+    original = copy.deepcopy(extras)
+
+    body, _ = await _over_http(path)({"extra_body": extras})
+
+    assert extras == original
+    if marker_on is not None:
+        assert {key: body[key] for key in extras} == original
+    else:
+        ephemeral = {"cache_control": {"type": "ephemeral"}}
+        system_blocks = body["system"] if messages_wire else body["messages"][0]["content"]
+        assert system_blocks == [{**text, **ephemeral}]
+        assert body["messages"][-1]["content"] == [{**user, **ephemeral}]
+        assert body["tools"] == [{**tool, **ephemeral} if messages_wire else tool]
 
 
 @pytest.mark.asyncio

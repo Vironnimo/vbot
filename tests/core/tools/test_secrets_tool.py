@@ -263,8 +263,17 @@ async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values
     # A Sub-Agent Session of the same Agent has only the Secrets passed to it.
     assert render("main", subagent_session=True) == ""
 
-    from core.chat._prompt_block_epoch import PromptBlockPin
+    from dataclasses import replace
+
+    from core.chat import ChatMessage
+    from core.chat._prompt_block_epoch import (
+        PromptBlockChange,
+        PromptBlockPin,
+        plan_prompt_block_change,
+    )
     from core.chat._secret_history import mask_secret_catalog_prompt, with_secret_catalog
+    from core.chat.wire_shaping import mask_request_messages, note_request_messages
+    from core.prompts import RenderedBlock
 
     pin = PromptBlockPin.start({"tool:secrets": rendered})
     stored = PromptBlockPin.from_payload(json.loads(json.dumps(pin.to_payload())))
@@ -279,6 +288,55 @@ async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values
 
     tool.secrets.update(original.id, actor="user", description="Updated description")
     assert project(prompt) == prompt
+    updated = render("main")
+    mixed = plan_prompt_block_change(
+        pin, [], {"other": RenderedBlock("## Neighbor"), "tool:secrets": updated}
+    )
+    assert mixed is not None and mixed.secret_section is not None
+
+    def replay(change: PromptBlockChange) -> str:
+        canonical = ChatMessage.note(change.note_content())
+        [message] = mask_request_messages(
+            note_request_messages([canonical]), tool.secrets.masker_for(address)
+        )
+        content = message["content"]
+        assert isinstance(content, str)
+        return content
+
+    secrets_only = plan_prompt_block_change(pin, [], {"tool:secrets": updated})
+    assert secrets_only is not None and secrets_only.secret_section is None
+    tool.secrets.update(original.id, actor="user", description="Current description")
+    assert mixed.text in replay(mixed)
+    assert secrets_only.text in replay(secrets_only)
+    before_addition = render("main")
+    addition_pin = PromptBlockPin.start({"tool:secrets": before_addition})
+    quoted_row = before_addition.catalog.entries[0][1]
+    added_secret = tool.secrets.create(
+        name="ADDED",
+        kind="login",
+        values={"password": PASSWORD},
+        description=f"Rows from the manual:\nChanged to:\n{quoted_row}",
+        actor="user",
+        agents=["main"],
+    )
+    added = plan_prompt_block_change(addition_pin, [], {"tool:secrets": render("main")})
+    assert added is not None and "Added:\n- ADDED" in added.text
+    tool.secrets.update(added_secret.id, actor="user", description="A later correction")
+    assert added.text in replay(added)
+    assert "Updated description" not in replay(replace(mixed, secret_section=None))
+    for unproven in (
+        replace(secrets_only, text=secrets_only.text + "\nUnverified continuation"),
+        replace(secrets_only, text=secrets_only.text.replace("Changed to:", "Removed:")),
+        replace(
+            secrets_only,
+            blocks={
+                "tool:secrets": replace(
+                    updated, catalog=replace(updated.catalog, entry_fingerprints={})
+                )
+            },
+        ),
+    ):
+        assert "Updated description" not in replay(unproven)
     # New protected literals must be masked even in an otherwise reusable description.
     tool.secrets.create(
         name="elsewhere",
@@ -290,7 +348,8 @@ async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values
     assert original.description not in project(prompt)
     tool.secrets.update(original.id, actor="user", concealed={"username": True})
     protected = project(prompt)
-    assert "julian" not in protected and "Updated description" in protected
+    assert "julian" not in protected and "Current description" in protected
+    assert "Updated description" not in replay(mixed)
     # The same spelling in another record carries no authority over this old account.
     tool.secrets.update(original.id, actor="user", agents=[])
     assert not project(prompt)
@@ -306,4 +365,5 @@ async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values
     )
     replacement = project(protected)
     assert "Session-only description" in replacement and "other-account" in replacement
-    assert "Updated description" not in replacement and "julian" not in replacement
+    assert "Current description" not in replacement and "julian" not in replacement
+    assert "Updated description" not in replay(mixed)
