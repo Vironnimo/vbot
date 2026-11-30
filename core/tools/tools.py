@@ -94,12 +94,20 @@ from core.tools._tool_display import (
     display_text,
     result_count_fact_builder,
 )
+from core.tools._tool_display_workers import observe_display
 from core.tools._tool_execution import (
     DEFAULT_TOOL_CONCURRENCY_LIMIT as DEFAULT_TOOL_CONCURRENCY_LIMIT,
 )
 from core.tools._tool_execution import ToolBatch as ToolBatch
 from core.tools._tool_execution import ToolExecutor as ToolExecutor
 from core.tools._tool_prompt_blocks import ToolPromptBlockRegistry as ToolPromptBlockRegistry
+from core.tools._tool_readiness import (
+    current_ready_tools,
+    current_sync_readiness,
+    ready_tools,
+    retire_tool_readiness,
+    tool_is_ready_async,
+)
 from core.tools._tool_results import (
     READ_MEDIA_ARTIFACT_KIND,
     TOOL_EXECUTION_ERROR_CODE,
@@ -114,7 +122,6 @@ from core.tools._tool_workers import DEFAULT_TOOL_WORKER_LIMIT as DEFAULT_TOOL_W
 from core.tools._tool_workers import (
     _invoke_sync_tool_handler,
     _OffloadedToolHandler,
-    run_tool_worker_guarded,
 )
 from core.tools._tool_workers import offload_tool_handler as offload_tool_handler
 from core.tools._tool_workers import run_tool_worker as run_tool_worker
@@ -129,8 +136,10 @@ from core.tools.contracts import (
 )
 from core.tools.model_names import called_tool_name, model_tool_name, reserved_model_name
 from core.utils.logging import get_logger
+from core.utils.workers import OwnerWorkerPools
 
 _LOGGER = get_logger("tools")
+_PROFILE_WORKERS = OwnerWorkerPools[int](name="tool-definition-profile", max_workers=1)
 BUILTIN_TOOL_FAMILY_LABELS = {
     "files": "Files",
     "execution": "Execution",
@@ -292,7 +301,9 @@ def _checked_arguments(
         if isinstance(error, ToolContractError):
             raise
         raise ToolContractError(str(error)) from error
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit, asyncio.CancelledError) as error:
+        if isinstance(error, asyncio.CancelledError) and tool.extension is None:
+            raise
         _LOGGER.error("Tool %s argument repair crashed unexpectedly", tool.name, exc_info=error)
         cause = str(error).strip() or type(error).__name__
         raise ToolContractError(f"{display_name} was not run: {cause}") from error
@@ -350,9 +361,6 @@ class ToolRegistry:
             family_id: ToolFamily(id=family_id, label=label)
             for family_id, label in BUILTIN_TOOL_FAMILY_LABELS.items()
         }
-        # Compiled definition profiles by Tool name, then profile key, so
-        # removing a Tool drops its entries without iterating the cache.
-        self._definition_profiles: dict[str, dict[str, tuple[str, ToolContract]]] = {}
         # Resolves ``{{secret:NAME}}`` references in declared sink arguments.
         self._secrets: AgentSecrets | None = None
         self._generation_scope: Callable[[str], tuple[SessionAddress, bool] | None] | None = None
@@ -392,7 +400,7 @@ class ToolRegistry:
             return EMPTY_MASKER
         if self._secrets is None:
             raise SecretStoreUnavailableError("Secret storage is unavailable.")
-        references = await run_tool_worker(
+        references = await self._secrets.run_async(
             self._secrets.capture_api_keys,
             SessionAddress(context.project_id, context.agent_id, context.session_id),
             candidates,
@@ -558,6 +566,86 @@ class ToolRegistry:
         result: JsonObject | None = None,
     ) -> JsonObject:
         """Return display metadata for a concrete tool invocation."""
+        return self._display_payload(self.get(name).display, arguments, context, result)
+
+    async def display_for_chat(
+        self,
+        name: str,
+        arguments: Any,
+        *,
+        context: ToolContext | None = None,
+        result: JsonObject | None = None,
+    ) -> JsonObject:
+        """Render optional callbacks and path inspection without blocking the chat loop."""
+        tool = self.get(name)
+        display = tool.display
+        dynamic = any(
+            builder is not None
+            for builder in (
+                display.summary_builder,
+                display.parts_builder,
+                display.fact_builder,
+                display.detail_builder,
+            )
+        )
+        paths = context is not None and any(
+            field.kind == "path"
+            for field in (*display.primary_candidates, *display.secondary_fields)
+        )
+        if not dynamic and not paths and type(display) is ToolDisplay:
+            return self._display_payload(display, arguments, context, result)
+
+        owner = (
+            ("extension", tool.extension)
+            if tool.extension is not None
+            else ("session", context.project_id or "", context.agent_id, context.session_id)
+            if context is not None
+            else ("builtin", tool.name)
+        )
+
+        def current() -> bool:
+            published = self._tools.get(name)
+            return (
+                published is not None
+                and published._dispatch_identity is tool._dispatch_identity
+                and published.display is display
+            )
+
+        def build(check: Callable[[], None]) -> JsonObject:
+            # Only an admitted builder needs copies. It may outlive the call and
+            # must never modify handler arguments or the result entering history.
+            detached_arguments, detached_result = copy.deepcopy((arguments, result))
+            profile = display.guarded(check) if dynamic else display
+            return self._display_payload(profile, detached_arguments, context, detached_result)
+
+        payload = await observe_display(owner, tool.extension, current, build)
+        if not current():
+            # This call has no current display declaration. Keep host-recorded
+            # details without exposing raw arguments or consulting its successor.
+            keys = (
+                tuple(k for k in arguments if isinstance(k, str) and k)
+                if isinstance(arguments, dict)
+                else ()
+            )
+            return self._display_payload(
+                ToolDisplay(hidden_argument_keys=keys, details=True), {}, context, result
+            )
+        if payload is not None:
+            return payload
+        fallback = ToolDisplay(
+            hidden_argument_keys=display.hidden_argument_keys,
+            details=display.details or display.detail_builder is not None,
+            recorded_details_first=display.recorded_details_first,
+        )
+        return self._display_payload(fallback, {}, context, result)
+
+    def _display_payload(
+        self,
+        display: ToolDisplay,
+        arguments: Any,
+        context: ToolContext | None,
+        result: JsonObject | None,
+    ) -> JsonObject:
         facts = context.presentation_facts if context is not None else ()
         if context is not None:
             masker = self.secret_masker_for(context)
@@ -567,7 +655,6 @@ class ToolRegistry:
             result = masker.mask_value(
                 context.mask_prepared_secrets(result, include_keys=True), include_keys=True
             )
-        display = self.get(name).display
         payload = display.to_payload(
             arguments,
             context=context,
@@ -611,21 +698,24 @@ class ToolRegistry:
             ) or reserved_model_name(tool.name):
                 # A reserved name is how the Model already sees another Tool.
                 raise DuplicateToolError(f"Tool already registered: {tool.name}")
+            if existing is not None:
+                tool._continue_publication(existing)
         tools = dict(self._tools)
+        replacements = {tool.name: tool for tool in candidates}
         for name, tool in owned.items():
             if tools.get(name) is tool:
+                retire_tool_readiness(tool, replacements.get(name))
                 del tools[name]
-                self._definition_profiles.pop(name, None)
-        tools.update({tool.name: tool for tool in candidates})
+        tools.update(replacements)
         self._tools = tools
         self.revision += 1
 
     def unregister(self, name: str) -> None:
         """Remove a registered tool when it exists."""
         if name in self._tools:
+            retire_tool_readiness(self._tools[name])
             self._tools = {key: tool for key, tool in self._tools.items() if key != name}
             self.revision += 1
-        self._definition_profiles.pop(name, None)
 
     def is_parallel_safe(self, name: str, arguments: Any = None) -> bool:
         """Return whether a requested Tool Call may overlap a sibling call.
@@ -717,9 +807,78 @@ class ToolRegistry:
             tools = [tool for tool in tools if tool.catalog_visible]
 
         if ready_only:
-            tools = [tool for tool in tools if tool_is_ready(tool)]
+            tools = ready_tools(tools)
 
         return sorted(tools, key=lambda tool: tool.name)
+
+    async def list_ready_tools(
+        self,
+        allowed_tools: Sequence[str] | None = None,
+        *,
+        include_internal: bool = False,
+        include_session_scoped: bool = True,
+        include_catalog_hidden: bool = True,
+    ) -> list[Tool]:
+        """List allowed registrations whose current readiness has been observed."""
+        tools = self.list_tools(
+            allowed_tools,
+            include_internal=include_internal,
+            include_session_scoped=include_session_scoped,
+            include_catalog_hidden=include_catalog_hidden,
+        )
+        return [
+            tool for tool in await current_ready_tools(tools) if self._tools.get(tool.name) is tool
+        ]
+
+    async def provider_definitions_async(
+        self,
+        allowed_tools: Sequence[str] | None = None,
+        *,
+        include_internal: bool = False,
+        session_grants: Sequence[str] = (),
+        profile_context: ToolDefinitionProfileContext | None = None,
+    ) -> list[JsonObject]:
+        """Build a current Provider offer, waiting off the Event Loop for readiness and profiles."""
+        candidates = self._model_facing_tools(
+            allowed_tools,
+            include_internal=include_internal,
+            session_grants=session_grants,
+            ready_only=False,
+        )
+        tools = await current_ready_tools([tool for tool in candidates if not tool.deferred])
+
+        async def definition(tool: Tool) -> JsonObject | None:
+            if profile_context is not None and tool.definition_profile_resolver is not None:
+                return await _PROFILE_WORKERS.for_owner(id(tool)).run(
+                    self._to_provider_definition, tool, profile_context
+                )
+            return self._to_provider_definition(tool, profile_context)
+
+        definitions = await asyncio.gather(*(definition(tool) for tool in tools))
+        return [
+            entry
+            for tool, entry in zip(tools, definitions, strict=True)
+            if entry is not None and self._tools.get(tool.name) is tool
+        ]
+
+    async def prompt_definitions_async(
+        self,
+        allowed_tools: Sequence[str] | None = None,
+        *,
+        include_internal: bool = False,
+        session_grants: Sequence[str] = (),
+        profile_context: ToolDefinitionProfileContext | None = None,
+    ) -> list[JsonObject]:
+        """Return the current names and descriptions from the same offer as the Provider."""
+        definitions = await self.provider_definitions_async(
+            allowed_tools,
+            include_internal=include_internal,
+            session_grants=session_grants,
+            profile_context=profile_context,
+        )
+        return [
+            {"name": entry["name"], "description": entry["description"]} for entry in definitions
+        ]
 
     def provider_definitions(
         self,
@@ -860,24 +1019,68 @@ class ToolRegistry:
         # not-ready tool. Re-evaluate live and return a clean failure envelope
         # instead of running the handler (no exception, so the model just gets a
         # normal failed result naming the cause).
-        if unavailable := self._readiness_failure(tool, context):
+        if unavailable := await self._authorize_prepared(context, tool, arguments, allowed_tools):
             return unavailable
-        normalized_arguments, ignored = _checked_arguments(
-            tool, context.input_contract or tool.contract, arguments, context
-        )
-        object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
-        note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
 
         def recheck_authority() -> None:
-            unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
+            self._require_current(context, tool, arguments, allowed_tools)
+            if not current_sync_readiness(tool):
+                raise ToolAuthorityUnavailableError(self._readiness_failure(tool, context))
+            self._require_current(context, tool, arguments, allowed_tools)
+
+        async def recheck_authority_async() -> None:
+            unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
             if unavailable is not None:
                 raise ToolAuthorityUnavailableError(unavailable)
 
+        contract = context.input_contract or tool.contract
+        if tool.extension is not None and (
+            tool.argument_normalizer is not None or tool.contextual_argument_normalizer is not None
+        ):
+            from core.extensions._callbacks import (
+                ExtensionCallbackBusyError,
+                invoke_isolated_handler,
+                on_extension_worker,
+            )
+
+            def normalize_if_current() -> tuple[Any, tuple[str, ...]]:
+                self._require_current(context, tool, arguments, allowed_tools)
+                return _checked_arguments(tool, contract, arguments, context)
+
+            try:
+                if on_extension_worker(tool.extension):
+                    normalized_arguments, ignored = normalize_if_current()
+                else:
+                    normalized_arguments, ignored = await invoke_isolated_handler(
+                        normalize_if_current,
+                        extension_name=tool.extension,
+                        description="Tool argument normalizer",
+                        before_sync_handler=recheck_authority_async,
+                        # A contextual normalizer may retain or update the real ToolContext.
+                        settle_on_cancel=tool.contextual_argument_normalizer is not None,
+                    )
+                await recheck_authority_async()
+            except ExtensionCallbackBusyError as error:
+                return tool_failure(
+                    "tool_not_ready",
+                    f"{context.model_tool_name()} was not run: {error}.",
+                    retryable=True,
+                )
+            except ToolAuthorityUnavailableError as error:
+                return error.result
+        else:
+            normalized_arguments, ignored = _checked_arguments(tool, contract, arguments, context)
+        object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
+        note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
+
         object.__setattr__(context, "authority_recheck", recheck_authority)
+        object.__setattr__(context, "_async_authority_recheck", recheck_authority_async)
         object.__setattr__(context, "_output_secret_masker", self.secret_masker_for)
         if tool.preflight is not None:
             await tool.preflight(context, normalized_arguments)
-            if unavailable := self._authorize_prepared(context, tool, arguments, allowed_tools):
+            if unavailable := await self._authorize_prepared(
+                context, tool, arguments, allowed_tools
+            ):
                 return unavailable
         if tool.secret_sinks and self._secrets is not None:
             try:
@@ -910,13 +1113,12 @@ class ToolRegistry:
             nonlocal entered
             # Blocking handlers may wait for worker admission after preparation.
             # Check on that worker before entering their actual implementation.
-            unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
-            if unavailable is not None:
-                return unavailable
             if offloaded or worker_owner is not None:
-                asyncio.run_coroutine_threadsafe(
-                    context.revalidate_permissions(enforce_cancel=False), loop
-                ).result()
+                if worker_owner is None:
+                    asyncio.run_coroutine_threadsafe(
+                        context.revalidate_permissions(enforce_cancel=False), loop
+                    ).result()
+                self._require_current(context, tool, arguments, allowed_tools)
             entered = True
             with extension_task_context(tool.extension):
                 return _invoke_sync_tool_handler(handler, context, normalized_arguments)
@@ -929,11 +1131,19 @@ class ToolRegistry:
                 if worker_owner is not None:
                     from core.extensions._callbacks import (
                         ExtensionCallbackBusyError,
-                        invoke_extension_handler,
+                        invoke_isolated_handler,
                     )
 
                     try:
-                        result = await invoke_extension_handler(invoke, extension_name=worker_owner)
+                        result = await invoke_isolated_handler(
+                            invoke,
+                            extension_name=worker_owner,
+                            description="Tool handler",
+                            settle_on_cancel=True,
+                            before_sync_handler=partial(
+                                context.revalidate_permissions, enforce_cancel=False
+                            ),
+                        )
                     except ExtensionCallbackBusyError as error:
                         if entered:
                             raise
@@ -949,6 +1159,10 @@ class ToolRegistry:
                     result = invoke()
                 if inspect.isawaitable(result):
                     result = await result
+        except ToolAuthorityUnavailableError as error:
+            if entered:
+                raise
+            return error.result
         except (SystemExit, ExtensionTaskExitError) as error:
             # A library using sys.exit() fails this call even on the serving loop.
             raise RuntimeError("SystemExit") from error
@@ -959,21 +1173,32 @@ class ToolRegistry:
         result = self.validate_result(context.tool_name, result, contract=tool.contract)
         return result if note is None else with_call_note(result, note)
 
-    def _authorize_prepared(
+    def _require_current(
+        self,
+        context: ToolContext,
+        tool: Tool,
+        arguments: JsonObject,
+        allowed_tools: Sequence[str] | None,
+    ) -> None:
+        current = self.authorize(context, arguments, allowed_tools)
+        if current._dispatch_identity is not tool._dispatch_identity:
+            raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
+
+    async def _authorize_prepared(
         self,
         context: ToolContext,
         tool: Tool,
         arguments: JsonObject,
         allowed_tools: Sequence[str] | None,
     ) -> JsonObject | None:
-        if self.authorize(context, arguments, allowed_tools) is not tool:
-            raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
-        return self._readiness_failure(tool, context)
+        self._require_current(context, tool, arguments, allowed_tools)
+        if not await tool_is_ready_async(tool, fresh=True):
+            return self._readiness_failure(tool, context)
+        self._require_current(context, tool, arguments, allowed_tools)
+        return None
 
     @staticmethod
-    def _readiness_failure(tool: Tool, context: ToolContext) -> JsonObject | None:
-        if tool_is_ready(tool):
-            return None
+    def _readiness_failure(tool: Tool, context: ToolContext) -> JsonObject:
         return tool_failure(
             "tool_not_ready",
             tool.readiness_hint
@@ -1005,41 +1230,54 @@ class ToolRegistry:
 
         external_literals: dict[str, str] = {}
 
-        def substitute() -> tuple[JsonObject, list[SecretUse], JsonObject | None]:
-            changed = dict(arguments)
-            uses: list[SecretUse] = []
-            for name, sink in sinks.items():
-                literals: dict[str, str] = {}
-                changed[name], found = secrets.substitute(
-                    SessionAddress(context.project_id, context.agent_id, context.session_id),
-                    arguments[name],
-                    sink,
-                    passed_only=context.subagent_session,
-                    consume=False,
-                    literals=literals,
-                )
-                if sink == "files":
-                    context.secret_literals.update(literals)
-                elif sink == "external_tools":
-                    external_literals.update(literals)
-                for use in found:
-                    field = use.secret.field_named(use.field) if use.secret else None
-                    if field is not None and field.concealed and use.value:
-                        context.prepared_secret_literals[use.value] = literals[use.value]
-                uses.extend(use for use in found if use not in uses)
+        changed = dict(arguments)
+        uses: list[SecretUse] = []
+        for name, sink in sinks.items():
+            literals: dict[str, str] = {}
+            changed[name], found = await secrets.substitute_async(
+                SessionAddress(context.project_id, context.agent_id, context.session_id),
+                arguments[name],
+                sink,
+                passed_only=context.subagent_session,
+                literals=literals,
+            )
+            if sink == "files":
+                context.secret_literals.update(literals)
+            elif sink == "external_tools":
+                external_literals.update(literals)
+            for use in found:
+                field = use.secret.field_named(use.field) if use.secret else None
+                if field is not None and field.concealed and use.value:
+                    context.prepared_secret_literals[use.value] = literals[use.value]
+            uses.extend(use for use in found if use not in uses)
+
+        def commit_preparation() -> JsonObject | None:
             # Refused preparation must not spend a one-time grant.
-            if unavailable := self._authorize_prepared(context, tool, arguments, allowed_tools):
-                return changed, [], unavailable
-            if not tool.defer_secret_consumption:
+            self._require_current(context, tool, arguments, allowed_tools)
+            if uses and not tool.defer_secret_consumption:
+                if context.is_cancelled():
+                    raise asyncio.CancelledError
+                if context.was_cancelled_by_user():
+                    raise ToolApprovalCancelledError
                 secrets.consume(
                     SessionAddress(context.project_id, context.agent_id, context.session_id),
                     uses,
                     passed_only=context.subagent_session,
                 )
-            return changed, uses, None
+            return None
 
-        changed, uses, unavailable = await run_tool_worker(substitute)
-        if unavailable is None and external_literals:
+        if uses and not tool.defer_secret_consumption:
+            try:
+                unavailable = await secrets.run_guarded(
+                    context.revalidate_permissions, commit_preparation
+                )
+            except ToolAuthorityUnavailableError as error:
+                return changed, error.result
+        else:
+            unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
+        if unavailable is not None:
+            return changed, unavailable
+        if external_literals:
             # Dispatch adapters may have substituted references before resolving
             # the final external Tool. Keep those values on the descended call.
             values = context.external_secret_values | frozenset(external_literals)
@@ -1054,9 +1292,7 @@ class ToolRegistry:
                         raise asyncio.CancelledError
                     if context.was_cancelled_by_user():
                         raise ToolApprovalCancelledError
-                    unavailable = self._authorize_prepared(context, tool, arguments, allowed_tools)
-                    if unavailable is not None:
-                        raise ToolAuthorityUnavailableError(unavailable)
+                    self._require_current(context, tool, arguments, allowed_tools)
                     secrets.consume(
                         SessionAddress(context.project_id, context.agent_id, context.session_id),
                         uses,
@@ -1065,10 +1301,10 @@ class ToolRegistry:
 
                 try:
                     # Source I/O must never run while holding a Secret Store lock.
-                    await run_tool_worker(secrets.validate_prepared_values, uses)
+                    await secrets.validate_prepared_values_async(uses)
                     # Recheck after worker admission as well: Rules, Computer,
                     # prompt state and cancellation may change during either wait.
-                    await run_tool_worker_guarded(context.revalidate_permissions, consume)
+                    await secrets.run_guarded(context.revalidate_permissions, consume)
                 except SecretUseError as error:
                     raise ToolSecretCommitError(str(error)) from error
                 context.record_secret_uses(describe_uses(uses))
@@ -1148,10 +1384,8 @@ class ToolRegistry:
                     continue
             elif not self._is_allowed(tool.name, allowed_tools):
                 continue
-            if ready_only and not tool_is_ready(tool):
-                continue
             tools.append(tool)
-        return sorted(tools, key=lambda tool: tool.name)
+        return sorted(ready_tools(tools) if ready_only else tools, key=lambda tool: tool.name)
 
     @staticmethod
     def _validate_tool(
@@ -1229,7 +1463,10 @@ class ToolRegistry:
         if profile is None:
             return None
 
-        profiles = self._definition_profiles.setdefault(tool.name, {})
+        # A resolver may finish after this registration has been replaced.
+        profiles: dict[str, tuple[str, ToolContract]] = vars(tool).setdefault(
+            "_definition_profiles", {}
+        )
         cached = profiles.get(profile.key)
         if cached is not None:
             return cached

@@ -644,6 +644,20 @@ async def test_analyze_serializes_concurrent_requests(
 
     assert runtime.calls == [("openrouter", "openrouter:api-key")]
 
+    runtime.adapter = _UnderstandingAdapter()
+    try:
+        independent = await asyncio.wait_for(
+            service.analyze(
+                "Independent",
+                image_paths=[source],
+                run_context=ImageUnderstandingRunContext("other-run", "agent", "other-session", 1),
+            ),
+            2,
+        )
+        assert independent.content and not first.done() and not second.done()
+    finally:
+        runtime.adapter = adapter
+
     adapter.release.set()
     try:
         _, pending = await asyncio.wait((first, second), timeout=2)
@@ -658,6 +672,7 @@ async def test_analyze_serializes_concurrent_requests(
 
     assert adapter.max_active_requests == 1
     assert runtime.calls == [
+        ("openrouter", "openrouter:api-key"),
         ("openrouter", "openrouter:api-key"),
         ("openrouter", "openrouter:api-key"),
     ]

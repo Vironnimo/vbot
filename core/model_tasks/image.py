@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol, cast
+from weakref import WeakValueDictionary
 
 from core.attachments import sniff_media_type
 from core.attachments.images import (
@@ -64,14 +65,15 @@ from core.utils.errors import ConfigError, TaskError, VBotError
 from core.utils.ids import write_exclusive_bytes, write_id_file
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 JsonObject = JsonObject
 _LOGGER = get_logger("image")
 DEFAULT_IMAGE_INPUT_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_IMAGE_ANALYSIS_MAX_IMAGES = 6
 DEFAULT_IMAGE_ANALYSIS_MAX_TOTAL_BYTES = 100 * 1024 * 1024
-_IMAGE_ANALYSIS_CONCURRENCY_LIMIT = 1
+_IMAGE_FILES = OwnerWorkerPools[tuple[Path, ...]](name="image-files", max_workers=1)
+_IMAGE_CONTENT_WORKERS = BoundedWorkerPool(name="image-content", max_workers=1)
 _IMAGE_SETUP_WORKERS = BoundedWorkerPool(name="image-setup", max_workers=2)
 
 IMAGE_UNDERSTANDING_SYSTEM_PROMPT = (
@@ -265,7 +267,9 @@ class ImageService:
         self._usage_recorder = usage_recorder
         self._image_converter = ImageConverter()
         self._max_input_bytes = max_input_bytes
-        self._analysis_semaphore = asyncio.Semaphore(_IMAGE_ANALYSIS_CONCURRENCY_LIMIT)
+        self._analysis_locks: WeakValueDictionary[tuple[str | None, ...], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._resolver = TaskBindingResolver(
             model_tasks, configuration_error=ImageConfigurationError
         )
@@ -376,8 +380,7 @@ class ImageService:
             except (ImageUnsupportedTargetError, ImageTooLargeError, ImageOptionError) as exc:
                 raise TaskCandidateMismatchError(exc) from exc
 
-            input_images = await asyncio.to_thread(
-                _load_image_inputs,
+            input_images = await load_image_inputs_async(
                 source_paths or (),
                 max_size_bytes=self._max_input_bytes,
             )
@@ -474,12 +477,7 @@ class ImageService:
                 "Pass fewer images and try again."
             )
 
-        async with self._analysis_semaphore:
-            return await self._analyze(
-                normalized_prompt,
-                image_paths,
-                run_context=run_context,
-            )
+        return await self._analyze(normalized_prompt, image_paths, run_context=run_context)
 
     async def _analyze(
         self,
@@ -491,6 +489,17 @@ class ImageService:
         """Execute one bounded image-understanding request."""
 
         async def execute(attempt: TaskAttempt) -> ImageUnderstandingResult:
+            owner = (
+                (run_context.project_id, run_context.agent_id, run_context.session_id)
+                if run_context is not None
+                else ()
+            )
+            key = (*owner, attempt.target.target)
+            lock = self._analysis_locks.setdefault(key, asyncio.Lock())
+            async with lock:
+                return await analyze_target(attempt)
+
+        async def analyze_target(attempt: TaskAttempt) -> ImageUnderstandingResult:
             target_ref = attempt.target
 
             if target_ref.kind == "local":
@@ -510,8 +519,7 @@ class ImageService:
                     )
                 )
 
-            input_images = await asyncio.to_thread(
-                _load_image_inputs,
+            input_images = await load_image_inputs_async(
                 image_paths,
                 max_size_bytes=self._max_input_bytes,
                 max_total_bytes=DEFAULT_IMAGE_ANALYSIS_MAX_TOTAL_BYTES,
@@ -545,12 +553,15 @@ class ImageService:
                 except (ImageUnderstandingUnavailableError, ImageTooLargeError) as exc:
                     raise TaskCandidateMismatchError(exc) from exc
 
-                content = await asyncio.to_thread(
+                content = await _IMAGE_CONTENT_WORKERS.run(
                     _analysis_content,
                     normalized_prompt,
                     input_images,
                     preparation_notes,
                 )
+                image_count = len(input_images)
+                # Only the encoded payload is needed while waiting for the Model.
+                del input_images
                 _set_analysis_debug_context(adapter, target_ref, run_context)
                 accounting = TaskUsage(
                     self._usage_recorder,
@@ -599,7 +610,7 @@ class ImageService:
                 return ImageUnderstandingResult(
                     content=text,
                     model=target_ref.model_id,
-                    image_count=len(input_images),
+                    image_count=image_count,
                     usage=dict(usage) if isinstance(usage, Mapping) else None,
                 )
             except ImageUnderstandingUnavailableError as exc:
@@ -718,7 +729,9 @@ class ImageService:
         directory = (
             await prepare_guarded_output_dir(output_dir, before_output_write)
             if before_output_write is not None
-            else await persist_artifacts(ensure_output_dir, output_dir)
+            else await persist_artifacts(
+                ensure_output_dir, output_dir, resource=Path(output_dir).absolute()
+            )
         )
         result = await self.generate(
             prompt,
@@ -727,7 +740,9 @@ class ImageService:
             usage_context=usage_context,
         )
         if before_output_write is None:
-            saved = await persist_artifacts(_write_image_batch, result, directory)
+            saved = await persist_artifacts(
+                _write_image_batch, result, directory, resource=directory.absolute()
+            )
             return ImageArtifactBatch(saved, result.failures)
         artifacts: list[ImageArtifact] = []
         for image in result.images:
@@ -830,6 +845,25 @@ async def _close_adapter_safely(adapter: Any, target_ref: TaskModelTargetRef) ->
             type(exc).__name__,
             _safe_error_text(exc, target_ref),
         )
+
+
+async def load_image_inputs_async(
+    source_paths: Sequence[str | Path],
+    *,
+    max_size_bytes: int = DEFAULT_IMAGE_INPUT_MAX_BYTES,
+    max_total_bytes: int | None = None,
+    allow_conversion: bool = False,
+) -> tuple[ImageInput, ...]:
+    if not source_paths:
+        return ()
+    sources = tuple(Path(path).absolute() for path in source_paths)
+    return await _IMAGE_FILES.for_owner(sources).run(
+        _load_image_inputs,
+        source_paths,
+        max_size_bytes=max_size_bytes,
+        max_total_bytes=max_total_bytes,
+        allow_conversion=allow_conversion,
+    )
 
 
 def _load_image_inputs(

@@ -490,6 +490,12 @@ async def test_aclose_awaits_an_in_flight_sweep_that_stops_between_files(
         # aclose runs until the first wait for the sweep to settle.
         await asyncio.sleep(0)
         assert not closing.done()
+        # Different files in the same category remain usable while the OS is
+        # still deleting this one. No second sweep or filesystem timeout is needed.
+        async with asyncio.timeout(1):
+            fresh = await asyncio.to_thread(manager.create, "subagents", ".md")
+            await asyncio.to_thread(fresh.finish)
+        assert fresh.path.is_file()
     finally:
         release.set()
         await closing

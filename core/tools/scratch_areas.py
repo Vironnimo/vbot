@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import json
 import os
@@ -21,6 +22,7 @@ from core.runs import RunInterruptedError
 from core.sessions import SessionAddress
 from core.storage.layout import DataDirectoryLayout
 from core.tools._scratch_identity import linux_birthtime_ns
+from core.tools._scratch_owners import LegacyScratchOwners
 from core.utils.atomic import atomic_write_text
 from core.utils.errors import VBotError
 from core.utils.file_status import is_link_status, stat_or_none
@@ -28,11 +30,10 @@ from core.utils.ids import is_safe_id, new_id
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.tree_move import remove_tree
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 SCRATCH_RETENTION = timedelta(days=7)
 SCRATCH_SWEEP_INTERVAL_SECONDS = 3600.0
-_WORKERS = BoundedWorkerPool(name="scratch-areas", max_workers=4)
 _LOGGER = get_logger("tools.scratch_areas")
 _TRASH = re.compile(r"\.trash-[0-9a-f]{32}\Z")
 _INCARNATION = re.compile(r"[0-9a-f]{32}\Z")
@@ -102,9 +103,17 @@ class ScratchAreas:
         self._sweep_lock = Lock()
         self._state_root_lock = Lock()
         self._names_lock = RLock()
+        self._claims: WeakValueDictionary[str, RLock] = WeakValueDictionary()
+        self._maintenance = BoundedWorkerPool(
+            name="scratch_maintenance", max_workers=1, daemon=True
+        )
         self._area_names: dict[str, str] = {}
         self._area_roots: dict[str, str] = {}
-        self._names_loaded = False
+        self._legacy = LegacyScratchOwners(self.state_root, _recorded_owner)
+        self._root_workers = OwnerWorkerPools[str](name="scratch-areas", max_workers=1)
+        self._lookup_workers = OwnerWorkerPools[SessionAddress](
+            name="scratch_lookup", max_workers=1
+        )
         self._activity_lock = Lock()
         self._activity_epoch = 0
         self._admissions: dict[SessionAddress, int] = {}
@@ -116,7 +125,12 @@ class ScratchAreas:
     async def folder_for(self, address: SessionAddress) -> ScratchFolder:
         """Ensure this Session's own folder and process temp child, recording activity."""
         try:
-            folder = await _WORKERS.run(self._checked_folder_for, address)
+            resolved = await self._lookup_workers.for_owner(address).run(
+                self._resolve_folder, address
+            )
+            folder = await self._root_workers.for_owner(resolved[1]).run(
+                self._checked_folder_for, address, resolved
+            )
         except RunInterruptedError, ScratchUnavailableError:
             raise
         except Exception as error:
@@ -125,11 +139,24 @@ class ScratchAreas:
             _LOGGER.info("Scratch folder available again")
         return folder
 
-    def _checked_folder_for(self, address: SessionAddress) -> ScratchFolder:
+    def _resolve_folder(self, address: SessionAddress) -> tuple[str, str]:
+        try:
+            resolved = self._resolve(address)
+            if resolved is None:
+                raise ValueError("Scratch folder requires a live Session")
+            return resolved
+        except RunInterruptedError:
+            raise
+        except Exception as error:
+            raise self._unavailable_error(address, error) from error
+
+    def _checked_folder_for(
+        self, address: SessionAddress, resolved: tuple[str, str]
+    ) -> ScratchFolder:
         # Classify inside the worker too: after caller cancellation its failure
         # is observed by the pool, whose VBotError path logs only the safe type.
         try:
-            return self._folder_for(address)
+            return self._folder_for(resolved)
         except RunInterruptedError:
             raise
         except Exception as error:
@@ -148,14 +175,22 @@ class ScratchAreas:
         Pass the returned immutable generation ids to ``remove_areas`` only after
         the archive succeeded, when live Session lookup is no longer possible.
         """
-        return await _WORKERS.run(self._roots_for_archive, tuple(addresses))
+        matches = await asyncio.gather(
+            *(
+                self._lookup_workers.for_owner(address).run(self._resolve, address)
+                for address in set(addresses)
+            )
+        )
+        return tuple(sorted({match[0] for match in matches if match and match[0] == match[1]}))
 
     async def remove_areas(self, root_ids: Iterable[str]) -> None:
         """Retire captured roots immediately; failed removals retry at the next sweep."""
         roots = tuple(dict.fromkeys(root_ids))
         for root_id in roots:
             _validate_id(root_id)
-        await _WORKERS.run(self._remove_areas, roots)
+        await asyncio.gather(
+            *(self._root_workers.for_owner(root).run(self._remove_areas, (root,)) for root in roots)
+        )
 
     async def remove_area_of(self, addresses: Iterable[SessionAddress]) -> None:
         """Remove only the areas of live tree roots among ``addresses``."""
@@ -168,7 +203,7 @@ class ScratchAreas:
     async def _run_sweep(self, stopping: Event | None) -> int:
         busy, epoch = self._activity_snapshot()
         try:
-            return await _WORKERS.run(self._checked_sweep, busy, stopping, epoch)
+            return await self._maintenance.run(self._checked_sweep, busy, stopping, epoch)
         except _ScratchSweepError as error:
             raise error.error from None
         finally:
@@ -290,6 +325,9 @@ class ScratchAreas:
         # Every root shares this directory. Serialize the complete inspect /
         # discard / recreate repair so a delayed caller cannot discard another
         # root's freshly written bookkeeping or pending archive retirement.
+        status = stat_or_none(self.state_root, follow_symlinks=False)
+        if status is not None and not is_link_status(status) and stat.S_ISDIR(status.st_mode):
+            return
         with self._state_root_lock:
             _repair_directory(self.state_root, within=self._layout.temporary)
 
@@ -301,83 +339,103 @@ class ScratchAreas:
             _require_directory(directory, status)
         return True
 
-    def _load_area_names(self) -> None:
-        """Rebuild the lookup from external ownership records once per owner.
+    def _pointer(self, root_id: str) -> Path:
+        return self.state_root / f".area-{root_id}"
 
-        Session ancestry is still resolved on every call. Only the assigned
-        directory names are cached, so losing optional bookkeeping while this
-        process is running can be repaired without moving active work.
-        """
-        if self._names_loaded:
-            return
-        self._ensure_state_root()
-        with os.scandir(self.state_root) as entries:
-            names = [entry.name for entry in entries if is_safe_id(entry.name)]
-        for name in names:
-            directory = self.state_root / name
-            status = stat_or_none(directory, follow_symlinks=False)
-            if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
-                continue
-            root_id = _read_state_text(directory / ".owner")
-            if root_id is None or not is_safe_id(root_id):
-                continue
-            previous = self._area_names.get(root_id)
-            if previous is not None and previous != name:
-                raise OSError(errno.EINVAL, "Scratch ownership is ambiguous")
+    def _remember(self, root_id: str, name: str) -> None:
+        # The pointer speeds up future lookups. The area's own record remains
+        # authoritative even when the optional reverse pointer cannot be saved.
+        with contextlib.suppress(OSError):
+            _save_state_text(self._pointer(root_id), name, within=self.state_root)
+        with self._names_lock:
             self._area_names[root_id] = name
             self._area_roots[name] = root_id
-        self._names_loaded = True
 
     def _area_name(self, root_id: str, *, create: bool = False) -> str | None:
         with self._names_lock:
-            self._load_area_names()
             name = self._area_names.get(root_id)
-            if name is None:
-                # Keep already-announced paths, including pending archive
-                # removal, until that complete area is retired normally.
-                legacy_paths = (
-                    self.root / root_id,
-                    self.state_root / root_id,
-                    self.root / f"{_RETIRE_PREFIX}{root_id}",
-                )
-                if any(
-                    stat_or_none(path, follow_symlinks=False) is not None for path in legacy_paths
-                ):
-                    return root_id
-                if not create:
-                    return None
-
-                def claim(candidate: str) -> bool:
-                    if stat_or_none(self.state_root / candidate, follow_symlinks=False) is not None:
-                        return False
-                    try:
-                        (self.root / candidate).mkdir()
-                    except FileExistsError:
-                        return False
-                    return True
-
-                name = new_id("sc", claim=claim)
-                _save_state_text(
-                    self._state_directory(name) / ".owner", root_id, within=self.state_root
-                )
-                self._area_names[root_id] = name
-                self._area_roots[name] = root_id
-            else:
-                _save_state_text(
-                    self._state_directory(name) / ".owner", root_id, within=self.state_root
-                )
+        if name is not None:
+            _save_state_text(
+                self._state_directory(name) / ".owner", root_id, within=self.state_root
+            )
+            self._remember(root_id, name)
             return name
+        self._ensure_state_root()
+        indexed = None
+        with contextlib.suppress(OSError):
+            indexed = _read_state_text(self._pointer(root_id))
+        if (
+            indexed is not None
+            and indexed.startswith("sc_")
+            and is_safe_id(indexed)
+            and self._legacy.read(indexed, indexed=True) == root_id
+        ):
+            self._remember(root_id, indexed)
+            return indexed
+        # A root already owns its generation's area lock throughout lookup and creation.
+        legacy_paths = (
+            self.root / root_id,
+            self.state_root / root_id,
+            self.root / f"{_RETIRE_PREFIX}{root_id}",
+        )
+        if any(stat_or_none(path, follow_symlinks=False) is not None for path in legacy_paths):
+            return root_id
+        # Only older short-name trees need discovery. Validate the matching
+        # record again because archive or sweep may have retired the snapshot.
+        matches = [
+            candidate
+            for candidate in self._legacy.matching(root_id)
+            if self._legacy.read(candidate) == root_id
+        ]
+        if len(matches) > 1:
+            raise OSError(errno.EINVAL, "Scratch ownership is ambiguous")
+        if matches:
+            self._remember(root_id, matches[0])
+            return matches[0]
+        if not create:
+            return None
+
+        def claim(candidate: str) -> bool:
+            # A sweep may list the directory as soon as mkdir succeeds. Wait on
+            # this particular name until its ownership is published or rolled back.
+            with self._claim_lock(candidate):
+                if stat_or_none(self.state_root / candidate, follow_symlinks=False) is not None:
+                    return False
+                try:
+                    (self.root / candidate).mkdir()
+                except FileExistsError:
+                    return False
+                _save_state_text(
+                    self._state_directory(candidate) / ".owner", root_id, within=self.state_root
+                )
+                self._remember(root_id, candidate)
+                return True
+
+        return new_id("sc", claim=claim)
+
+    def _claim_lock(self, name: str) -> RLock:
+        with self._locks_guard:
+            return self._claims.setdefault(name, RLock())
 
     def _root_for_area(self, name: str) -> str:
-        with self._names_lock:
-            self._load_area_names()
-            return self._area_roots.get(name, name)
+        with self._claim_lock(name):
+            with self._names_lock:
+                cached = self._area_roots.get(name)
+            if cached is not None:
+                return cached
+            if name.startswith("sc_"):
+                return self._legacy.read(name) or name
+            return name
 
-    def _forget_area(self, name: str) -> None:
+    def _forget_area(self, name: str, root_id: str) -> None:
         with self._names_lock:
-            root_id = self._area_roots.pop(name, None)
-            if root_id is not None:
-                self._area_names.pop(root_id, None)
+            self._area_roots.pop(name, None)
+            if self._area_names.get(root_id) == name:
+                self._area_names.pop(root_id)
+        pointer = self._pointer(root_id)
+        with contextlib.suppress(OSError):
+            if _read_state_text(pointer) == name:
+                _remove_disposable(pointer, within=self.state_root)
 
     def _participant_name(self, area: Path, root_id: str, own_id: str) -> str:
         if area.name == root_id:
@@ -419,10 +477,7 @@ class ScratchAreas:
         _save_state_text(marker, json.dumps(participants, sort_keys=True), within=self.state_root)
         return name
 
-    def _folder_for(self, address: SessionAddress) -> ScratchFolder:
-        resolved = self._resolve(address)
-        if resolved is None:
-            raise ValueError("Scratch folder requires a live Session")
+    def _folder_for(self, resolved: tuple[str, str]) -> ScratchFolder:
         own_id, root_id = resolved
         trash = None
         with self._area_lock(root_id):
@@ -511,14 +566,6 @@ class ScratchAreas:
             return self._clock()
         return status.st_mtime
 
-    def _roots_for_archive(self, addresses: tuple[SessionAddress, ...]) -> tuple[str, ...]:
-        roots: set[str] = set()
-        for address in addresses:
-            resolved = self._resolve(address)
-            if resolved is not None and resolved[0] == resolved[1]:
-                roots.add(resolved[0])
-        return tuple(sorted(roots))
-
     def _retire(self, area: Path, *, activity_epoch: int | None = None) -> Path | None:
         root_id = self._root_for_area(area.name)
         if activity_epoch is not None and self._admitted_since(root_id, activity_epoch):
@@ -542,7 +589,7 @@ class ScratchAreas:
                 self._touch(area)
                 return None
         _remove_disposable(self.state_root / area.name, within=self.state_root)
-        self._forget_area(area.name)
+        self._forget_area(area.name, root_id)
         return trash
 
     def _discard(self, path: Path) -> None:
@@ -570,11 +617,12 @@ class ScratchAreas:
         # This marker survives a failed rename as well as a process restart. It
         # is outside the area because an open descendant can block its rename.
         # Clear it before allowing any replacement area to be created.
+        root_id = self._root_for_area(area.name)
         marker = self._state_directory(area.name) / ".retire"
         _repair_regular_file(marker, within=self.state_root)
         trash = self._retire(area)
         _remove_disposable(self.state_root / area.name, within=self.state_root)
-        self._forget_area(area.name)
+        self._forget_area(area.name, root_id)
         return trash
 
     def _remove_areas(self, roots: tuple[str, ...]) -> None:
@@ -645,7 +693,7 @@ class ScratchAreas:
                         status = stat_or_none(candidate, follow_symlinks=False)
                         if status is None:
                             _remove_disposable(self.state_root / area_name, within=self.state_root)
-                            self._forget_area(area_name)
+                            self._forget_area(area_name, root_id)
                             continue
                         if root_id in busy_roots:
                             _require_directory(candidate, status)
@@ -738,6 +786,14 @@ def _replace_state_file(path: Path, text: str, *, within: Path) -> None:
     _remove_disposable(path, within=within)
     with path.open("x", encoding="ascii", newline="\n") as stream:
         stream.write(text)
+
+
+def _recorded_owner(directory: Path) -> str | None:
+    status = stat_or_none(directory, follow_symlinks=False)
+    if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+        return None
+    owner = _read_state_text(directory / ".owner")
+    return owner if is_safe_id(owner) else None
 
 
 def _read_state_text(path: Path) -> str | None:

@@ -40,16 +40,18 @@ from core.utils.atomic import atomic_write_text, write_new_bytes
 from core.utils.errors import TaskError
 from core.utils.file_status import is_file_strict, is_link_status, stat_or_none
 from core.utils.ids import is_safe_id, new_id, write_exclusive_bytes, write_id_file
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OwnerWorkerPools
 
-_PERSISTENCE_WORKERS = BoundedWorkerPool(name="task-artifacts", max_workers=2)
+_PERSISTENCE_WORKERS = OwnerWorkerPools[object](name="task-artifacts", max_workers=1)
 
 
 async def persist_artifacts[Result](
-    operation: Callable[..., Result], *args: Any, **kwargs: Any
+    operation: Callable[..., Result], *args: Any, resource: object | None = None, **kwargs: Any
 ) -> Result:
     """Run one complete persistence operation; admitted writes settle on cancellation."""
-    return await _PERSISTENCE_WORKERS.run(operation, *args, **kwargs)
+    # An output whose id is allocated exclusively by the write has no prior owner.
+    owner = resource if resource is not None else object()
+    return await _PERSISTENCE_WORKERS.for_owner(owner).run(operation, *args, **kwargs)
 
 
 type BeforeOutputWrite = Callable[[Path], Awaitable[None]]
@@ -59,7 +61,9 @@ async def persist_guarded_artifact[Result](
     path: Path, before_write: BeforeOutputWrite, operation: Callable[..., Result], *args: Any
 ) -> Result:
     """Run the final authorization after worker admission and immediately before publication."""
-    return await _PERSISTENCE_WORKERS.run_guarded(lambda: before_write(path), operation, *args)
+    return await _PERSISTENCE_WORKERS.for_owner(path.absolute()).run_guarded(
+        lambda: before_write(path), operation, *args
+    )
 
 
 async def guarded_artifact_path[Result](
@@ -88,7 +92,9 @@ async def guarded_artifact_path[Result](
                 ) from exc
 
         try:
-            return await _PERSISTENCE_WORKERS.run_guarded(guard, write, path)
+            return await _PERSISTENCE_WORKERS.for_owner(path.absolute()).run_guarded(
+                guard, write, path
+            )
         except FileExistsError:
             continue
         except OutputWriteError as exc:
@@ -378,7 +384,7 @@ async def prepare_guarded_output_dir(
             await before_output_preflight(probe)
 
         try:
-            return await _PERSISTENCE_WORKERS.run_guarded(
+            return await _PERSISTENCE_WORKERS.for_owner(probe.absolute()).run_guarded(
                 guard, ensure_output_dir, directory, probe_path=probe
             )
         except FileExistsError:

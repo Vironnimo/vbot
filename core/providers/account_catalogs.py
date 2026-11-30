@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from typing import cast
 
 from core.providers.accounts import Account
@@ -63,7 +63,7 @@ class AccountCatalogs:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
-        self._lock = Lock()
+        self._locks: dict[Account, RLock] = {}
         self._entries: dict[Account, tuple[str, frozenset[str]] | None] = {}
         self._read_failures = LoggedConditions()
 
@@ -76,7 +76,7 @@ class AccountCatalogs:
         )
 
     def get(self, account: Account, fingerprint: str) -> frozenset[str] | None:
-        with self._lock:
+        with self._locks.setdefault(account, RLock()):
             if account not in self._entries:
                 entry = None
                 try:
@@ -105,9 +105,9 @@ class AccountCatalogs:
             return cached[1] if cached is not None and cached[0] == fingerprint else None
 
     def replace(self, account: Account, fingerprint: str, model_ids: frozenset[str]) -> bool:
-        if self.get(account, fingerprint) == model_ids:
-            return False
-        with self._lock:
+        with self._locks.setdefault(account, RLock()):
+            if self.get(account, fingerprint) == model_ids:
+                return False
             path = self._path(account)
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(

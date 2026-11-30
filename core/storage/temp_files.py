@@ -10,11 +10,12 @@ import re
 import stat
 import time
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from threading import Event, RLock
+from weakref import WeakValueDictionary
 
 from core.storage._terminal_log_scopes import (
     SCOPE_NAME,
@@ -135,9 +136,19 @@ class TemporaryFileManager:
         self._active: dict[Path, int] = {}
         self._unwritten_completions: dict[Path, float] = {}
         self._lock = RLock()
+        self._path_locks: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
         self._sweeper_task: asyncio.Task[None] | None = None
         # Set by ``stop`` so an in-flight background sweep ends between files.
         self._stopping = Event()
+
+    def _path_lock(self, path: Path) -> RLock:
+        """Serialize filesystem changes to this file or folder only."""
+        with self._lock:
+            lock = self._path_locks.get(path)
+            if lock is None:
+                lock = RLock()
+                self._path_locks[path] = lock
+            return lock
 
     def create(self, category: str, suffix: str, *, owner: str | None = None) -> TemporaryFileLease:
         """Create and protect one uniquely named file in a fixed category.
@@ -156,9 +167,10 @@ class TemporaryFileManager:
 
         # Under the lock a sweep cannot remove the owner folder between its
         # creation and the file's.
-        with self._lock:
+        with self._path_lock(directory):
             path = write_id_file(directory, "tmp", suffix, b"")
-            self._active[path] = 1
+            with self._lock:
+                self._active[path] = 1
         return TemporaryFileLease(path=path, _manager=self)
 
     def reopen(self, path: Path) -> TemporaryFileLease:
@@ -173,10 +185,11 @@ class TemporaryFileManager:
             category = category.parent
         if category.parent != self.root or category.name not in self._cleanup_retention():
             raise ValueError(f"Not a temporary file of this manager: {path}")
-        with self._lock:
+        with self._path_lock(path), self._path_lock(path.parent):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch(exist_ok=True)
-            self._active[path] = self._active.get(path, 0) + 1
+            with self._lock:
+                self._active[path] = self._active.get(path, 0) + 1
         return TemporaryFileLease(path=path, _manager=self)
 
     @contextmanager
@@ -194,15 +207,17 @@ class TemporaryFileManager:
                 raise OSError("Temporary Provider storage requires real directories")
 
         def claim(name: str) -> bool:
-            try:
-                (parent / name).mkdir(mode=0o700)
-            except FileExistsError:
-                return False
+            candidate = parent / name
+            with self._path_lock(candidate):
+                try:
+                    candidate.mkdir(mode=0o700)
+                except FileExistsError:
+                    return False
+                with self._lock:
+                    self._active[candidate] = 1
             return True
 
-        with self._lock:
-            path = parent / new_id("work", claim=claim)
-            self._active[path] = 1
+        path = parent / new_id("work", claim=claim)
         try:
             # A second manager checking the same data directory must also spare a
             # live, long-running turn. The OS releases this lock on process exit.
@@ -228,15 +243,16 @@ class TemporaryFileManager:
         name, data = scope_record(scope)
         parent = self.root / TERMINAL_TEMPORARY_CATEGORY / owner
         marker = parent / (name + SCOPE_SUFFIX)
-        with self._lock:
+        with self._path_lock(marker), self._path_lock(parent), self._path_lock(parent / name):
             # Its content-addressed name proves the same scope when a previous
             # launch already published this record. A missing record fails
             # closed for reads until a launch with this exact scope restores it.
             if read_scope_record(marker) != data:
                 atomic_write_bytes(marker, data)
             path = write_id_file(parent / name, "tmp", ".log", b"")
-            self._active[path] = 1
-            self._active[marker] = self._active.get(marker, 0) + 1
+            with self._lock:
+                self._active[path] = 1
+                self._active[marker] = self._active.get(marker, 0) + 1
         return TemporaryFileLease(path=path, _manager=self, _companions=(marker,))
 
     def start(self) -> None:
@@ -325,7 +341,12 @@ class TemporaryFileManager:
                     return
                 if category == "providers" and _PROVIDER_DIRECTORY.fullmatch(entry.name):
                     if os.path.normcase(entry.path) not in active:
-                        self._sweep_provider_directory(Path(entry.path), expires_before)
+                        path = Path(entry.path)
+                        with self._path_lock(path):
+                            with self._lock:
+                                if path in self._active:
+                                    continue
+                            self._sweep_provider_directory(path, expires_before)
                     continue
                 if not _OWNER_PATTERN.fullmatch(entry.name):
                     continue
@@ -406,7 +427,7 @@ class TemporaryFileManager:
         ):
             return
         try:
-            with self._lock:
+            with self._path_lock(folder):
                 if folder.stat(follow_symlinks=False).st_mtime < expires_before:
                     # Fails while a file is left, which a create may just have added.
                     folder.rmdir()
@@ -444,25 +465,29 @@ class TemporaryFileManager:
                 # A finished file can be reopened after the sweep's initial
                 # lease snapshot. Serialize its final check and removal with
                 # reopening, which may recreate a file the sweep removed.
-                with self._lock:
-                    if candidate in self._active:
-                        continue
+                with self._path_lock(candidate):
+                    # A creator holds the folder lock until its new filename
+                    # has a lease. Release that lock before filesystem I/O.
+                    with self._path_lock(candidate.parent), self._lock:
+                        if candidate in self._active:
+                            continue
+                        finished = self._unwritten_completions.get(candidate)
                     current = candidate.stat(follow_symlinks=False)
                     if (
                         not is_link_status(current)
                         and stat.S_ISREG(current.st_mode)
                         and current.st_mtime < expires_before
                     ):
-                        finished = self._unwritten_completions.get(candidate)
                         if finished is not None and finished >= expires_before:
                             timestamps = (current.st_atime, finished)
                             if os.utime in os.supports_follow_symlinks:
                                 os.utime(candidate, timestamps, follow_symlinks=False)
                             else:
                                 # Windows lacks no-follow utime. The regular file
-                                # was just checked under the manager's lock.
+                                # was just checked under the file's lock.
                                 os.utime(candidate, timestamps)
-                            del self._unwritten_completions[candidate]
+                            with self._lock:
+                                self._unwritten_completions.pop(candidate, None)
                             continue
                         if (
                             terminal_owner
@@ -481,26 +506,33 @@ class TemporaryFileManager:
         return True
 
     def _finish(self, lease: TemporaryFileLease) -> None:
-        with self._lock:
+        paths = (lease.path, *lease._companions)
+        with ExitStack() as files:
+            for path in paths:
+                files.enter_context(self._path_lock(path))
             if lease._finished:
                 return
             lease._finished = True
-            for path in (lease.path, *lease._companions):
-                count = self._active[path]
-                if count > 1:
-                    self._active[path] = count - 1
-                    continue
+            for path in paths:
+                with self._lock:
+                    count = self._active[path]
+                    if count > 1:
+                        self._active[path] = count - 1
+                        continue
                 try:
                     os.utime(path, None)
                 except OSError as error:
-                    self._unwritten_completions[path] = time.time()
+                    with self._lock:
+                        self._unwritten_completions[path] = time.time()
                     _LOGGER.warning(
                         "Temporary-file completion timestamp failed path=%s: %s", path, error
                     )
                 else:
-                    self._unwritten_completions.pop(path, None)
+                    with self._lock:
+                        self._unwritten_completions.pop(path, None)
                 finally:
-                    del self._active[path]
+                    with self._lock:
+                        del self._active[path]
 
     async def _sweep_loop(self) -> None:
         # A cancelled pool call returns only after the started sweep settles, so

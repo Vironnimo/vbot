@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.automation import _cron_claims as _claims
 from core.automation import _cron_events as _events
@@ -32,46 +32,64 @@ if TYPE_CHECKING:
 class CronScheduler:
     def __init__(self, owner: CronService) -> None:
         self._owner = owner
+        self._startup: asyncio.Task[None] | None = None
         self._catalog_retry: asyncio.Task[None] | None = None
+        self._stopping: set[asyncio.Task[None]] = set()
 
-    def start(self) -> None:
-        """Load jobs and start per-job scheduling tasks. Idempotent."""
-        if self._owner._started:
-            return
+    def start(self) -> asyncio.Task[None]:
+        """Begin loading the catalog; the returned Task settles after the initial attempt."""
+        if self._startup is None:
+            self._startup = asyncio.create_task(self._start(), name="cron-start", eager_start=True)
+        return self._startup
 
-        try:
-            self._owner._jobs, self._owner._invalid_job_entries = self._owner._load_jobs()
-        except CronStorageError as error:
-            self._owner._degrade_invalid_storage(error)
-            self._owner._started = True
+    async def _start(self) -> None:
+        if not await self._load_catalog():
             self._catalog_retry = asyncio.create_task(self._recover_catalog(), name="cron-catalog")
-            return
-        self._owner._started = True
-        self._start_loaded_jobs()
 
     async def _recover_catalog(self) -> None:
         while self._owner._started:
             await _timing._sleep(30)
+            if await self._load_catalog():
+                self._owner._notify_changed()
+                _LOGGER.info("Cron catalog readable again; scheduling resumed")
+                return
+
+    async def _load_catalog(self) -> bool:
+        async with self._owner._edits:
             try:
-                jobs, invalid = await self._owner._writer.call_async(self._owner._load_jobs)
+                jobs, invalid, held, reconciled = await self._owner._writer.call_async(
+                    self._read_reconciled_jobs
+                )
             except CronStorageError as error:
                 if str(error) != str(self._owner._storage_load_error):
                     self._owner._degrade_invalid_storage(error)
-                continue
-            self._owner._jobs, self._owner._invalid_job_entries = jobs, invalid
-            self._start_loaded_jobs()
-            self._owner._notify_changed()
-            _LOGGER.info("Cron catalog readable again; scheduling resumed")
-            return
+                self._owner._started = True
+                return False
 
-    def _start_loaded_jobs(self) -> None:
-        self._owner._storage_load_error = None
-        self._owner._jobs_loaded = True
+            self._owner._jobs, self._owner._invalid_job_entries = jobs, invalid
+            self._owner._storage_load_error = None
+            self._owner._jobs_loaded = True
+            for queue in (self._owner._webhooks, self._owner._emails):
+                await queue.load_states(
+                    [job.id for job in jobs.values() if job.schedule_type == queue.schedule_type]
+                )
+            self._owner._started = True
+            self._owner._notifications.start()
+            for job in jobs.values():
+                if job.status == "active" and job.id not in held:
+                    self._start_job_task(job)
+            if reconciled:
+                self._owner._notify_changed()
+            return True
+
+    def _read_reconciled_jobs(self) -> tuple[dict[str, CronJob], list[Any], set[str], bool]:
+        # Detached state: the loop publishes it under the edit lock after the worker settles.
+        jobs, invalid = self._owner._load_jobs()
         needs_save = False
         once_claims_to_remove: list[str] = []
         held_job_ids: set[str] = set()
 
-        for job in self._owner._jobs.values():
+        for job in jobs.values():
             if job.status != "active":
                 continue
             if job.schedule_type == "once":
@@ -115,7 +133,7 @@ class CronScheduler:
 
         if needs_save:
             try:
-                self._owner._save_jobs()
+                self._owner._write_jobs(self._owner._serialize_jobs(jobs, invalid))
             except CronStorageError as error:
                 # jobs.json was readable; a failed write is not invalid storage.
                 # Reconciled state stays in memory (none of it is scheduled), and
@@ -124,29 +142,16 @@ class CronScheduler:
             else:
                 for job_id in once_claims_to_remove:
                     _claims.remove(self._owner._once_fire_claims_dir, job_id)
-            self._owner._notify_changed()
-
-        self._owner._notifications.start()
-        for queue in (self._owner._webhooks, self._owner._emails):
-            queue.load_states(
-                [
-                    job.id
-                    for job in self._owner._jobs.values()
-                    if job.schedule_type == queue.schedule_type
-                ]
-            )
-        for job in self._owner._jobs.values():
-            if job.status == "active" and job.id not in held_job_ids:
-                self._start_job_task(job)
+        return jobs, invalid, held_job_ids, needs_save
 
     def stop(self) -> None:
         """Cancel all running cron tasks. Idempotent."""
-        if not self._owner._started and not self._owner._job_tasks:
-            return
-
-        if self._catalog_retry is not None:
-            self._catalog_retry.cancel()
-            self._catalog_retry = None
+        for task in (self._startup, self._catalog_retry):
+            if task is not None and not task.done():
+                self._stopping.add(task)
+                task.add_done_callback(self._stopping.discard)
+                task.cancel()
+        self._startup = self._catalog_retry = None
         self._owner._notifications.stop()
         for job_id in list(self._owner._job_tasks):
             self._cancel_job_task(job_id, force=True)
@@ -156,9 +161,8 @@ class CronScheduler:
     async def aclose(self) -> None:
         """Stop cron scheduling and await canceled job tasks and pending saves."""
         tasks = list(self._owner._job_tasks.values())
-        if self._catalog_retry is not None:
-            tasks.append(self._catalog_retry)
         self.stop()
+        tasks.extend(self._stopping)
 
         pending_tasks = [task for task in tasks if not task.done()]
         if pending_tasks:

@@ -58,7 +58,7 @@ async def collect(agent_id: str, *, include_all: bool = False) -> AgentView:
     async with lab_runtime() as (runtime, _root):
         agent = runtime.agent_resolver.resolve_agent(None, agent_id)
         details: list[dict[str, Any]] = []
-        text = runtime.system_prompts.build_system_prompt(
+        text = await runtime.system_prompts.build_system_prompt_async(
             agent, agent_body=runtime_agent_body(agent), block_details=details
         )
         blocks = tuple(
@@ -66,7 +66,7 @@ async def collect(agent_id: str, *, include_all: bool = False) -> AgentView:
             for detail in details
             if detail["included"]
         )
-        offered, definitions = tool_definitions(runtime, agent_id, include_all=include_all)
+        offered, definitions = await tool_definitions(runtime, agent_id, include_all=include_all)
         left_out = on_demand_tools(agent, offered)
         _, projected = model_facing_request([], list(definitions.values()))
         tools = tuple(
@@ -82,7 +82,7 @@ async def collect(agent_id: str, *, include_all: bool = False) -> AgentView:
         return AgentView(agent_id, estimate_tokens(text)[0], blocks, tools)
 
 
-def tool_definitions(
+async def tool_definitions(
     runtime: Runtime, agent_id: str, *, include_all: bool
 ) -> tuple[frozenset[str], dict[str, dict[str, Any]]]:
     """The names the Agent is offered, and the definitions by name.
@@ -91,7 +91,7 @@ def tool_definitions(
     including internal, opt-in and Session-scoped ones.
     """
     agent = runtime.agent_resolver.resolve_agent(None, agent_id)
-    offered = runtime.system_prompts.provider_tool_definitions(agent)
+    offered = await runtime.system_prompts.provider_tool_definitions_async(agent)
     definitions = {str(definition["name"]): definition for definition in offered}
     if include_all:
         registry = runtime.tools

@@ -127,6 +127,9 @@ async def test_short_names_are_claimed_without_reusing_occupied_areas_or_partici
     # Even when a participant removes its folder, its assigned name stays taken.
     shutil.rmtree(child_folder.own)
     next_child = tree.session("next", parent=root)
+    # A damaged lookup may point to a real area belonging to someone else.
+    # Recovery must check its owner and rediscover this tree's original folder.
+    (owner.state_root / f".area-{tree.generations[root]}").write_text(other_folder.area.name)
     next_folder = await tree.owner().folder_for(next_child)
     assert next_folder.own.name == "sub2"
     assert (await owner.folder_for(child)).own == child_folder.own
@@ -431,6 +434,99 @@ async def test_external_incarnation_state_can_be_rebuilt_without_losing_work(
     assert recreated.recreated
     assert work.read_text(encoding="utf-8") == "work"
     assert (await tree.owner().folder_for(address)).incarnation == recreated.incarnation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["denied", "stuck"])
+async def test_restart_recovers_a_legacy_area_despite_another_unreadable_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    tree = Tree(tmp_path)
+    first = tree.session("first")
+    second = tree.session("second")
+    before = tree.owner()
+    broken, healthy = await asyncio.gather(before.folder_for(first), before.folder_for(second))
+    broken_file = broken.own / "keep.txt"
+    healthy_file = healthy.own / "keep.txt"
+    broken_file.write_text("first")
+    healthy_file.write_text("second")
+    # Simulate an installation from before the direct assignment was written.
+    for pointer in before.state_root.glob(".area-*"):
+        pointer.unlink()
+    read = scratch_module._read_state_text
+    release = threading.Event()
+    attempted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def read_owner(path: Path) -> str | None:
+        if path == before.state_root / broken.area.name / ".owner":
+            loop.call_soon_threadsafe(attempted.set)
+            if fault == "stuck":
+                assert release.wait(5)
+            raise PermissionError("unavailable")
+        return read(path)
+
+    monkeypatch.setattr(scratch_module, "_read_state_text", read_owner)
+    restarted = tree.owner()
+    try:
+        restored = await asyncio.wait_for(restarted.folder_for(second), 2)
+        await asyncio.wait_for(attempted.wait(), 2)
+        assert restored.own == healthy.own
+        assert healthy_file.read_text() == "second"
+        # An independent cold owner can now use the verified reverse pointer.
+        assert (await tree.owner().folder_for(second)).own == healthy.own
+        tree.now += SCRATCH_RETENTION.total_seconds() + 1
+        tree.busy.add(second)
+        assert await asyncio.wait_for(restarted.sweep(), 2) == 0
+        await asyncio.wait_for(restarted.remove_areas([tree.generations[first]]), 2)
+        fresh = await asyncio.wait_for(restarted.folder_for(first), 2)
+        assert fresh.area not in {healthy.area, broken.area}
+        assert not (fresh.own / "keep.txt").exists()
+        assert broken_file.read_text() == "first"
+    finally:
+        release.set()
+    assert (await tree.owner().folder_for(first)).area == fresh.area
+
+    # The existing lookup also pins a known directory when verification fails.
+    (before.state_root / f".area-{tree.generations[first]}").write_text(broken.area.name)
+    with pytest.raises(ScratchUnavailableError):
+        await asyncio.wait_for(tree.owner().folder_for(first), 2)
+    assert (before.state_root / f".area-{tree.generations[first]}").read_text() == broken.area.name
+
+
+@pytest.mark.asyncio
+async def test_stalled_area_allows_an_unrelated_session_to_prepare_scratch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = Tree(tmp_path)
+    first = tree.session("first")
+    siblings = [tree.session(str(index), parent=first) for index in range(5)]
+    second = tree.session("second")
+    owner = tree.owner()
+    one, two = await asyncio.gather(owner.folder_for(first), owner.folder_for(second))
+    saving = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    save = scratch_module._save_state_text
+
+    def blocked_owner(path: Path, text: str, *, within: Path) -> None:
+        if path == owner.state_root / one.area.name / ".owner":
+            loop.call_soon_threadsafe(saving.set)
+            assert release.wait(4)
+        save(path, text, within=within)
+
+    monkeypatch.setattr(scratch_module, "_save_state_text", blocked_owner)
+    family = [asyncio.create_task(owner.folder_for(first))]
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        family.extend(asyncio.create_task(owner.folder_for(address)) for address in siblings)
+        other = await asyncio.wait_for(owner.folder_for(second), 2)
+        assert other.own == two.own
+        assert all(not task.done() for task in family)
+    finally:
+        release.set()
+        settled = await asyncio.gather(*family)
+    assert all(folder.area == one.area for folder in settled)
 
 
 @pytest.mark.asyncio

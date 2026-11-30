@@ -390,7 +390,7 @@ async def _probe_reflection_workflow(adapter: Any, args: argparse.Namespace) -> 
                 thinking_effort=args.thinking_effort,
             )
             workers.append(worker)
-            worker.start()
+            await worker.start()
         applied = workers[0].applied
         assert applied is not None
         for warning in applied.warnings:

@@ -10,6 +10,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
@@ -105,14 +106,22 @@ class ProviderRuntime:
         self._catalog_refresh_closed = False
         self._external_catalog_task: asyncio.Task[None] | None = None
         self._external_refresh_at: dict[str, float] = {}
-        self._account_catalog_lock = asyncio.Lock()
+        self._account_catalog_locks: WeakValueDictionary[Account, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
+        self._account_catalog_slots: WeakValueDictionary[tuple[str, str], asyncio.Semaphore] = (
+            WeakValueDictionary()
+        )
         self._auto_catalog_task: asyncio.Task[None] | None = None
+        self._auto_catalog_started = 0.0
         self._account_catalog_at: dict[Account, tuple[str, float]] = {}
-        self._external_refresh_lock = asyncio.Lock()
+        self._catalog_sources: WeakValueDictionary[
+            tuple[int, int, int, str], _catalog_refresh.CatalogSource
+        ] = WeakValueDictionary()
+        self._local_refresh_at: dict[str, float] = {}
         self._configuration_publication_lock = threading.Lock()
         self._async_configuration_publication_lock = asyncio.Lock()
         self._catalog_changed_callbacks: list[Callable[[], None]] = []
-        self.refresh_at: float | None = None
         self._connection_reachability: dict[str, bool] = {}
         # Windows LM Studio reports for its loaded instances, keyed like the
         # Settings map ("<provider>/<model>"); Adapters report them per request
@@ -148,6 +157,8 @@ class ProviderRuntime:
         logger: Any,
     ) -> None:
         """Refresh stable facade references after an in-place Runtime reconfiguration."""
+        if providers is not self._providers or storage.data_dir != self._storage.data_dir:
+            self._local_refresh_at.clear()
         self._providers = providers
         self._models = models
         self._credentials = credentials
@@ -563,28 +574,29 @@ class ProviderRuntime:
         finally:
             self._configuration_publication_lock.release()
 
+    @contextmanager
+    def _catalog_operation(self) -> Iterator[None]:
+        """Track network discovery and publication for cancellation and shutdown."""
+        if self._catalog_refresh_closed:
+            raise ConfigError("Provider catalog refresh is shutting down")
+        task = asyncio.current_task()
+        already_tracked = task in self._catalog_refresh_tasks
+        if task is not None:
+            self._catalog_refresh_tasks.add(task)
+        try:
+            yield
+        finally:
+            if task is not None and not already_tracked:
+                self._catalog_refresh_tasks.discard(task)
+
     @asynccontextmanager
     async def model_database_refresh(self) -> AsyncIterator[None]:
-        """Serialize complete catalog refreshes from staging through live reload.
-
-        Manual refreshes and automatic local sweeps publish whole snapshots.
-        They must share admission before copying the active root, otherwise a
-        later publication can silently restore another Provider's old catalog.
-        """
+        """Serialize local staging, projection, atomic replacement and registry reload."""
         if self._catalog_refresh_lock is None:
             self._catalog_refresh_lock = asyncio.Lock()
-        async with self._catalog_refresh_lock:
-            if self._catalog_refresh_closed:
-                raise ConfigError("Provider catalog refresh is shutting down")
-            task = asyncio.current_task()
-            already_tracked = task in self._catalog_refresh_tasks
-            if task is not None:
-                self._catalog_refresh_tasks.add(task)
-            try:
+        with self._catalog_operation():
+            async with self._catalog_refresh_lock:
                 yield
-            finally:
-                if task is not None and not already_tracked:
-                    self._catalog_refresh_tasks.discard(task)
 
     async def refresh_model_database(
         self,
@@ -593,9 +605,10 @@ class ProviderRuntime:
         target: str = "runtime",
         notify_changed: bool = False,
     ) -> dict[str, Any]:
-        return await _catalog_refresh.refresh_model_database(
-            self, provider_id=provider_id, target=target, notify_changed=notify_changed
-        )
+        with self._catalog_operation():
+            return await _catalog_refresh.refresh_model_database(
+                self, provider_id=provider_id, target=target, notify_changed=notify_changed
+            )
 
     def external_connection_status(self, provider_id: str, connection_id: str) -> dict[str, Any]:
         """Read the last native login check without starting a program."""
@@ -619,9 +632,11 @@ class ProviderRuntime:
             raise ConfigError("Provider does not support an external login")
         sessions = self._claude_sessions
         result = await sessions.probe()
-        if sessions is not self._claude_sessions or not self._credentials.is_usable(
-            provider_id, f"{provider_id}:{connection.id}"
-        ):
+        key = f"{provider_id}:{connection.id}"
+        usable = await _catalog_refresh.connection_access_workers(self, key).run(
+            self._credentials.is_usable, provider_id, key
+        )
+        if sessions is not self._claude_sessions or not usable:
             raise ConfigError("External Connection changed during login check; retry the check")
         if result.get("status") == "busy":
             previous = self._external_status.get(f"{provider_id}:{connection.id}", {})
@@ -648,19 +663,10 @@ class ProviderRuntime:
         self, provider_id: str, connection_id: str
     ) -> dict[str, Any]:
         """Check the user's native login and publish its installation catalog."""
-        if self._catalog_refresh_closed:
-            raise ConfigError("Provider catalog refresh is shutting down")
-        task = asyncio.current_task()
-        already_tracked = task in self._catalog_refresh_tasks
-        if task is not None:
-            self._catalog_refresh_tasks.add(task)
-        try:
+        with self._catalog_operation():
             return await _catalog_refresh.refresh_external_connection(
                 self, provider_id, connection_id
             )
-        finally:
-            if task is not None and not already_tracked:
-                self._catalog_refresh_tasks.discard(task)
 
     def discovery_credential(
         self, provider_id: str, connection_id: str, connection: ConnectionConfig
@@ -668,7 +674,8 @@ class ProviderRuntime:
         return _catalog_refresh.discovery_credential(self, provider_id, connection_id, connection)
 
     async def maybe_refresh_local_catalogs(self, *, force: bool = False) -> None:
-        await _catalog_refresh.maybe_refresh_local_catalogs(self, force=force)
+        with self._catalog_operation():
+            await _catalog_refresh.maybe_refresh_local_catalogs(self, force=force)
 
     def start_account_catalog_refresh(
         self, provider_id: str | None = None, *, changed_keys: set[str] | None = None
@@ -706,8 +713,15 @@ class ProviderRuntime:
 
     def start_auto_catalog_refresh(self) -> asyncio.Task[None]:
         """Share the startup and picker sweep. Explicit local refreshes only probe local hosts."""
-        if self._auto_catalog_task is not None and not self._auto_catalog_task.done():
+        now = _catalog_refresh.time.monotonic()
+        if (
+            self._auto_catalog_task is not None
+            and not self._auto_catalog_task.done()
+            and now - self._auto_catalog_started
+            < _catalog_refresh.LOCAL_CATALOG_REFRESH_TTL_SECONDS
+        ):
             return self._auto_catalog_task
+        self._auto_catalog_started = now
 
         async def refresh() -> None:
             account_task = self.start_account_catalog_refresh()
@@ -797,6 +811,7 @@ class ProviderRuntime:
         return self._models.get(provider_id, model_id)
 
     def _auto_refresh_targets(self) -> list[tuple[str, ProviderConfig, ConnectionConfig]]:
+        """Enumerate configured targets in memory; each check resolves its own usability."""
         targets: list[tuple[str, ProviderConfig, ConnectionConfig]] = []
         for provider_id in self._providers.list_ids():
             provider = self._providers.get(provider_id)
@@ -807,11 +822,6 @@ class ProviderRuntime:
                     connection.models_endpoint
                     or provider.models_endpoint
                     or connection.type == "external"
-                ):
-                    continue
-                if not self._credentials.is_usable(
-                    provider_id,
-                    f"{provider_id}:{connection.id}",
                 ):
                     continue
                 targets.append((provider_id, provider, connection))

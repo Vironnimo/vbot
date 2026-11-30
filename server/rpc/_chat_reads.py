@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from typing import Any, cast
@@ -18,7 +19,7 @@ from core.chat.file_mentions import resolve_mention_root
 from core.chat.usage import with_context_window
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
 from core.computers.ssh import SshDirectory
-from core.projects import AgentResolutionError, format_agent_address
+from core.projects import AgentResolutionError, ProjectNotFoundError, format_agent_address
 from core.runs import ChatRunManager, Run
 from core.sessions import (
     ChatSession,
@@ -33,16 +34,18 @@ from core.tools.shell import (
     background_command_statuses,
 )
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool
+from core.utils.ssh_authority import ssh_work_scope
+from core.utils.workers import OwnerWorkerPools
 from server.live._context import LIVE_OUTPUT_MASKER
-from server.rpc._mutations import state_read_lock
 from server.rpc._session_execution import (
-    check_project_ssh_selection,
+    FILE_ACCESS_WORKERS,
+    checked_project,
     is_ssh_operator,
     require_ssh_operator,
 )
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
+    RPC_ERROR_INPUT_CONFLICT,
     RPC_ERROR_INVALID_REQUEST,
     RPC_ERROR_RUN_NOT_FOUND,
     RpcError,
@@ -66,11 +69,11 @@ from server.rpc.validation import (
 JsonObject = dict[str, Any]
 
 MAX_CHAT_HISTORY_LIMIT = 500
-# Shared bounded off-loop work for Chat RPC projections and file snapshots.
-_CHAT_RPC_WORKERS = BoundedWorkerPool(name="chat-rpc", max_workers=4)
+_CHAT_RPC_WORKERS = OwnerWorkerPools[SessionAddress](name="chat-rpc", max_workers=4)
 _LOGGER = get_logger("server.rpc.chat")
 
 
+@asynccontextmanager
 async def _mention_root(
     state: Any,
     agent_id: str,
@@ -79,17 +82,34 @@ async def _mention_root(
     session_id: str | None,
     working_project_id: WorkingProjectChoice,
     ssh_directory: SshDirectory | None,
-) -> Path | SshDirectory | None:
-    # Resolving a Team member can read its repository configuration. Keep an
-    # unprivileged resolution on the checked Project until its target is captured.
-    guard = (
-        state_read_lock(state, "_project_mutation_lock")
-        if project_id is not None and not is_ssh_operator()
-        else nullcontext()
-    )
-    async with guard:
-        await check_project_ssh_selection(state, project_id)
-        root: Path | SshDirectory | None = await state.runtime.chat_sessions.run_async(
+) -> AsyncIterator[Path | SshDirectory | None]:
+    """Bind Team reads to one checked Anchor, including the actual file operation."""
+    operator = is_ssh_operator()
+    with ssh_work_scope(operator):
+        project = await checked_project(state, project_id)
+        if project_id is not None and project is None and not operator:
+            raise ProjectNotFoundError(f"Project not found: {project_id}")
+
+        async def require_current() -> None:
+            if (
+                project_id is not None
+                and not operator
+                and await checked_project(state, project_id) != project
+            ):
+                raise RpcError(
+                    RPC_ERROR_INPUT_CONFLICT,
+                    "The Project changed during the file read. Retry the request.",
+                )
+
+        selected_ssh = ssh_directory or (project.ssh_directory if project is not None else None)
+        owner = ("agent", agent_id)
+        if selected_ssh is not None:
+            owner = ("ssh", selected_ssh.host)
+        elif project_id is not None:
+            owner = ("project", project_id)
+        elif isinstance(working_project_id, str):
+            owner = ("project", working_project_id)
+        root: Path | SshDirectory | None = await FILE_ACCESS_WORKERS.for_owner(owner).run(
             lambda: resolve_mention_root(
                 state.runtime,
                 agent_id,
@@ -97,11 +117,14 @@ async def _mention_root(
                 session_id=session_id,
                 working_project_id=working_project_id,
                 ssh_directory=ssh_directory,
+                project_snapshot=project,
             )
         )
-    if isinstance(root, SshDirectory):
-        require_ssh_operator()
-    return root
+        if isinstance(root, SshDirectory):
+            require_ssh_operator()
+        await require_current()
+        yield root
+        await require_current()
 
 
 @dataclass(frozen=True)
@@ -243,6 +266,8 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
                 complete_runs=timeline,
                 include_inherited=include_inherited,
             )
+            if before is None and not read.history.unchanged:
+                read = await _with_session_agent(state, address, read)
             latest_run = chat_runs.active_run(
                 agent_id=agent_id, session_id=session_id, project_id=project_id
             )
@@ -269,7 +294,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         projection = (
             None
             if history.unchanged
-            else await _CHAT_RPC_WORKERS.run(
+            else await _CHAT_RPC_WORKERS.for_owner(address).run(
                 _project_chat_history,
                 history,
                 file_delivery=state.file_delivery,
@@ -344,11 +369,11 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
 
         if live_timeline is not None:
             live_timeline = await remove_opaque_provider_metadata_async(
-                live_timeline, file_delivery=state.file_delivery
+                live_timeline, run_id=live_timeline["run_id"], file_delivery=state.file_delivery
             )
         if active_run is not None and child_limit:
             active_run["timeline_url"] += f"?child_limit={child_limit}"
-        return await _CHAT_RPC_WORKERS.run(
+        return await _CHAT_RPC_WORKERS.for_owner(address).run(
             project_timeline_history,
             response,
             live_timeline,
@@ -444,26 +469,46 @@ def _read_chat_history(
     subagent_sessions = _subagent_sessions(state, address) if subagent_walk else None
     if history.unchanged:
         return _ChatHistoryRead(history, None, None, subagent_sessions=subagent_sessions)
-    agent = _session_agent(state, address) if before is None else None
-    agent_name = getattr(agent, "name", None)
-    session_model = getattr(agent, "model", None)
-    if agent is None and before is None:
-        # A temporary Agent has one binding for its own and delegated Sessions.
-        binding = state.runtime.chat_sessions.temporary_agent_binding(
-            address.project_id, address.agent_id
-        )
-        if binding is not None:
-            agent_name = binding.config.get("name")
-            session_model = binding.config.get("model")
     return _ChatHistoryRead(
         history,
-        _session_compaction_policy(state, address, agent) if agent is not None else None,
+        None,
         None if active_reviews is None else _read_reflection_runs(state, session, active_reviews),
-        _agent_context_window(state, agent) if agent is not None else None,
-        subagent_sessions,
-        agent_name=agent_name,
-        session_model=session_model,
+        subagent_sessions=subagent_sessions,
     )
+
+
+async def _with_session_agent(
+    state: Any, address: SessionAddress, read: _ChatHistoryRead
+) -> _ChatHistoryRead:
+    # A Team Agent can require repository or SSH I/O. Its resolver chooses the
+    # workers for that Project without occupying the Session database's workers.
+    agent = await _session_agent(state, address)
+    sessions = state.runtime.chat_sessions
+    if agent is None:
+        binding = await sessions.run_async(
+            sessions.temporary_agent_binding, address.project_id, address.agent_id
+        )
+        return (
+            replace(
+                read,
+                agent_name=binding.config.get("name"),
+                session_model=binding.config.get("model"),
+            )
+            if binding is not None
+            else read
+        )
+    stored_policy = await sessions.metadata_value_async(address, COMPACTION_POLICY_META_KEY)
+
+    def project() -> _ChatHistoryRead:
+        return replace(
+            read,
+            compaction_policy=_session_compaction_policy(state, stored_policy, agent),
+            context_window=_agent_context_window(state, agent),
+            agent_name=getattr(agent, "name", None),
+            session_model=getattr(agent, "model", None),
+        )
+
+    return await _CHAT_RPC_WORKERS.for_owner(address).run(project)
 
 
 def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddress, str]:
@@ -482,7 +527,7 @@ def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddre
     return above
 
 
-def _session_agent(state: Any, address: SessionAddress) -> Any | None:
+async def _session_agent(state: Any, address: SessionAddress) -> Any | None:
     """Return the Agent as the Session runs it, ``None`` when it no longer resolves.
 
     The Session's overrides and any temporary Agent binding apply. History
@@ -490,7 +535,7 @@ def _session_agent(state: Any, address: SessionAddress) -> Any | None:
     member or a binding whose Project was removed.
     """
     try:
-        return state.runtime.agent_resolver.resolve_agent(
+        return await state.runtime.agent_resolver.resolve_agent_async(
             address.project_id,
             address.agent_id,
             session_id=address.session_id,
@@ -507,12 +552,11 @@ def _session_agent(state: Any, address: SessionAddress) -> Any | None:
         return None
 
 
-def _session_compaction_policy(state: Any, address: SessionAddress, agent: Any) -> JsonObject:
+def _session_compaction_policy(state: Any, session_policy: Any, agent: Any) -> JsonObject:
     """Return the Session's effective Compaction Policy (Session -> Agent -> global).
 
     Accessors use it to relate Current Context Usage to automatic Compaction.
     """
-    session_policy = state.runtime.chat_sessions.metadata_value(address, COMPACTION_POLICY_META_KEY)
     return effective_compaction_policy(
         session_policy,
         getattr(agent, "compaction_policy", None),
@@ -567,7 +611,7 @@ async def _with_learning_outcomes(
     outcomes: dict[tuple[str, str], JsonObject] = {}
     for agent_id, run_ids in by_agent.items():
         try:
-            summaries = await _CHAT_RPC_WORKERS.run(
+            summaries = await _CHAT_RPC_WORKERS.for_owner(address).run(
                 state.runtime.learning_changes.summaries, agent_id, run_ids
             )
         except LearningError as exc:

@@ -29,13 +29,14 @@ from server.events import (
     RESOURCE_KIND_CLIENTS,
     ServerEventBus,
 )
-from server.file_delivery import FILE_PREVIEW_WORKERS, FileDelivery
+from server.file_delivery import FileDelivery
 from server.rpc.event_bridge import (
     publish_resource_changed,
     session_activity_payload,
     session_activity_service,
 )
 from server.rpc.payloads import (
+    RUN_PROJECTION_WORKERS,
     file_url_candidates,
     remove_opaque_provider_metadata_async,
     verified_file_urls,
@@ -397,7 +398,10 @@ async def _public_run_event(event: RunEvent, file_delivery: FileDelivery | None)
     if field is not None and len(event.payload) == 1 and isinstance(event.payload.get(field), str):
         return data
     return cast(
-        JsonObject, await remove_opaque_provider_metadata_async(data, file_delivery=file_delivery)
+        JsonObject,
+        await remove_opaque_provider_metadata_async(
+            data, run_id=event.run_id, file_delivery=file_delivery
+        ),
     )
 
 
@@ -446,7 +450,7 @@ async def _sse_run_events(
                     # candidate needs the filesystem verification off the loop.
                     candidates = file_url_candidates(data)
                     data["file_urls"] = (
-                        await FILE_PREVIEW_WORKERS.run(
+                        await RUN_PROJECTION_WORKERS.for_owner(event.run_id).run(
                             verified_file_urls, candidates, file_delivery
                         )
                         if candidates

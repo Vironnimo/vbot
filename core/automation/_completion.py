@@ -1071,13 +1071,13 @@ class _CompletionDeliveryCoordinator:
                     if sessions is not None and notice.expected_session_generation_id is not None
                     else None
                 )
-                protect = partial(self._secrets.protect_output, address, resolve_scope=resolve)
-                notice.body = await finish_despite_cancel(asyncio.to_thread(protect, body))
+                protect = partial(
+                    self._secrets.protect_output_async, address, resolve_scope=resolve
+                )
+                notice.body = await finish_despite_cancel(protect(body))
                 if display := notice.original_subagent_message:
-                    title = await finish_despite_cancel(asyncio.to_thread(protect, display.title))
-                    content = await finish_despite_cancel(
-                        asyncio.to_thread(protect, display.content)
-                    )
+                    title = await finish_despite_cancel(protect(display.title))
+                    content = await finish_despite_cancel(protect(display.content))
                     notice.subagent_message = replace(display, title=title, content=content)
 
     def _reject_stale_generation(

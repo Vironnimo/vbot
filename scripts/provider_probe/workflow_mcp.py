@@ -159,7 +159,7 @@ async def _probe_mcp_workflow(adapter: Any, args: argparse.Namespace) -> dict[st
             result_payload_hook=attach_payload,
             permissions=PermissionBoundary.UNRESTRICTED,
         )
-        definitions = registry.provider_definitions(
+        definitions = await registry.provider_definitions_async(
             allowed_tools=["mcp_blender"],
             profile_context=ToolDefinitionProfileContext(agent_id="probe"),
         )

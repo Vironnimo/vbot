@@ -251,7 +251,7 @@ class _EmittingToolRegistry(ToolRegistry):
                     events,
                     removed_result,
                     error_code=TOOL_REMOVED_ERROR_CODE,
-                    display=_tool_display_payload(
+                    display=await _tool_display_payload(
                         self._registry,
                         context.tool_name,
                         arguments,
@@ -269,7 +269,7 @@ class _EmittingToolRegistry(ToolRegistry):
                     events,
                     denied_result,
                     error_code="tool_not_allowed",
-                    display=_tool_display_payload(
+                    display=await _tool_display_payload(
                         self._registry,
                         context.tool_name,
                         arguments,
@@ -354,7 +354,7 @@ class _EmittingToolRegistry(ToolRegistry):
 
             events.arguments = effective_arguments
             fingerprint = _tool_context_schema_fingerprint(self, context)
-            started_display = _tool_display_payload(
+            started_display = await _tool_display_payload(
                 self._registry,
                 context.tool_name,
                 effective_arguments,
@@ -390,7 +390,7 @@ class _EmittingToolRegistry(ToolRegistry):
             result, completed_display = await self._protect_result(
                 context,
                 result,
-                _tool_display_payload(
+                await _tool_display_payload(
                     self._registry,
                     context.tool_name,
                     effective_arguments,
@@ -547,7 +547,7 @@ class _EmittingToolRegistry(ToolRegistry):
             context.tool_name, error, model_name=context.model_tool_name()
         )
         try:
-            display = _tool_display_payload(
+            display = await _tool_display_payload(
                 self._registry,
                 context.tool_name,
                 events.arguments,

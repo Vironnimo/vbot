@@ -7,11 +7,13 @@ message or log carries one.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from functools import wraps
 from typing import Any
+from weakref import WeakValueDictionary
 
 from core.chat.secret_giving import give_secret
 from core.secrets.agent_secrets import (
@@ -32,7 +34,7 @@ from core.secrets.sources import (
     secret_source_call,
 )
 from core.sessions import SessionAddress
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server.access import current_principal
 from server.events import RESOURCE_KIND_AGENT_SECRETS
 from server.rpc._mutations import serialized_mutation, serialized_read
@@ -45,9 +47,12 @@ from server.rpc.validation import _reject_unsupported
 JsonObject = dict[str, Any]
 
 _LOGGER = logging.getLogger("vbot.server.rpc.agent_secret_methods")
-# Store writes and source calls block; one worker keeps them in order.
+# Serialize the operator's local Store work. Each external Source has its own worker.
 _WORKERS = BoundedWorkerPool(name="agent-secrets-rpc", max_workers=1)
 _LOCK = "_agent_secrets_mutation_lock"
+_SOURCE_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, int], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 _UPDATE_FIELDS = {
     "id",
     "values",
@@ -169,7 +174,7 @@ def _secrets(state: Any) -> AgentSecrets:
 
 
 def _describe(secrets: AgentSecrets, secret: AgentSecret) -> JsonObject:
-    described = secrets.describe(secret)
+    described = secrets.describe(secret, source_state="unavailable")
     described["recent_uses"] = [
         {
             "field": use.field,
@@ -219,9 +224,6 @@ def _overview(state: Any) -> JsonObject:
     secrets.sweep()
     return {
         "secrets": [_describe(secrets, secret) for secret in secrets.all()],
-        "sources": [
-            _source_payload(secrets, name, source) for name, source in secrets.source_items()
-        ],
         "requests": state.runtime.secret_requests.list(),
         "kinds": list(SECRET_KINDS),
         "lifetimes": list(LIFETIMES),
@@ -231,7 +233,35 @@ def _overview(state: Any) -> JsonObject:
 
 async def _list(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, set(), "agent_secrets.list")
-    return await _run(_overview, state)
+
+    async def local_snapshot(state: Any, _: JsonObject) -> JsonObject:
+        return await _run(_overview, state)
+
+    response = await serialized_read(local_snapshot, lock_attribute=_LOCK)(state, params)
+    secrets = _secrets(state)
+
+    async def describe_source(name: str, source: SecretSource) -> JsonObject:
+        try:
+            return await secrets.read_source_status(name, _source_payload, secrets, name, source)
+        except TimeoutError:
+            return {
+                "name": name,
+                "label": secrets.source_label(name),
+                "state": "unavailable",
+                "reason": "The Secret Source status timed out.",
+                "capabilities": [],
+                "unlock_fields": [],
+            }
+
+    sources = await asyncio.gather(
+        *(describe_source(name, source) for name, source in secrets.source_items())
+    )
+    response["sources"] = list(sources)
+    states = {source["name"]: source["state"] for source in sources}
+    for secret in response["secrets"]:
+        if binding := secret.get("source"):
+            binding["state"] = states.get(binding["source"], "unavailable")
+    return response
 
 
 def _actor() -> str:
@@ -251,7 +281,10 @@ def _audited_mutation(
         async def apply(state: Any, params: JsonObject) -> JsonObject:
             return await handler(state, params, actor)
 
-        return await serialized_mutation(apply, lock_attribute=_LOCK)(state, params)
+        result = await serialized_mutation(apply, lock_attribute=_LOCK)(state, params)
+        if binding := result.get("secret", {}).get("source"):
+            binding["state"] = (await _secrets(state).source_status_async(binding["source"])).state
+        return result
 
     return run
 
@@ -323,13 +356,21 @@ async def _delete(state: Any, params: JsonObject, actor: str) -> JsonObject:
     return await _run(_delete_secret, state, params, actor)
 
 
-def _reveal_value(state: Any, params: JsonObject, actor: str) -> JsonObject:
+def _reveal_value(
+    state: Any,
+    params: JsonObject,
+    actor: str,
+    expected: AgentSecret | None,
+    source: SecretSource | None = None,
+) -> JsonObject:
     secrets = _secrets(state)
     secret_id = _text(params, "id")
     field_name = _text(params, "field")
     secret = secrets.get(secret_id)
-    if secret is None:
+    if secret is None or secret != expected:
         raise _invalid("No Secret with this id.")
+    if secret.source is not None and secrets.source(secret.source.source) is not source:
+        raise _invalid("The Secret Source changed before it could be revealed.")
     target = secret.field_named(field_name)
     if target is None:
         raise _invalid(f"{secret.name} has no field {field_name}.")
@@ -342,13 +383,33 @@ def _reveal_value(state: Any, params: JsonObject, actor: str) -> JsonObject:
         )
     except SecretUseError as error:
         raise _invalid(str(error)) from None
+    if secrets.get(secret_id) != secret or (
+        secret.source is not None and secrets.source(secret.source.source) is not source
+    ):
+        raise _invalid("The Secret changed before it could be revealed.")
     _LOGGER.info("Agent Secret %s.%s revealed (actor=%s)", secret.name, target.name, actor)
     return {"id": secret.id, "field": target.name, "value": value}
 
 
 async def _reveal(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, {"id", "field"}, "agent_secrets.reveal")
-    return await _run(_reveal_value, state, params, _actor())
+    secrets = _secrets(state)
+    secret = secrets.get(_text(params, "id"))
+    actor = _actor()
+    if secret is None or secret.source is None:
+        return await _run(_reveal_value, state, params, actor, secret)
+    name = secret.source.source
+    source = secrets.source(name)
+    async with _source_lock(source):
+        return await _run(
+            _reveal_value,
+            state,
+            params,
+            actor,
+            secret,
+            source,
+            workers=secrets.source_workers(name, source),
+        )
 
 
 async def _answer(state: Any, params: JsonObject) -> JsonObject:
@@ -417,16 +478,18 @@ async def _decline(state: Any, params: JsonObject) -> JsonObject:
     return {"id": params["id"], "declined": True}
 
 
-def _source(state: Any, params: JsonObject) -> tuple[str, SecretSource]:
+def _source(
+    state: Any, params: JsonObject, expected: SecretSource | None = None
+) -> tuple[str, SecretSource]:
     name = _text(params, "source")
     source = _secrets(state).source(name)
-    if source is None:
+    if source is None or (expected is not None and source is not expected):
         raise _invalid(f"{name} is not an available Secret Source")
     return name, source
 
 
-def _unlock_source(state: Any, params: JsonObject) -> JsonObject:
-    name, source = _source(state, params)
+def _unlock_source(state: Any, params: JsonObject, expected: SecretSource) -> JsonObject:
+    name, source = _source(state, params, expected)
     inputs = _values(params, "inputs") or {}
     try:
         with secret_source_call():
@@ -442,8 +505,8 @@ async def _unlock(state: Any, params: JsonObject) -> JsonObject:
     return await _source_changing(state, _unlock_source, params)
 
 
-def _lock_source(state: Any, params: JsonObject) -> JsonObject:
-    name, source = _source(state, params)
+def _lock_source(state: Any, params: JsonObject, expected: SecretSource) -> JsonObject:
+    name, source = _source(state, params, expected)
     with secret_source_call():
         source.lock()
     _LOGGER.info("Secret Source %s locked by the user", name)
@@ -455,8 +518,8 @@ async def _lock(state: Any, params: JsonObject) -> JsonObject:
     return await _source_changing(state, _lock_source, params)
 
 
-def _source_entries(state: Any, params: JsonObject) -> JsonObject:
-    name, source = _source(state, params)
+def _source_entries(state: Any, params: JsonObject, expected: SecretSource) -> JsonObject:
+    name, source = _source(state, params, expected)
     container = _optional_text(params, "container")
     try:
         with secret_source_call():
@@ -496,12 +559,20 @@ def _source_entries(state: Any, params: JsonObject) -> JsonObject:
 
 async def _entries(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, {"source", "container"}, "agent_secrets.source_entries")
-    return await _run(_source_entries, state, params)
+    name, source = _source(state, params)
+    async with _source_lock(source):
+        return await _run(
+            _source_entries,
+            state,
+            params,
+            source,
+            workers=_secrets(state).source_workers(name, source),
+        )
 
 
-async def _run(function: Any, *arguments: Any) -> JsonObject:
+async def _run(function: Any, *arguments: Any, workers: BoundedWorkerPool = _WORKERS) -> JsonObject:
     try:
-        return await _WORKERS.run(function, *arguments)
+        return await workers.run(function, *arguments)
     except (SecretRecordError, SecretSourceError) as error:
         raise _invalid(str(error)) from None
     except Exception as exc:
@@ -510,24 +581,37 @@ async def _run(function: Any, *arguments: Any) -> JsonObject:
 
 async def _source_changing(state: Any, function: Any, params: JsonObject) -> JsonObject:
     """A source's lock state has no listener; Secret changes publish through theirs."""
-    result = await _run(function, state, params)
-    publish_resource_changed(state, RESOURCE_KIND_AGENT_SECRETS)
-    return result
+    name, source = _source(state, params)
+    workers = _secrets(state).source_workers(name, source)
+
+    async def apply() -> JsonObject:
+        result = await _run(function, state, params, source, workers=workers)
+        publish_resource_changed(state, RESOURCE_KIND_AGENT_SECRETS)
+        return result
+
+    async with _source_lock(source):
+        return await settle_before_cancelling(apply())
+
+
+def _source_lock(source: SecretSource | None) -> asyncio.Lock:
+    # A reloaded Source may reuse the name of a vault whose lock never returned.
+    key = (asyncio.get_running_loop(), id(source))
+    return _SOURCE_LOCKS.setdefault(key, asyncio.Lock())
 
 
 def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return the Agent Secret handlers."""
     return {
-        "agent_secrets.list": serialized_read(_list, lock_attribute=_LOCK),
+        "agent_secrets.list": _list,
         "agent_secrets.create": _audited_mutation(_create),
         "agent_secrets.update": _audited_mutation(_update),
         "agent_secrets.delete": _audited_mutation(_delete),
-        "agent_secrets.reveal": serialized_read(_reveal, lock_attribute=_LOCK),
+        "agent_secrets.reveal": _reveal,
         # Not serialized: an answer must not wait behind a slow source call.
         "agent_secrets.answer": _answer,
         "agent_secrets.give": _give,
         "agent_secrets.decline": _decline,
-        "agent_secrets.source_unlock": serialized_mutation(_unlock, lock_attribute=_LOCK),
-        "agent_secrets.source_lock": serialized_mutation(_lock, lock_attribute=_LOCK),
-        "agent_secrets.source_entries": serialized_read(_entries, lock_attribute=_LOCK),
+        "agent_secrets.source_unlock": _unlock,
+        "agent_secrets.source_lock": _lock,
+        "agent_secrets.source_entries": _entries,
     }

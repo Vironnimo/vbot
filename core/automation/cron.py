@@ -346,6 +346,7 @@ class CronService:
         cannot be read or none is stored (rotating creates a new one).
         ``owner`` names the Extension whose job it is; None for the user's jobs.
         """
+        await self.load_projection()
         self._webhook_job(job_id, owner=owner)
         secret = await self._webhooks.secret(job_id)
         if secret is None:
@@ -376,6 +377,7 @@ class CronService:
         non-webhook job and a wrong secret are all ``refused``; ``unavailable``
         means the request proved the secret but could not be stored.
         """
+        await self.load_projection()
         return await self._webhooks.receive(job_id, headers, body)
 
     async def accept_mail(self, mail: InboundMail) -> None:
@@ -662,6 +664,7 @@ class CronService:
         status: CronJobStatus | None = None,
     ) -> CronJob:
         """Change an Extension's trigger: its name, schedule or status (active or paused)."""
+        await self.load_projection()
         self._ensure_jobs_loaded()
         current = self._owned_job(job_id, owner)
         fields: dict[str, Any] = {}
@@ -839,9 +842,14 @@ class CronService:
         return job.working_project_id == project_id
 
     async def load_projection(self) -> None:
-        """Preload the persisted job catalog before capturing a display projection."""
-        if not self._jobs_loaded:
-            await _CRON_WRITER.call_async(partial(self._ensure_jobs_loaded, allow_degraded=True))
+        """Load the catalog off the Event Loop or join an initial catalog read in progress."""
+        startup = self._scheduler._startup
+        if not self._jobs_loaded or (startup is not None and not startup.done()):
+            async with self._edits:
+                if not self._jobs_loaded:
+                    await self._writer.call_async(
+                        partial(self._load_jobs_for_read, allow_degraded=True)
+                    )
 
     def projection(self) -> CronProjection:
         """Detach scheduled jobs and their bound event records from the live owner."""
@@ -897,6 +905,7 @@ class CronService:
 
         ``owner`` names the Extension whose job it is; None for the user's jobs.
         """
+        await self.load_projection()
         self._ensure_jobs_loaded()
         if self._owned_job(job_id, owner).owner is not None and set(fields) - _OWNED_MUTABLE_FIELDS:
             joined = ", ".join(sorted(set(fields) - _OWNED_MUTABLE_FIELDS))
@@ -956,7 +965,7 @@ class CronService:
         chat notifications of the earlier id follow it, as their Channel does;
         the rename logs one summary line, so this step logs at DEBUG only.
         """
-        if self._started:
+        if self._scheduler._startup is not None:
             raise RuntimeError("Retarget the jobs of a started Cron service on its Event Loop")
         job, candidate, changed_fields, _restart = self._stage_update(
             job_id, {"agent_id": agent_id}, rename=True
@@ -992,7 +1001,7 @@ class CronService:
         job edited to another Agent since). Returns the ids of the changed jobs.
         For a service that is not started: blocking, like :meth:`retarget_agent`.
         """
-        if self._started:
+        if self._scheduler._startup is not None:
             raise RuntimeError("Retarget the notifications of a started Cron service on its loop")
         self._ensure_jobs_loaded()
         before = self._move_notifications(agent_id, new_agent_id)
@@ -1502,6 +1511,7 @@ class CronService:
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
     ) -> CronJob:
         """Set one of the user's cron jobs active."""
+        await self.load_projection()
         self._ensure_jobs_loaded()
         existing = self._owned_job(job_id, None)
         if existing.status in {"completed", "missed"}:
@@ -1512,6 +1522,7 @@ class CronService:
 
     async def disable_job(self, job_id: str, *, actor: str = _DEFAULT_ACTOR) -> CronJob:
         """Pause one of the user's cron jobs."""
+        await self.load_projection()
         self._ensure_jobs_loaded()
         existing = self._owned_job(job_id, None)
         if existing.status in {"completed", "missed"}:
@@ -1521,9 +1532,9 @@ class CronService:
             job_id, status="paused", actor=actor, allowed_ssh_directory="operator"
         )
 
-    def start(self) -> None:
-        """Load jobs and start per-job scheduling tasks. Idempotent."""
-        return self._scheduler.start()
+    def start(self) -> asyncio.Future[None]:
+        """Start scheduling. The returned Future waits for the initial reconciliation attempt."""
+        return asyncio.shield(self._scheduler.start())
 
     def stop(self) -> None:
         """Cancel all running cron tasks. Idempotent."""
@@ -1574,7 +1585,7 @@ class CronService:
     def _save_jobs(self) -> None:
         """Persist the jobs, blocking until this and every earlier write landed.
 
-        Only for startup and worker threads: on a running Event Loop the wait
+        Only for offline callers and worker threads: on a running Event Loop the wait
         would block the loop for as long as a data snapshot holds the file.
         """
         _CRON_WRITER.call(partial(self._write_jobs, self._jobs_snapshot()))
@@ -1593,9 +1604,13 @@ class CronService:
         self._notify_changed()
 
     def _jobs_snapshot(self) -> list[Any]:
+        return self._serialize_jobs(self._jobs, self._invalid_job_entries)
+
+    @staticmethod
+    def _serialize_jobs(jobs: dict[str, CronJob], invalid: list[Any]) -> list[Any]:
         return [
-            job.to_dict() for job in sorted(self._jobs.values(), key=lambda item: item.created_at)
-        ] + list(self._invalid_job_entries)
+            job.to_dict() for job in sorted(jobs.values(), key=lambda item: item.created_at)
+        ] + list(invalid)
 
     def _write_jobs(self, jobs: list[Any]) -> None:
         """Write one snapshot to <data_root>/cron/jobs.json using atomic replace.
@@ -1638,6 +1653,12 @@ class CronService:
             if self._storage_load_error is not None and not allow_degraded:
                 raise CronStorageError(str(self._storage_load_error))
             return
+        if self._scheduler._startup is not None:
+            # Reference checks must not mistake an in-flight catalog for an empty one.
+            raise CronStorageError("Cron storage is still loading")
+        self._load_jobs_for_read(allow_degraded=allow_degraded)
+
+    def _load_jobs_for_read(self, *, allow_degraded: bool) -> None:
         try:
             self._jobs, self._invalid_job_entries = self._load_jobs()
             if self._sessions is not None and any(job.last_run_id for job in self._jobs.values()):
@@ -1674,7 +1695,7 @@ class CronService:
             self._cron_dir.mkdir(parents=True, exist_ok=True)
             if not exists_strict(self._jobs_path):
                 write_json_document(self._jobs_path, {"jobs": []}, CRON_JOBS_FORMAT)
-        except OSError as error:
+        except (JsonDocumentWriteError, OSError) as error:
             raise CronStorageError(
                 f"Cannot initialize cron storage at {self._cron_dir}: {error}"
             ) from error

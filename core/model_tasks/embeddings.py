@@ -381,7 +381,7 @@ class EmbeddingService:
         # the engine embeds exactly what it receives.
         request = embedding_profile(target_ref.local_id).request(texts, purpose)
         try:
-            local.check_available(target_ref.local_id)
+            await local.check_available(target_ref.local_id)
             usage = TaskUsage(self._usage_recorder, TASK_TEXT_EMBEDDING, target_ref)
             async with usage.attempt() as call_id:
                 output = await local.embed(

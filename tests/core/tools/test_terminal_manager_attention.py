@@ -40,7 +40,6 @@ from tests.core.tools.terminal_manager_helpers import (
     FakeClock,
     FakeTree,
     PendingTriggerService,
-    TrackedExecutor,
     establish_delivered_baseline,
     eventually,
     owner,
@@ -689,13 +688,20 @@ async def test_a_blinking_view_is_no_work_while_it_toggles(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("work", ["child", "cpu"])
 async def test_work_the_processes_show_keeps_a_quiet_program_working(
-    tmp_path: Path, work: str
+    tmp_path: Path, work: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A program can work without printing: in a process its input started, or
     on the CPU. Its quiet output wakes nobody while that work runs; the first
     process sample after the work ended goes idle, long before the fallback."""
     clock = FakeClock()
-    executor = TrackedExecutor()
+    # This test advances a virtual clock. Sample its fake process tree on that
+    # clock too, so a native thread cannot be overtaken by several fake seconds.
+    from core.tools._terminal_workers import TerminalWorkers
+
+    async def query(_self: TerminalWorkers, function: Callable[..., Any], *args: Any) -> Any:
+        return function(*args)
+
+    monkeypatch.setattr(TerminalWorkers, "query", query)
     trigger = PendingTriggerService()
     factory = AdapterFactory()
     tree = FakeTree()
@@ -710,7 +716,6 @@ async def test_work_the_processes_show_keeps_a_quiet_program_working(
         sleep=clock.sleep,
         process_observer=lambda _pid: tree,
     )
-    asyncio.get_running_loop().set_default_executor(executor)
     manager.start()
     try:
         started = await spawn(manager, tmp_path)
@@ -730,11 +735,11 @@ async def test_work_the_processes_show_keeps_a_quiet_program_working(
 
             async def run_until(seconds: float, cycle: int = cycle, began: float = began) -> None:
                 while clock.now < seconds and len(trigger.submissions) == cycle:
-                    await settle(clock, executor)
+                    await settle(clock)
                     if work == "cpu" and clock.now < began + 3:
                         tree.cpu_seconds += PROCESS_SAMPLE_SECONDS
                     await clock.advance(PROCESS_SAMPLE_SECONDS)
-                await settle(clock, executor)
+                await settle(clock)
 
             await run_until(began + 3)
             assert len(trigger.submissions) == cycle

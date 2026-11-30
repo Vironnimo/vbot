@@ -37,7 +37,7 @@ from core.utils.errors import VBotError
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_reserved_name
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OwnerWorkerPools
 
 _LOGGER = get_logger("utils.directory_listing")
 
@@ -56,10 +56,16 @@ type CreationFailureReason = Literal[
     "exists", "not_found", "not_a_directory", "denied", "invalid_name", "timeout", "failed"
 ]
 
-# A listing that does not answer in time keeps its worker until the filesystem
-# answers; the worker only reads, so nobody waits for it.
-_POOL = BoundedWorkerPool(name="directory-listing", max_workers=4)
-_abandoned: set[asyncio.Task[DirectoryListing] | asyncio.Task[str]] = set()
+_pools = OwnerWorkerPools[str](name="directory-listing", max_workers=4)
+
+
+def _picker_owner(path: str | None, root: str | None) -> str:
+    # Use the declared root for confined views and group UNC paths by share.
+    # Keying must be lexical so an unavailable directory cannot stall the loop.
+    target = os.path.normcase(os.path.normpath(root or path or ""))
+    drive, _ = os.path.splitdrive(target)
+    return drive if drive.startswith(("\\\\", "//")) else target
+
 
 # Clock seam: tests move it to expire a listing's budget without waiting.
 _monotonic = time.monotonic
@@ -139,25 +145,24 @@ async def list_directory(
     """
     timeout_seconds = DIRECTORY_LISTING_TIMEOUT_SECONDS
     deadline = _monotonic() + timeout_seconds
-    task = asyncio.ensure_future(
-        _POOL.run(
-            _list,
-            path,
-            root=root,
-            include_files=include_files,
-            prefix=prefix,
-            deadline=deadline,
-        )
-    )
+    future = None
     try:
-        done, _pending = await asyncio.wait((task,), timeout=timeout_seconds)
-    except asyncio.CancelledError:
-        _abandon(task)
-        raise
-    if not done:
-        _abandon(task)
-        raise _timeout(path or root or "The filesystem")
-    return task.result()
+        async with asyncio.timeout(timeout_seconds):
+            future = await _pools.for_owner(_picker_owner(path, root)).submit_guarded(
+                None,
+                _list,
+                path,
+                root=root,
+                include_files=include_files,
+                prefix=prefix,
+                deadline=deadline,
+            )
+            return await asyncio.shield(future)
+    except TimeoutError:
+        raise _timeout(path or root or "The filesystem") from None
+    finally:
+        if future is not None and not future.done():
+            future.add_done_callback(_settle_abandoned)
 
 
 def list_directory_sync(
@@ -238,18 +243,21 @@ async def create_directory(path: str, name: str, *, root: str | None = None) -> 
 async def create_entry(path: str, name: str, *, kind: EntryKind, root: str | None = None) -> str:
     """Create one directory or empty file under the same path rules and budget as a listing."""
     timeout_seconds = DIRECTORY_LISTING_TIMEOUT_SECONDS
-    task = asyncio.ensure_future(_POOL.run(_create, path, name, kind=kind, root=root))
+    future = None
     try:
-        done, _pending = await asyncio.wait((task,), timeout=timeout_seconds)
-    except asyncio.CancelledError:
-        _abandon(task)
-        raise
-    if not done:
-        _abandon(task)
+        async with asyncio.timeout(timeout_seconds):
+            future = await _pools.for_owner(_picker_owner(path, root)).submit_guarded(
+                None, _create, path, name, kind=kind, root=root
+            )
+            return await asyncio.shield(future)
+    except TimeoutError:
+        detail = "the entry may still appear" if future is not None else "the entry was not created"
         raise DirectoryCreationError(
-            "timeout", f"{path or root} did not answer in time; the entry may still appear."
-        )
-    return task.result()
+            "timeout", f"{path or root} did not answer in time; {detail}."
+        ) from None
+    finally:
+        if future is not None and not future.done():
+            future.add_done_callback(_settle_abandoned)
 
 
 def _create(path: str, name: str, *, kind: EntryKind, root: str | None) -> str:
@@ -476,13 +484,7 @@ def _timeout(shown: str) -> DirectoryListingError:
     return DirectoryListingError("timeout", f"{shown} did not answer in time; try again later.")
 
 
-def _abandon(task: asyncio.Task[DirectoryListing] | asyncio.Task[str]) -> None:
-    _abandoned.add(task)
-    task.add_done_callback(_settle_abandoned)
-
-
-def _settle_abandoned(task: asyncio.Task[DirectoryListing] | asyncio.Task[str]) -> None:
-    _abandoned.discard(task)
+def _settle_abandoned[T](task: asyncio.Future[T]) -> None:
     if task.cancelled():
         return
     error = task.exception()

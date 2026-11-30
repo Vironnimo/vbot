@@ -32,6 +32,7 @@ from core.json_documents import (
 )
 from core.secrets.detection import contains_potential_api_key
 from core.utils.file_lock import acquire_file_lock, release_file_lock
+from core.utils.workers import BoundedWorkerPool
 
 _FIELDS = frozenset(
     {
@@ -246,6 +247,16 @@ class DraftStore:
         root = directory if directory is not None else Path.home() / ".vbot-tui-state"
         self.path = root / f"{hashlib.sha256(self.server.encode()).hexdigest()}.json"
         self._known: dict[str, JsonObject] = {}
+        self._worker = BoundedWorkerPool(name="tui-drafts", max_workers=1)
+
+    async def load_async(self) -> dict[str, JsonObject]:
+        return await self._worker.run(self.load)
+
+    async def save_async(self, records: dict[str, JsonObject]) -> dict[str, str]:
+        return await self._worker.run(self.save, records)
+
+    def close(self) -> None:
+        self._worker.shutdown(wait=False)
 
     def _read(self) -> JsonObject:
         result = load_validated_json_file(

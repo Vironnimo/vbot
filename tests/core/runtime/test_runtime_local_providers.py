@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -34,6 +36,33 @@ from core.utils.errors import ConfigError, StorageError
 from core.utils.retry import retry_async
 
 LOCAL = ConnectionRef("ollama", "ollama:local")
+
+
+@dataclass
+class _LocalCatalog:
+    provider_id: str
+    model_ids: tuple[str, ...] = ("local:latest",)
+
+    def write(self, resources_dir: Path) -> dict[str, Any]:
+        record = {
+            "name": "Local",
+            "capabilities": {
+                "vision": False,
+                "tools": True,
+                "json_mode": False,
+                "reasoning": {"supported": False},
+            },
+            "context_window": 32768,
+        }
+        catalog = {"provider_id": self.provider_id, "models": dict.fromkeys(self.model_ids, record)}
+        (resources_dir / "models" / f"{self.provider_id}.json").write_text(
+            json.dumps(catalog), encoding="utf-8"
+        )
+        return {"provider_id": self.provider_id, "model_count": len(self.model_ids)}
+
+
+async def _fetch_local_catalog(provider: Any, credential: str, **kwargs: Any) -> _LocalCatalog:
+    return _LocalCatalog(provider.id)
 
 
 def _record_reloads(runtime: Runtime, monkeypatch: pytest.MonkeyPatch) -> list[object]:
@@ -205,7 +234,7 @@ async def test_local_catalog_refresh_throttles_probes_and_logs_reachability_tran
     calls: list[str] = []
     probe_attempts: list[str] = []
 
-    async def fake_refresh(provider: Any, credential: str, resources_dir: Any, **kwargs: Any):
+    async def fake_fetch(provider: Any, credential: str, **kwargs: Any) -> _LocalCatalog:
         calls.append(provider.id)
         clock[0] += sweep_seconds.pop(0) if sweep_seconds else 0.0
         outcome = outcomes.pop(0) if outcomes else None
@@ -219,9 +248,9 @@ async def test_local_catalog_refresh_throttles_probes_and_logs_reachability_tran
                 await retry_async(probe)
             except NetworkError as error:
                 raise ModelDiscoveryError(str(error)) from error
-        return {"provider_id": provider.id, "model_count": 1}
+        return _LocalCatalog(provider.id)
 
-    monkeypatch.setattr(discovery_module, "refresh_models", fake_refresh)
+    monkeypatch.setattr(discovery_module, "fetch_model_catalog", fake_fetch)
     reloads = _record_reloads(runtime, monkeypatch)
     logger = Mock()
     runtime.logger = logger
@@ -267,18 +296,61 @@ async def test_local_catalog_refresh_throttles_probes_and_logs_reachability_tran
 
 
 @pytest.mark.asyncio
+async def test_picker_revisits_a_healthy_local_connection_while_another_is_still_fetching(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("lmstudio:local", "ollama:local"):
+        runtime.storage.set_provider_connection_enabled(key, True)
+    clock = [1000.0]
+    monkeypatch.setattr(
+        provider_runtime_module, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    waiting, released, published = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    runtime.add_model_catalog_changed_callback(published.set)
+    lmstudio_checks = 0
+
+    async def fetch(provider: Any, credential: str, **kwargs: Any) -> _LocalCatalog:
+        nonlocal lmstudio_checks
+        if provider.id == "ollama":
+            waiting.set()
+            await released.wait()
+            return _LocalCatalog(provider.id)
+        lmstudio_checks += 1
+        return _LocalCatalog(provider.id, (f"revision-{lmstudio_checks}",))
+
+    monkeypatch.setattr(discovery_module, "fetch_model_catalog", fetch)
+    first = runtime.start_auto_catalog_refresh()
+    try:
+        async with asyncio.timeout(5):
+            await waiting.wait()
+            await published.wait()
+            # Let that Connection finish its cleanup and start its TTL before advancing time.
+            source = provider_runtime_module._source(
+                runtime._provider_operations(), "lmstudio:local", runtime.providers.get("lmstudio")
+            )
+            async with source.lock:
+                assert runtime.models.get("lmstudio", "revision-1").name == "Local"
+            assert not first.done()
+            clock[0] += provider_runtime_module.LOCAL_CATALOG_REFRESH_TTL_SECONDS + 1
+            await runtime.start_auto_catalog_refresh()
+            assert runtime.models.get("lmstudio", "revision-2").name == "Local"
+    finally:
+        released.set()
+        await first
+    assert runtime.models.get("ollama", "local:latest").name == "Local"
+    assert runtime.models.get("lmstudio", "revision-2").name == "Local"
+
+
+@pytest.mark.asyncio
 async def test_local_catalog_refresh_keeps_the_published_database_when_staging_is_invalid(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime.storage.set_provider_connection_enabled("ollama:local", True)
 
-    async def fake_refresh(provider: Any, credential: str, resources_dir: Any, **kwargs: Any):
-        return {"provider_id": provider.id, "model_count": 1}
-
     def fail_validation(cls: type, resources_dir: Any) -> list[str]:
         raise ValueError("invalid staged Model DB")
 
-    monkeypatch.setattr(discovery_module, "refresh_models", fake_refresh)
+    monkeypatch.setattr(discovery_module, "fetch_model_catalog", _fetch_local_catalog)
     monkeypatch.setattr(ModelRegistry, "validate", classmethod(fail_validation))
     reloads = _record_reloads(runtime, monkeypatch)
 
@@ -296,10 +368,7 @@ async def test_local_catalog_refresh_stages_the_model_db_off_the_event_loop(
 ) -> None:
     runtime.storage.set_provider_connection_enabled("ollama:local", True)
 
-    async def fake_refresh(provider: Any, credential: str, resources_dir: Any, **kwargs: Any):
-        return {"provider_id": provider.id, "model_count": 1}
-
-    monkeypatch.setattr(discovery_module, "refresh_models", fake_refresh)
+    monkeypatch.setattr(discovery_module, "fetch_model_catalog", _fetch_local_catalog)
     reloads = _record_reloads(runtime, monkeypatch)
     begin = provider_runtime_module.begin_runtime_model_database_refresh
     entered = threading.Event()
@@ -342,26 +411,12 @@ async def test_local_catalog_refresh_signals_only_a_changed_model_catalog(
     served = ["signal-a:latest"]
     failures: list[Exception] = []
 
-    async def fake_refresh(provider: Any, credential: str, resources_dir: Any, **kwargs: Any):
+    async def fake_fetch(provider: Any, credential: str, **kwargs: Any) -> _LocalCatalog:
         if failures:
             raise failures.pop()
-        record = {
-            "name": "Local",
-            "capabilities": {
-                "vision": False,
-                "tools": True,
-                "json_mode": False,
-                "reasoning": {"supported": False},
-            },
-            "context_window": 32768,
-        }
-        catalog = {"provider_id": provider.id, "models": dict.fromkeys(served, record)}
-        resources_dir.joinpath("models", f"{provider.id}.json").write_text(
-            json.dumps(catalog), encoding="utf-8"
-        )
-        return {"provider_id": provider.id, "model_count": len(served)}
+        return _LocalCatalog(provider.id, tuple(served))
 
-    monkeypatch.setattr(discovery_module, "refresh_models", fake_refresh)
+    monkeypatch.setattr(discovery_module, "fetch_model_catalog", fake_fetch)
     logger = Mock()
     runtime.logger = logger
     signals: list[str] = []

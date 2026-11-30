@@ -6,15 +6,15 @@ reconnecting streams only reads state, never repeats the operator's submission.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import mimetypes
 import sys
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import Any, BinaryIO, Literal, Self, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -31,6 +31,7 @@ from cli.server_client import (
     websocket_target,
 )
 from core.utils.http_status import parse_retry_after
+from core.utils.workers import BoundedWorkerPool
 
 type JsonObject = dict[str, Any]
 
@@ -222,17 +223,38 @@ class TerminalClient:
 
     async def upload(self, path: Path) -> JsonObject:
         """Upload a local file. The server owns type and size validation."""
-        media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        files = BoundedWorkerPool(name="tui-upload", max_workers=1)
+        opened = ExitStack()
+
+        def prepare() -> httpx.Request:
+            source = opened.enter_context(path.open("rb"))
+            media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            return httpx.Request(
+                "POST", "/api/upload", files={"file": (path.name, source, media_type)}
+            )
+
         try:
-            with path.open("rb") as source:
-                response = await self.http.post(
-                    "/api/upload", files={"file": (path.name, source, media_type)}
-                )
+            multipart = await files.run(prepare)
+
+            async def chunks() -> AsyncIterator[bytes]:
+                # HTTPX's multipart async iterator reads its file synchronously.
+                parts = iter(cast(httpx.SyncByteStream, multipart.stream))
+                while (part := await files.run(next, parts, None)) is not None:
+                    yield part
+
+            response = await self.http.post(
+                "/api/upload", headers=multipart.headers, content=chunks()
+            )
             await self._check_access(response)
             response.raise_for_status()
             result = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise ClientError("The attachment upload did not return a usable result.") from exc
+        finally:
+            try:
+                await files.run(opened.close)
+            finally:
+                files.shutdown(wait=False)
         if not isinstance(result, dict) or not isinstance(result.get("attachment_id"), str):
             raise ClientError("The attachment upload did not return a usable result.")
         return result
@@ -249,19 +271,32 @@ class TerminalClient:
             ]
             query.append(("download", "true"))
             path = urlunsplit(("", "", parsed.path, urlencode(query), ""))
-        opened = False
+        files = BoundedWorkerPool(name="tui-download", max_workers=1)
+        output: BinaryIO | None = None
+
+        def open_destination() -> BinaryIO:
+            # Keep ownership even if cancellation arrives while the file is opening.
+            nonlocal output
+            output = destination.open("xb")
+            return output
+
         try:
             async with self.http.stream("GET", path) as response:
                 await self._check_access(response)
                 response.raise_for_status()
-                with destination.open("xb") as output:
-                    opened = True
+                try:
+                    writer = await files.run(open_destination)
                     async for chunk in response.aiter_bytes():
-                        await asyncio.to_thread(output.write, chunk)
+                        await files.run(writer.write, chunk)
+                finally:
+                    if output is not None:
+                        await files.run(output.close)
         except BaseException:
-            if opened:
-                destination.unlink(missing_ok=True)
+            if output is not None:
+                await files.run(destination.unlink, missing_ok=True)
             raise
+        finally:
+            files.shutdown(wait=False)
 
 
 def _retry_after(response: httpx.Response) -> float | None:

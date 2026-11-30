@@ -39,7 +39,7 @@ One published image's pixel space mapped to its physical desktop rectangle, toge
 - `_routing.py` and `_remote_target.py` - exact computer selection through `ExtensionHost.computers`, one service per remote native instance, and the remote implementation of `DesktopTarget`. `_remote_wire.py` owns native wire values and bounded PNG transfer, with no kernel imports.
 - `windows_target.py` with `_win32.py` (bindings, displays, capture, window enumeration), `_win_input.py` (`SendInput`), `_win_apps.py` (app identity, shell surfaces, Start-menu discovery, launching), `_win_overlay.py` (`ActivityOverlay`, the activity sign) - the Windows target.
 - `_win_accessibility.py` - bounded UIA RPC and owned subprocess lifetime. `_uia_worker.py` owns COM in an MTA process, window-scoped inspection and revalidation of observed elements; `comtypes` loads only there.
-- `hotkey.py` - `EmergencyHotkey` (double Esc).
+- `hotkey.py` - `EmergencyHotkey` (double Esc). The desktop worker starts the hook and closes it if a Tool call loses access or is cancelled during startup.
 - `skills/computer-use/SKILL.md` - the workflow Skill, discovered like any loaded-Extension Skill; it grants nothing.
 
 The Desktop-side owner is `desktop/computer_execution.py`: one lazy native target and worker, its stop event and emergency hotkey, explicit operation dispatch and connection-generation fencing. `computer_use/__init__.py` loads the Extension registration lazily so Desktop-only packages can import these native modules without loading core or the Extension service.

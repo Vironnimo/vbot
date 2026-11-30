@@ -21,7 +21,13 @@ import pytest_asyncio
 import core.channels.email as email_module
 from core.attachments import AttachmentStore
 from core.channels._email_state import MailboxWatermark, MailThread
-from core.channels._email_transport import FolderStatus, IdleRejectedError, ImapMailbox, send_smtp
+from core.channels._email_transport import (
+    FolderStatus,
+    IdleRejectedError,
+    ImapMailbox,
+    MailSender,
+    send_smtp,
+)
 from core.channels.adapter import ConversationFacts, FileData
 from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError, EmailSettings
 from core.channels.email import EmailChannelAdapter
@@ -200,14 +206,16 @@ def make_adapter(
     require_sender_authentication: bool = True,
     mailbox: FakeMailbox | None = None,
     engine: FakeEngine | None = None,
+    send_mail: MailSender | None = None,
+    channel_id: str = _CHANNEL,
 ) -> tuple[EmailChannelAdapter, ChannelStateStore, FakeMailbox, FakeEngine, FakeSink, list[Any]]:
-    state = channel_state(tmp_path, _CHANNEL)
+    state = channel_state(tmp_path, channel_id)
     mailbox = mailbox or FakeMailbox({"INBOX": FakeFolder()}, supports_idle=False)
     engine = engine or FakeEngine()
     sink = FakeSink()
     sent: list[EmailMessage] = []
     config = ChannelConfig(
-        id=_CHANNEL,
+        id=channel_id,
         platform="email",
         agent_id="assistant",
         allowed_chat_ids=[_ME, "you@mail.example.com"],
@@ -228,7 +236,7 @@ def make_adapter(
         mail_state=state.email,
         mail_sink=lambda: sink,
         open_mailbox=lambda _settings, _password: mailbox,
-        send_mail=lambda _settings, _password, message: sent.append(message),
+        send_mail=send_mail or (lambda _settings, _password, message: sent.append(message)),
     )
     return adapter, state, mailbox, engine, sink, sent
 
@@ -616,27 +624,54 @@ async def test_stop_closes_the_mailbox_and_interrupts_a_waiting_idle(
 
 
 @pytest.mark.asyncio
-async def test_idle_mailboxes_leave_shared_workers_available_for_sending(tmp_path: Path) -> None:
-    adapters = []
-    mailboxes = []
-    tasks = []
-    sent = []
+async def test_email_accounts_receive_and_send_independently_until_their_own_stop(
+    tmp_path: Path,
+) -> None:
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+    deliveries: list[str] = []
+
+    def hold_send(settings: EmailSettings, password: str, message: EmailMessage) -> None:
+        deliveries.append(str(message["Message-ID"]))
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    active_mailbox = FakeMailbox({"INBOX": FakeFolder()}, supports_idle=True)
+    slow, state, *_ = make_adapter(
+        tmp_path / "slow", mailbox=active_mailbox, send_mail=hold_send, channel_id="slow"
+    )
+    other_mailbox = FakeMailbox({"INBOX": FakeFolder()}, supports_idle=True)
+    other, *_, sent = make_adapter(tmp_path / "other", mailbox=other_mailbox, channel_id="other")
+    tasks = [asyncio.create_task(adapter.start()) for adapter in (slow, other)]
     try:
-        for index in range(email_module._IO_POOL.max_workers + 1):
-            mailbox = FakeMailbox({"INBOX": FakeFolder()}, supports_idle=True)
-            adapter, _state, _mailbox, _engine, _sink, messages = make_adapter(
-                tmp_path / str(index), mailbox=mailbox
-            )
-            adapters.append(adapter)
-            mailboxes.append(mailbox)
-            sent.append(messages)
-            tasks.append(asyncio.create_task(adapter.start()))
-        await wait_until(lambda: all(mailbox.idling.is_set() for mailbox in mailboxes), timeout=2)
+        await wait_until(lambda: active_mailbox.idling.is_set() and other_mailbox.idling.is_set())
+        sending = asyncio.create_task(slow.send("First", _ME))
+        tasks.append(sending)
         async with asyncio.timeout(2):
-            await adapters[0].send("Still available.", _ME)
-        assert len(sent[0]) == 1
-        assert not any(mailbox.interrupted.is_set() for mailbox in mailboxes)
+            await started.wait()
+            # This account alone could previously occupy all eight shared SMTP slots.
+            queued = [asyncio.create_task(slow.send("Queued", _ME)) for _ in range(7)]
+            tasks.extend(queued)
+            await asyncio.sleep(0)
+            await other.send("Independent", _ME)
+            assert len(sent) == 1 and not other_mailbox.interrupted.is_set()
+            tasks[0].cancel()
+            sending.cancel()
+            await wait_until(lambda: active_mailbox.closed)
+            assert not tasks[0].done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await sending
+            for pending in queued:
+                with pytest.raises(ChannelError, match="closing") as error:
+                    await pending
+                assert error.value.retryable and not error.value.possibly_delivered
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[0]
+        assert len(deliveries) == 1
+        assert state.email.is_outbound("slow", deliveries[0])
     finally:
+        release.set()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

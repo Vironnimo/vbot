@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -84,6 +86,51 @@ async def test_rm_archives_project(tmp_path: Path, review_scope: str | None) -> 
                 "next_session_id": "landing",
             }
         ]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_archive_waiting_for_memory_leaves_shared_references_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, _repo = await _vbot_state(tmp_path, "builder.md")
+    projects = state.runtime.projects
+    attempted = asyncio.Event()
+    original = projects.move_guard
+
+    @asynccontextmanager
+    async def observe(project_id):
+        attempted.set()
+        async with original(project_id):
+            yield
+
+    monkeypatch.setattr(projects, "move_guard", observe)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def hold_memory() -> None:
+        with projects.memory_guard("vbot"):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+
+    holding = asyncio.create_task(asyncio.to_thread(hold_memory))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        removal = asyncio.create_task(call(state, "project.rm", project_id="vbot"))
+        try:
+            async with asyncio.timeout(3):
+                await attempted.wait()
+                async with state.agent_delete_lock:
+                    assert not removal.done()
+        finally:
+            removal.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await removal
+    finally:
+        release.set()
+        await holding
+    with projects.memory_guard("vbot") as (home, enabled):
+        assert enabled and home.is_dir()
 
 
 @pytest.mark.asyncio

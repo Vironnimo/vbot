@@ -8,6 +8,7 @@ import logging
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +151,73 @@ def _display_for_call(display: ToolDisplay, arguments: Any, **call: Any) -> Json
         "probe", "Probe the call display.", {"type": "object"}, read_file_handler, display=display
     )
     return registry.display_for_call("probe", arguments, **call)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["unregister_queued", "expire_queued", "replace_running", "reword"]
+)
+async def test_display_accepts_only_the_current_publication_and_builder(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from core.extensions._callbacks import submit_extension_observation
+    from core.tools import _tool_display_workers as workers
+
+    owner = "test_display_publication"
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    now = 1.0
+    monkeypatch.setattr(workers, "monotonic", lambda: now)
+    monkeypatch.setattr(workers, "_DISPLAY_SECONDS", 5.0)
+    marker = {"type": "notice", "level": "info", "text": "original builder"}
+
+    def details(_arguments: JsonObject, _result: JsonObject | None) -> list[JsonObject]:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return [marker]
+
+    registry = ToolRegistry()
+    display = ToolDisplay(detail_builder=details)
+    old = registry.register(
+        "probe", "Probe.", {"type": "object"}, read_file_handler, extension=owner, display=display
+    )
+    queued = change.endswith("_queued")
+    busy = (
+        [submit_extension_observation(owner, lambda: release.wait(5)) for _ in range(4)]
+        if queued
+        else []
+    )
+    pending = asyncio.create_task(registry.display_for_chat("probe", {"input": "private"}))
+    try:
+        if queued:
+            await asyncio.sleep(0)  # Submit behind all four occupied owner workers.
+        else:
+            await asyncio.wait_for(entered.wait(), 2)
+        if change == "unregister_queued":
+            registry.unregister(old.name)
+            registry.register(
+                old.name,
+                old.description,
+                old.parameters,
+                old.handler,
+                extension=owner,
+                display=display,
+            )
+        elif change == "expire_queued":
+            now += 6
+        elif change == "replace_running":
+            registry.replace_owned_tools([old], [replace(old, display=ToolDisplay())])
+        else:
+            registry.replace_owned_tools([old], [replace(old, description="Reworded.")])
+    finally:
+        release.set()
+        await asyncio.gather(*(asyncio.wrap_future(worker) for worker in busy))
+    payload = await pending
+    assert entered.is_set() is not queued
+    assert payload["details"] == ([marker] if change == "reword" else [])
+    if change in {"unregister_queued", "replace_running"}:
+        assert payload["hidden_argument_keys"] == ["input"]
 
 
 def _text_part(value: str) -> JsonObject:

@@ -6,7 +6,8 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -14,10 +15,12 @@ import httpx
 
 from core.models import discovery
 from core.models.database import (
+    CANONICAL_FILE_NAME,
     MODEL_DB_WORKERS,
     ModelDatabaseRefresh,
     begin_runtime_model_database_refresh,
     begin_system_model_database_refresh,
+    provider_catalog_filename,
     read_model_database_manifest,
 )
 from core.models.discovery import ModelDiscoveryError
@@ -30,6 +33,7 @@ from core.models.models_dev import (
 )
 from core.providers.account_catalogs import WORKSPACE_CATALOG_PROVIDERS
 from core.providers.accounts import Account, ConnectionRef, split_connection_id
+from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import NetworkError, ProviderError
 from core.providers.providers import ConnectionConfig
 from core.providers.token_getter import (
@@ -41,20 +45,71 @@ from core.utils.errors import ConfigError, VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.providers.runtime import ProviderRuntime
 
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("providers.catalog_refresh")
-_CATALOG_READ_WORKERS = BoundedWorkerPool(name="catalog-access", max_workers=4)
 # Automatic sweeps make one attempt per Connection, then throttle from completion.
 LOCAL_CATALOG_REFRESH_TTL_SECONDS = 30.0
 EXTERNAL_CATALOG_REFRESH_TTL_SECONDS = 3600.0
 EXTERNAL_CATALOG_RETRY_SECONDS = 30.0
+_ACCOUNT_IO = OwnerWorkerPools[tuple[int, str]](name="account-catalog", max_workers=1)
 _sleep = asyncio.sleep
 _external_now = time.monotonic
+
+
+@dataclass
+class CatalogSource:
+    """One live source of observations; overlapping refreshes share its publication order."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    issued: int = 0
+    published: dict[str, int] = field(default_factory=dict)
+
+    def observe(self, provider_id: str | None) -> _Observation:
+        self.issued += 1
+        catalog = (
+            CANONICAL_FILE_NAME if provider_id is None else provider_catalog_filename(provider_id)
+        )
+        return _Observation(self, self.issued, catalog, datetime.now(UTC))
+
+
+@dataclass(frozen=True)
+class _Observation:
+    source: CatalogSource
+    number: int
+    catalog_file: str
+    fetched_at: datetime
+
+    def current(self, target: str) -> bool:
+        return self.number >= self.source.published.get(target, 0)
+
+
+@dataclass(frozen=True)
+class _ConnectionCatalog:
+    provider_id: str
+    connection_id: str
+    observation: _Observation
+    catalog: discovery.PreparedModelCatalog
+
+
+def connection_access_workers(runtime: ProviderRuntime, connection_id: str) -> BoundedWorkerPool:
+    """Credential and token metadata reads for one catalog Connection."""
+    return _ACCOUNT_IO.for_owner((id(runtime._credentials), connection_id))
+
+
+def _source(runtime: ProviderRuntime, key: str, provider: object | None = None) -> CatalogSource:
+    # Replacing an endpoint or native session retires its in-flight probes. The
+    # replacement can start immediately even if an old call has not returned.
+    owner = (id(runtime._providers), id(runtime._claude_sessions), id(provider), key)
+    source = runtime._catalog_sources.get(owner)
+    if source is None:
+        source = CatalogSource()
+        runtime._catalog_sources[owner] = source
+    return source
 
 
 @dataclass(frozen=True)
@@ -62,11 +117,7 @@ class _RefreshOutcome:
     result: JsonObject
     providers: frozenset[str]
     canonical: bool
-    publish: bool = True
-
-
-class _NativeCatalogBusyError(ModelDiscoveryError):
-    """Native discovery was deferred without evidence of lost reachability."""
+    observations: tuple[_Observation, ...] = ()
 
 
 async def refresh_model_database(
@@ -79,48 +130,78 @@ async def refresh_model_database(
     """Refresh one Provider or the whole Model DB, then publish and reload in place."""
     if target not in {"runtime", "system"}:
         raise ConfigError("model refresh target must be 'runtime' or 'system'")
-    includes_native = target == "runtime" and any(
-        connection.type == "external"
-        for candidate in runtime._providers.list_ids()
-        if provider_id is None or candidate == provider_id
-        for connection in runtime._providers.get(candidate).connections
+    ensure_current = _configuration_check(runtime)
+    include_instance = target == "runtime"
+    provider_ids = _refresh_provider_ids(runtime, include_instance_catalogs=include_instance)
+    selected = provider_ids if provider_id is None else [provider_id]
+    provider = (
+        _requested_provider(runtime, provider_id, include_instance)
+        if provider_id is not None
+        else None
     )
-    native_admission = runtime._external_refresh_lock if includes_native else nullcontext()
-    # Native checks take this lock before Model-DB admission too. A manual
-    # refresh cannot otherwise publish an older probe after a newer check.
-    async with native_admission, runtime.model_database_refresh():
-        begin = (
-            _runtime_refresh_beginner(runtime)
-            if target == "runtime"
-            else lambda: begin_system_model_database_refresh(
-                runtime._storage.resources_dir,
-                provider_ids=_refresh_provider_ids(runtime, include_instance_catalogs=False),
+    canonical = _source(runtime, "models.dev").observe(None)
+    catalog = (
+        None
+        if provider and any(c.type == "external" for c in provider.connections)
+        else await _fetch_catalog_for_refresh()
+    )
+    ensure_current()
+    updates, errors = await _fetch_providers(runtime, selected, catalog)
+    if provider_id is not None and not updates:
+        ensure_current()
+        if errors:
+            raise ConfigError(str(errors[0]["error"]))
+        raise ConfigError(
+            await PROVIDER_ACCESS_WORKERS.run(
+                _no_refreshable_connection_message, runtime, provider_id, provider
             )
         )
 
-        async def refresh(resources_dir: Path) -> _RefreshOutcome:
-            if provider_id is not None:
-                return await _refresh_provider_model_db(
-                    runtime,
-                    provider_id,
-                    resources_dir,
-                    include_instance_catalogs=target == "runtime",
-                )
-            return await _refresh_global_model_db(
-                runtime, resources_dir, include_instance_catalogs=target == "runtime"
-            )
-
-        outcome, invalid_entry_count = await _publish_model_db_refresh(
-            runtime, begin, refresh, notify_changed=notify_changed
+    async def apply(resources_dir: Path) -> _RefreshOutcome:
+        successes, observations = await _write_connections(
+            updates, errors, resources_dir, target=target
         )
-        if target == "runtime" and (
-            provider_id is None or provider_id in WORKSPACE_CATALOG_PROVIDERS
-        ):
-            access_errors = await refresh_account_catalogs(
-                runtime, provider_id=provider_id, force=True
+        if provider_id is not None and not successes:
+            raise ConfigError(str(errors[0]["error"]))
+        canonical_result = None
+        if catalog is not None and canonical.current(target):
+            canonical_result = await _refresh_canonical_layer_if_possible(
+                catalog, resources_dir, runtime, provider_ids
             )
-            if access_errors:
-                outcome.result.setdefault("errors", []).extend(access_errors)
+            observations.append(canonical)
+        if provider_id is None:
+            count, models = _summarize_refreshed_providers(successes)
+            result = {
+                "providers": successes,
+                "refreshed_count": count,
+                "model_count": models,
+                "canonical": canonical_result,
+            }
+        else:
+            result = dict(successes[0])
+        if errors:
+            result["errors"] = errors
+        return _RefreshOutcome(
+            result,
+            _refreshed_provider_ids(successes),
+            canonical_result is not None,
+            tuple(observations),
+        )
+
+    begin = (
+        _runtime_refresh_beginner(runtime)
+        if include_instance
+        else lambda: begin_system_model_database_refresh(
+            runtime._storage.resources_dir, provider_ids=provider_ids
+        )
+    )
+    outcome, invalid_entry_count = await _publish_model_db_refresh(
+        runtime, begin, apply, ensure_current, notify_changed=notify_changed
+    )
+    if include_instance and (provider_id is None or provider_id in WORKSPACE_CATALOG_PROVIDERS):
+        access_errors = await refresh_account_catalogs(runtime, provider_id=provider_id, force=True)
+        if access_errors:
+            outcome.result.setdefault("errors", []).extend(access_errors)
     result = outcome.result
     if provider_id is None:
         provider_count = int(result.get("refreshed_count", 0))
@@ -128,8 +209,8 @@ async def refresh_model_database(
     else:
         provider_count = 1
         model_count = _model_count(result)
-    errors = result.get("errors")
-    error_count = len(errors) if isinstance(errors, list) else 0
+    reported_errors = result.get("errors")
+    error_count = len(reported_errors) if isinstance(reported_errors, list) else 0
     if invalid_entry_count:
         result["invalid_entry_count"] = invalid_entry_count
     _LOGGER.info(
@@ -146,25 +227,20 @@ async def refresh_model_database(
 
 
 def _account_catalog_targets(
-    runtime: ProviderRuntime, provider_id: str | None
+    runtime: ProviderRuntime, provider_id: str
 ) -> list[tuple[Account, str]]:
     targets: list[tuple[Account, str]] = []
-    for candidate in runtime._providers.list_ids():
-        if candidate not in WORKSPACE_CATALOG_PROVIDERS or (
-            provider_id and candidate != provider_id
+    for connection in runtime._providers.get(provider_id).connections:
+        if not runtime._credentials.is_connection_enabled(
+            provider_id, f"{provider_id}:{connection.id}"
         ):
             continue
-        for connection in runtime._providers.get(candidate).connections:
-            if not runtime._credentials.is_connection_enabled(
-                candidate, f"{candidate}:{connection.id}"
-            ):
-                continue
-            for slot in runtime._credentials.list_accounts(candidate, connection.id):
-                if slot.usable:
-                    account = Account(candidate, connection.id, slot.id)
-                    fingerprint = runtime._credentials.account_catalog_fingerprint(account)
-                    if fingerprint is not None:
-                        targets.append((account, fingerprint))
+        for slot in runtime._credentials.list_accounts(provider_id, connection.id):
+            if slot.usable:
+                account = Account(provider_id, connection.id, slot.id)
+                fingerprint = runtime._credentials.account_catalog_fingerprint(account)
+                if fingerprint is not None:
+                    targets.append((account, fingerprint))
     return targets
 
 
@@ -172,19 +248,21 @@ async def refresh_account_catalogs(
     runtime: ProviderRuntime, *, provider_id: str | None = None, force: bool = False
 ) -> list[JsonObject]:
     """Refresh private memberships independently of the published Model database."""
-    catalogs = getattr(runtime._credentials, "account_catalogs", None)
-    if catalogs is None:
+    credentials = runtime._credentials
+    catalogs = getattr(credentials, "account_catalogs", None)
+    if catalogs is None or runtime._catalog_refresh_closed:
         return []
-    async with runtime._account_catalog_lock:
-        if runtime._catalog_refresh_closed:
-            return []
-        targets = await _CATALOG_READ_WORKERS.run(_account_catalog_targets, runtime, provider_id)
-        errors: list[JsonObject] = []
-        changed = False
-        limit = asyncio.Semaphore(4)
+    errors: list[JsonObject] = []
 
-        async def refresh(account: Account, fingerprint: str) -> None:
-            nonlocal changed
+    async def refresh(account: Account, fingerprint: str) -> None:
+        # Calls for one Account publish in order. A stuck endpoint retains only
+        # its own Connection's network slots, including across simultaneous sweeps.
+        lock = runtime._account_catalog_locks.setdefault(account, asyncio.Lock())
+        if not force and lock.locked():
+            return
+        async with lock:
+            if runtime._catalog_refresh_closed or runtime._credentials is not credentials:
+                return
             previous = runtime._account_catalog_at.get(account)
             if (
                 not force
@@ -193,11 +271,15 @@ async def refresh_account_catalogs(
                 and time.monotonic() - previous[1] < 300
             ):
                 return
-            provider = runtime._providers.get(account.provider_id)
-            connection = provider.get_connection(account.local_connection_id)
+            workers = _ACCOUNT_IO.for_owner((id(credentials), account.connection_id))
             try:
+                provider = runtime._providers.get(account.provider_id)
+                connection = provider.get_connection(account.local_connection_id)
+                slots = runtime._account_catalog_slots.setdefault(
+                    (account.provider_id, account.local_connection_id), asyncio.Semaphore(4)
+                )
                 async with (
-                    limit,
+                    slots,
                     _runtime_provider_credential(
                         runtime, account.provider_id, account.connection_id, connection
                     ) as credential,
@@ -206,17 +288,25 @@ async def refresh_account_catalogs(
                         token, ids = await discovery.fetch_account_model_ids(
                             provider, connection, credential
                         )
-                observed = await _CATALOG_READ_WORKERS.run(
-                    runtime._credentials.account_catalog_fingerprint, account, used_token=token
+                observed = await workers.run(
+                    credentials.account_catalog_fingerprint, account, used_token=token
                 )
-                if observed is None or observed != fingerprint:
+                if (
+                    runtime._catalog_refresh_closed
+                    or observed != fingerprint
+                    or runtime._credentials is not credentials
+                    or runtime._providers.get(account.provider_id) is not provider
+                ):
                     return
-                updated = await _CATALOG_READ_WORKERS.run(
-                    catalogs.replace, account, fingerprint, ids
-                )
-                changed |= updated
+                if (
+                    await workers.run(catalogs.replace, account, fingerprint, ids)
+                    and runtime._credentials is credentials
+                    and not runtime._catalog_refresh_closed
+                ):
+                    runtime._notify_catalog_changed()
             except (
                 ConfigError,
+                KeyError,
                 ModelDiscoveryError,
                 ProviderError,
                 NetworkError,
@@ -237,104 +327,122 @@ async def refresh_account_catalogs(
                         "error": str(exc),
                     }
                 )
-            runtime._account_catalog_at[account] = (fingerprint, time.monotonic())
+            if runtime._credentials is credentials:
+                runtime._account_catalog_at[account] = (fingerprint, time.monotonic())
 
+    async def refresh_provider(candidate: str) -> None:
+        targets = await _ACCOUNT_IO.for_owner((id(credentials), candidate)).run(
+            _account_catalog_targets, runtime, candidate
+        )
         await asyncio.gather(*(refresh(account, fingerprint) for account, fingerprint in targets))
-        if changed:
-            runtime._notify_catalog_changed()
-        return errors
+
+    await asyncio.gather(
+        *(
+            refresh_provider(candidate)
+            for candidate in runtime._providers.list_ids()
+            if candidate in WORKSPACE_CATALOG_PROVIDERS
+            and (not provider_id or candidate == provider_id)
+        )
+    )
+    return errors
 
 
 async def maybe_refresh_local_catalogs(runtime: ProviderRuntime, *, force: bool = False) -> None:
-    async with runtime.model_database_refresh():
-        now = time.monotonic()
+    ensure_current = _configuration_check(runtime)
+    targets = runtime._auto_refresh_targets()
+    async with asyncio.TaskGroup() as group:
+        for provider_id, provider, connection in targets:
+            if connection.type != "external":
+                group.create_task(
+                    _refresh_local_connection(
+                        runtime, provider_id, provider, connection, force, ensure_current
+                    )
+                )
+
+
+async def _refresh_local_connection(
+    runtime: ProviderRuntime,
+    provider_id: str,
+    provider: Any,
+    connection: ConnectionConfig,
+    force: bool,
+    ensure_current: Callable[[], None],
+) -> None:
+    key = f"{provider_id}:{connection.id}"
+    source = _source(runtime, key, provider)
+    if not force and source.lock.locked():
+        return
+    async with source.lock:
+        last = runtime._local_refresh_at.get(key)
         if (
             not force
-            and runtime.refresh_at is not None
-            and now - runtime.refresh_at < LOCAL_CATALOG_REFRESH_TTL_SECONDS
+            and last is not None
+            and time.monotonic() - last < LOCAL_CATALOG_REFRESH_TTL_SECONDS
         ):
             return
-        targets = [
-            target
-            for target in await _CATALOG_READ_WORKERS.run(runtime._auto_refresh_targets)
-            if target[2].type != "external"
-        ]
-        if not targets:
-            return
-
-        async def refresh(resources_dir: Path) -> _RefreshOutcome:
-            refreshed: set[str] = set()
-            for provider_id, provider, connection in targets:
-                connection_id = f"{provider_id}:{connection.id}"
-                try:
-                    credential_value = await _CATALOG_READ_WORKERS.run(
-                        runtime._credentials.get_credentials,
-                        provider_id,
-                        connection_id,
-                    )
-                except ConfigError as error:
-                    runtime._logger.debug(
-                        "Skipping local catalog refresh for %s: %s",
-                        connection_id,
-                        error,
-                    )
-                    continue
-                try:
-                    with caller_owns_retries():
-                        await _refresh_connection_catalog(
-                            runtime, provider, connection, credential_value, resources_dir
-                        )
-                except _NativeCatalogBusyError:
-                    runtime._logger.debug(
-                        "Native Provider catalog refresh deferred (provider=%s connection=%s)",
-                        provider_id,
-                        connection.id,
-                    )
-                    continue
-                except ModelDiscoveryError as error:
-                    previous = runtime._connection_reachability.get(connection_id)
-                    runtime._connection_reachability[connection_id] = False
-                    if previous is True:
-                        runtime._logger.warning(
-                            "Local provider connection became unreachable "
-                            "(provider=%s connection=%s): %s",
-                            provider_id,
-                            connection.id,
-                            error,
-                        )
-                    else:
-                        runtime._logger.debug(
-                            "Local catalog refresh failed for %s: %s",
-                            connection_id,
-                            error,
-                        )
-                    continue
-                previous = runtime._connection_reachability.get(connection_id)
-                runtime._connection_reachability[connection_id] = True
-                if previous is False:
-                    runtime._logger.info(
-                        "Local provider connection recovered (provider=%s connection=%s)",
-                        provider_id,
-                        connection.id,
-                    )
-                refreshed.add(provider_id)
-
-            return _RefreshOutcome({}, frozenset(refreshed), False, publish=bool(refreshed))
-
+        workers = connection_access_workers(runtime, key)
+        attempted = False
         try:
-            await _publish_model_db_refresh(
-                runtime,
-                lambda: begin_runtime_model_database_refresh(
-                    runtime._storage.resources_dir, runtime._storage.data_dir
-                ),
-                refresh,
-                notify_changed=True,
-            )
+            ensure_current()
+            if not await workers.run(runtime._credentials.is_usable, provider_id, key):
+                return
+            attempted = True
+            try:
+                credential = await workers.run(
+                    runtime._credentials.get_credentials, provider_id, key
+                )
+            except ConfigError as error:
+                runtime._logger.debug("Skipping local catalog refresh for %s: %s", key, error)
+                return
+            observation = source.observe(provider_id)
+            try:
+                with caller_owns_retries():
+                    prepared = await _fetch_connection_catalog(
+                        runtime, provider, connection, credential
+                    )
+            except ModelDiscoveryError as error:
+                ensure_current()
+                previous = runtime._connection_reachability.get(key)
+                runtime._connection_reachability[key] = False
+                if previous is True:
+                    runtime._logger.warning(
+                        "Local provider connection became unreachable (%s): %s", key, error
+                    )
+                else:
+                    runtime._logger.debug("Local catalog refresh failed for %s: %s", key, error)
+                return
+            ensure_current()
+            if runtime._connection_reachability.get(key) is False:
+                runtime._logger.info("Local provider connection recovered (%s)", key)
+            runtime._connection_reachability[key] = True
+            await _publish_connection(runtime, provider_id, prepared, observation, ensure_current)
         except Exception as error:
-            runtime._logger.warning("Local catalog refresh could not be published: %s", error)
+            runtime._logger.warning(
+                "Local catalog refresh could not be published (%s): %s", key, error
+            )
         finally:
-            # Failed and slow sweeps also throttle from completion.
-            runtime.refresh_at = time.monotonic()
+            if (
+                attempted
+                and provider_id in runtime._providers.list_ids()
+                and runtime._providers.get(provider_id) is provider
+            ):
+                runtime._local_refresh_at[key] = time.monotonic()
+
+
+async def _publish_connection(
+    runtime: ProviderRuntime,
+    provider_id: str,
+    prepared: discovery.PreparedModelCatalog,
+    observation: _Observation,
+    ensure_current: Callable[[], None],
+) -> None:
+    async def apply(resources_dir: Path) -> _RefreshOutcome:
+        result = await MODEL_DB_WORKERS.run(prepared.write, resources_dir)
+        return _RefreshOutcome(result, frozenset({provider_id}), False, (observation,))
+
+    await _publish_model_db_refresh(
+        runtime, _runtime_refresh_beginner(runtime), apply, ensure_current, notify_changed=True
+    )
 
 
 def start_external_catalog_refresh(runtime: ProviderRuntime) -> asyncio.Task[None] | None:
@@ -353,43 +461,69 @@ def start_external_catalog_refresh(runtime: ProviderRuntime) -> asyncio.Task[Non
 
 async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
     failures = LoggedConditions()
-    while not runtime._catalog_refresh_closed:
+    pending: dict[str, asyncio.Task[bool]] = {}
+
+    async def check(provider_id: str, connection_id: str) -> bool:
         try:
-            targets = [
-                target
-                for target in await _CATALOG_READ_WORKERS.run(runtime._auto_refresh_targets)
-                if target[2].type == "external"
-            ]
-        except Exception as error:
-            error_name = type(error).__name__
-            if failures.started("enumeration", error_name):
-                runtime._logger.warning(
-                    "Could not enumerate native Provider Connections (%s), retrying",
-                    error_name,
-                    exc_info=not isinstance(error, (OSError, VBotError)),
-                )
-            await _sleep(EXTERNAL_CATALOG_RETRY_SECONDS)
-            continue
-        if failures.ended("enumeration"):
-            runtime._logger.info("Native Provider Connection enumeration recovered")
-        for provider_id, _provider, connection in targets:
+            result = await refresh_external_connection(
+                runtime, provider_id, connection_id, force=False
+            )
+            return result.get("status") != "disabled"
+        except ConfigError:
+            # Reconfiguration invalidates that probe; the next pass uses the replacement.
+            pass
+        except Exception:
+            runtime._logger.exception("Native Provider catalog refresh failed")
+        return True
+
+    async with asyncio.TaskGroup() as group:
+        while not runtime._catalog_refresh_closed:
             try:
-                await refresh_external_connection(runtime, provider_id, connection.id, force=False)
-            except ConfigError:
-                # A configuration change invalidates the pending check; its
-                # new Connection is picked up by explicit connect or the next pass.
+                targets = [
+                    target
+                    for target in runtime._auto_refresh_targets()
+                    if target[2].type == "external"
+                ]
+            except Exception as error:
+                error_name = type(error).__name__
+                if failures.started("enumeration", error_name):
+                    runtime._logger.warning(
+                        "Could not enumerate native Provider Connections (%s), retrying",
+                        error_name,
+                        exc_info=not isinstance(error, (OSError, VBotError)),
+                    )
+                await _sleep(EXTERNAL_CATALOG_RETRY_SECONDS)
                 continue
-            except Exception:
-                runtime._logger.exception("Native Provider catalog refresh failed")
-        now = _external_now()
-        delay = min(
-            (
-                _external_refresh_delay(runtime, f"{provider_id}:{connection.id}", now)
-                for provider_id, _provider, connection in targets
-            ),
-            default=EXTERNAL_CATALOG_REFRESH_TTL_SECONDS,
-        )
-        await _sleep(delay)
+            if failures.ended("enumeration"):
+                runtime._logger.info("Native Provider Connection enumeration recovered")
+            keys = {f"{pid}:{conn.id}" for pid, _, conn in targets}
+            for key in pending.keys() - keys:
+                pending.pop(key).cancel()
+            for provider_id, _, connection in targets:
+                key = f"{provider_id}:{connection.id}"
+                if key not in pending:
+                    pending[key] = group.create_task(check(provider_id, connection.id))
+            checked = set()
+            if pending:
+                await asyncio.wait(pending.values(), return_when=asyncio.FIRST_COMPLETED)
+                checked = {key for key, task in pending.items() if task.done() and task.result()}
+                pending = {key: task for key, task in pending.items() if not task.done()}
+            now = _external_now()
+            delay = min(
+                (_external_refresh_delay(runtime, key, now) for key in checked),
+                default=EXTERNAL_CATALOG_REFRESH_TTL_SECONDS,
+            )
+            if pending:
+                # A later busy result can move the next due time forward.
+                timer = group.create_task(_sleep(delay))
+                try:
+                    await asyncio.wait(
+                        (timer, *pending.values()), return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    timer.cancel()
+            else:
+                await _sleep(delay)
 
 
 def _external_refresh_delay(runtime: ProviderRuntime, key: str, now: float) -> float:
@@ -413,12 +547,22 @@ async def refresh_external_connection(
     connection, _account = runtime._connection_config(provider, connection_id)
     if connection.type != "external":
         raise ConfigError("Connection does not use an external login")
-    if not runtime._credentials.is_usable(provider_id, connection_id):
-        return {"connected": False, "status": "disabled"}
     key = f"{provider_id}:{connection.id}"
-    async with runtime._external_refresh_lock:
+    source = _source(runtime, key, provider)
+    ensure_current = _configuration_check(runtime)
+    async with source.lock:
         if runtime._catalog_refresh_closed:
             raise ConfigError("Provider catalog refresh is shutting down")
+        sessions = runtime._claude_sessions
+        if not await connection_access_workers(runtime, key).run(
+            runtime._credentials.is_usable, provider_id, connection_id
+        ):
+            return {"connected": False, "status": "disabled"}
+        if (
+            sessions is not runtime._claude_sessions
+            or runtime._providers.get(provider_id) is not provider
+        ):
+            raise ConfigError("External Connection changed during login check; retry the check")
         previous_check = runtime._external_refresh_at.get(key)
         if (
             not force
@@ -426,7 +570,6 @@ async def refresh_external_connection(
             and _external_now() - previous_check < EXTERNAL_CATALOG_REFRESH_TTL_SECONDS
         ):
             return runtime.external_connection_status(provider_id, connection_id)
-        sessions = runtime._claude_sessions
         checked = False
         try:
             # Starting native code and querying every Model can take tens of
@@ -448,27 +591,13 @@ async def refresh_external_connection(
                         status.get("status"),
                     )
                 return status
-            async with runtime.model_database_refresh():
-                if (
-                    sessions is not runtime._claude_sessions
-                    or runtime._providers.get(provider_id) is not provider
-                ):
-                    raise ConfigError(
-                        "External Connection changed during login check; retry the check"
-                    )
-
-                async def refresh(resources_dir: Path) -> _RefreshOutcome:
-                    result = await _refresh_connection_catalog(
-                        runtime, provider, connection, "", resources_dir, native_probe=probe
-                    )
-                    return _RefreshOutcome(result, frozenset({provider_id}), False)
-
-                await _publish_model_db_refresh(
-                    runtime,
-                    _runtime_refresh_beginner(runtime),
-                    refresh,
-                    notify_changed=True,
-                )
+            ensure_current()
+            prepared = await _fetch_connection_catalog(
+                runtime, provider, connection, "", native_probe=probe
+            )
+            await _publish_connection(
+                runtime, provider_id, prepared, source.observe(provider_id), ensure_current
+            )
             # A concurrent Run may reject the login while catalog files are
             # publishing. Its newer auth evidence must not become ready again.
             status = runtime.external_connection_status(provider_id, connection_id)
@@ -501,21 +630,8 @@ def _runtime_refresh_beginner(runtime: ProviderRuntime) -> Callable[[], ModelDat
     return begin
 
 
-async def _publish_model_db_refresh(
-    runtime: ProviderRuntime,
-    begin: Callable[[], ModelDatabaseRefresh],
-    refresh: Callable[[Path], Awaitable[_RefreshOutcome]],
-    *,
-    notify_changed: bool = False,
-) -> tuple[_RefreshOutcome, int]:
-    """Stage, refresh, validate, publish, and reload one Model DB refresh.
-
-    The caller holds the Runtime's Model DB refresh admission. Any failure
-    discards the working copy and leaves the published root untouched. Returns
-    the outcome and the number of entries Load ignores.
-    """
-
-    staged: list[ModelDatabaseRefresh] = []
+def _configuration_check(runtime: ProviderRuntime) -> Callable[[], None]:
+    """Keep fetched facts bound to the Provider configuration that requested them."""
     providers = runtime._providers
     storage = runtime._storage
     native_sessions = runtime._claude_sessions
@@ -523,16 +639,7 @@ async def _publish_model_db_refresh(
         provider_id: providers.get(provider_id) for provider_id in providers.list_ids()
     }
 
-    def stage() -> None:
-        # Retain the result inside the worker: a cancelled caller still owns
-        # the staged directory after cancellation waits for staging to finish.
-        staged.append(begin())
-
-    def commit(database_refresh: ModelDatabaseRefresh, outcome: _RefreshOutcome) -> None:
-        # Configurations are immutable registry records. A reload, deletion or
-        # data-directory rebind supersedes every result fetched under this snapshot.
-        # Check in the actual worker, after any executor/admission wait. The caller
-        # holds configuration publication until commit and live reload both finish.
+    def ensure_current() -> None:
         if (
             runtime._providers is not providers
             or runtime._storage is not storage
@@ -543,34 +650,64 @@ async def _publish_model_db_refresh(
             raise ConfigError(
                 "Provider configuration changed during Model refresh; retry the refresh"
             )
-        database_refresh.commit(providers=outcome.providers, canonical=outcome.canonical)
+
+    return ensure_current
+
+
+async def _publish_model_db_refresh(
+    runtime: ProviderRuntime,
+    begin: Callable[[], ModelDatabaseRefresh],
+    refresh: Callable[[Path], Awaitable[_RefreshOutcome]],
+    ensure_current: Callable[[], None],
+    *,
+    notify_changed: bool = False,
+) -> tuple[_RefreshOutcome, int]:
+    """Apply fetched observations to the latest effective root under publication admission."""
+    staged: list[ModelDatabaseRefresh] = []
+
+    def stage() -> None:
+        # Retain the result inside the worker: a cancelled caller still owns
+        # the staged directory after cancellation waits for staging to finish.
+        staged.append(begin())
+
+    def commit(database_refresh: ModelDatabaseRefresh, outcome: _RefreshOutcome) -> None:
+        ensure_current()
+        times: dict[str, datetime] = {}
+        for observation in outcome.observations:
+            name, observed = observation.catalog_file, observation.fetched_at
+            times[name] = max(times.get(name, observed), observed)
+        database_refresh.commit(
+            providers=outcome.providers, canonical=outcome.canonical, catalog_times=times
+        )
 
     async def publish(database_refresh: ModelDatabaseRefresh, outcome: _RefreshOutcome) -> None:
         async with runtime.model_configuration_publication_async():
             await MODEL_DB_WORKERS.run(commit, database_refresh, outcome)
+            for observation in outcome.observations:
+                observation.source.published[database_refresh.source] = observation.number
             changed = await _reload_runtime_model_registry(runtime, runtime._storage.resources_dir)
         if notify_changed and changed:
             runtime._notify_catalog_changed()
 
-    try:
-        await MODEL_DB_WORKERS.run(stage)
-        database_refresh = staged[0]
-        outcome = await refresh(database_refresh.resources_dir)
-        if not outcome.publish:
-            return outcome, 0
-        # Validation collects instead of logging: the live reload below logs
-        # each entry Load ignores, so the refresh reports it once.
-        invalid_entry_count = len(
-            await MODEL_DB_WORKERS.run(ModelRegistry.validate, database_refresh.resources_dir)
-        )
-        # Publication and the in-memory swap are one admitted operation. Once
-        # publication starts, cancellation may not leave the registry stale.
-        await settle_before_cancelling(publish(database_refresh, outcome))
-    finally:
-        for database_refresh in staged:
-            ModelRegistry.invalidate(database_refresh.resources_dir)
-            await MODEL_DB_WORKERS.run(database_refresh.discard)
-    return outcome, invalid_entry_count
+    async with runtime.model_database_refresh():
+        ensure_current()
+        try:
+            await MODEL_DB_WORKERS.run(stage)
+            database_refresh = staged[0]
+            outcome = await refresh(database_refresh.resources_dir)
+            # Validation collects instead of logging: the live reload below logs
+            # each entry Load ignores, so the refresh reports it once.
+            invalid_entry_count = len(
+                await MODEL_DB_WORKERS.run(ModelRegistry.validate, database_refresh.resources_dir)
+            )
+            # Publication and the in-memory swap are one admitted operation. Once
+            # publication starts, cancellation may not leave the registry stale.
+            await settle_before_cancelling(publish(database_refresh, outcome))
+        finally:
+            for database_refresh in staged:
+                ModelRegistry.invalidate(database_refresh.resources_dir)
+                await MODEL_DB_WORKERS.run(database_refresh.discard)
+        return outcome, invalid_entry_count
 
 
 def start_installation_catalog_restore(runtime: ProviderRuntime) -> asyncio.Task[None] | None:
@@ -619,21 +756,24 @@ async def _restore_installation_catalogs(
     condition: str,
 ) -> None:
 
-    async def refresh(resources_dir: Path) -> _RefreshOutcome:
-        successes, errors = await _refresh_providers(runtime, provider_ids, resources_dir, None)
-        return _RefreshOutcome(
-            result={"providers": successes, "errors": errors},
-            providers=_refreshed_provider_ids(successes),
-            canonical=False,
-        )
-
+    ensure_current = _configuration_check(runtime)
     try:
-        async with runtime.model_database_refresh():
-            outcome, _invalid_entry_count = await _publish_model_db_refresh(
-                runtime,
-                _runtime_refresh_beginner(runtime),
-                refresh,
+        updates, errors = await _fetch_providers(runtime, provider_ids, None)
+
+        async def apply(resources_dir: Path) -> _RefreshOutcome:
+            successes, observations = await _write_connections(
+                updates, errors, resources_dir, target="runtime"
             )
+            return _RefreshOutcome(
+                {"providers": successes, "errors": errors},
+                _refreshed_provider_ids(successes),
+                False,
+                tuple(observations),
+            )
+
+        outcome, _invalid_entry_count = await _publish_model_db_refresh(
+            runtime, _runtime_refresh_beginner(runtime), apply, ensure_current
+        )
     except Exception as error:
         _LOGGER.warning("Could not rebuild the %s runtime Model DB: %s", condition, error)
         return
@@ -672,62 +812,53 @@ async def _fetch_catalog_for_refresh() -> ModelsDevCatalog | None:
         return None
 
 
-async def _refresh_global_model_db(
-    runtime: ProviderRuntime,
+async def _fetch_providers(
+    runtime: ProviderRuntime, provider_ids: Iterable[str], catalog: ModelsDevCatalog | None
+) -> tuple[list[_ConnectionCatalog], list[JsonObject]]:
+    tasks = []
+    async with asyncio.TaskGroup() as group:
+        for provider_id in provider_ids:
+            provider = runtime._providers.get(provider_id)
+            for connection in provider.connections:
+                if (
+                    _connection_models_endpoint(connection, provider)
+                    or connection.type == "external"
+                ):
+                    tasks.append(
+                        group.create_task(
+                            _fetch_connection(runtime, provider_id, provider, connection, catalog)
+                        )
+                    )
+    updates: list[_ConnectionCatalog] = []
+    errors: list[JsonObject] = []
+    for task in tasks:
+        observation = task.result()
+        if isinstance(observation, _ConnectionCatalog):
+            updates.append(observation)
+        elif observation is not None:
+            errors.append(observation)
+    return updates, errors
+
+
+async def _write_connections(
+    updates: Iterable[_ConnectionCatalog],
+    errors: list[JsonObject],
     resources_dir: Path,
     *,
-    include_instance_catalogs: bool,
-) -> _RefreshOutcome:
-    catalog = await _fetch_catalog_for_refresh()
-    provider_ids = _refresh_provider_ids(
-        runtime, include_instance_catalogs=include_instance_catalogs
-    )
-    refreshed_providers, refresh_errors = await _refresh_providers(
-        runtime, provider_ids, resources_dir, catalog
-    )
-    canonical_result = await _refresh_canonical_layer_if_possible(
-        catalog, resources_dir, runtime, provider_ids
-    )
-    provider_count, model_count = _summarize_refreshed_providers(refreshed_providers)
-    result: JsonObject = {
-        "providers": refreshed_providers,
-        "refreshed_count": provider_count,
-        "model_count": model_count,
-        "canonical": canonical_result,
-    }
-    if refresh_errors:
-        result["errors"] = refresh_errors
-    return _RefreshOutcome(
-        result=result,
-        providers=_refreshed_provider_ids(refreshed_providers),
-        canonical=canonical_result is not None,
-    )
-
-
-async def _refresh_providers(
-    runtime: ProviderRuntime,
-    provider_ids: Iterable[str],
-    resources_dir: Path,
-    catalog: ModelsDevCatalog | None,
-) -> tuple[list[JsonObject], list[JsonObject]]:
-    """Refresh every refreshable Provider of ``provider_ids``; collect successes and errors."""
-
-    successes: list[JsonObject] = []
-    errors: list[JsonObject] = []
-    for provider_id in provider_ids:
-        provider = runtime._providers.get(provider_id)
-        if not _provider_supports_refresh(provider):
-            continue
-        provider_successes, provider_errors = await _refresh_provider_connections(
-            runtime,
-            provider_id,
-            provider,
-            resources_dir,
-            catalog,
-        )
-        successes.extend(provider_successes)
-        errors.extend(provider_errors)
-    return successes, errors
+    target: str,
+) -> tuple[list[JsonObject], list[_Observation]]:
+    successes, observations = [], []
+    for update in updates:
+        try:
+            if not update.observation.current(target):
+                raise ModelDiscoveryError("A newer catalog for this Connection was published")
+            result = await MODEL_DB_WORKERS.run(update.catalog.write, resources_dir)
+        except ModelDiscoveryError as error:
+            errors.append(_connection_error(update.provider_id, update.connection_id, error))
+        else:
+            successes.append(result)
+            observations.append(update.observation)
+    return successes, observations
 
 
 def _refreshed_provider_ids(successes: list[JsonObject]) -> frozenset[str]:
@@ -802,13 +933,9 @@ def _existing_provider_ids(runtime: ProviderRuntime) -> set[str]:
     )
 
 
-async def _refresh_provider_model_db(
-    runtime: ProviderRuntime,
-    provider_id: str,
-    resources_dir: Path,
-    *,
-    include_instance_catalogs: bool,
-) -> _RefreshOutcome:
+def _requested_provider(
+    runtime: ProviderRuntime, provider_id: str, include_instance_catalogs: bool
+) -> Any:
     try:
         provider = runtime._providers.get(provider_id)
     except KeyError as exc:
@@ -823,44 +950,7 @@ async def _refresh_provider_model_db(
             f"provider '{provider_id}' does not support model refresh",
         )
 
-    catalog = (
-        None
-        if any(c.type == "external" for c in provider.connections)
-        else await _fetch_catalog_for_refresh()
-    )
-    successes, errors = await _refresh_provider_connections(
-        runtime,
-        provider_id,
-        provider,
-        resources_dir,
-        catalog,
-    )
-    if not successes:
-        # An explicit single-provider refresh that produced nothing useful
-        # still reports why: a discovery failure surfaces its message, a
-        # disabled catalog Connection is named, an absent credential keeps the
-        # "not found" wording.
-        if errors:
-            raise ConfigError(str(errors[0]["error"]))
-        raise ConfigError(
-            await _CATALOG_READ_WORKERS.run(
-                _no_refreshable_connection_message, runtime, provider_id, provider
-            ),
-        )
-    canonical_result = await _refresh_canonical_layer_if_possible(
-        catalog,
-        resources_dir,
-        runtime,
-        _refresh_provider_ids(runtime, include_instance_catalogs=include_instance_catalogs),
-    )
-    result = dict(successes[0])
-    if errors:
-        result["errors"] = errors
-    return _RefreshOutcome(
-        result=result,
-        providers=frozenset({provider_id}),
-        canonical=canonical_result is not None,
-    )
+    return provider
 
 
 def _provider_supports_refresh(provider: Any) -> bool:
@@ -905,84 +995,51 @@ def _no_refreshable_connection_message(
     )
 
 
-async def _refresh_provider_connections(
+def _connection_error(provider_id: str, key: str, error: Exception) -> JsonObject:
+    _LOGGER.warning("Model refresh failed for Connection %s: %s", key, error)
+    return {"provider_id": provider_id, "connection_id": key, "error": str(error)}
+
+
+async def _fetch_connection(
     runtime: ProviderRuntime,
     provider_id: str,
     provider: Any,
-    resources_dir: Path,
-    models_dev_catalog: ModelsDevCatalog | None = None,
-) -> tuple[list[JsonObject], list[JsonObject]]:
-    """Refresh every connection on *provider* that supports it.
-
-    Connections without an effective ``models_endpoint`` are skipped.
-    Credentialed catalogs also require a usable Connection; explicitly public
-    catalogs refresh without a credential while inference usability remains
-    unchanged. Successful refreshes accumulate into the shared
-    ``<provider>.json`` catalog via discovery's merge logic. The
-    pre-fetched ``models_dev_catalog`` is threaded into each refresh so the
-    public catalog is fetched once per refresh, not once per connection.
-
-    A connection whose discovery fails (provider unreachable, bad key, fatal
-    HTTP status, malformed catalog) is logged and recorded as an error rather
-    than raised: one broken connection must never abort its sibling
-    connections or — in a global refresh — the remaining providers. Returns
-    ``(successes, errors)``; each error carries the connection id and message.
-    """
-
-    successes: list[JsonObject] = []
-    errors: list[JsonObject] = []
-    for connection in getattr(provider, "connections", []):
-        if not (_connection_models_endpoint(connection, provider) or connection.type == "external"):
-            continue
-        connection_id = f"{provider_id}:{connection.id}"
-        requires_credentials = getattr(connection, "catalog_requires_credentials", True)
-        if requires_credentials and not await _CATALOG_READ_WORKERS.run(
-            runtime._credentials.is_usable, provider_id, connection_id
-        ):
-            continue
-        try:
-            async with discovery_credential(runtime, provider_id, connection_id, connection) as (
+    connection: ConnectionConfig,
+    catalog: ModelsDevCatalog | None,
+) -> _ConnectionCatalog | JsonObject | None:
+    key = f"{provider_id}:{connection.id}"
+    source = _source(runtime, key, provider)
+    try:
+        async with source.lock:
+            if getattr(
+                connection, "catalog_requires_credentials", True
+            ) and not await connection_access_workers(runtime, key).run(
+                runtime._credentials.is_usable, provider_id, key
+            ):
+                return None
+            observation = source.observe(provider_id)
+            async with discovery_credential(runtime, provider_id, key, connection) as (
                 discovery_connection,
-                credential_value,
+                credential,
             ):
                 with _single_attempt_if(getattr(connection, "auto_refresh", False)):
-                    result = await _refresh_connection_catalog(
-                        runtime,
-                        provider,
-                        discovery_connection,
-                        credential_value,
-                        resources_dir,
-                        models_dev_catalog,
+                    prepared = await _fetch_connection_catalog(
+                        runtime, provider, discovery_connection, credential, catalog
                     )
-        except (ConfigError, ModelDiscoveryError, ProviderError, NetworkError) as exc:
-            _LOGGER.warning(
-                "Model refresh failed for provider '%s' connection '%s': %s",
-                provider_id,
-                connection.id,
-                exc,
-            )
-            errors.append(
-                {
-                    "provider_id": provider_id,
-                    "connection_id": connection_id,
-                    "error": str(exc),
-                }
-            )
-            continue
-        successes.append(result)
-    return successes, errors
+        return _ConnectionCatalog(provider_id, key, observation, prepared)
+    except (ConfigError, ModelDiscoveryError, ProviderError, NetworkError) as exc:
+        return _connection_error(provider_id, key, exc)
 
 
-async def _refresh_connection_catalog(
+async def _fetch_connection_catalog(
     runtime: ProviderRuntime,
     provider: Any,
     connection: ConnectionConfig,
     credential_value: str | TokenGetter,
-    resources_dir: Path,
     catalog: ModelsDevCatalog | None = None,
     *,
     native_probe: JsonObject | None = None,
-) -> JsonObject:
+) -> discovery.PreparedModelCatalog:
     raw_models = None
     if connection.type == "external":
         probe = native_probe
@@ -997,14 +1054,13 @@ async def _refresh_connection_catalog(
             ):
                 runtime._external_refresh_at[f"{provider.id}:{connection.id}"] = _external_now()
         if probe.get("status") == "busy":
-            raise _NativeCatalogBusyError(str(probe.get("message") or "Native Provider is busy"))
+            raise ModelDiscoveryError(str(probe.get("message") or "Native Provider is busy"))
         if not probe.get("connected"):
             raise ModelDiscoveryError(str(probe.get("message") or "External login is not ready"))
         raw_models = probe.get("models", [])
-    return await discovery.refresh_models(
+    return await discovery.fetch_model_catalog(
         provider,
         credential_value,
-        resources_dir,
         credential_connection=connection,
         models_dev_catalog=catalog,
         wire_files=runtime.wire_profile_files,
@@ -1033,7 +1089,7 @@ async def _reload_runtime_model_registry(
     return await runtime._models.reload_async(
         system_resources_dir,
         runtime_models_dir=runtime._storage.layout.models,
-        custom_providers=await _CATALOG_READ_WORKERS.run(
+        custom_providers=await PROVIDER_ACCESS_WORKERS.run(
             runtime._storage.load_custom_providers_settings
         ),
     )
@@ -1076,17 +1132,16 @@ async def _runtime_provider_credential(
     connection_id: str,
     connection: ConnectionConfig,
 ) -> AsyncIterator[str | TokenGetter]:
+    workers = connection_access_workers(runtime, connection_id)
     if connection.type != "oauth" or connection.oauth is None:
         yield str(
-            await _CATALOG_READ_WORKERS.run(
-                runtime._credentials.get_credentials, provider_id, connection_id
-            )
+            await workers.run(runtime._credentials.get_credentials, provider_id, connection_id)
         )
         return
 
     token_store = runtime._token_store
     _local_connection_id, requested_account_id = split_connection_id(provider_id, connection_id)
-    account_id = await _CATALOG_READ_WORKERS.run(
+    account_id = await workers.run(
         runtime._credentials.resolve_account_id,
         provider_id,
         connection.id,
@@ -1131,7 +1186,7 @@ async def discovery_credential(
     )
     async with credential_context as credential_value:
         yield (
-            await _CATALOG_READ_WORKERS.run(
+            await connection_access_workers(runtime, connection_id).run(
                 _copilot_discovery_connection, runtime, provider_id, connection_id, connection
             ),
             credential_value,

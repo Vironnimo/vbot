@@ -95,13 +95,16 @@ class _ToolRegistry:
     never added raises on ``get``: the "declared but unregistered" case.
     """
 
-    def __init__(self, ready: dict[str, Any] | None = None) -> None:
-        self._ready = ready or {}
+    def __init__(
+        self, ready: dict[str, Any] | None = None, *, owner: str = "homeassistant"
+    ) -> None:
+        self._tools = {
+            name: SimpleNamespace(name=name, ready=predicate, extension=owner)
+            for name, predicate in (ready or {}).items()
+        }
 
     def get(self, name: str) -> Any:
-        if name not in self._ready:
-            raise KeyError(name)
-        return SimpleNamespace(name=name, ready=self._ready[name])
+        return self._tools[name]
 
 
 class _CommandDispatcher:
@@ -240,7 +243,7 @@ async def test_extensions_list_projects_every_record_state() -> None:
         # The saved section keeps its own order and entries without a record.
         config={"guard_bash": {"deny": ["rm -rf"]}, "removed": {"level": 1}},
         disabled=["removed", "off"],
-        tools=_ToolRegistry({"word_count": None}),
+        tools=_ToolRegistry({"word_count": None}, owner="guard_bash"),
         command_dispatcher=_CommandDispatcher({"workflow": "guard_bash"}),
     )
 
@@ -297,9 +300,15 @@ async def test_extensions_list_projects_every_record_state() -> None:
         (_ToolRegistry({"ha_call_service": lambda: True}), _tooled_record(), "ready", [True]),
         # A declared name that never registered (e.g. skipped on a collision) is not ready.
         (_ToolRegistry(), _tooled_record(), "waiting", [False]),
+        (
+            _ToolRegistry({"ha_call_service": None}, owner="other"),
+            _tooled_record(),
+            "waiting",
+            [False],
+        ),
         (_ToolRegistry(), _record("hooks_only"), "ready", []),
     ],
-    ids=["tool-not-ready", "tool-ready", "tool-unregistered", "no-tools"],
+    ids=["tool-not-ready", "tool-ready", "tool-unregistered", "tool-collision", "no-tools"],
 )
 async def test_extension_ready_state_follows_declared_tool_readiness(
     tools: _ToolRegistry,
@@ -328,6 +337,71 @@ async def test_extension_ready_state_follows_declared_tool_readiness(
     [item] = result["extensions"]
     assert item["ready_state"] == ready_state
     assert [tool["ready"] for tool in item["capabilities"]["tools"]] == tool_states
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waiting", ["page", "readiness", "in_place_publication"])
+async def test_catalog_io_leaves_settings_available_and_follows_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+    waiting: str,
+) -> None:
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    resume = threading.Event()
+    calls: list[int] = []
+
+    def pause() -> bool:
+        calls.append(threading.get_ident())
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(3)
+        return True
+
+    tools = _ToolRegistry({"ha_call_service": pause if waiting != "page" else None})
+    state = _state_with_records([_tooled_record()], tools=tools)
+    monkeypatch.setattr(state.runtime.storage, "load_settings", lambda: {}, raising=False)
+    if waiting == "page":
+        monkeypatch.setattr(state.runtime.extensions, "page_declarations", pause)
+    captured: asyncio.Queue[None] = asyncio.Queue()
+    get = tools.get
+
+    def capture(name: str) -> Any:
+        captured.put_nowait(None)
+        return get(name)
+
+    monkeypatch.setattr(tools, "get", capture)
+    catalogs = [
+        asyncio.create_task(rpc_result(state, "extensions.list"))
+        for _ in range(4 if waiting == "readiness" else 1)
+    ]
+    try:
+        async with asyncio.timeout(2):
+            await entered.wait()
+            if waiting == "readiness":
+                for _ in catalogs:
+                    await captured.get()
+            assert await rpc_result(state, "settings.get_raw") == {"settings": {}}
+            if waiting == "in_place_publication":
+
+                async def publish() -> None:
+                    state.runtime.extensions._records = [_record("replacement")]
+
+                monkeypatch.setattr(state.runtime, "reload_extensions", publish)
+                await rpc_result(state, "extensions.reload")
+            elif waiting == "readiness":
+                state.runtime.extensions = _Registry([_tooled_record()])
+                state.runtime.tools = _ToolRegistry({"ha_call_service": lambda: False})
+                fresh = await rpc_result(state, "extensions.list")
+                assert fresh["extensions"][0]["ready_state"] == "waiting"
+            else:
+                state.runtime.extensions = _Registry([_record("replacement")])
+    finally:
+        resume.set()
+        results = await asyncio.gather(*catalogs)
+    if waiting == "readiness":
+        assert len(calls) == 1  # All four readers shared the old predicate.
+        assert all(result["extensions"][0]["ready_state"] == "waiting" for result in results)
+    else:
+        assert [item["name"] for item in results[0]["extensions"]] == ["replacement"]
 
 
 @pytest.mark.asyncio
@@ -384,9 +458,17 @@ async def test_extensions_reload_rebuilds_then_returns_the_catalog(
     if scenario == "closing":
         state.runtime.reload_error = ExtensionUnavailableError("Extension runtime is closing")
     elif scenario == "replaced_during_projection":
+        replacement = _record("replacement")
+        registry = _Registry([replacement])
+
+        def diagnose() -> list[Any]:
+            replacement.capability_errors.append("Unavailable page")
+            return []
+
+        monkeypatch.setattr(registry, "page_declarations", diagnose)
 
         def replace_during_projection() -> list[Any]:
-            state.runtime.extensions = _Registry([_record("replacement")])
+            state.runtime.extensions = registry
             return []
 
         monkeypatch.setattr(
@@ -402,6 +484,8 @@ async def test_extensions_reload_rebuilds_then_returns_the_catalog(
     assert state.runtime.extension_reloads == 1
     expected = "replacement" if scenario == "replaced_during_projection" else "guard_bash"
     assert [item["name"] for item in response["result"]["extensions"]] == [expected]
+    if scenario == "replaced_during_projection":
+        assert response["result"]["extensions"][0]["capability_errors"] == ["Unavailable page"]
     # The rebuild also rescans Extension Skill folders.
     assert resource_changes(state) == [
         {"kind": "commands"},

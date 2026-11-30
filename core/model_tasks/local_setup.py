@@ -4,7 +4,7 @@ A :class:`LocalSetup` is one server-owned, fixed-recipe installation: clients
 can start it and read its status, but never pass packages, paths or commands.
 It owns the state machine (``missing``/``installing``/``ready``/``failed``/
 ``restart_required``), the coarse phase and optional byte progress the WebUI
-shows, a shared lock that serializes installations, the completion receipt
+shows, locks for the affected model and environment directories, the completion receipt
 (``verified.json``) and the subprocess runner that hides package-manager
 output. Subclasses supply the installation body and their environment check;
 :meth:`LocalSetup._install_recipe` creates a uv-managed child environment from
@@ -34,11 +34,11 @@ import shutil
 import sys
 import threading
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
-from functools import partial
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.logging import get_logger
@@ -50,13 +50,25 @@ from core.utils.model_files import (
 )
 from core.utils.workers import (
     BoundedWorkerPool,
+    OwnerWorkerPools,
     cancel_and_wait,
     finish_despite_cancel,
     settle_before_cancelling,
 )
 
 _LOGGER = get_logger("local_engines.setup")
-_SETUP_WORKERS = BoundedWorkerPool(name="local-setup", max_workers=2)
+_SETUP_WORKERS = OwnerWorkerPools[Path](name="local-setup", max_workers=1)
+_STATUS_WORKERS = OwnerWorkerPools[Path](name="local-setup-status", max_workers=1)
+_INSTALL_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path], asyncio.Lock] = (
+    WeakValueDictionary()
+)
+
+
+def _install_lock_for(directory: Path) -> asyncio.Lock:
+    key = (asyncio.get_running_loop(), directory.absolute())
+    return _INSTALL_LOCKS.setdefault(key, asyncio.Lock())
+
+
 # The optional extra that brings uv to a development checkout's server interpreter.
 UV_BOOTSTRAP_EXTRA = "local-tts"
 # Longest one package-manager or verification command may run. Model
@@ -81,7 +93,6 @@ class LocalSetup:
         name: str,
         directory: Path | None,
         recipe: Sequence[str] = (),
-        install_lock: asyncio.Lock | None = None,
         subject: str = "Local engine",
         logger: Any = None,
         model: PinnedModel | None = None,
@@ -99,7 +110,7 @@ class LocalSetup:
         self._name = name
         self._subject = subject
         self._logger = logger or _LOGGER
-        self._install_lock = install_lock or asyncio.Lock()
+        self._install_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._state = "idle"
@@ -113,6 +124,39 @@ class LocalSetup:
     @property
     def blocks_execution(self) -> bool:
         return self._state in {"installing", "restart_required", "failed"}
+
+    @property
+    def _environment_workers(self) -> BoundedWorkerPool:
+        return _SETUP_WORKERS.for_owner(self.directory or Path(sys.prefix))
+
+    @property
+    def _model_root(self) -> Path:
+        if self.model_directory is not None:
+            return self.model_directory.parent
+        return self.directory or Path(sys.prefix)
+
+    @property
+    def _model_workers(self) -> BoundedWorkerPool:
+        return _SETUP_WORKERS.for_owner(self._model_root)
+
+    async def read_probe[T](self, function: Callable[..., T], *args: Any) -> T:
+        """Inspect this target off-loop, allowing a disconnected reader to leave."""
+        workers = _STATUS_WORKERS.for_owner(self._model_root)
+        future = await workers.submit_guarded(None, function, *args)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            raise
+
+    async def read_status(self) -> dict[str, Any]:
+        """Read ready/missing receipts off-loop; live installation progress is in memory."""
+        while self._state in {"idle", "ready"}:
+            state, job = self._state, self._task
+            status = await self.read_probe(self.status)
+            if state == self._state and job is self._task:
+                return status
+        return self.status()
 
     def status(self, *, log_unavailable: bool = False) -> dict[str, Any]:
         """Return ``{state, phase, error}`` plus ``progress`` while bytes are counted."""
@@ -210,6 +254,9 @@ class LocalSetup:
         return self._required_python
 
     async def _environment_needed(self) -> bool:
+        return await self._environment_workers.run(self._reset_invalid_environment)
+
+    def _reset_invalid_environment(self) -> bool:
         """Remove an environment whose Python cannot serve; return whether one must be created.
 
         Its interpreter is gone, or the environment is based on a Python that no
@@ -222,14 +269,13 @@ class LocalSetup:
             return False
         if self.directory.exists():
             # A Torch environment holds tens of thousands of files.
-            await _SETUP_WORKERS.run(partial(shutil.rmtree, self.directory))
+            shutil.rmtree(self.directory)
         return True
 
-    def install(self) -> dict[str, Any]:
-        if self._closed or self._state in {"installing", "restart_required"}:
-            return self.status()
-        if self.status()["state"] == "ready":
-            return self.status()
+    async def install(self) -> dict[str, Any]:
+        status = await self.read_status()
+        if self._closed or status["state"] in {"installing", "restart_required", "ready"}:
+            return status
         self._state, self._phase, self._error, self._progress = "installing", "checking", "", None
         self._task = asyncio.create_task(self._install(), name=f"local-setup:{self._name}")
         return self.status()
@@ -253,7 +299,7 @@ class LocalSetup:
                         self._fail("interrupted")
                     else:
                         self._stopped()
-        return self.status()
+        return await self.read_status()
 
     def _stopped(self) -> None:
         self._cancelled = False
@@ -262,9 +308,10 @@ class LocalSetup:
 
     async def _install(self) -> None:
         try:
-            if self._install_lock.locked():
-                self._phase = "queued"
-            async with self._install_lock:
+            # Publication also removes superseded revisions under this model's root.
+            if self.model_directory is not None:
+                self._install_lock = _install_lock_for(self.model_directory.parent)
+            async with self._using_lock(self._install_lock):
                 await self._run_install()
         except asyncio.CancelledError:
             if self._cancelled and not self._closed:
@@ -277,6 +324,20 @@ class LocalSetup:
         finally:
             self._progress = None
             self._cancelled = False
+
+    @asynccontextmanager
+    async def _using_lock(self, lock: asyncio.Lock) -> AsyncIterator[None]:
+        previous = self._phase
+        if lock.locked():
+            self._phase = "queued"
+        async with lock:
+            self._phase = previous
+            yield
+
+    @asynccontextmanager
+    async def _using_environment(self, directory: Path) -> AsyncIterator[None]:
+        async with self._using_lock(_install_lock_for(directory)):
+            yield
 
     async def _run_install(self) -> None:
         try:
@@ -305,16 +366,6 @@ class LocalSetup:
             self._fail("setup_unavailable")
             return False
         model, directory = self.model, self.model_directory
-        (directory / "verified.json").unlink(missing_ok=True)
-        try:
-            # Earlier revisions supply the files a newer one did not change.
-            earlier = [
-                entry
-                for entry in directory.parent.iterdir()
-                if entry.is_dir() and entry != directory
-            ]
-        except OSError:
-            earlier = []
         total = model.download_bytes
         self._phase = "downloading"
         self._progress = (0, total)
@@ -323,16 +374,23 @@ class LocalSetup:
             self._progress = (min(completed, total), total)
 
         cancelled = threading.Event()
-        work = asyncio.create_task(
-            _SETUP_WORKERS.run(
-                fetch_model_files,
-                model,
-                directory,
-                progress=progress,
-                cancelled=cancelled,
-                reuse=earlier,
+
+        def fetch() -> None:
+            (directory / "verified.json").unlink(missing_ok=True)
+            try:
+                # Earlier revisions supply the files a newer one did not change.
+                earlier = [
+                    entry
+                    for entry in directory.parent.iterdir()
+                    if entry.is_dir() and entry != directory
+                ]
+            except OSError:
+                earlier = []
+            fetch_model_files(
+                model, directory, progress=progress, cancelled=cancelled, reuse=earlier
             )
-        )
+
+        work = asyncio.create_task(_SETUP_WORKERS.for_owner(directory.parent).run(fetch))
         try:
             await asyncio.shield(work)
         except asyncio.CancelledError:
@@ -383,9 +441,16 @@ class LocalSetup:
                 if entry.is_dir() and entry != current:
                     shutil.rmtree(entry, ignore_errors=True)
 
-        await _SETUP_WORKERS.run(remove_superseded)
+        workers = _SETUP_WORKERS.for_owner(current.parent)
+        await workers.run(remove_superseded)
         receipt = {"repo": self.model.repo, "revision": self.model.revision}
-        self._write_marker(current / "verified.json", json.dumps(receipt) + "\n")
+        marker = current / "verified.json"
+        try:
+            await workers.run(self._write_marker, marker, json.dumps(receipt) + "\n")
+        except asyncio.CancelledError:
+            # The write may have committed before its worker observed cancellation.
+            await finish_despite_cancel(workers.run(marker.unlink, missing_ok=True))
+            raise
 
     def _recipe(self, config: Mapping[str, Any]) -> Mapping[str, Any]:
         """This setup's recipe in *config*, the parsed ``pyproject.toml``."""
@@ -407,6 +472,11 @@ class LocalSetup:
             )
         return tomllib.loads(project.read_text(encoding="utf-8"))
 
+    def _begin_environment_install(self) -> dict[str, Any]:
+        assert self.directory is not None
+        (self.directory / "verified.json").unlink(missing_ok=True)
+        return self._config()
+
     async def _install_recipe(self) -> str | None:
         """Create or update this setup's uv-managed environment from its fixed recipe.
 
@@ -420,15 +490,17 @@ class LocalSetup:
         reported failure.
         """
         assert self.directory is not None
-        (self.directory / "verified.json").unlink(missing_ok=True)
-        config = self._config()
+        workers = self._environment_workers
+        config = await workers.run(self._begin_environment_install)
         recipe = self._recipe(config)
         bootstrap = config["project"]["optional-dependencies"][UV_BOOTSTRAP_EXTRA]
         # Packaged roles ship uv. Development checkouts retain their existing
         # fixed bootstrap recipe, while immutable packaged roles are untouched.
-        if not self._packaged() and await self._pip(bootstrap) != 0:
-            self._fail("install_failed")
-            return None
+        if not await workers.run(self._packaged):
+            async with self._using_environment(Path(sys.prefix)):
+                if await self._pip(bootstrap) != 0:
+                    self._fail("install_failed")
+                    return None
         uv = [sys.executable, "-c", _UV]
         self._phase = "python"
         if (
@@ -438,7 +510,7 @@ class LocalSetup:
                     *uv,
                     "venv",
                     "--python",
-                    self._python_version(),
+                    await workers.run(self._python_version),
                     "--managed-python",
                     str(self.directory),
                 ]
@@ -450,7 +522,7 @@ class LocalSetup:
         pip = [*uv, "pip", "install", "--python", str(self.python)]
         device = "cpu"
         if version := recipe.get("torch"):
-            gpu_tool = shutil.which("nvidia-smi")
+            gpu_tool = await workers.run(shutil.which, "nvidia-smi")
             use_cuda = bool(gpu_tool) and await self._command([str(gpu_tool), "-L"]) == 0
             device = "cuda" if use_cuda else "cpu"
             self._phase = "gpu" if use_cuda else "downloading"

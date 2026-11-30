@@ -18,6 +18,7 @@ from core.utils.workers import (
     BoundedWorkerPool,
     CancellationGraceExpiredError,
     OrderedWorker,
+    OwnerWorkerPools,
     SharedRefresh,
     cancel_and_wait,
     finish_despite_cancel,
@@ -215,6 +216,30 @@ async def test_worker_pool_applies_backpressure_before_submission() -> None:
 
 
 @pytest.mark.asyncio
+async def test_owner_workers_release_idle_threads_and_isolate_a_stalled_owner() -> None:
+    pools = OwnerWorkerPools[str](name="test-owner", max_workers=1)
+    entered = Future[threading.Thread]()
+    release = threading.Event()
+
+    def hold() -> None:
+        entered.set_result(threading.current_thread())
+        release.wait(5)
+
+    blocked = asyncio.create_task(pools.for_owner("busy").run(hold))
+    worker = await asyncio.wrap_future(entered)
+    later = asyncio.create_task(pools.for_owner("busy").run(lambda: 1))
+    try:
+        async with asyncio.timeout(3):
+            assert await pools.for_owner("independent").run(lambda: 2) == 2
+        assert not later.done()
+    finally:
+        release.set()
+        await asyncio.gather(blocked, later)
+    await asyncio.to_thread(worker.join, 3)
+    assert not worker.is_alive()
+
+
+@pytest.mark.asyncio
 async def test_guarded_worker_cancelled_during_guard_releases_admission() -> None:
     pool = BoundedWorkerPool(name="test-guard-cancel", max_workers=1)
     entered = asyncio.Event()
@@ -319,6 +344,10 @@ async def test_worker_pool_records_admission_wait_run_time_and_occupancy(
     await asyncio.wrap_future(first_started)
     second_task = asyncio.create_task(pool.run(lambda: "second"))
     await asyncio.sleep(0.05)
+    # An independent owner publishes under the same metric label.
+    sibling = BoundedWorkerPool(name="test-metrics", max_workers=1)
+    assert await sibling.run(lambda: "independent") == "independent"
+    sibling.shutdown()
     occupied = (await performance.snapshot())["gauges"]
 
     release_first.set()
@@ -331,8 +360,8 @@ async def test_worker_pool_records_admission_wait_run_time_and_occupancy(
     assert occupied["worker_pool.test-metrics.waiting"] == 1
     assert snapshot["gauges"]["worker_pool.test-metrics.active"] == 0
     assert snapshot["gauges"]["worker_pool.test-metrics.waiting"] == 0
-    assert snapshot["metrics"]["worker_pool.test-metrics.wait"]["count"] == 2
-    assert snapshot["metrics"]["worker_pool.test-metrics.run"]["count"] == 2
+    assert snapshot["metrics"]["worker_pool.test-metrics.wait"]["count"] == 3
+    assert snapshot["metrics"]["worker_pool.test-metrics.run"]["count"] == 3
     assert snapshot["metrics"]["worker_pool.test-metrics.wait"]["max_ms"] >= 25
     events = json.loads(Path(result["trace_path"]).read_text(encoding="utf-8"))["traceEvents"]
     track_pid = next(
@@ -344,6 +373,7 @@ async def test_worker_pool_records_admission_wait_run_time_and_occupancy(
     names = sorted(span["name"] for span in spans)
     # Only the second call waited long enough for a wait span.
     assert names == [
+        "test_worker_pool_records_admission_wait_run_time_and_occupancy.<locals>.<lambda>",
         "test_worker_pool_records_admission_wait_run_time_and_occupancy.<locals>.<lambda>",
         "test_worker_pool_records_admission_wait_run_time_and_occupancy.<locals>.hold_first_slot",
         "wait",

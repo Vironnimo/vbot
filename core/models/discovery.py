@@ -8,7 +8,9 @@ provider model file.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -123,6 +125,54 @@ async def fetch_account_model_ids(
     return last_token, frozenset(ids)
 
 
+class PreparedModelCatalog(Protocol):
+    """Provider discovery results ready to merge into the current local Model DB."""
+
+    def write(self, resources_dir: Path) -> dict[str, Any]:
+        """Write the projection and report its Provider, final Model count and fetch time."""
+        ...
+
+
+@contextmanager
+def _discovery_errors(provider_id: str) -> Iterator[None]:
+    try:
+        yield
+    except (httpx.HTTPError, ProviderError, NetworkError, OSError, ValueError) as exc:
+        # The caller reports a failed Connection or a reachability transition.
+        raise ModelDiscoveryError(
+            f"Model discovery failed for provider '{provider_id}': {exc}"
+        ) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class _FetchedModelCatalog:
+    provider: ProviderConfig
+    connection: ConnectionConfig | None
+    models: Mapping[str, Model]
+    sparse_models: Mapping[str, Model]
+    models_dev_catalog: ModelsDevCatalog | None
+    wire_files: Mapping[str, WireProfileFile] | None
+    fetched_at: str
+
+    def write(self, resources_dir: Path) -> dict[str, Any]:
+        with _discovery_errors(self.provider.id):
+            count = _persist_projection(
+                resources_dir,
+                self.provider,
+                self.connection,
+                self.models,
+                self.sparse_models,
+                self.models_dev_catalog,
+                self.wire_files,
+                self.fetched_at,
+            )
+        return {
+            "provider_id": self.provider.id,
+            "model_count": count,
+            "fetched_at": self.fetched_at,
+        }
+
+
 async def refresh_models(
     provider_config: ProviderConfig,
     credential_value: str | TokenGetter,
@@ -134,19 +184,36 @@ async def refresh_models(
     wire_files: Mapping[str, WireProfileFile] | None = None,
     raw_models: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Fetch, normalize, project, write, and invalidate one provider catalog.
+    """Fetch one Provider catalog and persist its projection on the Model DB worker."""
+    prepared = await fetch_model_catalog(
+        provider_config,
+        credential_value,
+        raw_filter=raw_filter,
+        model_filter=model_filter,
+        credential_connection=credential_connection,
+        models_dev_catalog=models_dev_catalog,
+        wire_files=wire_files,
+        raw_models=raw_models,
+    )
+    return await MODEL_DB_WORKERS.run(prepared.write, resources_dir)
 
-    Refresh stays DUMB: it writes the PURE provider projection — wire facts plus
-    a models.dev-derived **auto canonical pointer** and a **deviating reasoning
-    ladder** where the provider's own ``reasoning_options`` differ from the lab
-    spec. It does NOT bake ``<provider>.overrides.json`` into ``<provider>.json``
-    (that cross-file merge is LOAD's job, Phase 2) and does NOT join across
-    providers.
 
-    Discovery targets the selected connection: the connection's
-    ``models_endpoint``/``base_url`` override the provider-level values, and
-    written models are tagged with the connection's local id so future
-    refreshes of other connections can replace only their own entries.
+async def fetch_model_catalog(
+    provider_config: ProviderConfig,
+    credential_value: str | TokenGetter,
+    raw_filter: RawModelFilter | None = None,
+    model_filter: ModelFilter | None = None,
+    credential_connection: ConnectionConfig | None = None,
+    models_dev_catalog: ModelsDevCatalog | None = None,
+    wire_files: Mapping[str, WireProfileFile] | None = None,
+    raw_models: Sequence[Mapping[str, Any]] | None = None,
+) -> PreparedModelCatalog:
+    """Fetch and normalize one Provider catalog without touching the local Model DB.
+
+    Fetch the selected Connection's catalog and adapter-declared supplementary
+    facts using its endpoint and credentials. The result retains normalized
+    Models and the inputs for wire admission and models.dev enrichment. Its
+    synchronous write merges this Connection into the latest local catalog.
 
     Args:
         models_dev_catalog: An optional pre-fetched models.dev catalog used to
@@ -170,7 +237,7 @@ async def refresh_models(
     model_filter = model_filter or PassthroughModelFilter()
 
     fetched_at = datetime.now(UTC).isoformat()
-    try:
+    with _discovery_errors(provider_config.id):
         request = (
             await build_discovery_request(provider_config, credential_connection)
             if raw_models is None
@@ -337,36 +404,15 @@ async def refresh_models(
             else:
                 normalized_models.update(task_models)
 
-        count = await MODEL_DB_WORKERS.run(
-            _persist_projection,
-            resources_dir,
-            provider_config,
-            credential_connection,
-            normalized_models,
-            sparse_models,
-            models_dev_catalog,
-            wire_files,
-            fetched_at,
-        )
-    except (
-        httpx.HTTPError,
-        ProviderError,
-        NetworkError,
-        json.JSONDecodeError,
-        OSError,
-        ValueError,
-    ) as exc:
-        # Callers log what they catch: the manual refresh warns per Connection,
-        # the automatic local sweep warns only on a reachability transition.
-        raise ModelDiscoveryError(
-            f"Model discovery failed for provider '{provider_config.id}': {exc}"
-        ) from exc
-
-    return {
-        "provider_id": provider_config.id,
-        "model_count": count,
-        "fetched_at": fetched_at,
-    }
+    return _FetchedModelCatalog(
+        provider_config,
+        credential_connection,
+        normalized_models,
+        sparse_models,
+        models_dev_catalog,
+        wire_files,
+        fetched_at,
+    )
 
 
 def _persist_projection(

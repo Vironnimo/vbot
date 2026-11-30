@@ -671,6 +671,7 @@ async def test_loop_started_runtime_survives_corrupt_agent_and_automation_state(
         runtime.activate_bootstrap()
         assert [agent.id for agent in runtime.agents.list()] == ["main-2"]
         # Only the once job with the unreadable claim is held; Cron stays available.
+        await runtime.cron_service.start()
         assert [job.id for job in runtime.cron_service.list_jobs()] == [once.id]
         assert runtime.bootstrap_service.list_jobs() == []
     finally:
@@ -689,6 +690,7 @@ async def test_loop_started_runtime_leaves_a_corrupt_cron_store_untouched(
     runtime.start()
     try:
         assert [agent.id for agent in runtime.agents.list()] == ["main"]
+        await runtime.cron_service.start()
         assert runtime.cron_service.list_jobs() == []
     finally:
         await runtime.aclose()
@@ -874,7 +876,7 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
 _ASYNC_SHUTDOWN = (
     "extension_runtime.aclose",
     "extension_services.close",
-    "extension_databases.close",
+    "extension_databases.aclose",
     "provider_usage.astop",
     "session_activity.aclose",
     "channels.aclose",
@@ -894,6 +896,7 @@ _ASYNC_SHUTDOWN = (
     "provider_usage.aclose",
     "provider_runtime.shutdown_catalog_refreshes",
     "provider_runtime.aclose_transports",
+    "provider_tokens.close",
     "debug_traces.aclose",
     "provider_runtime.close_wire_observations",
     "performance.aclose",
@@ -926,6 +929,7 @@ _SYNC_SHUTDOWN = (
     "provider_usage.close",
     "provider_runtime.cancel_catalog_refreshes",
     "provider_runtime.abort_transports",
+    "provider_tokens.close",
     "provider_runtime.close_wire_observations",
     "performance.stop",
     "commands.close",
@@ -1010,6 +1014,7 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
     service = partial(_recording_service, events=events, failures=failures)
     runtime = Runtime(config)
     fakes: dict[str, object] = {
+        "_token_store": service("provider_tokens"),
         "_extension_host_factory": SimpleNamespace(
             databases=service("extension_databases"),
             close_services=service("extension_services").close,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -219,6 +219,27 @@ class ToolDisplay:
         object.__setattr__(self, "hidden_argument_keys", tuple(self.hidden_argument_keys))
         object.__setattr__(self, "primary_candidates", tuple(self.primary_candidates))
         object.__setattr__(self, "secondary_fields", tuple(self.secondary_fields))
+
+    def guarded(self, check: Callable[[], None]) -> ToolDisplay:
+        """Recheck the observation immediately before each physical callback."""
+
+        def wrap[**P, T](builder: Callable[P, T] | None) -> Callable[P, T] | None:
+            if builder is None:
+                return None
+
+            def invoke(*args: P.args, **kwargs: P.kwargs) -> T:
+                check()
+                return builder(*args, **kwargs)
+
+            return invoke
+
+        return replace(
+            self,
+            summary_builder=wrap(self.summary_builder),
+            parts_builder=wrap(self.parts_builder),
+            fact_builder=wrap(self.fact_builder),
+            detail_builder=wrap(self.detail_builder),
+        )
 
     def to_payload(
         self,

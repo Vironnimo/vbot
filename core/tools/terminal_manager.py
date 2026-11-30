@@ -16,7 +16,6 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
@@ -46,6 +45,7 @@ from core.tools.terminal_store import (
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.processes import process_tree_runs
+from core.utils.workers import settle_before_cancelling
 
 from ._terminal_catalog import (
     TERMINAL_CALL_NAMES,
@@ -75,7 +75,6 @@ from ._terminal_state import (
     TERMINAL_INPUT_KEY_SEQUENCES,
     TERMINAL_INPUT_MAX_CHARS,
     TERMINAL_MAX_COLUMNS,
-    TERMINAL_MAX_LIVE_GLOBAL,
     TERMINAL_MAX_ROWS,
     TERMINAL_MIN_COLUMNS,
     TERMINAL_MIN_ROWS,
@@ -107,6 +106,10 @@ from ._terminal_state import (
     _utc_now,
     _validate_owner,
 )
+from ._terminal_state import (
+    TERMINAL_MAX_LIVE_GLOBAL as TERMINAL_MAX_LIVE_GLOBAL,
+)
+from ._terminal_workers import launch_workers, renderer_workers
 from .process_tree import ProcessTreeTracker, observe_process_tree
 
 _LOGGER = get_logger("tools.terminal_manager")
@@ -195,10 +198,6 @@ class TerminalManager:
         )
         self._closed = False
         self._program_probe = program_probe
-        self._reader_executor = ThreadPoolExecutor(
-            max_workers=TERMINAL_MAX_LIVE_GLOBAL,
-            thread_name_prefix="vbot-terminal-read",
-        )
         self._catalog = TerminalCatalog(
             self._operator_store,
             lambda: [session.info() for session in self._sessions.values()],
@@ -219,7 +218,6 @@ class TerminalManager:
         self._credential_names = credential_names
         self._services = TerminalSessionServices(
             trigger_service=trigger_service,
-            reader_executor=self._reader_executor,
             activity_quiet_seconds=activity_quiet_seconds,
             idle_seconds=idle_seconds,
             monotonic=monotonic,
@@ -312,13 +310,12 @@ class TerminalManager:
         if not checks:
             return {}
 
-        def run_checks() -> dict[str, bool]:
-            return {
-                terminal_id: session.program_runs(program)
-                for terminal_id, session, program in checks
-            }
-
-        return await asyncio.to_thread(run_checks)
+        running = await asyncio.gather(
+            *(session.program_runs(program) for _, session, program in checks)
+        )
+        return {
+            terminal_id: result for (terminal_id, _, _), result in zip(checks, running, strict=True)
+        }
 
     # Lifecycle
 
@@ -340,27 +337,37 @@ class TerminalManager:
             if self._owns_render_host:
                 self._render_host.close()
 
-    def _stop_sessions(self) -> None:
+    def _begin_shutdown(self) -> None:
         self._closed = True
         if self._sweeper_task is not None:
             self._sweeper_task.cancel()
             self._sweeper_task = None
-        sessions = list(self._sessions.values())
-        failures = [session.terminal_id for session in sessions if not session.stop_now()]
+
+    def _stop_sessions(self) -> None:
+        self._begin_shutdown()
+        failures = [
+            session.terminal_id
+            for session in list(self._sessions.values())
+            if not session.stop_now()
+        ]
         if failures:
             raise TerminalManagerError(
                 "Could not terminate terminal process trees: " + ", ".join(failures)
             )
-        self._reader_executor.shutdown(wait=False, cancel_futures=True)
 
     async def aclose(self) -> None:
         """Stop all children, await their tasks, then release the renderer."""
         sweeper = self._sweeper_task
-        failure: TerminalManagerError | None = None
-        try:
-            self._stop_sessions()
-        except TerminalManagerError as error:
-            failure = error
+        self._begin_shutdown()
+        sessions = tuple(self._sessions.values())
+        results = await settle_before_cancelling(
+            asyncio.gather(*(session.shutdown() for session in sessions), return_exceptions=True)
+        )
+        failures = [
+            session.terminal_id
+            for session, result in zip(sessions, results, strict=True)
+            if isinstance(result, BaseException)
+        ]
         tasks: list[asyncio.Task[Any]] = list(self._pending_spawns)
         if sweeper is not None and not sweeper.done():
             tasks.append(sweeper)
@@ -369,9 +376,11 @@ class TerminalManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         if self._owns_render_host:
-            await asyncio.to_thread(self._render_host.close)
-        if failure is not None:
-            raise failure
+            await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
+        if failures:
+            raise TerminalManagerError(
+                "Could not terminate terminal process trees: " + ", ".join(failures)
+            )
 
     # Starting terminals
 
@@ -379,7 +388,7 @@ class TerminalManager:
         """The environment a Terminal under Permission Rules starts with, before its
         shell integration: what a permission check expands variables in."""
         credential_names = self._credential_names()
-        return await asyncio.to_thread(
+        return await launch_workers.for_owner(object()).run(
             partial(terminal_environment, overlay, confined=True, credential_names=credential_names)
         )
 
@@ -504,7 +513,7 @@ class TerminalManager:
                 computer_id=computer.id,
             )
             return self._catalog.summary(session.info())
-        environment = await asyncio.to_thread(terminal_environment)
+        environment = await launch_workers.for_owner(object()).run(terminal_environment)
         shell_argv = default_terminal_argv(environment)
         workdir = cwd or Path.home()
         if command is None:

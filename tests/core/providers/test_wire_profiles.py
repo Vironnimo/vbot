@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -884,6 +885,25 @@ def test_budget_controls_plan_a_token_budget_within_the_output_allowance(
         budget=wire.budget,
     )
     assert budget_wire.plan("high", output_allowance=allowance) == expected
+
+
+def test_observation_survives_a_timer_start_failure_and_next_change_persists_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "observations.json"
+    store = WireObservations(path, save_delay=0)
+
+    def fail_start(timer: threading.Timer) -> None:
+        raise RuntimeError("cannot start thread")
+
+    monkeypatch.setattr(threading.Timer, "start", fail_start)
+    store.record_reasoning_returned("provider", "local", "first")
+    assert not path.exists()
+    monkeypatch.setattr(threading.Timer, "start", threading.Timer.run)
+    store.record_reasoning_returned("provider", "local", "second")
+    saved = WireObservations.load(path, save_delay=None)
+    assert saved.facts_for("provider", "local", "first").reasoning_returned
+    assert saved.facts_for("provider", "local", "second").reasoning_returned
 
 
 def test_learned_facts_shape_unconfigured_profiles_and_survive_a_restart(tmp_path: Path) -> None:

@@ -8,7 +8,6 @@ Prompt block tells it of a new Secret granted to the Agent.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -89,12 +88,12 @@ async def give_secret(
             answered_request=True,
             previous_lifetime=_changed_lifetime(current, secret),
         )
-    passed_only = sessions is not None and await asyncio.to_thread(
+    passed_only = sessions is not None and await sessions.run_async(
         is_subagent_session, sessions, address
     )
     existing = secrets.replacement_target(address, secret_name, passed_only=passed_only)
     if existing is not None and existing.source is None:
-        secret = await asyncio.to_thread(
+        secret = await secrets.run_async(
             secrets.update,
             existing.id,
             actor=actor,
@@ -111,7 +110,7 @@ async def give_secret(
             previous_lifetime=_changed_lifetime(existing, secret),
         )
     else:
-        secret = await asyncio.to_thread(
+        secret = await secrets.run_async(
             secrets.create,
             name=secret_name,
             kind=kind,

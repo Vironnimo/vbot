@@ -16,7 +16,6 @@ waiting Passages nudges it through ``on_waiting``.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import sqlite3
 from collections.abc import Awaitable, Callable
@@ -25,6 +24,7 @@ from typing import override
 
 from core.database import DatabaseError
 from core.model_tasks import EmbeddingError, EmbeddingResult, EmbeddingUsage
+from core.model_tasks.task_execution import TASK_BINDING_WORKERS
 from core.recall._literal_search import (
     LITERAL_ONLY_REASON,
     PreparedLiteralSearch,
@@ -215,7 +215,7 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
         refresh: bool,
         usage: _QueryUsage,
     ) -> PreparedSemanticSearch:
-        binding = await asyncio.to_thread(self._binding_header)
+        binding = await TASK_BINDING_WORKERS.run(self._binding_header)
         if binding is None:
             raise RecallSearchError(
                 "semantic_unavailable",

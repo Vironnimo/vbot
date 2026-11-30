@@ -787,6 +787,10 @@ class PassageCatalog:
     def path(self) -> Path:
         return self._database.path
 
+    async def exists(self) -> bool:
+        """Check the index file without opening or creating a database."""
+        return await self._database.run_async(self.path.exists)
+
     async def read[T](self, operation: Callable[[sqlite3.Connection], T]) -> T:
         database = await self._database.get_async()
         return await database.read_async(operation)

@@ -20,13 +20,13 @@ from typing import BinaryIO, cast
 
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool, finish_despite_cancel
+from core.utils.workers import OwnerWorkerPools, finish_despite_cancel
 
 PLAYBACK_MEDIA_TYPE = "application/vnd.vbot.pcm-stream"
 _FRAME_BYTES = 32_768
 _MAX_PLAYBACKS = 16
 _RETENTION_SECONDS = 60.0
-_PLAYBACK_WORKERS = BoundedWorkerPool(name="speech-playback", max_workers=2)
+_PLAYBACK_WORKERS = OwnerWorkerPools[str](name="speech-playback", max_workers=1)
 _LOGGER = get_logger("speech")
 
 
@@ -75,7 +75,9 @@ class SpeechPlayback:
             if self._terminal is not None:
                 return
             try:
-                size = await _PLAYBACK_WORKERS.run(self._write, audio, sample_rate_hz, self._size)
+                size = await _PLAYBACK_WORKERS.for_owner(self.id).run(
+                    self._write, audio, sample_rate_hz, self._size
+                )
             except OSError as error:
                 self._unavailable(error)
                 return
@@ -124,7 +126,7 @@ class SpeechPlayback:
 
     async def _dispose(self) -> None:
         async with self._io:
-            await _PLAYBACK_WORKERS.run(self._close_file)
+            await _PLAYBACK_WORKERS.for_owner(self.id).run(self._close_file)
 
     def _unavailable(self, error: OSError) -> None:
         _LOGGER.warning("Speech playback spool unavailable (error_type=%s)", type(error).__name__)
@@ -172,7 +174,9 @@ class SpeechPlayback:
                         if self._stopped:
                             continue
                         try:
-                            frame = await _PLAYBACK_WORKERS.run(self._read, cursor)
+                            frame = await _PLAYBACK_WORKERS.for_owner(self.id).run(
+                                self._read, cursor
+                            )
                         except OSError as error:
                             self._unavailable(error)
                     if self._stopped:

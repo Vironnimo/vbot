@@ -575,7 +575,7 @@ def bootstrap(runtime: Runtime) -> None:
             logger=runtime.logger,
             make_host=runtime._extension_host,
             archive_uninstalled_groups=runtime._archive_uninstalled_extension_groups,
-            refresh_secret_sources=runtime._refresh_secret_sources,
+            refresh_secret_sources=runtime._refresh_secret_sources_async,
             providers=runtime._providers,
             get_channels=lambda: runtime._channel_service,
             integrations_changed=runtime._provider_runtime._notify_catalog_changed,
@@ -1346,7 +1346,7 @@ def _summarize_startup(runtime: Runtime) -> RuntimeStartupSummary:
 
 
 class _LoopService(Protocol):
-    def start(self) -> None: ...
+    def start(self) -> object: ...
 
 
 def start_event_loop_service(service: _LoopService | None, unavailable: str) -> None:

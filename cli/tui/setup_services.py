@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any, override
 
 from textual import on
@@ -13,6 +12,7 @@ from textual.widgets import Button, Checkbox, Collapsible, Input, Static
 from cli._dispatch_service import ActionRequiredError, install_local_service_prerequisites
 from cli.tui.rendering import terminal_text
 from cli.tui.transport import ClientError, TerminalClient
+from core.utils.workers import BoundedWorkerPool
 
 
 class ServicePanel(Vertical):
@@ -155,8 +155,9 @@ class ServicePanel(Vertical):
                     # remote targets receive host instructions instead.
                     authorization_error: ActionRequiredError | OSError | None = None
                     with self.app.suspend():
+                        install = BoundedWorkerPool(name="tui-service-install", max_workers=1)
                         try:
-                            installed = await asyncio.to_thread(
+                            installed = await install.run(
                                 install_local_service_prerequisites,
                                 self.client.target,
                                 self.state,
@@ -165,6 +166,8 @@ class ServicePanel(Vertical):
                         except (ActionRequiredError, OSError) as error:
                             # Textual must resume before reporting refused authorization.
                             authorization_error = error
+                        finally:
+                            install.shutdown(wait=False)
                     if authorization_error is not None:
                         raise authorization_error
                     if installed:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -53,7 +54,10 @@ async def test_whatsapp_setup_is_idempotent_and_shutdown_cancels_install(
 
     install_bridge = AsyncMock(side_effect=install)
     monkeypatch.setattr("core.channels._whatsapp_setup.install_bridge", install_bridge)
-    monkeypatch.setattr("core.channels._whatsapp_setup.bridge_ready", lambda _: False)
+    bridge = tmp_path / "channels" / "wa" / "bridge"
+    bridge.mkdir()
+    (bridge / ".ready").write_bytes(b"\x81\xff")
+    assert not (await service.whatsapp_status("wa"))["installed"]
     try:
         await service.setup_whatsapp("wa")
         await started.wait()
@@ -159,15 +163,16 @@ async def test_whatsapp_status_samples_current_channel_after_reading_installatio
     adapter = Mock(spec=WhatsAppChannelAdapter)
     adapter.pairing_status.return_value = {"state": "pairing", "qr_image": "retired QR"}
     old = adapter
-    checking, resume = asyncio.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
+    checking, resume = asyncio.Event(), threading.Event()
 
-    async def check_installation(*_args: object) -> bool:
-        checking.set()
-        await resume.wait()
+    def check_installation(_state_dir: Path) -> bool:
+        loop.call_soon_threadsafe(checking.set)
+        assert resume.wait(5)
         return True
 
     monkeypatch.setattr(service._connections, "adapter", lambda _: adapter)
-    monkeypatch.setattr("core.channels._network_adapter.channel_io", check_installation)
+    monkeypatch.setattr("core.channels._whatsapp_setup.bridge_ready", check_installation)
     reading = asyncio.create_task(service.whatsapp_status("wa"))
     try:
         await asyncio.wait_for(checking.wait(), timeout=1)
@@ -192,6 +197,43 @@ async def test_whatsapp_status_samples_current_channel_after_reading_installatio
     finally:
         resume.set()
         await asyncio.gather(reading, return_exceptions=True)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_status_reads_are_isolated_by_channel_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _start_adapter = await whatsapp_service(tmp_path, monkeypatch)
+    await service.create_channel(
+        ChannelConfig(id="other", platform="whatsapp", agent_id="assistant", enabled=False)
+    )
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+    slow_reads = 0
+
+    def check_installation(state_dir: Path) -> bool:
+        nonlocal slow_reads
+        if state_dir.name == "wa":
+            slow_reads += 1
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+        return True
+
+    monkeypatch.setattr("core.channels._whatsapp_setup.bridge_ready", check_installation)
+    # Resolve config up front so all status requests reach their filesystem check
+    # before the independent request. No live processes or network are involved.
+    configs = {key: await service.get_channel(key) for key in ("wa", "other")}
+    monkeypatch.setattr(service, "get_channel", AsyncMock(side_effect=configs.__getitem__))
+    pending = [asyncio.create_task(service.whatsapp_status("wa")) for _ in range(4)]
+    try:
+        async with asyncio.timeout(2):
+            await started.wait()
+            assert (await service.whatsapp_status("other"))["installed"]
+        assert slow_reads == 1
+    finally:
+        release.set()
+        await asyncio.gather(*pending)
         await service.aclose()
 
 

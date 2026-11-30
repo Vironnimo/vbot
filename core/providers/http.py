@@ -494,6 +494,11 @@ type PayloadRevision = Callable[[dict[str, Any]], bool]
 """Adjusts a freshly built payload in place and says whether it is worth sending."""
 
 
+async def estimate_local_request_floor(estimate: Callable[[], int | None]) -> int | None:
+    """Count a local Model request on its preparation pool with the caller's input budget."""
+    return await _REQUEST_BODY_WORKERS.run(contextvars.copy_context().run, estimate)
+
+
 async def prepare_request(plan: RequestPlan) -> PreparedRequest:
     """Build, encode, check and digest one request in a single request-body worker hop.
 

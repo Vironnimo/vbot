@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
+import anyio.to_thread
+import httpx
 import pytest
 import starlette.formparsers as formparsers
 from fastapi import HTTPException, Request  # type: ignore[import-not-found]
@@ -102,6 +106,56 @@ def test_upload_limit_rejects_before_storing(tmp_path: Path) -> None:
     assert store.stored == ["exact.txt"]
 
 
+@pytest.mark.asyncio
+async def test_blocked_rolled_upload_leaves_other_transfers_and_http_workers_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path / "data", max_size_bytes=1024)
+    app = create_app(runtime=ServerStubRuntime(tmp_path / "data", attachment_store=store))
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), threading.Event()
+    spool = formparsers.SpooledTemporaryFile
+
+    def hold_first_spool(*args: Any, **kwargs: Any) -> Any:
+        file = spool(*args, **kwargs)
+        if reading.is_set():
+            return file
+        original: Callable[[int], bytes] = file.read
+
+        def read(size: int) -> bytes:
+            loop.call_soon_threadsafe(reading.set)
+            assert release.wait(5)
+            return original(size)
+
+        monkeypatch.setattr(file, "read", read)
+        return file
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", hold_first_spool)
+    monkeypatch.setattr(formparsers.MultiPartParser, "spool_max_size", 1)
+    # One real framework slot makes cross-transfer starvation deterministic.
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    monkeypatch.setattr(limiter, "total_tokens", 1)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+        ) as client,
+    ):
+        slow = asyncio.create_task(client.post("/api/upload", files={"file": ("a.txt", b"held")}))
+        try:
+            async with asyncio.timeout(2):
+                await reading.wait()
+                other = await client.post("/api/upload", files={"file": ("b.txt", b"other")})
+                assert other.status_code == 200
+                served = await client.get(f"/api/attachments/{other.json()['attachment_id']}")
+                assert served.status_code == 200 and served.content == b"other"
+                assert not slow.done()
+        finally:
+            release.set()
+            result = await slow
+        assert result.status_code == 200
+
+
 def test_attachment_ticket_can_only_publish_once_and_recovers_the_original_result(
     tmp_path: Path,
 ) -> None:
@@ -178,6 +232,7 @@ async def test_upload_parser_releases_every_unclaimed_spool(
         return file
 
     monkeypatch.setattr(formparsers, "SpooledTemporaryFile", track_spool)
+    monkeypatch.setattr(formparsers.MultiPartParser, "spool_max_size", 2)
     initial = (
         b'--vbot\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n\r\nhello'
     )

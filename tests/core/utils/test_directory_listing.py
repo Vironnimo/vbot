@@ -247,6 +247,42 @@ async def test_a_directory_that_does_not_answer_does_not_hold_the_caller(
 
 
 @pytest.mark.asyncio
+async def test_blocked_picker_cancels_queued_creates_and_leaves_other_roots_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy = tmp_path / "busy"
+    healthy = tmp_path / "healthy"
+    busy.mkdir()
+    healthy.mkdir()
+    loop = asyncio.get_running_loop()
+    started: asyncio.Queue[None] = asyncio.Queue()
+    release = threading.Event()
+    scandir = os.scandir
+
+    def scan(path: Any) -> Any:
+        if Path(path) == busy:
+            loop.call_soon_threadsafe(started.put_nowait, None)
+            assert release.wait(5)
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scan)
+    readers = [asyncio.create_task(list_directory(str(busy))) for _ in range(4)]
+    try:
+        async with asyncio.timeout(3):
+            for _ in readers:
+                await started.get()
+            with monkeypatch.context() as expired:
+                expired.setattr(directory_listing, "DIRECTORY_LISTING_TIMEOUT_SECONDS", 0)
+                with pytest.raises(DirectoryCreationError, match="was not created"):
+                    await create_directory(str(busy), "expired")
+            assert await create_directory(str(healthy), "new") == (healthy / "new").as_posix()
+    finally:
+        release.set()
+        await asyncio.gather(*readers)
+    assert not (busy / "expired").exists()
+
+
+@pytest.mark.asyncio
 async def test_a_new_folder_is_created_once_inside_an_existing_directory(
     tmp_path: Path, deny_access: Callable[[Path], None]
 ) -> None:

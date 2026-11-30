@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,12 +12,13 @@ import pytest
 
 from core.chat import CommandDispatcher, CommandOutcome
 from core.chat.content_blocks import FileBlock
+from core.computers.ssh import SshDirectory
 from core.projects import AgentResolver, build_project
 from core.runs import ChatRunManager
 from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingProject
 from core.tools import ToolRegistry, tool_success
 from core.tools.load_tools import register_load_tools_tool
-from server.rpc.catalog_methods import _list_commands, _list_files, _list_tools
+from server.rpc.catalog_methods import _list_commands, _list_files
 from server.rpc.errors import RpcError
 from tests.server.rpc.chat_methods_test_support import (
     _InlineSessionPool,
@@ -514,7 +516,8 @@ class _ToolRegistry:
         return list(self._tools)
 
 
-def test_tool_list_projects_server_owned_configurability_policy() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_projects_server_owned_configurability_policy() -> None:
     runtime = SimpleNamespace(
         tools=_ToolRegistry(
             [
@@ -527,7 +530,7 @@ def test_tool_list_projects_server_owned_configurability_policy() -> None:
     )
     state = SimpleNamespace(runtime=runtime)
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     policy_by_name = {
         tool["name"]: (
@@ -544,7 +547,8 @@ def test_tool_list_projects_server_owned_configurability_policy() -> None:
     }
 
 
-def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> None:
     registry = ToolRegistry()
     registry.register(
         name="read",
@@ -562,7 +566,7 @@ def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> N
     )
     state = SimpleNamespace(runtime=SimpleNamespace(tools=registry))
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     assert [tool["name"] for tool in result["tools"]] == ["inbox", "read"]
     inbox = result["tools"][0]
@@ -571,7 +575,8 @@ def test_tool_list_includes_session_scoped_tools_with_activation_metadata() -> N
     assert inbox["project_configurable"] is False
 
 
-def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
     registry = ToolRegistry()
     registry.register(
         name="private_session_tool",
@@ -589,7 +594,7 @@ def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
         handler=lambda _context, _arguments: tool_success({}),
     )
 
-    result = _list_tools(SimpleNamespace(runtime=SimpleNamespace(tools=registry)), {})
+    result = await rpc_result(SimpleNamespace(runtime=SimpleNamespace(tools=registry)), "tool.list")
 
     assert [tool["name"] for tool in result["tools"]] == ["read"]
     assert [tool.name for tool in registry.list_tools(include_internal=True)] == [
@@ -598,28 +603,37 @@ def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
     ]
 
 
-def test_tool_list_returns_not_ready_tools_with_ready_false() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_returns_not_ready_tools_with_ready_false() -> None:
     # tool.list now RETURNS the not-ready tool (no more hiding) — the picker styles
     # it from ``ready: false`` while the ready tools report ``ready: true``.
+    observed: list[int] = []
+
+    def not_ready() -> bool:
+        observed.append(threading.get_ident())
+        return False
+
     runtime = SimpleNamespace(
         tools=_ToolRegistry(
             [
                 _tool_stub("read"),
                 _tool_stub("edit"),
-                _tool_stub("ha_call_service", ready=lambda: False),
+                _tool_stub("ha_call_service", ready=not_ready),
             ]
         )
     )
     state = SimpleNamespace(runtime=runtime)
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     ready_by_name = {tool["name"]: tool["ready"] for tool in result["tools"]}
     # The not-ready tool IS present, flagged ready == False; the ready ones True.
     assert ready_by_name == {"read": True, "edit": True, "ha_call_service": False}
+    assert len(observed) == 1 and observed[0] != threading.get_ident()
 
 
-def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
+@pytest.mark.asyncio
+async def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
     # A tool with a readiness hint + owning extension surfaces both; a default tool
     # reports null for each. A RAISING ready predicate is treated as ready == False.
     runtime = SimpleNamespace(
@@ -640,7 +654,7 @@ def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
     )
     state = SimpleNamespace(runtime=runtime)
 
-    result = _list_tools(state, {})
+    result = await rpc_result(state, "tool.list")
 
     by_name = {tool["name"]: tool for tool in result["tools"]}
     assert by_name["ha_call_service"]["ready"] is False
@@ -713,9 +727,19 @@ async def test_tool_list_returns_public_tools_sorted_with_their_full_projection(
 
 
 @pytest.mark.asyncio
-async def test_skill_list_returns_loadable_and_invalid_diagnostics(tmp_path: Path) -> None:
+async def test_skill_list_returns_loadable_and_invalid_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = make_state(tmp_path, StubAdapter())
 
+    loop_thread = threading.get_ident()
+    registry = state.runtime.skills
+
+    def availability_for(name: str) -> SimpleNamespace:
+        assert threading.get_ident() != loop_thread
+        return SimpleNamespace(state="available", missing=(), optional_missing=())
+
+    monkeypatch.setattr(registry, "availability_for", availability_for, raising=False)
     result = await rpc_result(state, "skill.list")
 
     assert result == {
@@ -785,6 +809,63 @@ def _files_state(
         ),
     )
     return SimpleNamespace(runtime=runtime)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["team", "listing"])
+async def test_team_file_read_rechecks_its_project_without_holding_up_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    from core.chat import file_mentions
+    from tests.server.rpc.project_methods_test_support import _make_repo, _make_state
+
+    state = _make_state(tmp_path)
+    repo = _make_repo(tmp_path, "slow", "builder.md")
+    other = _make_repo(tmp_path, "other", "builder.md")
+    replacement = _make_repo(tmp_path, "replacement", "builder.md")
+    await rpc_result(state, "project.add", cwd=str(repo))
+    await rpc_result(state, "project.add", cwd=str(other))
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    resolver = state.runtime.agent_resolver
+    target, method = (
+        (resolver, "_resolve_config_agent") if phase == "team" else (file_mentions, "_index")
+    )
+    read = getattr(target, method)
+
+    def blocked(*args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3)
+        return read(*args, **kwargs)
+
+    def unexpected_transport(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("An unprivileged read opened an SSH transport")
+
+    monkeypatch.setattr(target, method, blocked)
+    monkeypatch.setattr(SshDirectory, "sftp", unexpected_transport)
+    pending = asyncio.create_task(call(state, "files.list", agent_id="builder@slow"))
+    try:
+        async with asyncio.timeout(2):
+            await entered.wait()
+            updated = await rpc_result(
+                state, "project.set", project_id="other", display_name="Available"
+            )
+            assert updated["project"]["display_name"] == "Available"
+            if phase == "team":
+                await rpc_result(state, "project.set", project_id="slow", cwd=str(replacement))
+            else:
+                # Change only the persisted binding without opening a remote transport.
+                state.runtime.projects.update(
+                    "slow", ssh_directory=SshDirectory("other-host", "/repo")
+                )
+    finally:
+        release.set()
+        response = await pending
+        state.runtime.projects.close()
+    assert not response["ok"]
+    assert response["error"]["code"] == ("input_conflict" if phase == "team" else "access_denied")
 
 
 @pytest.mark.asyncio

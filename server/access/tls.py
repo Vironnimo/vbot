@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, cast, override
 from core.access.config import AccessConfigError, load_tls_context
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+from core.utils.workers import BoundedWorkerPool
 
 _LOGGER = get_logger("server.access")
 
@@ -53,6 +54,7 @@ class TlsContextHolder:
         self._stamp = self._file_stamp()
         self.context: ssl.SSLContext = load_tls_context(cert, key)
         self._conditions = LoggedConditions(limit=1)
+        self._workers = BoundedWorkerPool(name="tls-certificate", max_workers=1, daemon=True)
 
     def reload_if_changed(self) -> bool:
         """Load the files again if they changed; returns whether the context changed.
@@ -92,7 +94,14 @@ class TlsContextHolder:
         """Check the files every ``interval`` seconds until cancelled."""
         while True:
             await asyncio.sleep(interval)
-            await asyncio.to_thread(self.reload_if_changed)
+            check = await self._workers.submit_guarded(None, self.reload_if_changed)
+            # A stopped listener can release its watcher while the certificate
+            # directory is still unavailable. Only this holder receives the result.
+            try:
+                await asyncio.shield(check)
+            except asyncio.CancelledError:
+                check.add_done_callback(_retrieve_failure)
+                raise
 
     def _file_stamp(self) -> _Stamp | None:
         try:
@@ -290,7 +299,7 @@ class _ServerTlsProtocol(SSLProtocol):
             self._socket.close()
 
 
-def _retrieve_failure(handshake: asyncio.Future[None]) -> None:
-    # A failed handshake ends the connection; the failure needs no further report.
-    if not handshake.cancelled():
-        handshake.exception()
+def _retrieve_failure(future: asyncio.Future[Any]) -> None:
+    # The handshake or stopped certificate watcher has no remaining observer.
+    if not future.cancelled():
+        future.exception()

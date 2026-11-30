@@ -21,8 +21,8 @@ from core.runs import Run, RunStatus, RunTimeline
 from core.sessions import SessionAddress
 from core.utils.workers import finish_despite_cancel
 from server._http_dependencies import StreamingResponse
-from server.file_delivery import FILE_PREVIEW_WORKERS
 from server.rpc.payloads import (
+    RUN_PROJECTION_WORKERS,
     file_url_candidates,
     history_message,
     remove_opaque_provider_metadata,
@@ -273,7 +273,7 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
                     )
             return history_timeline(records, run_statuses={run.id: run.status.value}), output
 
-        items, output = await FILE_PREVIEW_WORKERS.run(project)
+        items, output = await RUN_PROJECTION_WORKERS.for_owner(run.id).run(project)
         if not any(item["type"] == "assistant_run" for item in items):
             fallback = RunTimeline(run.id, timestamp=run.created_at)
             for event in run.events:
@@ -355,7 +355,7 @@ async def timeline_children(
                 ]
             )
 
-        items = await FILE_PREVIEW_WORKERS.run(project)
+        items = await RUN_PROJECTION_WORKERS.for_owner(run_id).run(project)
     run = next((item for item in items if item.get("type") == "assistant_run"), None)
     children = [] if run is None else run.get("items", [])
     end = next((index for index, child in enumerate(children) if child["id"] == before), None)
@@ -418,13 +418,15 @@ async def timeline_tool_call(
                 tool_id,
             )
 
-        raw = await FILE_PREVIEW_WORKERS.run(project)
+        raw = await RUN_PROJECTION_WORKERS.for_owner(run_id).run(project)
     if raw is None:
         raise ValueError("The Tool call is unavailable; reload the conversation.")
     if raw.pop("name", None) == "bash" and isinstance(raw["arguments"], dict):
         from core.tools.shell import shell_display_values
 
-        command, _ = await FILE_PREVIEW_WORKERS.run(shell_display_values, raw["arguments"])
+        command, _ = await RUN_PROJECTION_WORKERS.for_owner(run_id).run(
+            shell_display_values, raw["arguments"]
+        )
         if command is not None:
             raw["shell_command"] = command
     return await _public_frame(
@@ -509,7 +511,9 @@ async def _public_frame(
 ) -> JsonObject:
     result = cast(
         JsonObject,
-        await remove_opaque_provider_metadata_async(data, file_delivery=state.file_delivery),
+        await remove_opaque_provider_metadata_async(
+            data, run_id=data["run_id"], file_delivery=state.file_delivery
+        ),
     )
     for field in ("items", "children", "child_updates"):
         if field in result:
@@ -517,7 +521,9 @@ async def _public_frame(
     if include_file_urls:
         candidates = file_url_candidates(result)
         result["file_urls"] = (
-            await FILE_PREVIEW_WORKERS.run(verified_file_urls, candidates, state.file_delivery)
+            await RUN_PROJECTION_WORKERS.for_owner(data["run_id"]).run(
+                verified_file_urls, candidates, state.file_delivery
+            )
             if candidates
             else []
         )

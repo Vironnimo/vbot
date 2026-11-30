@@ -62,6 +62,7 @@ from core.providers._usage_types import (
     UsageWindow,
     _SupportedConnection,
 )
+from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import ProviderAuthError
 from core.providers.http import classify_http_status
 from core.providers.openai import CODEX_EXTRA_HEADERS
@@ -362,7 +363,7 @@ class ProviderUsageService:
         """
 
         requested = set(connections) if connections is not None else None
-        targets = self._select_targets(requested)
+        targets = await PROVIDER_ACCESS_WORKERS.run(self._select_targets, requested)
         snapshots = await asyncio.gather(*(self._snapshot_for(target) for target in targets))
         meaningful = [
             replace(snapshot, windows=list(snapshot.windows))
@@ -594,13 +595,17 @@ class ProviderUsageService:
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
 
-        token_getter = self._runtime.get_connection_token_getter(connection.ref)
+        token_getter = await PROVIDER_ACCESS_WORKERS.run(
+            self._runtime.get_connection_token_getter, connection.ref
+        )
 
         async def headers() -> dict[str, str]:
             token = await token_getter()
             account_id = extract_chatgpt_account_id(token)
             if not account_id:
-                extra = self._runtime.get_connection_token_extra(connection.ref)
+                extra = await PROVIDER_ACCESS_WORKERS.run(
+                    self._runtime.get_connection_token_extra, connection.ref
+                )
                 account_id = extra.get(CHATGPT_ACCOUNT_ID_EXTRA_KEY) or None
             if not account_id:
                 raise UsageFetchError("Reconnect required")
@@ -626,7 +631,9 @@ class ProviderUsageService:
         # The Copilot usage endpoint authenticates with the GitHub OAuth token
         # (token-store ``extra``) under GitHub's ``token`` scheme — NOT the
         # exchanged Copilot bearer.
-        extra = self._runtime.get_connection_token_extra(connection.ref)
+        extra = await PROVIDER_ACCESS_WORKERS.run(
+            self._runtime.get_connection_token_extra, connection.ref
+        )
         github_oauth_token = extra.get(GITHUB_OAUTH_TOKEN_EXTRA_KEY)
         if not github_oauth_token:
             raise UsageFetchError("Reconnect required")
@@ -650,7 +657,9 @@ class ProviderUsageService:
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
 
-        token_getter = self._runtime.get_connection_token_getter(connection.ref)
+        token_getter = await PROVIDER_ACCESS_WORKERS.run(
+            self._runtime.get_connection_token_getter, connection.ref
+        )
         token = await token_getter()
         headers = {connection_config.auth.header: f"{connection_config.auth.prefix}{token}"}
         body = await self._get_json(_join_url(base_url, MINIMAX_USAGE_PATH), headers)
@@ -666,7 +675,9 @@ class ProviderUsageService:
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
 
-        token_getter = self._runtime.get_connection_token_getter(connection.ref)
+        token_getter = await PROVIDER_ACCESS_WORKERS.run(
+            self._runtime.get_connection_token_getter, connection.ref
+        )
         token = await token_getter()
         headers = {
             connection_config.auth.header: f"{connection_config.auth.prefix}{token}",
@@ -686,7 +697,9 @@ class ProviderUsageService:
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
 
-        token_getter = self._runtime.get_connection_token_getter(connection.ref)
+        token_getter = await PROVIDER_ACCESS_WORKERS.run(
+            self._runtime.get_connection_token_getter, connection.ref
+        )
         token = await token_getter()
         headers = {
             **(provider.extra_headers or {}),
@@ -706,7 +719,9 @@ class ProviderUsageService:
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
 
-        token_getter = self._runtime.get_connection_token_getter(connection.ref)
+        token_getter = await PROVIDER_ACCESS_WORKERS.run(
+            self._runtime.get_connection_token_getter, connection.ref
+        )
         token = await token_getter()
         headers = {connection_config.auth.header: f"{connection_config.auth.prefix}{token}"}
         credits_body = await self._get_json(_join_url(base_url, OPENROUTER_CREDITS_PATH), headers)

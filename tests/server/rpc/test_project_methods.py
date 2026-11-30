@@ -7,6 +7,7 @@ removal lives in ``test_project_methods_delete.py``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 import threading
@@ -674,6 +675,46 @@ async def test_project_requests_scan_and_write_off_the_event_loop(
 
 
 @pytest.mark.asyncio
+async def test_saved_project_scan_allows_other_edits_and_follows_a_repoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, original = await _vbot_state(tmp_path, "builder.md")
+    other = _make_repo(tmp_path, "other", "healthy.md")
+    replacement = _make_repo(tmp_path, "replacement", "reviewer.md")
+    await rpc_result(state, "project.add", cwd=str(other))
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    resolver = state.runtime.agent_resolver
+    scan = resolver.scan_project_report
+
+    def held(project, *args, **kwargs):
+        if Path(project.cwd) == original:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+        return scan(project, *args, **kwargs)
+
+    monkeypatch.setattr(resolver, "scan_project_report", held)
+    pending = asyncio.create_task(
+        rpc_result(state, "project.set", project_id="vbot", display_name="Renamed")
+    )
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            healthy = await rpc_result(
+                state, "project.set", project_id="other", display_name="Independent"
+            )
+            assert healthy["project"]["display_name"] == "Independent"
+            moved = await rpc_result(state, "project.set", project_id="vbot", cwd=str(replacement))
+            assert _team(moved) == ["reviewer"]
+    finally:
+        release.set()
+    first = await pending
+    assert first["project"] == moved["project"]
+    assert _team(first) == ["reviewer"]
+
+
+@pytest.mark.asyncio
 async def test_show_drops_team_cache_so_a_new_repo_agent_resolves(tmp_path: Path) -> None:
     # Open drops the Team cache together with the skill cache, so an agent added to
     # the repo after an earlier run resolves on the next run instead of being
@@ -724,6 +765,72 @@ async def test_show_reloads_skills_and_reports_the_editor_skill_pool(tmp_path: P
         "bundled": [{"name": "pdf", "description": "Work with PDFs."}],
         "global": [{"name": "deploy", "description": "Deploy the app."}],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["show", "legacy_list"])
+async def test_repository_scans_leave_independent_project_rpcs_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    from core.projects import source_migration, sources
+
+    state, slow = await _vbot_state(tmp_path, "builder.md")
+    healthy = _make_repo(tmp_path, "healthy", "reviewer.md")
+    await rpc_result(state, "project.add", cwd=str(healthy))
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    slow_scans = 0
+
+    inspect: Any
+    if blocked == "legacy_list":
+        anchor = state.runtime.projects.data_dir / "projects" / "vbot" / "project.json"
+        data = json.loads(anchor.read_text("utf-8"))
+        del data["sources"]
+        anchor.write_text(json.dumps(data), encoding="utf-8")
+        inspect = source_migration.is_dir_strict
+    else:
+        inspect = sources.detect_sources
+
+    def held(path, *args, **kwargs):
+        nonlocal slow_scans
+        if path == slow or path.is_relative_to(slow):
+            slow_scans += 1
+            if slow_scans == 1:
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(10)
+        return inspect(path, *args, **kwargs)
+
+    if blocked == "legacy_list":
+        monkeypatch.setattr(source_migration, "is_dir_strict", held)
+        requests = [rpc_result(state, "project.list", include_scan=scan) for scan in (True, False)]
+    else:
+        monkeypatch.setattr(sources, "detect_sources", held)
+        requests = [rpc_result(state, "project.show", project_id="vbot") for _ in range(2)]
+
+    pending = [asyncio.create_task(request) for request in requests]
+    try:
+        async with asyncio.timeout(4):
+            await entered.wait()
+            if blocked == "show":
+                cached = asyncio.create_task(rpc_result(state, "project.list", include_scan=True))
+                pending.append(cached)
+                plain = await rpc_result(state, "project.list")
+                assert [row["project_id"] for row in plain["projects"]] == ["healthy", "vbot"]
+            shown = await rpc_result(state, "project.show", project_id="healthy")
+            assert _team(shown) == ["reviewer"]
+            assert (await rpc_result(state, "project.detect", cwd=str(healthy)))["cwd_exists"]
+            assert slow_scans == 1
+            if blocked == "show":
+                replacement = _make_repo(tmp_path, "replacement", "new.md")
+                await rpc_result(state, "project.set", project_id="vbot", cwd=str(replacement))
+    finally:
+        release.set()
+        results = await asyncio.gather(*pending)
+    if blocked == "show":
+        assert [_team(item) for item in results[:2]] == [["new"], ["new"]]
+        row = next(item for item in results[2]["projects"] if item["project_id"] == "vbot")
+        assert _team(row) == ["new"]
 
 
 @pytest.mark.asyncio

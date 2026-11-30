@@ -48,6 +48,8 @@ JSONC comments separate tokens: removing a comment never joins fragments into an
 
 ## Source and evidence
 
+Source refresh scans the selected repository outside the Project Store lock. It publishes only against the Anchor it read and retries after a concurrent edit, preserving newer Source choices and repository bindings.
+
 Skill inventory passes its operation-local `SkillScan` through `ProjectStore.refresh_sources` and `detect_sources`, reusing those package reads for the inventory's later projections. Project opening still rescans the Team and that Project's Skills, but an unchanged global Skill catalog no longer invalidates unrelated Project/Agent scopes, and an unchanged Project Skill rescan keeps that Project's cached registries (`skills/manager.md` -> Invalidation).
 
 - `core/projects/sources/`, `source_migration.py`, `scan_report.py`

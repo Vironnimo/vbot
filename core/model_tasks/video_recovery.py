@@ -241,7 +241,7 @@ class VideoRecovery:
         already_saved = (
             job.digest is not None
             and job.media_type is not None
-            and await persist_artifacts(_existing_video, path, job.digest)
+            and await persist_artifacts(_existing_video, path, job.digest, resource=path.absolute())
         )
         if not already_saved:
             target = parse_task_model_target_id(job.target)

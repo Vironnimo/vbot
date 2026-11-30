@@ -464,6 +464,11 @@ class Runtime(RuntimeServiceGraph):
             self._extension_host_factory.close_services()
             self._extension_host_factory.databases.close()
 
+    async def _aclose_extension_databases(self) -> None:
+        if self._extension_host_factory is not None:
+            self._extension_host_factory.close_services()
+            await self._extension_host_factory.databases.aclose()
+
     def _open_log_manager(self) -> LogManager:
         """Return the Runtime's log manager, activating it on first use."""
         if self._log_manager is None:
@@ -985,6 +990,12 @@ class Runtime(RuntimeServiceGraph):
         """Offer Agent Secrets the Secret Sources of the Extensions loaded now."""
         if self._agent_secrets is not None:
             self._agent_secrets.replace_sources(
+                self._extensions.secret_sources() if self._extensions is not None else []
+            )
+
+    async def _refresh_secret_sources_async(self) -> None:
+        if self._agent_secrets is not None:
+            await self._agent_secrets.replace_sources_async(
                 self._extensions.secret_sources() if self._extensions is not None else []
             )
 

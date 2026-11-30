@@ -23,6 +23,7 @@ from core.extensions.services import (
     ServiceKind,
 )
 from core.tools import ToolRegistry
+from core.utils.workers import OwnerWorkerPools
 from tests.core.extensions.extension_test_support import record, write_extension
 
 _EXPORT_SOURCE = """
@@ -369,7 +370,8 @@ async def test_waiting_export_rechecks_retirement_after_worker_admission(
         return {"written": True}
 
     monkeypatch.setattr(sys.modules["vbot_ext.provider"], "write", write)
-    monkeypatch.setattr(extension_callbacks, "_OWNER_WORKER_LIMIT", 1)
+    workers = OwnerWorkerPools[str](name="test-extension", max_workers=1)
+    monkeypatch.setattr(extension_callbacks, "_EXTENSION_WORKERS", workers)
     real_wait = extension_callbacks._wait  # noqa: SLF001 - isolate the admitted-call boundary
     waits = 0
 

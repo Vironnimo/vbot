@@ -7,7 +7,7 @@ from typing import Any, cast
 from core.computers import ComputerError, normalize_execution
 from core.computers.policy import working_directory_execution
 from core.computers.ssh import SshDirectory
-from core.projects import ProjectNotFoundError
+from core.projects import Project, ProjectNotFoundError
 from core.projects.projects import SshProjectAccessError
 from core.runs import RunAdmissionBlockedError
 from core.sessions import (
@@ -18,13 +18,15 @@ from core.sessions import (
 )
 from core.subagents.links import read_link
 from core.tools.shell import check_ssh_workdir
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
 from server.access import current_principal
 from server.extension_services import is_extension_service_call
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RPC_ERROR_SESSION_BUSY, RpcError
 from server.rpc.event_bridge import publish_session_changed
 from server.rpc.validation import _reject_unsupported, _required_session_address
+
+FILE_ACCESS_WORKERS = OwnerWorkerPools[tuple[str, str]](name="chat-file-access", max_workers=2)
 
 
 def is_ssh_operator() -> bool:
@@ -55,27 +57,33 @@ def optional_ssh_directory(
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
 
 
-async def check_project_ssh_selection(
-    state: Any, project_id: str | None, *, execution: dict[str, Any] | None = None
-) -> SshDirectory | None:
-    """Read the selected Project directory and check its operator grant."""
+async def checked_project(state: Any, project_id: str | None) -> Project | None:
+    """Snapshot the addressed Project under the caller's current SSH authority."""
     if project_id is None:
         return None
-    from server.rpc._chat_reads import _CHAT_RPC_WORKERS
-
     try:
-        project = await _CHAT_RPC_WORKERS.run(state.runtime.projects.get, project_id)
+        project = await FILE_ACCESS_WORKERS.for_owner(("project", project_id)).run(
+            state.runtime.projects.get, project_id
+        )
     except ProjectNotFoundError:
         # A Session remains readable after its Project was removed. Operations
         # requiring a repository resolve it again under the Run's SSH ceiling.
         return None
     if project.ssh_directory is not None:
         require_ssh_operator()
-        if execution is not None:
-            raise RpcError(
-                RPC_ERROR_INVALID_REQUEST, "The SSH Project already selects its working computer."
-            )
-    return cast(SshDirectory | None, project.ssh_directory)
+    return cast(Project, project)
+
+
+async def check_project_ssh_selection(
+    state: Any, project_id: str | None, *, execution: dict[str, Any] | None = None
+) -> SshDirectory | None:
+    project = await checked_project(state, project_id)
+    directory = None if project is None else project.ssh_directory
+    if directory is not None and execution is not None:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "The SSH Project already selects its working computer."
+        )
+    return directory
 
 
 async def check_existing_ssh_selection(state: Any, address: SessionAddress) -> str | None:
@@ -111,10 +119,10 @@ async def check_new_ssh_selection(
 
 
 async def checked_ssh_directory(directory: SshDirectory) -> SshDirectory:
-    from server.rpc._chat_reads import _CHAT_RPC_WORKERS
-
     try:
-        return await _CHAT_RPC_WORKERS.run(check_ssh_workdir, directory)
+        return await FILE_ACCESS_WORKERS.for_owner(("ssh", directory.host)).run(
+            check_ssh_workdir, directory
+        )
     except (ValueError, OSError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
 

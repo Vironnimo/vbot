@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Any
 
@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 from core.secrets.agent_secrets import SINK_CLASSES
 from core.tools._tool_context import ToolContext, ToolHandler, ToolPreflight
 from core.tools._tool_display import ToolDisplay
+from core.tools._tool_readiness import tool_is_ready as tool_is_ready
 from core.tools.availability import (
     TOOL_ACTIVATION_CONFIGURABLE,
     TOOL_ACTIVATION_FOLLOWS,
@@ -22,9 +23,7 @@ from core.tools.availability import (
 )
 from core.tools.contracts import JsonObject, ToolContract, compile_tool_contract
 from core.utils.errors import VBotError
-from core.utils.logging import get_logger
 
-_LOGGER = get_logger("tools")
 ToolReadinessPredicate = Callable[[], bool]
 # What a Tool's ``announce_changes`` can name: its description, any part of its
 # parameters, or one parameter as ``parameters.<name>``.
@@ -120,6 +119,9 @@ class Tool:
     description: str
     parameters: JsonObject
     handler: ToolHandler
+    _dispatch_identity: object = field(
+        default_factory=object, init=False, repr=False, compare=False
+    )
     preflight: ToolPreflight | None = field(default=None, repr=False, compare=False)
     defer_secret_consumption: bool = False
     result_schema: JsonObject | None = field(default=None, repr=False)
@@ -215,6 +217,31 @@ class Tool:
         """Whether the Tool can serve any call with an SSH working directory."""
         return "local_working_directory" not in self.constraints
 
+    def _continue_publication(self, previous: Tool) -> None:
+        """Retain authority only for a presentation refresh of the same live Tool."""
+        if self.handler is not previous.handler:
+            return
+        for item in fields(self):
+            if item.name in {
+                "_dispatch_identity",
+                "contract",
+                "parameters",
+                "description",
+                "summary",
+                "display",
+            }:
+                continue
+            before, after = getattr(previous, item.name), getattr(self, item.name)
+            if before is not after and (callable(before) or callable(after) or before != after):
+                return
+        contracts_differ = (
+            self.contract is not previous.contract
+            or self.unadvertised_parameters is not previous.unadvertised_parameters
+        )
+        if contracts_differ and _publication_contract(self) != _publication_contract(previous):
+            return
+        object.__setattr__(self, "_dispatch_identity", previous._dispatch_identity)
+
     def __post_init__(self) -> None:
         if self.summary is not None:
             if not isinstance(self.summary, str) or not self.summary.strip():
@@ -276,6 +303,22 @@ class Tool:
         object.__setattr__(self, "parameters", copy.deepcopy(contract.input_schema))
         object.__setattr__(self, "result_schema", copy.deepcopy(contract.result_schema))
         object.__setattr__(self, "contract", contract)
+
+
+def _publication_contract(tool: Tool) -> str:
+    """Compare wire types exactly, except for top-level parameter help text."""
+    schema = dict(tool.contract.input_schema)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        schema["properties"] = {
+            name: {key: value for key, value in spec.items() if key != "description"}
+            if isinstance(spec, dict)
+            else spec
+            for name, spec in properties.items()
+        }
+    return json.dumps(
+        [schema, tool.contract.result_schema, tool.unadvertised_parameters], sort_keys=True
+    )
 
 
 def _checked_announce_changes(parts: Any) -> tuple[str, ...]:
@@ -370,20 +413,3 @@ def first_sentence_summary(description: str) -> str:
     if len(text) > MAX_TOOL_SUMMARY_LENGTH:
         text = text[: MAX_TOOL_SUMMARY_LENGTH - 1].rstrip() + "…"
     return text
-
-
-def tool_is_ready(tool: Tool) -> bool:
-    """Return whether *tool* is ready to be offered right now.
-
-    A tool with no predicate is always ready. A predicate that raises is logged
-    once at ``warning`` and treated as **not ready** — a broken predicate must
-    never take a prompt/tool-definition build down or make a tool spuriously
-    available.
-    """
-    if tool.ready is None:
-        return True
-    try:
-        return bool(tool.ready())
-    except (Exception, SystemExit, asyncio.CancelledError) as error:
-        _LOGGER.warning("Tool %s readiness predicate raised: %s", tool.name, error)
-        return False

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
@@ -40,9 +41,9 @@ from core.tools import (
     edit_dialect,
     known_edit_dialect,
     offer_edit_dialect,
-    tool_is_ready,
 )
 from core.tools._shell_definition import project_ssh_process_definitions
+from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.availability import TOOL_ACCESS_MODE_NONE
 from core.tools.image import SSH_ANALYSIS_IMAGES_DESCRIPTION
 from core.tools.on_demand import (
@@ -279,8 +280,14 @@ class RequestToolCatalog:
                 for definition in definitions
                 if definition.get("name") not in withheld_tools
             ]
+        tools = [self._registered_tool(str(definition["name"])) for definition in definitions]
+
+        async def ready_for_catalog(tool: Tool | None) -> bool:
+            return tool is None or await tool_is_ready_async(tool)
+
+        readiness = await asyncio.gather(*(ready_for_catalog(tool) for tool in tools))
         ready, sources, announce_changes = await _CHAT_TRANSFORM_WORKERS.run(
-            self._measure_tool_definitions, definitions
+            self._measure_tool_definitions, definitions, tools, readiness
         )
         offered = await self._route_tool_definitions(
             ready,
@@ -355,19 +362,21 @@ class RequestToolCatalog:
         )
 
     def _measure_tool_definitions(
-        self, definitions: Sequence[JsonObject]
+        self,
+        definitions: Sequence[JsonObject],
+        tools: Sequence[Tool | None],
+        readiness: Sequence[bool],
     ) -> tuple[list[JsonObject], dict[str, str], dict[str, tuple[str, ...]]]:
         """Return the ready *definitions*, every fingerprint and announced definition parts.
 
-        Runs on a Chat worker: readiness checks and fingerprints cost time per Tool.
+        Compute fingerprints on a Chat worker after independent readiness checks settle.
         """
         ready: list[JsonObject] = []
         sources: dict[str, str] = {}
         announce_changes: dict[str, tuple[str, ...]] = {}
-        for definition in definitions:
+        for definition, tool, available in zip(definitions, tools, readiness, strict=True):
             name = str(definition["name"])
-            tool = self._registered_tool(name)
-            if tool is None or tool_is_ready(tool):
+            if available and self._registered_tool(name) is tool:
                 ready.append(definition)
             sources[name] = definition_source(definition)
             if tool is not None and tool.announce_changes:

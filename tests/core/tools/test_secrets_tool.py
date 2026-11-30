@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,12 +15,14 @@ from core.chat import ReplySurface
 from core.permissions import PermissionBoundary
 from core.providers.adapter import tool_result_text
 from core.runs import RunKind
-from core.secrets.agent_secrets import AgentSecrets
+from core.secrets.agent_secrets import AgentSecrets, SourceBinding
 from core.secrets.requests import SecretRequests
+from core.secrets.sources import SourceStatus
 from core.sessions import SessionAddress
 from core.tools.secrets import register_secrets_tool
 from core.tools.tools import ToolContext, ToolRegistry
 from tests.core.secrets.secrets_test_support import data_directory, open_store
+from tests.core.secrets.test_agent_secrets import FakeSource
 from tests.core.tools.tools_test_support import dispatch_as_executor
 
 pytestmark = pytest.mark.asyncio
@@ -69,6 +72,43 @@ class _Tool:
                 return listed[0]
             await asyncio.sleep(0)
         raise AssertionError("no request appeared")
+
+
+async def test_list_remains_responsive_while_a_secret_source_status_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _Tool(tmp_path)
+    source = FakeSource({})
+    tool.secrets.replace_sources([source])
+    tool.secrets.create(
+        name="external",
+        kind="token",
+        values={},
+        agents=["main"],
+        actor="user",
+        source=SourceBinding("vault", "entry"),
+        source_fields={"value": "value"},
+    )
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def delayed_status() -> SourceStatus:
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return SourceStatus("available")
+
+    monkeypatch.setattr(source, "status", delayed_status)
+    monkeypatch.setattr("core.secrets.agent_secrets.SECRET_SOURCE_STATUS_TIMEOUT", 0.25)
+    listing = asyncio.create_task(tool.call({"action": "list"}))
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            ok, content = await listing
+            assert ok and "EXTERNAL" in content and "unavailable" in content
+    finally:
+        release.set()
+        await listing
 
 
 async def test_a_requested_secret_reaches_the_agent_only_as_a_reference(tmp_path: Path) -> None:

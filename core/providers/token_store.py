@@ -47,7 +47,6 @@ OAUTH_TOKEN_SHAPE = json_document({"access_token", "refresh_token", "expires_at"
 _RESET_HINT = "Disconnecting the Provider account removes the token; then connect it again."
 
 _LOGGER = get_logger("providers.token_store")
-_TOKEN_WORKERS = BoundedWorkerPool(name="provider-tokens", max_workers=4)
 
 
 class OAuthTokenFileError(ConfigError):
@@ -104,11 +103,20 @@ class TokenStore:
 
     def __init__(self, secrets: SecretStore) -> None:
         self._secrets = secrets
+        # Store reads serialize on its lock. A separate writer can wait for
+        # snapshot admission without holding up reads of the current token.
+        self._read_worker = BoundedWorkerPool(name="provider-tokens-read", max_workers=1)
+        self._write_worker = BoundedWorkerPool(name="provider-tokens-write", max_workers=1)
         self._refresh_locks: dict[Account, asyncio.Lock] = {}
         # Protect only the refresh-lock catalog; SecretStore serializes writes
         # in its transaction after snapshot admission, without holding this lock.
         self._refresh_locks_lock = RLock()
         self._unusable = LoggedConditions()
+
+    def close(self) -> None:
+        """Stop admitting token operations. Started writes retain their settlement guarantee."""
+        self._read_worker.shutdown(wait=False)
+        self._write_worker.shutdown(wait=False)
 
     def refresh_lock(
         self,
@@ -149,7 +157,7 @@ class TokenStore:
         token: OAuthToken,
     ) -> None:
         """Persist a login off the Event Loop, settling writes before cancellation."""
-        await _TOKEN_WORKERS.run(self.save, account, token)
+        await self._write_worker.run(self.save, account, token)
 
     def load(
         self,
@@ -186,7 +194,7 @@ class TokenStore:
         account: Account,
     ) -> OAuthToken | None:
         """Read current credentials without store work on the Event Loop."""
-        return await _TOKEN_WORKERS.run(self.load, account)
+        return await self._read_worker.run(self.load, account)
 
     def delete(
         self,
@@ -239,7 +247,7 @@ class TokenStore:
         replacement: OAuthToken | None,
     ) -> bool:
         """Settle an atomic credential comparison/publication off the Event Loop."""
-        return await _TOKEN_WORKERS.run(
+        return await self._write_worker.run(
             self.replace_if_current,
             account,
             expected,

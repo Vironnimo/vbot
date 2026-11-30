@@ -155,7 +155,7 @@ async def run_cases(
     outcomes: list[CaseOutcome] = []
     async with lab_runtime() as (runtime, root):
         registry = runtime.tools
-        _offered, definitions = tool_definitions(runtime, agent_id, include_all=True)
+        _offered, definitions = await tool_definitions(runtime, agent_id, include_all=True)
         contracts = registry.contracts_for_provider_definitions(list(definitions.values()))
         names = tuple(definitions)
         executor = ToolExecutor(registry)

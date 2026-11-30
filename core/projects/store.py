@@ -19,16 +19,23 @@ The duplicate-cwd guard lives here: two projects may not point at the same repo
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import os
 import shutil
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, replace
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from core.computers.ssh import SshDirectory
 from core.config_validation import (
@@ -36,7 +43,6 @@ from core.config_validation import (
     JsonObject,
     JsonValidationReport,
     format_report_diagnostics,
-    load_validated_json_file,
 )
 from core.database import SnapshotBarrier
 from core.json_documents import (
@@ -46,6 +52,7 @@ from core.json_documents import (
     preserve_unknown_fields,
     write_json_document,
 )
+from core.projects._memory_access import ProjectMemoryAccess
 from core.projects._order import (
     PROJECT_ORDER_FILENAME,
     InvalidProjectOrderError,
@@ -57,7 +64,7 @@ from core.projects._order import (
 )
 from core.projects._ssh_repository import SshProjectSources, require_source_access
 from core.projects.conversion import converted_project_document, is_convertible_project_version
-from core.projects.paths import cwd_identity_key, normalize_cwd
+from core.projects.paths import cwd_identity_key
 from core.projects.projects import (
     PROJECT_FORMAT_VERSION,
     InvalidProjectIdError,
@@ -66,7 +73,7 @@ from core.projects.projects import (
     ProjectError,
     ProjectNotFoundError,
     build_project,
-    load_validated_project_json,
+    load_raw_project_json,
     project_config_fields,
     project_format,
     project_from_dict,
@@ -80,9 +87,11 @@ from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
 from core.utils.timestamps import parse_timestamp, utc_now_timestamp
 from core.utils.tree_move import move_tree
 from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
@@ -157,6 +166,46 @@ def _write_restore_config(path: Path, project: Project, converted: JsonObject | 
         raise ProjectError(str(error)) from error
 
 
+@dataclass
+class _CatalogSnapshot:
+    order: ProjectOrder | None
+    documents: list[tuple[Path, JsonObject]]
+    unavailable: OSError | ProjectError | None = None
+    revision: int = 0
+
+
+def _read_current[Result](
+    revision: Callable[[], int], read: Callable[[], Result]
+) -> tuple[Result, int]:
+    """Retry a document read, including transient errors, if its owner published meanwhile."""
+    while True:
+        before = revision()
+        try:
+            result = read()
+        except OSError, ProjectError:
+            if revision() == before:
+                raise
+        else:
+            if revision() == before:
+                return result, before
+
+
+type RepositoryBinding = tuple[str, SshDirectory | None]
+
+
+class ProjectRepositoryChangedError(Exception):
+    """The submitted operation needs admission on a different repository."""
+
+
+_CATALOG_READS = BoundedWorkerPool(name="project-catalog", max_workers=2, daemon=True)
+_LEGACY_SOURCES = OwnerWorkerPools[str](name="project-legacy-sources", max_workers=1)
+
+
+def _repository_binding(document: JsonObject) -> RepositoryBinding:
+    remote = document.get("ssh_directory")
+    return document["cwd"], SshDirectory.from_dict(remote) if remote is not None else None
+
+
 class ProjectStore:
     """CRUD store for project anchors rooted at a data directory."""
 
@@ -173,10 +222,12 @@ class ProjectStore:
         self.ssh_sources = SshProjectSources(DataDirectoryLayout(self._data_dir).temporary)
         # Commands and RPC workers share this store. Serialize complete config
         # transactions, including duplicate-cwd checks and failure compensation.
-        # Event Loop code takes it for reads, so no thread may wait for a data
-        # snapshot while holding it: a mutation admits its document change first
-        # (``_change``).
+        # Catalog readers sample the revision under this lock. Mutations enter
+        # snapshot admission before taking it (``_change``).
         self._write_lock = RLock()
+        self._catalog_revision = 0
+        self._owners: WeakValueDictionary[str, ProjectMemoryAccess] = WeakValueDictionary()
+        self._owners_guard = Lock()
         # Deletion archives the anchor and its Sessions together; a data snapshot
         # of the Runtime's barrier never copies between the two.
         self._snapshot_barrier = (
@@ -253,12 +304,13 @@ class ProjectStore:
             skills_project_disabled=skills_project_disabled,
         )
         _reject_reserved_project_id(project.project_id)
-        with self._change():
+        with (
+            self._location_change(project, exclude_project_id=project.project_id),
+            self._publication(project.project_id),
+        ):
             project_dir = self._project_dir(project.project_id)
             if project_dir.exists():
                 raise ProjectAlreadyExistsError(f"Project already exists: {project.project_id}")
-
-            self._reject_duplicate_cwd(project, exclude_project_id=None)
 
             project_dir.mkdir(parents=True)
             try:
@@ -271,73 +323,112 @@ class ProjectStore:
 
     def get(self, project_id: str) -> Project:
         """Load one project anchor by its exact id."""
-        with self._write_lock:
-            config_path = self._stored_config_path(project_id)
-            if config_path is None:
-                raise ProjectNotFoundError(f"Project not found: {project_id}")
-            project = self._read_project(config_path)
+        project = self._project_from_document(self._get_document(project_id))
+        if project.ssh_directory is not None:
+            require_source_access(project.ssh_directory)
+        return project
+
+    def repository_binding(self, project_id: str) -> RepositoryBinding:
+        """Read the exact Anchor's repository selection without consulting that repository."""
+        binding = _repository_binding(self._get_document(project_id))
+        require_source_access(binding[1])
+        return binding
+
+    def read_projection[Result](
+        self,
+        project_id: str,
+        render: Callable[[Project], Result],
+        *,
+        binding: RepositoryBinding | None = None,
+    ) -> Result:
+        """Render outside the Store lock and discard a view whose Anchor changed during I/O."""
+        while True:
+            before = self._get_document(project_id)
+            if binding is not None and _repository_binding(before) != binding:
+                raise ProjectRepositoryChangedError
+            project = self._project_from_document(before)
             if project.ssh_directory is not None:
                 require_source_access(project.ssh_directory)
-            return project
+            result = render(project)
+            if self._get_document(project_id) == before:
+                return result
 
     def memory_workspace(self, project_id: str) -> Path:
         """Return the Memory home of an existing Project, independent of its repository."""
-        with self._write_lock:
-            self.get(project_id)
-            return self._project_dir(project_id)
+        document = self._get_document(project_id)
+        self._check_memory_access(document)
+        return self._project_dir(project_id)
 
-    def refresh_sources(self, project_id: str, *, skill_scan: SkillScan | None = None) -> Project:
-        """Discover newly present sources under the existing mutation lock."""
-        while True:
-            project = self.get(project_id)
-            if project.ssh_directory is None:
-                with self._change():
-                    current = self.get(project_id)
-                    if current.local_cwd is None:
-                        continue
-                    return self._refresh_detected_sources(current, current.local_cwd, skill_scan)
-            root = project.repository_root(refresh=True)
-            with self._change():
-                current = self.get(project_id)
-                if (current.ssh_directory, current.auto_load, current.sources) == (
-                    project.ssh_directory,
-                    project.auto_load,
-                    project.sources,
-                ):
-                    refreshed = self._refresh_detected_sources(current, root, skill_scan)
-                    return replace(refreshed, source_snapshot=root)
+    @staticmethod
+    def _check_memory_access(document: JsonObject) -> None:
+        directory = (
+            SshDirectory.from_dict(document["ssh_directory"])
+            if "ssh_directory" in document
+            else None
+        )
+        require_source_access(directory)
 
-    def _refresh_detected_sources(
-        self, project: Project, root: Path, skill_scan: SkillScan | None
+    def _memory_access(self, project_id: str) -> ProjectMemoryAccess:
+        _validate_project_id(project_id)
+        with self._owners_guard:
+            owner = self._owners.get(project_id)
+            if owner is None:
+                owner = self._owners[project_id] = ProjectMemoryAccess()
+            return owner
+
+    def move_guard(self, project_id: str) -> AbstractAsyncContextManager[None]:
+        """Drain this owner's Memory before acquiring shared lifecycle guards or workers."""
+        return self._memory_access(project_id).change_async()
+
+    @contextmanager
+    def memory_guard(self, project_id: str) -> Iterator[tuple[Path, bool]]:
+        """Pin this Anchor and its Memory setting through one dependent file operation."""
+        with self._memory_access(project_id).memory():
+            path = self._stored_config_path(project_id)
+            if path is None:
+                raise ProjectNotFoundError(f"Project not found: {project_id}")
+            document = self._read_document(path)
+            self._check_memory_access(document)
+            with document_change(path.parent):
+                yield path.parent, document.get("memory_enabled", True)
+
+    def refresh_sources(
+        self,
+        project_id: str,
+        *,
+        skill_scan: SkillScan | None = None,
+        binding: RepositoryBinding | None = None,
     ) -> Project:
+        """Scan the repository independently and publish against the Anchor that selected it."""
         from core.projects.sources import detect_sources, refresh_sources
 
-        project_id = project.project_id
-        sources = refresh_sources(
-            project.sources,
-            detect_sources(root, skill_scan=skill_scan, selections=project.sources),
-            root=root,
-        )
-        if sources == project.sources:
-            raw = load_validated_json_file(
-                self._config_path(project_id), validate_project_data, missing_ok=False
-            )
-            if "sources" not in raw:
-                self._write_project(project)
-            return project
-        return self.update(project_id, sources=[item.to_dict() for item in sources])
+        while True:
+            before = self._get_document(project_id)
+            if binding is not None and _repository_binding(before) != binding:
+                raise ProjectRepositoryChangedError
+            project = self._project_from_document(before)
+            root = project.repository_root(refresh=True)
+            detected = detect_sources(root, skill_scan=skill_scan, selections=project.sources)
+            selections = refresh_sources(project.sources, detected, root=root)
+            with self._change():
+                if self._get_document(project_id) != before:
+                    continue
+                if selections != project.sources:
+                    project = replace(project, sources=selections, updated_at=utc_now_timestamp())
+                    self._write_project(project)
+                elif "sources" not in before:
+                    self._write_project(project)
+                if project.ssh_directory is not None:
+                    return replace(project, source_snapshot=root)
+                return project
 
     def exists(self, project_id: str) -> bool:
         """Return whether a valid Project with exactly this id can be loaded."""
-        with self._write_lock:
-            try:
-                config_path = self._stored_config_path(project_id)
-                if config_path is None:
-                    return False
-                self._read_project(config_path)
-            except ProjectError, OSError:
-                return False
-            return True
+        try:
+            self._project_from_document(self._get_document(project_id))
+        except ProjectError, OSError:
+            return False
+        return True
 
     def list(self, *, allow_partial: bool = False) -> list[Project]:
         """Return all persisted projects in the user's order (:meth:`list_with_order`)."""
@@ -353,16 +444,68 @@ class ProjectStore:
         propagate unless a read-only caller accepts a partial list and another
         Anchor can be read. An unavailable catalog still fails as such.
         """
-        with self._write_lock:
-            order = self._load_order()
-            return ProjectListResult(
-                projects=apply_order(
-                    self._list_by_id(allow_partial=allow_partial),
-                    order.project_ids if order is not None else (),
-                    item_id=lambda project: project.project_id,
-                ),
-                order_revision=order.revision if order is not None else 0,
-            )
+        snapshot = self._catalog_snapshot(allow_partial=allow_partial)
+        return self._catalog_projects(snapshot, allow_partial=allow_partial)
+
+    async def read_catalog_projection[Result](
+        self,
+        render: Callable[[ProjectListResult], Awaitable[Result]],
+        *,
+        allow_partial: bool = False,
+    ) -> Result:
+        """Render visible Anchors and discard stale rows after a concurrent edit or rebind."""
+        snapshot = await _CATALOG_READS.run(self._catalog_snapshot, allow_partial=allow_partial)
+        while True:
+            listing = await self._visible_catalog(snapshot, allow_partial=allow_partial)
+            result = await render(listing)
+            current = await _CATALOG_READS.run(self._catalog_snapshot, allow_partial=allow_partial)
+            if (snapshot.order, snapshot.documents) == (current.order, current.documents):
+                return result
+            snapshot = current
+
+    async def _visible_catalog(
+        self, snapshot: _CatalogSnapshot, *, allow_partial: bool
+    ) -> ProjectListResult:
+        """Only legacy local Sources need repository I/O during Anchor materialization."""
+        authority = ssh_work_authority()
+        documents = [
+            (path, data)
+            for path, data in snapshot.documents
+            if matches_working_directory(authority, _repository_binding(data)[1])
+        ]
+        legacy = [
+            (index, path, data)
+            for index, (path, data) in enumerate(documents)
+            if "sources" not in data and "ssh_directory" not in data
+        ]
+        results = await asyncio.gather(
+            *(
+                _LEGACY_SOURCES.for_owner(os.path.normcase(data["cwd"])).run(
+                    project_config_fields, data
+                )
+                for _, _, data in legacy
+            ),
+            return_exceptions=True,
+        )
+        invalid: set[Path] = set()
+        unavailable = snapshot.unavailable
+        for (index, path, _), result in zip(legacy, results, strict=True):
+            if isinstance(result, (OSError, ProjectError)):
+                if self._skip_catalog_error(path, result, allow_partial):
+                    unavailable = result
+                invalid.add(path)
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                documents[index] = (path, result)
+        prepared = replace(
+            snapshot,
+            documents=[item for item in documents if item[0] not in invalid],
+            unavailable=unavailable,
+        )
+        return await _CATALOG_READS.run(
+            self._catalog_projects, prepared, allow_partial=allow_partial
+        )
 
     def reorder(
         self, project_ids: builtins.list[str], *, expected_revision: int
@@ -378,8 +521,7 @@ class ProjectStore:
             )
         except ValueError as error:
             raise InvalidProjectOrderError(str(error)) from error
-        with self._change():
-            current = self.list_with_order()
+        with self._catalog_change() as current:
             current_ids = [project.project_id for project in current.projects]
             state = reorder_state(
                 project_ids,
@@ -403,7 +545,8 @@ class ProjectStore:
                 project_ids=tuple(project_ids), revision=current.order_revision + 1
             )
             try:
-                write_project_order(self._order_path(), order)
+                with self._publication():
+                    write_project_order(self._order_path(), order)
             except JsonDocumentWriteError as error:
                 raise ProjectError(str(error)) from error
             self._reported_order_error = None
@@ -414,33 +557,103 @@ class ProjectStore:
                 order_changed=True,
             )
 
-    def _list_by_id(self, *, allow_partial: bool) -> builtins.list[Project]:
-        """Every readable Project sorted by id."""
-        with self._write_lock:
+    def _catalog_snapshot(self, *, allow_partial: bool = False) -> _CatalogSnapshot:
+        """Read a consistent catalog without holding the writer lock during file I/O."""
+
+        def read() -> _CatalogSnapshot:
+            result = _CatalogSnapshot(self._load_order(), [])
             projects_dir = self._data_dir / _PROJECTS_DIRNAME
             if not is_dir_strict(projects_dir):
-                return []
-
-            projects: list[Project] = []
-            unavailable: OSError | ProjectError | None = None
+                return result
             for project_dir in sorted(projects_dir.iterdir()):
                 config_path = project_dir / _PROJECT_CONFIG_FILENAME
                 try:
-                    if not is_dir_strict(project_dir) or not is_file_strict(config_path):
-                        continue
-                    projects.append(self._read_project(config_path))
+                    if is_dir_strict(project_dir) and is_file_strict(config_path):
+                        result.documents.append((config_path, self._read_document(config_path)))
                 except (OSError, ProjectError) as error:
-                    if isinstance(error, OSError) or (
-                        isinstance(error.__cause__, JsonConfigValidationError)
-                        and isinstance(error.__cause__.__cause__, OSError)
-                    ):
-                        if not allow_partial:
-                            raise
-                        unavailable = error
-                    _LOGGER.warning("Skipping invalid project config %s: %s", config_path, error)
-            if unavailable is not None and not projects:
-                raise unavailable
-            return sorted(projects, key=lambda project: project.project_id)
+                    if self._skip_catalog_error(config_path, error, allow_partial):
+                        result.unavailable = error
+            return result
+
+        def revision() -> int:
+            with self._write_lock:
+                return self._catalog_revision
+
+        snapshot, captured = _read_current(revision, read)
+        snapshot.revision = captured
+        return snapshot
+
+    @staticmethod
+    def _skip_catalog_error(path: Path, error: OSError | ProjectError, allow_partial: bool) -> bool:
+        unavailable = isinstance(error, OSError) or (
+            isinstance(error.__cause__, JsonConfigValidationError)
+            and isinstance(error.__cause__.__cause__, OSError)
+        )
+        if unavailable and not allow_partial:
+            raise error
+        _LOGGER.warning("Skipping invalid project config %s: %s", path, error)
+        return unavailable
+
+    def _catalog_projects(
+        self, snapshot: _CatalogSnapshot, *, allow_partial: bool = False
+    ) -> ProjectListResult:
+        projects: list[Project] = []
+        unavailable = snapshot.unavailable
+        for path, data in snapshot.documents:
+            try:
+                projects.append(self._project_from_document(data))
+            except (OSError, ProjectError) as error:
+                if self._skip_catalog_error(path, error, allow_partial):
+                    unavailable = error
+        if unavailable is not None and not projects:
+            raise unavailable
+        order = snapshot.order
+        return ProjectListResult(
+            projects=apply_order(
+                projects,
+                order.project_ids if order is not None else (),
+                item_id=lambda project: project.project_id,
+            ),
+            order_revision=order.revision if order is not None else 0,
+        )
+
+    @contextmanager
+    def _catalog_change(
+        self,
+        check: Callable[[ProjectListResult], None] | None = None,
+        *,
+        moving_project: str | None = None,
+    ) -> Iterator[ProjectListResult]:
+        """Resolve repository-dependent fields before admitting the catalog transaction."""
+        while True:
+            snapshot = self._catalog_snapshot()
+            current = self._catalog_projects(snapshot)
+            if check is not None:
+                check(current)
+            owner = (
+                self._memory_access(moving_project).change()
+                if moving_project is not None
+                else nullcontext()
+            )
+            with owner:
+                # Direct file edits can change an Anchor without a Store publication.
+                # Check the documents after draining the moving Project's active Memory.
+                if self._catalog_snapshot() != snapshot:
+                    continue
+                with self._change():
+                    if self._catalog_revision == snapshot.revision:
+                        yield current
+                        return
+
+    def _location_change(
+        self, project: Project, *, exclude_project_id: str | None = None
+    ) -> AbstractContextManager[ProjectListResult]:
+        def check(catalog: ProjectListResult) -> None:
+            self._reject_duplicate_cwd(
+                project, exclude_project_id=exclude_project_id, projects=catalog.projects
+            )
+
+        return self._catalog_change(check, moving_project=project.project_id)
 
     def find_by_cwd(
         self, cwd: str | os.PathLike[str], *, ssh_directory: SshDirectory | None = None
@@ -455,15 +668,14 @@ class ProjectStore:
         discover which registered Project owns an arbitrary repository path; an
         empty or unresolvable path yields ``None`` rather than raising.
         """
-        with self._write_lock:
-            try:
-                target_key = _location_key(cwd, ssh_directory)
-            except ValueError:
-                return None
-            for project in self.list():
-                if _location_key(project.cwd, project.ssh_directory) == target_key:
-                    return project
+        try:
+            target_key = _location_key(cwd, ssh_directory)
+        except ValueError:
             return None
+        for project in self.list():
+            if _location_key(project.cwd, project.ssh_directory) == target_key:
+                return project
+        return None
 
     def update(self, project_id: str, **changes: Any) -> Project:
         """Update mutable project fields. ``project_id`` is immutable.
@@ -476,34 +688,8 @@ class ProjectStore:
         new_directory = changes.get("ssh_directory")
         if new_directory is not None:
             require_source_access(new_directory)
-        # An explicit null Source list requests discovery. Hold no document
-        # lock during SFTP, then verify the inputs against the stored binding.
-        if "sources" in changes and changes["sources"] is None:
-            while True:
-                before = self.get(project_id)
-                target = changes.get(
-                    "ssh_directory", None if "cwd" in changes else before.ssh_directory
-                )
-                from core.projects.sources.catalog import detect_sources, initial_sources
 
-                names = changes.get("auto_load", before.auto_load) or []
-                root = (
-                    self.ssh_sources.root(target, names, [])
-                    if target is not None
-                    else normalize_cwd(changes.get("cwd", before.cwd))
-                )
-                selections = [item.to_dict() for item in initial_sources(detect_sources(root))]
-                with self._change():
-                    current = self.get(project_id)
-                    if (current.cwd, current.ssh_directory, current.auto_load) != (
-                        before.cwd,
-                        before.ssh_directory,
-                        before.auto_load,
-                    ):
-                        continue
-                    return self.update(project_id, **{**changes, "sources": selections})
-        with self._change():
-            project = self.get(project_id)
+        def edit(project: Project) -> Project:
             if not changes:
                 return project
 
@@ -580,12 +766,41 @@ class ProjectStore:
                 )
             ):
                 return project
-            if rebuilt.cwd != project.cwd or rebuilt.ssh_directory != project.ssh_directory:
-                self._reject_duplicate_cwd(rebuilt, exclude_project_id=project_id)
+            return rebuilt
 
-            updated = replace(rebuilt, updated_at=utc_now_timestamp())
-            self._write_project(updated)
-            return updated
+        return self._edit_project(project_id, edit)
+
+    def _edit_project(self, project_id: str, edit: Callable[[Project], Project]) -> Project:
+        """Prepare a change without blocking foreign Anchors, then publish its exact input."""
+        while True:
+            document = self._get_document(project_id)
+            project = self._project_from_document(document)
+            if project.ssh_directory is not None:
+                require_source_access(project.ssh_directory)
+            rebuilt = edit(project)
+            moved = (rebuilt.cwd, rebuilt.ssh_directory) != (project.cwd, project.ssh_directory)
+            guard = (
+                self._location_change(rebuilt, exclude_project_id=project_id)
+                if moved
+                else self._change()
+            )
+            affects_memory = (project.memory_enabled, project.ssh_directory) != (
+                rebuilt.memory_enabled,
+                rebuilt.ssh_directory,
+            )
+            owner = (
+                self._memory_access(project_id).change()
+                if affects_memory and not moved
+                else nullcontext()
+            )
+            with owner, guard:
+                if self._get_document(project_id) != document:
+                    continue
+                if rebuilt is project:
+                    return project
+                self._write_project(replace(rebuilt, updated_at=utc_now_timestamp()))
+                # Empty override entries survive only when they carry fields vBot does not model.
+                return self._read_project(self._config_path(project_id))
 
     def set_override(
         self,
@@ -606,8 +821,8 @@ class ProjectStore:
         an overridden model is *configured in this instance* is the caller's gate (the
         ``/model`` command path), not enforced here. Returns the updated project.
         """
-        with self._change():
-            project = self.get(project_id)
+
+        def edit(project: Project) -> Project:
             overrides = _copy_overrides(project.overrides)
             agent_override = dict(overrides.get(agent_id, {}))
             if require_no_permission_profile and "permission_profile" in agent_override:
@@ -620,7 +835,9 @@ class ProjectStore:
                 agent_override.pop("permission_profile", None)
             agent_override[field] = value
             overrides[agent_id] = agent_override
-            return self._rewrite_with_overrides(project, overrides)
+            return self._project_with_overrides(project, overrides)
+
+        return self._edit_project(project_id, edit)
 
     def clear_override(self, project_id: str, agent_id: str, field: str) -> Project:
         """Remove one overridden field for an agent; clearing an absent field is a no-op success.
@@ -632,8 +849,8 @@ class ProjectStore:
         field, the project is returned unchanged without a write; otherwise exactly that
         one field is dropped and every other override and field is preserved.
         """
-        with self._change():
-            project = self.get(project_id)
+
+        def edit(project: Project) -> Project:
             agent_override = project.overrides.get(agent_id)
             if agent_override is None or field not in agent_override:
                 return project
@@ -642,18 +859,17 @@ class ProjectStore:
             del updated_override[field]
             # An empty entry keeps its unknown fields on write, or is left out.
             overrides[agent_id] = updated_override
-            return self._rewrite_with_overrides(project, overrides)
+            return self._project_with_overrides(project, overrides)
 
-    def _rewrite_with_overrides(
+        return self._edit_project(project_id, edit)
+
+    def _project_with_overrides(
         self, project: Project, overrides: dict[str, dict[str, Any]]
     ) -> Project:
-        """Rebuild a project with a new override map and persist it atomically.
+        """Validate the current Project and its edited overrides together.
 
         Carries every other field unchanged through ``build_project`` (the single
-        validation path), refreshes ``updated_at``, and writes via the atomic
-        replace. The cwd re-normalization is idempotent on an already-stored project,
-        exactly as in :meth:`update`. Returns the project as persisted: an emptied
-        override entry remains only while it holds fields this vBot does not model.
+        validation path), including cwd normalization as in :meth:`update`.
         """
         rebuilt = build_project(
             project.project_id,
@@ -682,9 +898,7 @@ class ProjectStore:
         )
         if rebuilt == project:
             return project
-        updated = replace(rebuilt, updated_at=utc_now_timestamp())
-        self._write_project(updated)
-        return self._read_project(self._config_path(project.project_id))
+        return rebuilt
 
     @contextmanager
     def archive_files(self, project_id: str, tree: Path) -> Iterator[Project | None]:
@@ -698,7 +912,12 @@ class ProjectStore:
         never touched. Product-level reference and Run admission guards belong
         to the caller.
         """
-        with self._snapshot_barrier.compound_mutation(), self._change():
+        with (
+            self._memory_access(project_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+            self._publication(project_id),
+        ):
             project_dir = self._stored_project_dir(project_id)
             if project_dir is None:
                 raise ProjectNotFoundError(f"Project not found: {project_id}")
@@ -757,7 +976,12 @@ class ProjectStore:
         gets its archived bytes back and the Anchor moves back into ``source``,
         so a failed restore leaves the payload as it was.
         """
-        with self._snapshot_barrier.compound_mutation(), self._change():
+        with (
+            self._memory_access(target_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+            self._publication(target_id),
+        ):
             _validate_project_id(target_id)
             source_config = source / _PROJECT_CONFIG_FILENAME
             try:
@@ -800,7 +1024,12 @@ class ProjectStore:
         self, target_id: str, *, source_id: str, expected_created_at: str | None
     ) -> None:
         """Finish the configuration rewrite of an Anchor already moved by restore."""
-        with self._snapshot_barrier.compound_mutation(), self._change():
+        with (
+            self._memory_access(target_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+            self._publication(target_id),
+        ):
             _validate_project_id(target_id)
             config = self._project_dir(target_id) / _PROJECT_CONFIG_FILENAME
             try:
@@ -857,14 +1086,21 @@ class ProjectStore:
             return self._sessions
 
     @contextmanager
-    def configuration_guard(self) -> Iterator[None]:
+    def configuration_guard(self, *, moving_project: str | None = None) -> Iterator[None]:
         """Keep scoped capability checks with their synchronous dependent write.
 
         Skill merges use this to keep Project Context grants and source choices
         stable through deletion. Like a Project mutation, admit the document
         change before taking the store lock; never hold it across an await.
         """
-        with self._change():
+        # A compound restore acquires the target before the shared guard, so
+        # waiting for its active Memory operation leaves foreign Anchors available.
+        owner = (
+            self._memory_access(moving_project).change()
+            if moving_project is not None
+            else nullcontext()
+        )
+        with owner, self._change():
             yield
 
     @contextmanager
@@ -889,11 +1125,14 @@ class ProjectStore:
             order = load_project_order(self._order_path())
         except JsonConfigValidationError as error:
             message = str(error)
-            if message != self._reported_order_error:
-                _LOGGER.warning("Ignoring invalid Project order: %s", message)
+            with self._write_lock:
+                report = message != self._reported_order_error
                 self._reported_order_error = message
+            if report:
+                _LOGGER.warning("Ignoring invalid Project order: %s", message)
             return None
-        self._reported_order_error = None
+        with self._write_lock:
+            self._reported_order_error = None
         return order
 
     def _config_path(self, project_id: str) -> Path:
@@ -918,9 +1157,15 @@ class ProjectStore:
         config_path = project_dir / _PROJECT_CONFIG_FILENAME
         return config_path if is_file_strict(config_path) else None
 
-    def _reject_duplicate_cwd(self, project: Project, *, exclude_project_id: str | None) -> None:
+    def _reject_duplicate_cwd(
+        self,
+        project: Project,
+        *,
+        exclude_project_id: str | None,
+        projects: tuple[Project, ...] | None = None,
+    ) -> None:
         target_key = _location_key(project.cwd, project.ssh_directory)
-        for existing in self.list():
+        for existing in self.list() if projects is None else projects:
             if existing.project_id == exclude_project_id:
                 continue
             if _location_key(existing.cwd, existing.ssh_directory) == target_key:
@@ -932,20 +1177,49 @@ class ProjectStore:
         """Write one Anchor config inside an admitted change (``_change``); it never waits."""
         config_path = self._config_path(project.project_id)
         try:
-            with document_change(config_path, wait=False):
+            with self._publication(project.project_id), document_change(config_path, wait=False):
                 write_json_document(config_path, project.to_dict(), project_format())
         except JsonDocumentWriteError as error:
             raise ProjectError(str(error)) from error
 
-    def _read_project(self, config_path: Path) -> Project:
-        data = load_validated_project_json(config_path)
-        project = project_from_dict(data)
-        if project.project_id != config_path.parent.name:
+    @contextmanager
+    def _publication(self, project_id: str | None = None) -> Iterator[None]:
+        """Under the Store writer lock, keep intermediate and compensated changes private."""
+        anchor = self._memory_access(project_id).publish_anchor() if project_id else nullcontext()
+        with anchor:
+            try:
+                yield
+            finally:
+                self._catalog_revision += 1
+
+    def _get_document(self, project_id: str) -> JsonObject:
+        def read() -> JsonObject:
+            config_path = self._stored_config_path(project_id)
+            if config_path is None:
+                raise ProjectNotFoundError(f"Project not found: {project_id}")
+            return self._read_document(config_path)
+
+        owner = self._memory_access(project_id)
+        document, _ = _read_current(owner.anchor_revision, read)
+        return document
+
+    @staticmethod
+    def _read_document(config_path: Path) -> JsonObject:
+        data = load_raw_project_json(config_path)
+        if data["project_id"] != config_path.parent.name:
             raise ProjectError(
                 f"Project id mismatch for {config_path}: "
-                f"expected {config_path.parent.name}, got {project.project_id}"
+                f"expected {config_path.parent.name}, got {data['project_id']}"
             )
-        return replace(project, source_cache=self.ssh_sources)
+        return data
+
+    def _project_from_document(self, data: JsonObject) -> Project:
+        return replace(
+            project_from_dict(project_config_fields(data)), source_cache=self.ssh_sources
+        )
+
+    def _read_project(self, config_path: Path) -> Project:
+        return self._project_from_document(self._read_document(config_path))
 
 
 def _location_key(

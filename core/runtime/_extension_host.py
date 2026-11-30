@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, replace
@@ -70,8 +71,8 @@ from core.skills.skills import SkillRegistry
 from core.statistics import StatisticsIndex, StatisticsService
 from core.tools import (
     resolve_tool_access,
-    tool_is_ready,
 )
+from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.availability import (
     BASH_ALLOWED_ENV_KEY,
     BASH_TOOL_SETTINGS_KEY,
@@ -84,7 +85,7 @@ from core.tools.command_manager import CommandManager
 from core.tools.portal_registry import PortalRegistry
 from core.tools.scratch_areas import ScratchAreas
 from core.tools.terminal_manager import TerminalManager, TerminalOwner
-from core.tools.tools import ToolContext, ToolRegistry
+from core.tools.tools import Tool, ToolContext, ToolRegistry
 from core.usage import UsageRecorder
 from core.utils.ids import is_safe_id
 from core.utils.timestamps import utc_now_timestamp
@@ -613,11 +614,15 @@ class ExtensionHostFactory:
         if capability is None:
             raise RuntimeError("temporary execution is unavailable")
         try:
-            await _RUNTIME_WORKERS.run(
+            private_tools = await _RUNTIME_WORKERS.run(
                 self._validate_extension_session_binding_blocking,
                 binding,
                 capability.tool_names,
             )
+            if not all(
+                await asyncio.gather(*(tool_is_ready_async(tool) for tool in private_tools))
+            ):
+                raise RuntimeError("temporary execution is unavailable")
         except Exception as error:
             if self.logger is not None:
                 self.logger.warning(
@@ -639,7 +644,7 @@ class ExtensionHostFactory:
         self,
         binding: Any,
         session_tool_grants: Sequence[str],
-    ) -> None:
+    ) -> list[Tool]:
         config = _temporary_config_from_binding(binding)
         if not config.cwd.is_dir():
             raise RuntimeError("temporary working directory is unavailable")
@@ -704,10 +709,9 @@ class ExtensionHostFactory:
         # Ordinary Tools follow request-time readiness, just like other Agents;
         # an unrelated unconfigured integration cannot prevent this participant
         # from starting. The owner's private handoff capabilities must be ready.
-        if any(
-            not tool_is_ready(effective_by_name[name]) for name in effective.session_tool_grants
-        ) or set(effective.session_tool_grants) != set(session_tool_grants):
+        if set(effective.session_tool_grants) != set(session_tool_grants):
             raise RuntimeError("temporary execution is unavailable")
+        return [effective_by_name[name] for name in effective.session_tool_grants]
 
     async def _execution_usage(
         self, identity: Any, group_id: str, run_ids: list[str] | None = None

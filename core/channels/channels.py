@@ -869,14 +869,14 @@ class ChannelService:
         return {}
 
     async def whatsapp_status(self, channel_id: str) -> dict[str, Any]:
-        from core.channels._network_adapter import channel_io
-        from core.channels._whatsapp_setup import bridge_ready
+        from core.channels._whatsapp_setup import BRIDGE_WORKERS, bridge_ready
         from core.channels.whatsapp import WhatsAppChannelAdapter
 
         config = await self.get_channel(channel_id)
         if config.platform != "whatsapp":
             raise ChannelConfigError("This operation requires a WhatsApp Channel")
-        installed = await channel_io(bridge_ready, self._channel_root / config.id)
+        state_dir = self._channel_root / config.id
+        installed = await BRIDGE_WORKERS.for_owner(state_dir).run(bridge_ready, state_dir)
         # Configuration or the adapter can change during the filesystem check.
         config = self._storage.cached(config.id)
         if config.platform != "whatsapp":
@@ -967,14 +967,14 @@ class ChannelService:
             if status.get("setup") == "installing":
                 raise ChannelConfigError("Wait for WhatsApp support installation to finish")
             if reset or status["state"] == "logged_out":
-                from core.channels._network_adapter import channel_io
-                from core.channels._whatsapp_setup import reset_pairing
+                from core.channels._whatsapp_setup import BRIDGE_WORKERS, reset_pairing
 
                 self.stop_channel(channel_id)
                 stopping = self._connections.stopping(channel_id)
                 if stopping is not None:
                     await asyncio.shield(stopping)
-                await channel_io(reset_pairing, self._channel_root / channel_id)
+                state_dir = self._channel_root / channel_id
+                await BRIDGE_WORKERS.for_owner(state_dir).run(reset_pairing, state_dir)
             await self._enable_channel(channel_id)
             _LOGGER.info("WhatsApp pairing requested (channel=%s reset=%s)", channel_id, reset)
             return await self.whatsapp_status(channel_id)

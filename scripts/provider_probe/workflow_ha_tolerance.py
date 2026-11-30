@@ -120,7 +120,7 @@ async def ha_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any]) 
                 },
                 {"role": "user", "content": "Arguments: " + json.dumps(case["arguments"])},
             ],
-            tools=registry.provider_definitions([name]),
+            tools=await registry.provider_definitions_async([name]),
             model_id=args.model,
             thinking_effort=args.thinking_effort,
             max_tokens=args.max_tokens or 2500,

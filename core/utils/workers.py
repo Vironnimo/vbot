@@ -26,13 +26,14 @@ import asyncio
 import contextlib
 import threading
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from functools import partial
 from time import perf_counter
 from typing import Any, cast
 
 from core.performance.performance import measure, record_span, set_gauge
+from core.utils._daemon_executor import DaemonExecutor
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import scoped_ssh_work, ssh_work_authority
@@ -43,6 +44,40 @@ _WAIT_SPAN_MIN_MS = 1.0
 _LOGGER = get_logger("utils.workers")
 
 
+class _Occupancy:
+    """Process-wide occupancy of a metric label, including all owner instances."""
+
+    def __init__(self, name: str) -> None:
+        self.track = f"worker pool {name}"
+        self.active_metric = f"worker_pool.{name}.active"
+        self.waiting_metric = f"worker_pool.{name}.waiting"
+        self.active = 0
+        self.waiting = 0
+        self.lock = threading.Lock()
+
+    def count_active(self, delta: int) -> None:
+        with self.lock:
+            self.active += delta
+            set_gauge(self.active_metric, self.active, track=self.track)
+
+    def count_waiting(self, delta: int) -> None:
+        with self.lock:
+            self.waiting += delta
+            set_gauge(self.waiting_metric, self.waiting, track=self.track)
+
+
+_occupancy_by_name: weakref.WeakValueDictionary[str, _Occupancy] = weakref.WeakValueDictionary()
+_occupancy_lock = threading.Lock()
+
+
+def _occupancy(name: str) -> _Occupancy:
+    with _occupancy_lock:
+        counts = _occupancy_by_name.get(name)
+        if counts is None:
+            _occupancy_by_name[name] = counts = _Occupancy(name)
+        return counts
+
+
 class BoundedWorkerPool:
     """Run blocking callables in one dedicated, backpressured executor.
 
@@ -51,7 +86,9 @@ class BoundedWorkerPool:
     may safely serve those loops; ``ThreadPoolExecutor`` creates its threads lazily.
     """
 
-    def __init__(self, *, name: str, max_workers: int, executor: Executor | None = None) -> None:
+    def __init__(
+        self, *, name: str, max_workers: int, executor: Executor | None = None, daemon: bool = False
+    ) -> None:
         if not name:
             raise ValueError("Worker pool name must be non-empty")
         if max_workers < 1:
@@ -60,19 +97,19 @@ class BoundedWorkerPool:
         self._track = f"worker pool {name}"
         self._wait_metric = f"worker_pool.{name}.wait"
         self._run_metric = f"worker_pool.{name}.run"
-        self._active_gauge = f"worker_pool.{name}.active"
-        self._waiting_gauge = f"worker_pool.{name}.waiting"
-        self._counts_lock = threading.Lock()
-        self._active = 0
-        self._waiting = 0
-        self._executor = (
-            executor
-            if executor is not None
-            else ThreadPoolExecutor(
-                max_workers=max_workers,
-                thread_name_prefix=f"vbot-{name}",
-            )
-        )
+        self._occupancy = _occupancy(name)
+        if executor is None:
+            if daemon:
+                executor = DaemonExecutor(max_workers, name=name)
+                # An idle daemon waits on its queue until the last owner releases it.
+                weakref.finalize(self, executor.shutdown, wait=False)
+            else:
+                executor = ThreadPoolExecutor(
+                    max_workers=max_workers, thread_name_prefix=f"vbot-{name}"
+                )
+        elif daemon:
+            raise ValueError("A custom executor owns its thread lifecycle")
+        self._executor = executor
         self._semaphores: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
         ] = weakref.WeakKeyDictionary()
@@ -81,6 +118,36 @@ class BoundedWorkerPool:
     def max_workers(self) -> int:
         """Return the maximum number of admitted worker calls."""
         return self._max_workers
+
+    def submit_observation[T](self, function: Callable[[], T]) -> Future[T]:
+        """Queue a shared read on this executor. The caller must coalesce observations."""
+        entered = perf_counter()
+        self._occupancy.count_waiting(1)
+
+        def observe() -> T:
+            self._occupancy.count_waiting(-1)
+            self._occupancy.count_active(1)
+            try:
+                record_span(
+                    self._wait_metric,
+                    entered,
+                    track=self._track,
+                    name="wait",
+                    min_span_ms=_WAIT_SPAN_MIN_MS,
+                )
+                return function()
+            finally:
+                self._occupancy.count_active(-1)
+
+        try:
+            future = self._submit_admitted(observe, (), {})
+        except BaseException:
+            self._occupancy.count_waiting(-1)
+            raise
+        future.add_done_callback(
+            lambda done: self._occupancy.count_waiting(-1) if done.cancelled() else None
+        )
+        return future
 
     async def run[WorkerResult](
         self,
@@ -137,18 +204,18 @@ class BoundedWorkerPool:
         entered = perf_counter()
 
         def release(_: Future[WorkerResult]) -> None:
-            self._count_active(-1)
+            self._occupancy.count_active(-1)
             # The worker can finish after a detachable owner's loop has closed.
             # Count the real completion even when there are no local waiters left.
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(semaphore.release)
 
-        self._count_waiting(1)
+        self._occupancy.count_waiting(1)
         try:
             await semaphore.acquire()
         finally:
-            self._count_waiting(-1)
-        self._count_active(1)
+            self._occupancy.count_waiting(-1)
+        self._occupancy.count_active(1)
         try:
             record_span(
                 self._wait_metric,
@@ -161,7 +228,7 @@ class BoundedWorkerPool:
                 await guard()
             future = self._submit_admitted(function, arguments, keyword_arguments)
         except BaseException:
-            self._count_active(-1)
+            self._occupancy.count_active(-1)
             semaphore.release()
             raise
         future.add_done_callback(release)
@@ -195,18 +262,6 @@ class BoundedWorkerPool:
         with measure(self._run_metric, track=self._track, name=name):
             return function(*arguments, **keyword_arguments)
 
-    def _count_waiting(self, delta: int) -> None:
-        with self._counts_lock:
-            self._waiting += delta
-            waiting = self._waiting
-        set_gauge(self._waiting_gauge, waiting, track=self._track)
-
-    def _count_active(self, delta: int) -> None:
-        with self._counts_lock:
-            self._active += delta
-            active = self._active
-        set_gauge(self._active_gauge, active, track=self._track)
-
     def _semaphore(self) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
         semaphore = self._semaphores.get(loop)
@@ -218,6 +273,32 @@ class BoundedWorkerPool:
     def shutdown(self, *, wait: bool = True) -> None:
         """Reject new submissions and release an owner's executor on shutdown."""
         self._executor.shutdown(wait=wait, cancel_futures=True)
+
+
+class OwnerWorkerPools[Key: Hashable]:
+    """Give each active resource its own execution capacity under one metric label.
+
+    A submission and its completion callback retain their pool during execution.
+    Once its callers release the last reference, an idle owner's threads retire.
+    """
+
+    def __init__(self, *, name: str, max_workers: int) -> None:
+        self._name = name
+        self._max_workers = max_workers
+        self._pools: weakref.WeakValueDictionary[Key, BoundedWorkerPool] = (
+            weakref.WeakValueDictionary()
+        )
+        self._lock = threading.Lock()
+
+    def for_owner(self, key: Key) -> BoundedWorkerPool:
+        with self._lock:
+            pool = self._pools.get(key)
+            if pool is None:
+                pool = BoundedWorkerPool(
+                    name=self._name, max_workers=self._max_workers, daemon=True
+                )
+                self._pools[key] = pool
+            return pool
 
 
 class OrderedWorker:

@@ -84,8 +84,9 @@ class CommandServices:
     trigger_service: CompletionSink | None
     monotonic: Callable[[], float]
     sleep: Callable[[float], Awaitable[None]]
-    # Runs a blocking callable off the Event Loop (``asyncio.to_thread``).
+    # Command-owned work and an independent lane for terminating its process tree.
     run_blocking: BlockingRunner
+    stop_blocking: BlockingRunner
     # A background command's status may have changed.
     changed: Callable[[str], None]
     # Only whether it will still wake its Session may have changed: nothing to save.
@@ -913,7 +914,7 @@ class CommandRecord:
 
         Once begun, the kill runs to its end even when the caller is cancelled.
         """
-        kill = asyncio.ensure_future(self._services.run_blocking(self._tree.terminate))
+        kill = asyncio.ensure_future(self._services.stop_blocking(self._tree.terminate))
         self._kills.add(kill)
         kill.add_done_callback(self._release_after_kill)
         try:

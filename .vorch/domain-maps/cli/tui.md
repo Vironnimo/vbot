@@ -8,6 +8,8 @@ Read this when changing the interactive terminal accessor, its Textual interface
 
 Project and Session pickers show SSH host and path together. File-mention pickers show the working directory the server returned, including its SSH host.
 
+Draft reads and checkpoints share one worker per local draft store. Each upload or download owns a dedicated file worker, so a slow local file cannot occupy another transfer's thread, including across server connections. Uploads read multipart chunks there. Downloads keep their worker through close and partial-file cleanup. The local prerequisite installer owns a separate worker while Textual is suspended.
+
 The TUI calls the existing server contracts; it owns no Provider execution, durable Sessions or Queue. Internal `actions.py` exposes Session/Tool operations and `models.py` owns Model/effort selection; `drafts.py` owns local draft persistence and conflict preservation. A remote server is reached by its `https://` address (`--url`, with a Device from `vbot devices pair <url>` when it runs in `authenticated` mode) or through SSH or an SSH tunnel to the HTTP target. `textual` is in the CLI and development dependency groups, and packaged server runtimes include the CLI group on Windows and Linux.
 
 ## Shared setup

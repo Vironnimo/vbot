@@ -5,19 +5,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from core.projects._runtime_agent import AgentOverrides, AgentResolutionError, RuntimeAgent
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 if TYPE_CHECKING:
     from core.agents.temporary import OwnedIdentityAgent, TemporaryAgent
     from core.sessions import SessionAddress
 
 
-# Project Agent resolution and the Project and Model checks applied to other
-# Agents read Project, repository and configuration files; the async variants
-# run them here. Identity Agent reads and temporary bindings run on the Session
-# database's pool instead. The first resolution in a Project whose Team is not
-# cached yet also lists its Session-owning Agents here, for the scan report.
+# Anchor and Model checks read vBot-owned configuration. Repository reads have
+# independent admission so one blocked checkout or SSH host cannot occupy these slots.
 _RESOLUTION_WORKERS = BoundedWorkerPool(name="agent-resolution", max_workers=4)
+_LOCAL_REPOSITORY_WORKERS = OwnerWorkerPools[str](name="project-repository", max_workers=1)
+_SSH_REPOSITORY_WORKERS = OwnerWorkerPools[str](name="ssh-project-repository", max_workers=1)
 
 
 def _session_address(project_id: str | None, agent_id: str, session_id: str) -> SessionAddress:

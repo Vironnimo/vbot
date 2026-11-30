@@ -44,7 +44,7 @@ def _settings_state(model_tasks: Any) -> SimpleNamespace:
 @pytest.mark.asyncio
 async def test_local_speech_setup_restart_is_guarded_per_target() -> None:
     setup = MagicMock()
-    setup.status.return_value = {"state": "missing"}
+    setup.read_status = AsyncMock(return_value={"state": "missing"})
     lookup = MagicMock(return_value=setup)
     restart = MagicMock()
     state = SimpleNamespace(
@@ -58,7 +58,7 @@ async def test_local_speech_setup_restart_is_guarded_per_target() -> None:
     assert (await invoke(target="local/parakeet"))["result"]["error"] == "setup_not_finished"
     lookup.assert_called_once_with("local/parakeet")
     restart.assert_not_called()
-    setup.status.return_value = {"state": "restart_required"}
+    setup.read_status.return_value = {"state": "restart_required"}
     assert (await invoke(target="local/parakeet"))["result"] == {"state": "restarting"}
     restart.assert_called_once_with()
     restart.side_effect = OSError("private details")
@@ -81,8 +81,10 @@ async def test_local_speech_setup_restart_is_guarded_per_target() -> None:
 def _local_owner(target: str, label: str) -> SimpleNamespace:
     """A service running one local target, as the generic local RPCs see it."""
     setup = MagicMock()
-    setup.status.return_value = {"state": "missing", "phase": "checking", "error": "python_missing"}
-    setup.install.return_value = {"state": "installing", "phase": "queued", "error": ""}
+    setup.read_status = AsyncMock(
+        return_value={"state": "missing", "phase": "checking", "error": "python_missing"}
+    )
+    setup.install = AsyncMock(return_value={"state": "installing", "phase": "queued", "error": ""})
     setup.cancel = AsyncMock(return_value={"state": "missing", "phase": "checking", "error": ""})
     models = [{"target": target, "label": label, "loaded": True, "busy": False}]
 
@@ -492,7 +494,7 @@ class _StatusModelTasks:
 
 @pytest.mark.asyncio
 async def test_prepare_transcription_rpc_reports_state_and_rejects_parameters() -> None:
-    speech = SimpleNamespace(prepare_transcription=MagicMock(return_value="loading"))
+    speech = SimpleNamespace(prepare_transcription=AsyncMock(return_value="loading"))
     state = SimpleNamespace(runtime=SimpleNamespace(speech=speech))
     request = {"method": "speech.prepare_transcription", "params": {}}
     assert await dispatch_rpc(state, request) == {"ok": True, "result": {"state": "loading"}}

@@ -541,6 +541,44 @@ async def test_a_session_that_loses_the_computer_is_told_once_and_sees_no_more_o
 
 
 @pytest.mark.asyncio
+async def test_stalled_desktop_input_allows_other_terminal_and_confirmed_stop(
+    remote: tuple[TerminalManager, Link, AdapterFactory],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, link, factory = remote
+    context = _context(tmp_path, link)
+    one = (await call(manager, context, {"action": "start", "command": "first"}))["data"][
+        "terminal_id"
+    ]
+    two = (await call(manager, context, {"action": "start", "command": "second"}))["data"][
+        "terminal_id"
+    ]
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def blocked_write(_text: str) -> None:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        raise EOFError
+
+    monkeypatch.setattr(factory.adapters[0], "write", blocked_write)
+    sending = asyncio.create_task(manager.send_operator_input(one, "stuck"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(manager.send_operator_input(two, "independent"), 2)
+        assert factory.adapters[1].writes == ["independent"]
+        assert not sending.done()
+        await asyncio.wait_for(manager.kill_for_operator(one), 2)
+        assert not factory.adapters[0].alive and factory.adapters[1].alive
+        assert not release.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(sending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_native_output_spool_failure_keeps_the_process_manageable(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     monkeypatch: pytest.MonkeyPatch,

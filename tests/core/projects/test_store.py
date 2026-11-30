@@ -13,6 +13,7 @@ from threading import Event
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.database import write_bootstrap_marker
 from core.projects._order import InvalidProjectOrderError, ProjectOrderConflictError
 from core.projects.paths import cwd_exists
@@ -23,10 +24,12 @@ from core.projects.projects import (
     ProjectAlreadyExistsError,
     ProjectError,
     ProjectNotFoundError,
+    SshProjectAccessError,
 )
 from core.projects.store import ProjectStore
 from core.sessions import ChatSessionManager, SessionAddress
 from core.utils import tree_move
+from core.utils.ssh_authority import ssh_work_scope
 from tests.core.database.database_test_support import frozen_members
 
 _SEEDED_FIELDS = (
@@ -189,6 +192,167 @@ def test_concurrent_project_mutations_preserve_config_and_unique_cwd(
         assert [project.project_id for project in store.list()] == ["vbot"]
     else:
         assert persisted.overrides == {"coder": {"model": "other/model"}}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_source_refresh_keeps_other_anchors_readable_and_preserves_concurrent_edits(
+    data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    from core.projects import source_migration, sources
+
+    store = ProjectStore(data_dir)
+    (repo / ".claude" / "agents").mkdir(parents=True)
+    store.create("slow", "Slow", repo, sources=[])
+    other = repo.parent / "other"
+    other.mkdir()
+    healthy = store.create("healthy", "Healthy", other)
+    if legacy:
+        anchor = data_dir / "projects" / "slow" / "project.json"
+        body = json.loads(anchor.read_text("utf-8"))
+        del body["sources"]
+        anchor.write_text(json.dumps(body), encoding="utf-8")
+
+    entered = Event()
+    release = Event()
+    probe = source_migration.is_dir_strict if legacy else sources.detect_sources
+
+    def held(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return probe(*args, **kwargs)
+
+    if legacy:
+        monkeypatch.setattr(source_migration, "is_dir_strict", held)
+    else:
+        monkeypatch.setattr(sources, "detect_sources", held)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        refreshing = workers.submit(store.refresh_sources, "slow")
+        try:
+            assert entered.wait(5)
+            assert workers.submit(store.get, "healthy").result(timeout=5) == healthy
+            changed = workers.submit(
+                store.update,
+                "slow",
+                display_name="Updated",
+                sources=[{"id": "claude.agents", "enabled": False}],
+            ).result(timeout=5)
+        finally:
+            release.set()
+        assert refreshing.result(timeout=5) == changed
+    assert store.get("slow") == changed
+
+
+@pytest.mark.parametrize("operation", ["list", "edit", "reorder", "register"])
+def test_legacy_catalog_reads_leave_unrelated_project_changes_available(
+    data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    from core.projects import source_migration
+
+    store = ProjectStore(data_dir)
+    store.create("legacy", "Old", repo)
+    healthy = store.create("healthy", "Healthy", repo.parent / "healthy")
+    anchor = data_dir / "projects" / "legacy" / "project.json"
+    body = json.loads(anchor.read_text("utf-8"))
+    del body["sources"]
+    anchor.write_text(json.dumps(body), encoding="utf-8")
+    entered = Event()
+    release = Event()
+    is_dir = source_migration.is_dir_strict
+
+    def inspect(path):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return is_dir(path)
+
+    monkeypatch.setattr(source_migration, "is_dir_strict", inspect)
+
+    def act() -> None:
+        if operation == "list":
+            store.list()
+        elif operation == "edit":
+            store.update("legacy", display_name="Renamed")
+        elif operation == "reorder":
+            store.reorder(["legacy", "healthy"], expected_revision=0)
+        else:
+            store.create("new", "New", repo.parent / "new")
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        pending = workers.submit(act)
+        try:
+            assert entered.wait(5)
+            assert workers.submit(store.get, "healthy").result(timeout=5) == healthy
+            changed = workers.submit(store.update, "healthy", display_name="Edited")
+            assert changed.result(timeout=5).display_name == "Edited"
+        finally:
+            release.set()
+        pending.result(timeout=5)
+    assert store.get("healthy").display_name == "Edited"
+
+
+def test_memory_lease_checks_the_current_working_directory_grant(
+    data_dir: Path, repo: Path
+) -> None:
+    store = ProjectStore(data_dir)
+    directory = SshDirectory("selected", "/repo")
+    store.create("work", "Work", directory.path, ssh_directory=directory, sources=[])
+    with ssh_work_scope(directory), store.memory_guard("work") as (home, enabled):
+        assert enabled and home == data_dir / "projects" / "work"
+    with ssh_work_scope(False), pytest.raises(SshProjectAccessError), store.memory_guard("work"):
+        pytest.fail("SSH Project must be unavailable")
+
+    store.update("work", cwd=repo)
+    with (
+        ssh_work_scope(directory),
+        pytest.raises(SshProjectAccessError),
+        store.memory_guard("work"),
+    ):
+        pytest.fail("The selected SSH directory no longer owns this Project")
+
+
+@pytest.mark.parametrize("change", ["disable", "archive"])
+def test_project_memory_keeps_its_grant_and_anchor_while_other_projects_progress(
+    data_dir: Path, repo: Path, change: str
+) -> None:
+    store = ProjectStore(data_dir)
+    store.create("active", "Active", repo)
+    store.create("other", "Other", repo.parent / "other")
+    attempted = Event()
+    payload = data_dir / "archived"
+
+    def change_owner() -> None:
+        attempted.set()
+        if change == "disable":
+            store.update("active", memory_enabled=False)
+        else:
+            with store.archive_files("active", payload):
+                pass
+
+    def use_other() -> None:
+        with store.memory_guard("other") as (home, enabled):
+            assert enabled
+            (home / "MEMORY.md").write_text("Other Project", encoding="utf-8")
+        assert store.update("other", display_name="Edited").display_name == "Edited"
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        with store.memory_guard("active") as (home, enabled):
+            assert enabled
+            changing = workers.submit(change_owner)
+            assert attempted.wait(5)
+            workers.submit(use_other).result(timeout=5)
+            (home / "MEMORY.md").write_text("Before change", encoding="utf-8")
+            assert not changing.done()
+        changing.result(timeout=5)
+
+    if change == "disable":
+        with store.memory_guard("active") as (home, enabled):
+            assert not enabled
+            assert (home / "MEMORY.md").read_text("utf-8") == "Before change"
+    else:
+        with pytest.raises(ProjectNotFoundError), store.memory_guard("active"):
+            pytest.fail("Archived Anchor must be unavailable")
+        assert (payload / "MEMORY.md").read_text("utf-8") == "Before change"
 
 
 def test_a_change_waiting_for_a_data_snapshot_never_holds_up_project_reads(

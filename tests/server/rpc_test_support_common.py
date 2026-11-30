@@ -478,6 +478,7 @@ class StubAgentResolver:
         allow_ssh: bool | SshDirectory = True,
         require_model: bool = True,
         include_temporary: bool = False,
+        project_snapshot: Any | None = None,
     ) -> StubAgent | ConfigAgent:
         agent: StubAgent | ConfigAgent
         if project_id is None:
@@ -917,46 +918,45 @@ def openrouter_provider_with_secondary_connection() -> SimpleNamespace:
     return provider
 
 
-async def fake_refresh_models(
-    provider_config: Any,
-    credential_value: str,
-    resources_dir: Path,
-    **kwargs: Any,
-) -> JsonObject:
+@dataclass
+class _FetchedTestCatalog:
+    provider_id: str
+    model_name: str = "Fresh Model"
+
+    def write(self, resources_dir: Path) -> JsonObject:
+        models_dir = resources_dir / "models"
+        models_dir.mkdir(parents=True, exist_ok=True)
+        fetched_at = "2026-05-08T19:08:00+00:00"
+        catalog = {
+            "provider_id": self.provider_id,
+            "source": "discovery",
+            "fetched_at": fetched_at,
+            "models": {
+                "fresh-model": {
+                    "name": self.model_name,
+                    "capabilities": {
+                        "vision": True,
+                        "tools": True,
+                        "json_mode": True,
+                        "reasoning": {"supported": True},
+                    },
+                    "context_window": 128000,
+                    "max_output_tokens": 8192,
+                }
+            },
+        }
+        (models_dir / f"{self.provider_id}.json").write_text(json.dumps(catalog), encoding="utf-8")
+        ModelRegistry.invalidate(resources_dir)
+        return {"provider_id": self.provider_id, "model_count": 1, "fetched_at": fetched_at}
+
+
+async def fake_fetch_model_catalog(
+    provider_config: Any, credential_value: str, **kwargs: Any
+) -> _FetchedTestCatalog:
     FAKE_REFRESH_MODEL_PROVIDER_IDS.append(provider_config.id)
     FAKE_REFRESH_MODEL_CALLS.append(credential_value)
     FAKE_REFRESH_MODEL_KWARGS.append(kwargs)
-    models_dir = resources_dir / "models"
-    models_dir.mkdir(parents=True, exist_ok=True)
-    models_dir.joinpath(f"{provider_config.id}.json").write_text(
-        json.dumps(
-            {
-                "provider_id": provider_config.id,
-                "source": "discovery",
-                "fetched_at": "2026-05-08T19:08:00+00:00",
-                "models": {
-                    "fresh-model": {
-                        "name": "Fresh Model",
-                        "capabilities": {
-                            "vision": True,
-                            "tools": True,
-                            "json_mode": True,
-                            "reasoning": {"supported": True},
-                        },
-                        "context_window": 128000,
-                        "max_output_tokens": 8192,
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    ModelRegistry.invalidate(resources_dir)
-    return {
-        "provider_id": provider_config.id,
-        "model_count": 1,
-        "fetched_at": "2026-05-08T19:08:00+00:00",
-    }
+    return _FetchedTestCatalog(provider_config.id)
 
 
 FAKE_REFRESH_MODEL_CALLS: list[str] = []

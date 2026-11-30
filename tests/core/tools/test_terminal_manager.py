@@ -432,7 +432,7 @@ async def test_cancelled_input_keeps_its_physical_write_before_later_input(
 
 
 @pytest.mark.asyncio
-async def test_stopping_releases_input_and_shutdown_awaits_the_writer(
+async def test_stopping_closes_the_transport_and_a_stuck_writer_cannot_delay_shutdown(
     clocked_manager: Clocked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager, factory, _trigger, _clock = clocked_manager
@@ -443,8 +443,6 @@ async def test_stopping_releases_input_and_shutdown_awaits_the_writer(
     thread_finishing = asyncio.Event()
     finish_thread = threading.Event()
     exited = threading.Event()
-    shutdown_started = asyncio.Event()
-    shutting_down = False
     loop = asyncio.get_running_loop()
     close = adapter.close
 
@@ -459,8 +457,6 @@ async def test_stopping_releases_input_and_shutdown_awaits_the_writer(
     def close_transport() -> None:
         close()
         transport_closed.set()
-        if shutting_down:
-            loop.call_soon_threadsafe(shutdown_started.set)
 
     monkeypatch.setattr(adapter, "write", blocked_write)
     monkeypatch.setattr(adapter, "close", close_transport)
@@ -478,17 +474,9 @@ async def test_stopping_releases_input_and_shutdown_awaits_the_writer(
         assert stopped.stopped
         assert not exited.is_set()
 
-        shutting_down = True
         closing = asyncio.create_task(manager.aclose())
-        async with asyncio.timeout(2):
-            await shutdown_started.wait()
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert not closing.done()
-        finish_thread.set()
-        async with asyncio.timeout(2):
-            await closing
-        assert exited.is_set()
+        await asyncio.wait_for(closing, 2)
+        assert not exited.is_set()
     finally:
         transport_closed.set()
         finish_thread.set()

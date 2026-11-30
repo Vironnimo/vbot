@@ -117,7 +117,7 @@ class EvalWorker:
             raise RuntimeError("EvalWorker is not started")
         return self._runtime
 
-    def start(self) -> None:
+    async def start(self) -> None:
         """Start the Runtime, configure the fixture Agent and apply the text pack."""
         from core.runtime.runtime import Runtime
         from core.utils.config import Config
@@ -145,7 +145,7 @@ class EvalWorker:
             runtime.agents.update(EVAL_AGENT_ID, **changes)
         agent = self._agent()
         current = current_texts(
-            self._route_definitions(agent),
+            await self._route_definitions(agent),
             runtime.system_prompts.list_blocks(),
             runtime.storage.read_prompt_fragment,
         )
@@ -169,10 +169,10 @@ class EvalWorker:
     def _agent(self) -> Any:
         return self.runtime.agent_resolver.resolve_agent(None, EVAL_AGENT_ID)
 
-    def _route_definitions(self, agent: Any) -> list[dict[str, Any]]:
+    async def _route_definitions(self, agent: Any) -> list[dict[str, Any]]:
         from core.tools.image import ANALYZE_IMAGE_TOOL_NAME
 
-        definitions = self.runtime.system_prompts.provider_tool_definitions(agent)
+        definitions = await self.runtime.system_prompts.provider_tool_definitions_async(agent)
         return [
             dict(definition)
             for definition in definitions
@@ -346,8 +346,8 @@ class EvalWorker:
         if pinned_memory is None:
             pinned_memory = runtime.system_prompts.render_memory_files(agent)
         registry = runtime.skills_for(None, EVAL_AGENT_ID)
-        definitions = apply_tool_texts(self._route_definitions(agent), self.applied.texts)
-        system_prompt = runtime.system_prompts.build_system_prompt(
+        definitions = apply_tool_texts(await self._route_definitions(agent), self.applied.texts)
+        system_prompt = await runtime.system_prompts.build_system_prompt_async(
             agent,
             agent_body=runtime_agent_body(agent),
             soul_context=runtime.system_prompts.render_soul(agent),

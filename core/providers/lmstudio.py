@@ -18,10 +18,12 @@ from core.models.models import (
 )
 from core.providers._local_load import learned_window, load_oom, request_floor
 from core.providers.adapter import ModelLookup
+from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import CatalogEntrySkipped, ProviderError
 from core.providers.http import (
     classify_http_status,
     decode_response_json,
+    estimate_local_request_floor,
     wrap_network_error,
 )
 from core.providers.openai_compatible import OpenAICompatibleAdapter
@@ -266,7 +268,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                 self._record_loaded_context_window(bare_model_id, None)
                 payload: dict[str, Any] = {"model": bare_model_id}
                 configured = (
-                    self._local_context_resolver(bare_model_id)
+                    await PROVIDER_ACCESS_WORKERS.run(self._local_context_resolver, bare_model_id)
                     if self._local_context_resolver
                     else None
                 )
@@ -275,7 +277,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                 if configured:
                     payload["context_length"] = configured
                 if configured and learned and learned < configured:
-                    floor = await asyncio.to_thread(estimate_floor)
+                    floor = await estimate_local_request_floor(estimate_floor)
                     if floor is not None and learned >= floor:
                         payload["context_length"] = learned
                 for attempt in range(3):
@@ -290,7 +292,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                         ):
                             raise
                         if floor is None:
-                            floor = await asyncio.to_thread(estimate_floor)
+                            floor = await estimate_local_request_floor(estimate_floor)
                         if floor is None:
                             raise
                         current = payload["context_length"]

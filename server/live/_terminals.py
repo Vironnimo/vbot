@@ -32,6 +32,7 @@ from core.tools.live import (
     TOOL_READ_OUTPUT,
 )
 from core.utils.paths import model_path
+from core.utils.workers import OwnerWorkerPools
 from server.live._context import (
     UNCERTAIN_DELIVERY,
     VOICE_STOPPED,
@@ -70,6 +71,7 @@ from server.live._terminal_layout import (
 from server.rpc.errors import RPC_ERROR_TERMINAL_PROGRAM_NOT_RUNNING, RpcError
 
 _LOGGER = logging.getLogger("vbot.server.live")
+_WORKDIR_WORKERS = OwnerWorkerPools[Path](name="live-terminal-directory", max_workers=1)
 
 KEY_SEQUENCES = {
     "enter": "\r",
@@ -343,7 +345,7 @@ class LiveTerminals:
             if len(matches) == 1:
                 return matches[0].folder
             path = Path(folder).expanduser()
-            if path.is_absolute() and await asyncio.to_thread(path.is_dir):
+            if path.is_absolute() and await _WORKDIR_WORKERS.for_owner(path).run(path.is_dir):
                 return str(path)
             names = ", ".join(project.name for project in projects[:12])
             listed = f" Projects: {names}." if names else ""

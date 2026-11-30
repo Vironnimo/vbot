@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, override
@@ -28,9 +31,10 @@ from core.tools import (
     tool_success,
     tool_summary,
 )
+from core.tools import _tool_readiness as readiness_module
 from core.tools import _tool_workers as worker_module
 from core.tools.tools import offload_tool_handler
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from tests.core.secrets.secrets_test_support import data_directory
 from tests.core.secrets.test_agent_secrets import TOTP_SEED, Clock, FakeSource
 from tests.core.tools.tools_test_support import (
@@ -319,6 +323,59 @@ def test_configuration_profile_is_stable_and_shared_by_provider_and_prompt() -> 
     assert registry.prompt_definitions(["read_file"], profile_context=hidden) == []
 
 
+@pytest.mark.asyncio
+async def test_retired_profile_lookup_cannot_publish_a_definition_for_its_replacement() -> None:
+    registry = ToolRegistry()
+    profile_context = ToolDefinitionProfileContext(agent_id="default")
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def old_profile(_context: ToolDefinitionProfileContext) -> ToolDefinitionProfile:
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(2):
+            raise TimeoutError("retired profile lookup was not released")
+        return ToolDefinitionProfile(
+            key="default", description="Previous description", parameters=READ_FILE_SCHEMA
+        )
+
+    def new_profile(context: ToolDefinitionProfileContext) -> ToolDefinitionProfile:
+        return ToolDefinitionProfile(
+            key=context.agent_id, description="New description", parameters=READ_FILE_SCHEMA
+        )
+
+    registry.register(
+        "read_file",
+        "Read",
+        READ_FILE_SCHEMA,
+        read_file_handler,
+        definition_profile_resolver=old_profile,
+    )
+    old = asyncio.create_task(registry.provider_definitions_async(profile_context=profile_context))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        registry.unregister("read_file")
+        registry.register(
+            "read_file",
+            "Read",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            definition_profile_resolver=new_profile,
+        )
+        current = await asyncio.wait_for(
+            registry.prompt_definitions_async(
+                profile_context=ToolDefinitionProfileContext(agent_id="other")
+            ),
+            timeout=1,
+        )
+        assert current == [{"name": "read_file", "description": "New description"}]
+    finally:
+        release.set()
+        retired = await old
+    assert retired == []
+    assert await registry.prompt_definitions_async(profile_context=profile_context) == current
+
+
 def test_session_scoped_tool_is_offered_only_with_its_grant() -> None:
     registry = ToolRegistry()
     register_read_file(registry)
@@ -375,6 +432,206 @@ def test_readiness_is_evaluated_live_for_offered_tools_only() -> None:
     assert [definition["name"] for definition in registry.provider_definitions(["gated"])] == [
         "gated"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [False, True])
+async def test_current_catalog_observes_a_change_during_a_previous_read(initial: bool) -> None:
+    registry = ToolRegistry()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    ready = initial
+
+    def predicate() -> bool:
+        observed = ready
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(2):
+            raise TimeoutError("old readiness check was not released")
+        return observed
+
+    registry.register("a_gate", "Gated Tool", READ_FILE_SCHEMA, read_file_handler, ready=predicate)
+    try:
+        # The loop's synchronous catalog read starts a probe and must return immediately.
+        assert registry.list_tools(ready_only=True) == []
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        ready = not initial
+
+        def release_previous() -> bool:
+            release.set()
+            return True
+
+        # All catalog reads start together. By the time z_gate runs, a_gate's
+        # current catalog read has joined the pending check from before the change.
+        registry.register(
+            "z_gate",
+            "Independent Tool",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            ready=release_previous,
+        )
+        offered = await registry.provider_definitions_async()
+        assert [entry["name"] for entry in offered] == (
+            ["a_gate", "z_gate"] if ready else ["z_gate"]
+        )
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("observer", ["sync", "sync_on_loop", "async"])
+@pytest.mark.parametrize(
+    ("start", "finish", "visible"),
+    [(0.010, 0.020, True), (0.010, 0.065, False), (0.065, 0.070, False)],
+)
+def test_catalog_deadline_measures_worker_completion_instead_of_delivery(
+    monkeypatch: pytest.MonkeyPatch, observer: str, start: float, finish: float, visible: bool
+) -> None:
+    now = 0.0
+    calls = 0
+    registry = ToolRegistry()
+
+    def ready() -> bool:
+        nonlocal now, calls
+        calls += 1
+        now = finish
+        return True
+
+    def submit[T](_owner: str, check: Callable[[], T]) -> Future[T]:
+        future: Future[T] = Future()
+
+        def worker() -> None:
+            nonlocal now
+            now = start
+            measured = check()
+            now = 0.090
+            future.set_result(measured)
+
+        if observer == "async":
+            asyncio.get_running_loop().call_soon(worker)
+        else:
+            worker()
+        return future
+
+    monkeypatch.setattr(readiness_module, "monotonic", lambda: now)
+    monkeypatch.setattr(readiness_module, "_READINESS_TIMEOUT", 0.025)
+    monkeypatch.setattr(callback_module, "submit_extension_observation", submit)
+    tool = registry.register(
+        "gate", "Gated Tool", READ_FILE_SCHEMA, read_file_handler, extension="test", ready=ready
+    )
+
+    async def on_loop() -> list[Tool]:
+        if observer == "sync_on_loop":
+            return registry.list_tools(ready_only=True)
+        return await registry.list_ready_tools()
+
+    listed = registry.list_tools(ready_only=True) if observer == "sync" else asyncio.run(on_loop())
+    assert listed == ([tool] if visible else [])
+    assert calls == int(start < 0.025)
+
+
+@pytest.mark.asyncio
+async def test_fresh_catalog_recheck_uses_the_callers_original_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+    registry = ToolRegistry()
+    finish_first: list[Callable[[], None]] = []
+    submissions = 0
+
+    def submit[T](_owner: str, check: Callable[[], T]) -> Future[T]:
+        nonlocal submissions
+        future: Future[T] = Future()
+        submissions += 1
+
+        def finish(at: float) -> None:
+            nonlocal now
+            now = at
+            future.set_result(check())
+
+        if submissions == 1:
+            finish_first.append(lambda: finish(0.019))
+        else:
+            finish(0.030)
+        return future
+
+    monkeypatch.setattr(readiness_module, "monotonic", lambda: now)
+    monkeypatch.setattr(readiness_module, "_READINESS_TIMEOUT", 0.025)
+    monkeypatch.setattr(callback_module, "submit_extension_observation", submit)
+    tool = registry.register(
+        "gate",
+        "Gated Tool",
+        READ_FILE_SCHEMA,
+        read_file_handler,
+        extension="test",
+        ready=lambda: True,
+    )
+
+    assert registry.list_tools(ready_only=True) == []
+    now = 0.001
+    # This caller joins the earlier observation, which finishes before its 0.026 deadline.
+    check = asyncio.create_task(readiness_module.tool_is_ready_async(tool, fresh=True))
+    asyncio.get_running_loop().call_soon(finish_first[0])
+    assert not await check
+    assert submissions == 2
+    # A later, independent caller has its own budget.
+    assert await registry.list_ready_tools() == [tool]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["unregister", "replace"])
+async def test_retiring_a_queued_extension_predicate_prevents_it_from_starting(
+    monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    registry = ToolRegistry()
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    old_invoked = threading.Event()
+    entered = [asyncio.Event() for _ in range(4)]
+    monkeypatch.setattr(readiness_module, "_READINESS_TIMEOUT", 5)
+    for index, event in enumerate(entered):
+
+        def busy(entered: asyncio.Event = event) -> bool:
+            loop.call_soon_threadsafe(entered.set)
+            return release.wait(5)
+
+        registry.register(
+            f"gate_{index}",
+            "Busy",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            extension="test_slots",
+            ready=busy,
+        )
+
+    def retired() -> bool:
+        old_invoked.set()
+        return True
+
+    old = registry.register(
+        "z_gate", "Old", READ_FILE_SCHEMA, read_file_handler, extension="test_slots", ready=retired
+    )
+    previous_catalog = asyncio.create_task(registry.list_ready_tools())
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), timeout=2)
+        if mutation == "unregister":
+            registry.unregister(old.name)
+            new = registry.register(
+                old.name,
+                "New",
+                READ_FILE_SCHEMA,
+                read_file_handler,
+                extension="test_slots",
+                ready=lambda: True,
+            )
+        else:
+            new = replace(old, ready=lambda: True)
+            registry.replace_owned_tools([old], [new])
+    finally:
+        release.set()
+
+    assert old not in await previous_catalog
+    assert await registry.list_ready_tools([new.name]) == [new]
+    assert not old_invoked.is_set()
 
 
 def test_registry_changes_during_a_listing_leave_that_listing_intact() -> None:
@@ -561,6 +818,80 @@ async def test_domain_argument_repair_precedes_schema_and_preserves_input() -> N
 
 
 @pytest.mark.asyncio
+async def test_cancelled_extension_normalizer_keeps_its_worker_until_it_returns() -> None:
+    registry = ToolRegistry()
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    effects: list[str] = []
+
+    def repair(arguments):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return arguments
+
+    async def handle(_context, _arguments):
+        effects.append("ran")
+        return tool_success({})
+
+    registry.register(
+        "probe",
+        "Probe.",
+        {"type": "object"},
+        handle,
+        extension="slow_repair",
+        argument_normalizer=repair,
+    )
+    pending = asyncio.create_task(registry.dispatch(make_context("probe"), {}))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending, 1)
+        refused = await asyncio.wait_for(registry.dispatch(make_context("probe"), {}), 1)
+        assert refused["error"]["code"] == "tool_not_ready"
+    finally:
+        release.set()
+        await callback_module.wait_for_extension_callbacks("slow_repair")
+    assert effects == []
+    assert (await registry.dispatch(make_context("probe"), {}))["ok"]
+    assert effects == ["ran"]
+
+
+@pytest.mark.asyncio
+async def test_reentrant_argument_normalization_keeps_its_existing_worker(monkeypatch) -> None:
+    pools = OwnerWorkerPools[str](name="reentrant-repair", max_workers=1)
+    monkeypatch.setattr(callback_module, "_EXTENSION_WORKERS", pools)
+    registry = ToolRegistry()
+    threads: list[int] = []
+
+    def normalize(arguments):
+        threads.append(threading.get_ident())
+        return arguments
+
+    async def handle(_context, arguments):
+        return tool_success(arguments)
+
+    registry.register(
+        "nested",
+        "Nested.",
+        {"type": "object"},
+        handle,
+        extension="nested",
+        argument_normalizer=normalize,
+    )
+
+    def dispatch_from_worker():
+        threads.append(threading.get_ident())
+        return asyncio.run(asyncio.wait_for(registry.dispatch(make_context("nested"), {}), 1))
+
+    result = await callback_module.invoke_extension_handler(
+        dispatch_from_worker, extension_name="nested"
+    )
+    assert result["ok"]
+    assert len(threads) == 2 and threads[0] == threads[1]
+
+
+@pytest.mark.asyncio
 async def test_secret_references_become_values_only_in_declared_sinks(tmp_path: Path) -> None:
     received: list[JsonObject] = []
 
@@ -606,6 +937,129 @@ async def test_secret_references_become_values_only_in_declared_sinks(tmp_path: 
     assert arguments["content"] == "key={{secret:API}}"
     assert refused["ok"] is False and refused["error"]["code"] == "secret_unavailable"
     assert len(received) == 1
+
+
+@pytest.mark.asyncio
+async def test_stalled_secret_source_does_not_consume_another_tools_workers(tmp_path: Path) -> None:
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    class SlowSource(FakeSource):
+        @override
+        def resolve(self, reference: str, field_name: str) -> str:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            return super().resolve(reference, field_name)
+
+    slow, healthy = SlowSource({"value": "first"}), FakeSource({"value": "second"})
+    healthy.name = "other"
+    store = SecretStore(
+        data_directory(tmp_path), protections=(KeyFileProtection(directories=(tmp_path / "keys",)),)
+    )
+    secrets = AgentSecrets(store, clock=Clock())
+    secrets.replace_sources([slow, healthy])
+    registry = ToolRegistry()
+    registry.set_secrets(secrets)
+    registry.register(
+        "fixture",
+        "Fixture",
+        {"type": "object"},
+        lambda context, arguments: tool_success({}),
+        open_input_schema=True,
+        secret_sinks={"content": "files"},
+    )
+    for name, source in (("primary", slow), ("secondary", healthy)):
+        secrets.create(
+            name=name,
+            kind="token",
+            values={},
+            actor="user",
+            agents=[make_context("fixture").agent_id],
+            source=SourceBinding(source.name, "entry"),
+            source_fields={"value": "value"},
+        )
+    blocked = [
+        asyncio.create_task(
+            registry.dispatch(make_context("fixture"), {"content": "{{secret:PRIMARY}}"})
+        )
+        for _ in range(worker_module.DEFAULT_TOOL_WORKER_LIMIT)
+    ]
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            result = await registry.dispatch(
+                make_context("fixture"), {"content": "{{secret:SECONDARY}}"}
+            )
+            assert result["ok"]
+    finally:
+        release.set()
+        await asyncio.gather(*blocked)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deferred", [False, True], ids=["immediate", "deferred"])
+async def test_one_time_store_write_leaves_a_tool_worker_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deferred: bool
+) -> None:
+    store = SecretStore(
+        data_directory(tmp_path), protections=(KeyFileProtection(directories=(tmp_path / "keys",)),)
+    )
+    secrets = AgentSecrets(store, clock=Clock())
+    context = make_context("spend")
+    secret = secrets.create(
+        name="api",
+        kind="token",
+        values={"value": "grant"},
+        actor="user",
+        agents=[context.agent_id],
+        lifetime="once",
+        session_id=context.session_id,
+    )
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    persist = store.update
+
+    def blocked_write(*args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return persist(*args, **kwargs)
+
+    async def spend(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        if deferred:
+            await context.commit_prepared_secrets()
+        return tool_success({})
+
+    def healthy(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        return tool_success({})
+
+    # A single free general worker must still accept unrelated Tool work.
+    monkeypatch.setattr(
+        worker_module, "_TOOL_WORKERS", BoundedWorkerPool(name="test-tool", max_workers=1)
+    )
+    monkeypatch.setattr(store, "update", blocked_write)
+    registry = ToolRegistry()
+    registry.set_secrets(secrets)
+    registry.register(
+        "spend",
+        "Spend",
+        {"type": "object"},
+        spend,
+        open_input_schema=True,
+        secret_sinks={"content": "files"},
+        defer_secret_consumption=deferred,
+    )
+    registry.register("other", "Other", {"type": "object"}, offload_tool_handler(healthy))
+    spending = asyncio.create_task(registry.dispatch(context, {"content": "{{secret:API}}"}))
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            assert (await registry.dispatch(make_context("other"), {}))["ok"]
+    finally:
+        release.set()
+        result = await spending
+    assert result["ok"] and secrets.get(secret.id) is None
 
 
 @pytest.mark.asyncio
@@ -822,11 +1276,11 @@ async def test_deferred_secret_stop_during_refresh_or_commit_admission_preserves
                 await asyncio.to_thread(release.wait, 5)
             return await super().run_guarded(guard, function, *args, **kwargs)
 
-    monkeypatch.setattr(worker_module, "_TOOL_WORKERS", Pool(name="approval-test", max_workers=2))
     store = SecretStore(
         data_directory(tmp_path), protections=(KeyFileProtection(directories=(tmp_path / "keys",)),)
     )
     secrets = AgentSecrets(store, clock=lambda: datetime.now(UTC))
+    monkeypatch.setattr(secrets, "_store_workers", Pool(name="approval-test", max_workers=1))
     secrets.replace_sources([Source({"value": "prepared-credential"})])
     secret = secrets.create(
         name="api",
@@ -1004,7 +1458,7 @@ async def test_secret_preparation_cannot_outlive_the_tools_dispatch_authority(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed", ["denial", "removed", "replaced", "readiness"])
+@pytest.mark.parametrize("changed", ["unchanged", "denial", "removed", "replaced", "readiness"])
 @pytest.mark.parametrize("offloaded", [False, True], ids=["extension", "builtin"])
 async def test_tool_worker_admission_rechecks_authority_and_readiness(
     monkeypatch: pytest.MonkeyPatch, changed: str, offloaded: bool
@@ -1021,12 +1475,15 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
     class Pool(BoundedWorkerPool):
         @override
         async def submit_guarded(self, guard, function, /, *arguments, **keywords):
-            if occupied.is_set():
+            nonlocal blocker
+            if function is not occupy and blocker is None:
+                blocker = asyncio.create_task(self.run(occupy))
+                await occupied.wait()
                 queued.set()
             return await super().submit_guarded(guard, function, *arguments, **keywords)
 
     pool = Pool(name="test-tool-admission", max_workers=1)
-    monkeypatch.setattr(callback_module, "_EXTENSION_WORKERS", pool)
+    monkeypatch.setattr(callback_module._EXTENSION_WORKERS, "for_owner", lambda _: pool)
     monkeypatch.setattr(worker_module, "_TOOL_WORKERS", pool)
     registry = ToolRegistry()
     called: list[str] = []
@@ -1049,27 +1506,30 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
         )
 
     register("original")
-    blocker = asyncio.create_task(pool.run(occupy))
-    await occupied.wait()
+    blocker: asyncio.Task[None] | None = None
     context = make_context(
         "fixture", tool_denial_resolver=lambda _name: "test-revoked" if denied else None
     )
     pending = asyncio.create_task(dispatch_as_executor(registry, context, {}))
     try:
-        await queued.wait()
+        await asyncio.wait_for(queued.wait(), 2)
         if changed == "denial":
             denied = True
         elif changed == "readiness":
             ready = False
-        else:
+        elif changed in {"removed", "replaced"}:
             registry.unregister("fixture")
             if changed == "replaced":
                 register("replacement")
     finally:
         release.set()
-        await blocker
+        if blocker is not None:
+            await blocker
     try:
         result = await pending
+        if changed == "unchanged":
+            assert result["ok"] and called == ["original"]
+            return
         expected = {"removed": "tool_not_found", "readiness": "tool_not_ready"}
         assert result["error"]["code"] == expected.get(changed, "tool_not_allowed")
         if changed == "readiness":

@@ -42,7 +42,7 @@ from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OwnerWorkerPools
 
 JsonObject = dict[str, Any]
 
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 # Storing sniffs the content and fsyncs a blob of up to the size limit: never on
 # the Event Loop.
-_STORE_WORKERS = BoundedWorkerPool(name="attachments", max_workers=4)
+_STORE_WORKERS = OwnerWorkerPools[object](name="attachments", max_workers=1)
 
 _OOXML_PREFIX = "application/vnd.openxmlformats-officedocument."
 _OOXML_WILDCARD = "application/vnd.openxmlformats-officedocument.*"
@@ -320,7 +320,8 @@ class AttachmentStore:
     async def store_async(self, filename: str, data: bytes) -> AttachmentRecord:
         """Event-Loop-safe :meth:`store`, run on the ``attachments`` worker pool."""
 
-        return await _STORE_WORKERS.run(self.store, filename, data)
+        # Each store exclusively allocates a fresh blob and sidecar.
+        return await _STORE_WORKERS.for_owner(object()).run(self.store, filename, data)
 
     def get(self, attachment_id: str) -> AttachmentRecord:
         """Load the canonical attachment record and verify its blob."""
@@ -334,7 +335,9 @@ class AttachmentStore:
     async def get_async(self, attachment_id: str) -> AttachmentRecord:
         """Event-Loop-safe :meth:`get`, run on the ``attachments`` worker pool."""
 
-        return await _STORE_WORKERS.run(self.get, attachment_id)
+        return await _STORE_WORKERS.for_owner((self._attachments_dir, attachment_id)).run(
+            self.get, attachment_id
+        )
 
     def _get_record(self, attachment_id: str, *, require_blob: bool) -> AttachmentRecord:
 

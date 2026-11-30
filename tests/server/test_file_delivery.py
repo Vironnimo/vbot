@@ -31,10 +31,11 @@ from server.file_delivery import (
     EXTENSION_ASSET_URL_PREFIX,
     FILE_SNIFF_BYTES,
     FILE_URL_PREFIX,
+    PREVIEW_URL_PREFIX,
     FileDelivery,
 )
 from server.rpc.payloads import _visible_message
-from tests.server.rpc_test_support import StubAdapter, StubRuntime
+from tests.server.rpc_test_support import StubAdapter, StubRuntime, rpc_result
 
 _FILE_URL_PATTERN = re.compile(r"\(/api/files/([^\s)]+)(?=[\s)])")
 
@@ -350,6 +351,54 @@ def test_unavailable_preview_can_probe_and_recover_within_its_signed_scope(
         assert probe.headers["access-control-allow-origin"] == "null"
         assert "Restored page" in client.get(preview["url"]).text
         assert client.get("/api/rpc", headers={"Origin": "null"}).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_independent_preview_directories_remain_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delivery = FileDelivery()
+    state = SimpleNamespace(file_delivery=delivery)
+    tokens = []
+    for name in ("busy", "available"):
+        directory = tmp_path / name
+        directory.mkdir()
+        entry = directory / "index.html"
+        entry.write_text("test", encoding="utf-8")
+        tokens.append(delivery.open_preview(str(entry))["token"])
+    issued, available = tokens
+    # Recipient envelopes for the same directory must share its capacity.
+    wrapped = delivery.bind_payload({"token": issued}, "test-device")["token"]
+    assert wrapped != issued
+    assert delivery.workers_for(PREVIEW_URL_PREFIX + issued) is delivery.workers_for(
+        PREVIEW_URL_PREFIX + wrapped
+    )
+    loop = asyncio.get_running_loop()
+    starting: asyncio.Queue[None] = asyncio.Queue()
+    release = threading.Event()
+    revision = delivery.preview_revision
+
+    def read(token: str) -> str:
+        if token != available:
+            loop.call_soon_threadsafe(starting.put_nowait, None)
+            assert release.wait(3)
+        return revision(token)
+
+    monkeypatch.setattr(delivery, "preview_revision", read)
+
+    async def inspect(token: str) -> dict[str, Any]:
+        return await rpc_result(state, "file.preview_revision", token=token)
+
+    first = asyncio.create_task(inspect(issued))
+    second = asyncio.create_task(inspect(wrapped))
+    try:
+        async with asyncio.timeout(2):
+            await starting.get()
+            await starting.get()
+            assert (await inspect(available))["revision"] == revision(available)
+    finally:
+        release.set()
+        await asyncio.gather(first, second)
 
 
 def test_preview_changes_track_assets_additions_and_removal(tmp_path: Path) -> None:
@@ -948,7 +997,9 @@ def test_capability_responses_follow_the_open_file_across_an_editor_save(
                 runtime,
                 "extensions",
                 SimpleNamespace(
-                    page_declarations=lambda: [(identity, SimpleNamespace(page_id="main"), entry)],
+                    current_page=lambda candidate, page: (
+                        (None, entry) if candidate == identity and page == "main" else None
+                    ),
                     is_registration_current=lambda candidate: live and candidate == identity,
                 ),
             )

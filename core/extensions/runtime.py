@@ -50,7 +50,7 @@ class ExtensionRuntime:
         logger: Any,
         make_host: Callable[[], ExtensionHost] | None = None,
         archive_uninstalled_groups: Callable[[frozenset[str]], Awaitable[None]] | None = None,
-        refresh_secret_sources: Callable[[], None] = lambda: None,
+        refresh_secret_sources: Callable[[], Awaitable[None]] | None = None,
         providers: ProviderRegistry | None = None,
         get_channels: Callable[[], ChannelService | None] = lambda: None,
         integrations_changed: Callable[[], None] = lambda: None,
@@ -193,7 +193,8 @@ class ExtensionRuntime:
         """Refresh every independent projection even if an earlier one fails."""
         async with AsyncExitStack() as refresh:
             refresh.push_async_callback(self._reload_skills)
-            refresh.callback(self._refresh_secret_sources)
+            if self._refresh_secret_sources is not None:
+                refresh.push_async_callback(self._refresh_secret_sources)
             refresh.callback(self._refresh_prompts)
             if settings is not None:
                 self._reload_recall(settings)

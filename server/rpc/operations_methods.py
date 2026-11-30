@@ -19,7 +19,7 @@ from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work
 from core.utils.tokens import estimate_json_tokens, estimate_tokens
 from core.utils.workers import BoundedWorkerPool
-from server.file_delivery import FILE_PREVIEW_WORKERS
+from server.file_delivery import PREVIEW_URL_PREFIX
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST, RpcError
@@ -44,7 +44,10 @@ async def _open_file_preview(state: Any, params: JsonObject) -> JsonObject:
     source = _required_string(params, "source")
     try:
         return cast(
-            JsonObject, await FILE_PREVIEW_WORKERS.run(state.file_delivery.open_preview, source)
+            JsonObject,
+            await state.file_delivery.workers_for(source).run(
+                state.file_delivery.open_preview, source
+            ),
         )
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
@@ -54,7 +57,9 @@ async def _file_preview_revision(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, {"token"}, "file.preview_revision")
     token = _required_string(params, "token")
     try:
-        revision = await FILE_PREVIEW_WORKERS.run(state.file_delivery.preview_revision, token)
+        revision = await state.file_delivery.workers_for(PREVIEW_URL_PREFIX + token).run(
+            state.file_delivery.preview_revision, token
+        )
         return {"revision": revision}
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc

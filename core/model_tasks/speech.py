@@ -13,12 +13,14 @@ from time import monotonic
 from typing import Any
 
 from core.debug import SpeechDebugStore
+from core.model_tasks._worker_process import MODEL_CLEANUP_WORKERS
 from core.model_tasks.artifacts import StoredArtifact, TaskArtifactStore, persist_artifacts
 from core.model_tasks.constants import (
     DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS,
     TASK_SPEECH_TO_TEXT,
     TASK_TEXT_TO_SPEECH,
 )
+from core.model_tasks.model_tasks import TaskModelBinding
 from core.model_tasks.speech_input import (
     PreparedTranscriptionAudio,
     SpeechInputError,
@@ -44,6 +46,7 @@ from core.model_tasks.speech_types import (
     SpeechTranscriptionResult,
 )
 from core.model_tasks.task_execution import (
+    TASK_BINDING_WORKERS,
     TaskAttempt,
     TaskBindingResolver,
     TaskUsage,
@@ -139,6 +142,7 @@ class SpeechService:
             tuple[str, TaskRequestRoute | None, str], dict[str, float]
         ] = {}
         self._input_workers = BoundedWorkerPool(name="speech_input", max_workers=2)
+        self._preload_jobs: dict[str, asyncio.Task[None]] = {}
         self._closed = False
         self.playbacks = SpeechPlaybackStore()
         self._usage_recorder = usage_recorder
@@ -346,7 +350,7 @@ class SpeechService:
             raise
         return work.result()
 
-    def prepare_transcription(self) -> str:
+    async def prepare_transcription(self) -> str:
         """Start loading the bound local STT engine because a transcription is coming.
 
         Returns without waiting: ``loaded`` or ``loading`` for a local engine,
@@ -355,16 +359,16 @@ class SpeechService:
         """
         result = "not_local"
 
-        def prepare(attempt: TaskAttempt) -> None:
+        async def prepare(attempt: TaskAttempt) -> None:
             nonlocal result
             if attempt.target.kind == "local":
-                state = self._local_executor.prepare(attempt.target.local_id, attempt.options)
+                state = await self._local_executor.prepare(attempt.target.local_id, attempt.options)
                 if state == "unavailable":
                     raise SpeechConfigurationError("Local transcription is unavailable")
                 result = state
 
         try:
-            self._resolver.resolve(TASK_SPEECH_TO_TEXT, validate=prepare)
+            await self._resolver.resolve_async(TASK_SPEECH_TO_TEXT, validate=prepare)
         except SpeechConfigurationError:
             return "unavailable"
         return result
@@ -378,24 +382,54 @@ class SpeechService:
         changed. A model that is already loaded stays; turning the option off
         unloads nothing.
         """
+        if self._closed:
+            return
         for task_type in task_types:
+            if previous := self._preload_jobs.get(task_type):
+                previous.cancel()
+            self._preload_jobs[task_type] = asyncio.create_task(self._preload_configured(task_type))
+
+    async def _preload_configured(self, task_type: str) -> None:
+        try:
+            primary = await TASK_BINDING_WORKERS.run(self._resolver.binding_for, task_type)
+            engines: dict[str, list[TaskModelBinding]] = {}
+            for binding in (primary, *getattr(primary, "fallbacks", ())):
+                if binding.target.startswith("local/"):
+                    engines.setdefault(binding.target, []).append(binding)
+            async with asyncio.TaskGroup() as group:
+                for bindings in engines.values():
+                    group.create_task(self._preload_engine(bindings))
+        except SpeechConfigurationError:
+            pass
+        except Exception:
+            _LOGGER.warning("Local speech preload check failed (task=%s)", task_type, exc_info=True)
+        finally:
+            if self._preload_jobs.get(task_type) is asyncio.current_task():
+                self._preload_jobs.pop(task_type)
+
+    async def _preload_engine(self, bindings: list[TaskModelBinding]) -> None:
+        # Repeated selections of one engine keep their configured option order.
+        for binding in bindings:
             try:
-                primary = self._resolver.binding_for(task_type)
+                _, options, target = await TASK_BINDING_WORKERS.run(
+                    self._resolver.resolve_binding, binding
+                )
+                if options.get(PRELOAD_OPTION) is True:
+                    await self._local_executor.prepare(target.local_id, options)
             except SpeechConfigurationError:
                 continue
-            for binding in (primary, *getattr(primary, "fallbacks", ())):
-                try:
-                    _binding, options, target_ref = self._resolver.resolve_binding(binding)
-                except SpeechConfigurationError:
-                    continue
-                if target_ref.kind == "local" and options.get(PRELOAD_OPTION) is True:
-                    self._local_executor.prepare(target_ref.local_id, options)
+            except Exception:
+                _LOGGER.warning(
+                    "Local speech preload check failed (target=%s)", binding.target, exc_info=True
+                )
 
-    def transcription_binding_changed(self) -> None:
+    async def transcription_binding_changed(self) -> None:
         """Retain every local STT engine selected in the configured chain."""
         local_ids: list[str] = []
         try:
-            primary = self._resolver.binding_for(TASK_SPEECH_TO_TEXT)
+            primary = await TASK_BINDING_WORKERS.run(
+                self._resolver.binding_for, TASK_SPEECH_TO_TEXT
+            )
             for binding in (primary, *getattr(primary, "fallbacks", ())):
                 target = self._resolver.parse_target(binding.target)
                 if target.kind == "local":
@@ -421,15 +455,19 @@ class SpeechService:
 
     def close(self) -> None:
         self._closed = True
+        for job in self._preload_jobs.values():
+            job.cancel()
         self.playbacks.close()
         self._local_executor.close()
         self._input_workers.shutdown()
 
     async def aclose(self) -> None:
         self._closed = True
+        for job in self._preload_jobs.values():
+            job.cancel()
         await self.playbacks.aclose()
         await self._local_executor.aclose()
-        await settle_before_cancelling(asyncio.to_thread(self._input_workers.shutdown))
+        await MODEL_CLEANUP_WORKERS.for_owner(self).run(self._input_workers.shutdown)
 
     async def synthesize(
         self,
@@ -540,7 +578,9 @@ class SpeechService:
 
     async def get_artifact_async(self, artifact_id: str) -> SpeechArtifact:
         """Resolve a persisted artifact on the bounded artifact pool."""
-        return await persist_artifacts(self.get_artifact, artifact_id)
+        return await persist_artifacts(
+            self.get_artifact, artifact_id, resource=(self._artifacts, artifact_id)
+        )
 
 
 def _speech_artifact(stored: StoredArtifact) -> SpeechArtifact:

@@ -15,7 +15,6 @@ from core.extensions._service_exports import detached_json
 from core.extensions.contributions import EXTENSION_FEATURES, ContributionDeclaration
 from core.extensions.operations import ExtensionOperationError
 from core.extensions.services import ExtensionServiceError
-from server.file_delivery import FILE_PREVIEW_WORKERS
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -32,7 +31,7 @@ class _SourceOwnerAdmission:
 
 
 async def _contributions(state: Any, params: dict[str, Any]) -> dict[str, Any]:
-    from server.rpc.extensions_methods import _page_projection
+    from server.rpc.extensions_methods import PAGE_CATALOG_WORKERS, _page_projection
 
     _reject_unsupported(params, set(), "extensions.contributions")
     result: dict[str, Any] = {
@@ -44,7 +43,9 @@ async def _contributions(state: Any, params: dict[str, Any]) -> dict[str, Any]:
     if registry is None:
         return result
     try:
-        pages = await FILE_PREVIEW_WORKERS.run(_page_projection, registry, state.file_delivery)
+        pages = await PAGE_CATALOG_WORKERS.for_owner(id(registry)).run(
+            _page_projection, registry, state.file_delivery
+        )
         if state.runtime.extensions is not registry:
             raise ValueError("Extensions changed; refresh their catalog")
         page_map = {(page["extension"], page["page"]): page for page in pages}

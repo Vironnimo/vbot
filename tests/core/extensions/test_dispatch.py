@@ -197,28 +197,36 @@ async def test_blocked_sync_callbacks_reserve_worker_capacity_for_other_owners()
         asyncio.create_task(
             blocked_registry.dispatch_run_start(_ctx(), session_id="s", agent_id="a")
         )
-        for _ in range(extension_callbacks._EXTENSION_WORKER_LIMIT)
+        for _ in range(2 * limit)
     ]
     try:
         await entered.wait()
+        blocked_registry.retire_registration()
+        replacement = ExtensionRegistry()
+        replacement.install_handler(
+            "blocked", "run_start", lambda *_args, **_kwargs: calls.append("replacement")
+        )
+        tasks.append(
+            asyncio.create_task(
+                replacement.dispatch_run_start(_ctx(), session_id="s", agent_id="a")
+            )
+        )
         await asyncio.wait_for(healthy.dispatch_run_start(_ctx(), session_id="s", agent_id="a"), 1)
         assert calls == ["ok"]
         assert maximum == limit
-        # Calls already running may finish; those still waiting for this
-        # owner's worker slots must not enter a retired registration.
-        blocked_registry.retire_registration()
     finally:
         release.set()
         await asyncio.gather(*tasks)
     assert started == limit
+    assert calls == ["ok", "replacement"]
 
 
 @pytest.mark.asyncio
-async def test_shared_worker_admission_rechecks_detached_owner(
+async def test_worker_admission_rechecks_detached_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workers = BoundedWorkerPool(name="test-extension", max_workers=1)
-    monkeypatch.setattr(extension_callbacks, "_EXTENSION_WORKERS", workers)
+    monkeypatch.setattr(extension_callbacks._EXTENSION_WORKERS, "for_owner", lambda _: workers)
     loop = asyncio.get_running_loop()
     worker_entered, callback_entered, settle_callback = (
         asyncio.Event(),
@@ -240,7 +248,7 @@ async def test_shared_worker_admission_rechecks_detached_owner(
             await settle_callback.wait()
 
     held = asyncio.create_task(
-        extension_callbacks.invoke_extension_handler(hold_worker, extension_name="other")
+        extension_callbacks.invoke_extension_handler(hold_worker, extension_name="queued")
     )
     await worker_entered.wait()
     queued = asyncio.create_task(

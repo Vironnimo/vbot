@@ -195,11 +195,10 @@ def make_project_handler(
         has_instructions = bool(read_paths)
         rendered_memory = ""
         if memory_service is not None and getattr(context, "project_memory_enabled", False):
-            with projects.configuration_guard():
-                current = projects.get(project.project_id)
-                if current.memory_enabled:
+            with projects.memory_guard(project.project_id) as (workspace, enabled):
+                if enabled:
                     rendered_memory = memory_service.read_prompt_scopes(
-                        projects.memory_workspace(project.project_id),
+                        workspace,
                         ("project",),
                         memory_tool="memory" if context.can_call("memory") else None,
                         on_read=read_paths.append,

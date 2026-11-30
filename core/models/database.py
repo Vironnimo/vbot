@@ -125,14 +125,16 @@ class ModelDatabaseRefresh:
         *,
         providers: Collection[str] = (),
         canonical: bool = False,
+        catalog_times: Mapping[str, datetime] | None = None,
     ) -> ModelDatabaseManifest:
         """Record what this refresh fetched and atomically publish the root.
 
         ``providers`` names each Provider whose catalog this refresh fetched and
         ``canonical`` whether it fetched the canonical layer; they are recorded
-        with the commit time. Every other catalog keeps the record it was copied
-        with. A runtime root keeps only recorded catalogs: the rest of its working
-        copy came from the system root, which Load reads directly.
+        with the fetch times supplied by the observer, defaulting to the commit
+        time for an unstamped caller. Every other catalog keeps its previous record.
+        A runtime root keeps only recorded catalogs. Load reads the rest directly
+        from the system root.
         """
 
         working_models_dir = self.resources_dir / MODEL_DATABASE_DIRECTORY_NAME
@@ -143,7 +145,9 @@ class ModelDatabaseRefresh:
         catalogs: dict[str, datetime] = {}
         for name in _catalog_paths(working_models_dir):
             if name in fetched:
-                catalogs[name] = refreshed_at
+                observed = (catalog_times or {}).get(name, refreshed_at)
+                # A staged Provider file can already include a fresher sibling Connection.
+                catalogs[name] = max(observed, self.catalogs.get(name, observed))
             elif name in self.catalogs:
                 catalogs[name] = self.catalogs[name]
         if self.source == MODEL_DATABASE_SOURCE_RUNTIME:

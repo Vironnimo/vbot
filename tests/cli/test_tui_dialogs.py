@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from pathlib import Path
-from typing import Any, override
+from typing import Any, BinaryIO, override
 from unittest.mock import ANY, AsyncMock, call
 
 import httpx
@@ -636,3 +638,69 @@ async def test_file_transport_uploads_bytes_and_preserves_existing_downloads(
         with pytest.raises(ClientError, match="another server"):
             await client.download("https://elsewhere.invalid/api/attachments/one", destination)
         assert len(requests) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload", [False, True], ids=["download", "upload"])
+async def test_cancelled_file_transfer_preserves_files_while_another_client_can_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upload: bool
+) -> None:
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    slow = tmp_path / "slow"
+    ready = tmp_path / "ready"
+    original_open = Path.open
+    if upload:
+        slow.write_bytes(b"source")
+        ready.write_bytes(b"ok")
+
+    def pause() -> None:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3)
+
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        output: BinaryIO = original_open(path, *args, **kwargs)
+        if path == slow:
+            if upload:
+                read = output.read
+
+                def paused_read(size: int) -> bytes:
+                    pause()
+                    return read(size)
+
+                monkeypatch.setattr(output, "read", paused_read)
+            else:
+                pause()
+        return output
+
+    monkeypatch.setattr(Path, "open", open_file)
+    transport = httpx.MockTransport(
+        lambda _: (
+            httpx.Response(200, json={"attachment_id": "two"})
+            if upload
+            else httpx.Response(200, content=b"ok")
+        )
+    )
+    async with (
+        TerminalClient(make_instance(tmp_path), transport=transport) as first,
+        TerminalClient(
+            make_instance(tmp_path, host="other.invalid"), transport=transport
+        ) as second,
+    ):
+        transfer = asyncio.create_task(
+            first.upload(slow) if upload else first.download("/one", slow)
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            transfer.cancel()
+            if upload:
+                assert (await asyncio.wait_for(second.upload(ready), 2))["attachment_id"] == "two"
+            else:
+                await asyncio.wait_for(second.download("/two", ready), 2)
+                assert ready.read_bytes() == b"ok"
+            assert not transfer.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await transfer
+        assert slow.exists() == upload

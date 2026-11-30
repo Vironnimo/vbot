@@ -227,7 +227,9 @@ async def _export(
 async def _schema_keys(tool: str) -> frozenset[str] | None:
     """Top-level parameter names of the Tool's current definition, if it still exists."""
     async with lab_runtime() as (runtime, _root):
-        _offered, found = definitions.tool_definitions(runtime, DEFAULT_AGENT_ID, include_all=True)
+        _offered, found = await definitions.tool_definitions(
+            runtime, DEFAULT_AGENT_ID, include_all=True
+        )
     definition = found.get(tool)
     if definition is None:
         return None

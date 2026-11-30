@@ -67,6 +67,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path, PurePath
+from typing import Any
 
 from core.permissions import PermissionBoundary
 from core.runs import RunExecutionOwner
@@ -77,6 +78,7 @@ from core.utils.file_status import is_dir_strict
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
+from core.utils.workers import OwnerWorkerPools
 
 from ._command_checkpoint import CommandCheckpoints, CommandCheckpointStore
 from ._command_launch import PipeLauncher
@@ -128,6 +130,17 @@ from .process_tree import ProcessTreeTracker, listening_pids, track_process_tree
 _LOGGER = get_logger("tools.command_manager")
 
 
+_COMMAND_IO = OwnerWorkerPools[object](name="command_io", max_workers=1)
+_COMMAND_STOP = OwnerWorkerPools[object](name="command_stop", max_workers=1)
+
+
+def _command_worker(pools: OwnerWorkerPools[object], owner: object) -> BlockingRunner:
+    async def run(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return await pools.for_owner(owner).run(function, *args, **kwargs)
+
+    return run
+
+
 @dataclass(frozen=True, slots=True)
 class _PendingLaunch:
     owner: CommandOwner
@@ -157,7 +170,7 @@ class CommandManager:
         launcher: CommandLauncher | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        run_blocking: BlockingRunner = asyncio.to_thread,
+        run_blocking: BlockingRunner | None = None,
         max_live: int = COMMAND_MAX_LIVE,
         retention_seconds: float = COMMAND_RETENTION_SECONDS,
         sweep_interval_seconds: float = COMMAND_SWEEP_INTERVAL_SECONDS,
@@ -178,7 +191,8 @@ class CommandManager:
         self._launcher = launcher if launcher is not None else PipeLauncher(sleep=sleep)
         self._monotonic = monotonic
         self._sleep = sleep
-        self._run_blocking = run_blocking
+        self._injected_worker = run_blocking
+        self._run_blocking = run_blocking or _command_worker(_COMMAND_IO, self)
         self._max_live = max_live
         self._retention_seconds = retention_seconds
         self._sweep_interval_seconds = sweep_interval_seconds
@@ -202,7 +216,8 @@ class CommandManager:
             ssh_output_allowed=ssh_output_allowed,
             monotonic=monotonic,
             sleep=sleep,
-            run_blocking=run_blocking,
+            run_blocking=self._run_blocking,
+            stop_blocking=run_blocking or _command_worker(_COMMAND_STOP, self),
             changed=self._notify,
             announce=self._announce,
             checkpoint=self._checkpoint,
@@ -220,7 +235,7 @@ class CommandManager:
         self._service_detection = ServiceDetection(
             self._records.values,
             read_listening=read_listening,
-            run_blocking=run_blocking,
+            run_blocking=run_blocking or _command_worker(_COMMAND_IO, object()),
             sleep=sleep,
         )
 
@@ -846,6 +861,11 @@ class CommandManager:
         ssh_host: str | None,
     ) -> CommandRecord:
         lease: TemporaryFileLease | None = None
+        # Each admitted command keeps its pipe/log work and its kill independent.
+        # In particular a full log filesystem cannot reserve the worker for stop.
+        worker_key = object()
+        run_blocking = self._injected_worker or _command_worker(_COMMAND_IO, worker_key)
+        stop_blocking = self._injected_worker or _command_worker(_COMMAND_STOP, worker_key)
         log_fd: int | None = None
         output: CommandOutput | None = None
         process: CommandProcess | None = None
@@ -859,17 +879,19 @@ class CommandManager:
                 process_cwd = ssh_client_cwd if ssh_client_cwd is not None else cwd
                 if not isinstance(process_cwd, Path):
                     raise CommandLaunchError("The SSH client needs a directory on the server.")
-                directory = await self._run_blocking(is_dir_strict, process_cwd)
+                directory = await run_blocking(is_dir_strict, process_cwd)
             except OSError as error:
                 raise CommandLaunchError("The workdir could not be checked") from error
             if not directory:
                 raise CommandLaunchError(f"The workdir is not a directory: {model_path(cwd)}")
             if self._temporary_files is not None:
-                lease, log_fd = await self._run_blocking(open_log, self._temporary_files, owner)
+                lease, log_fd = await run_blocking(open_log, self._temporary_files, owner)
             # Starts an output worker for this command when one more may run.
-            await self._run_blocking(self._output_host.prepare)
+            await run_blocking(self._output_host.prepare)
             try:
-                output = CommandOutput.open(self._output_host, log_fd, self._run_blocking)
+                # Keep the command's I/O worker between chunks until the log closes.
+                log_worker = self._injected_worker or _COMMAND_IO.for_owner(worker_key).run
+                output = CommandOutput.open(self._output_host, log_fd, log_worker)
             except RuntimeError as error:
                 raise CommandNotStartedError("vBot is shutting down") from error
             log_fd = None
@@ -913,7 +935,9 @@ class CommandManager:
             output=output,
             log_path=lease.path if lease is not None else None,
             log_lease=lease,
-            services=self._services,
+            services=replace(
+                self._services, run_blocking=run_blocking, stop_blocking=stop_blocking
+            ),
             not_run_codes=not_run_codes,
             consumed_once_secrets=consumed_once_secrets,
         )

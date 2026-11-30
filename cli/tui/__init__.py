@@ -6,7 +6,7 @@ Textual or its terminal drivers.
 
 from __future__ import annotations
 
-import asyncio
+from contextlib import closing
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,26 +27,26 @@ async def run_tui(
     from cli.tui.transport import TerminalClient
     from core.config_validation import JsonConfigValidationError
 
-    store = DraftStore(target.url)
-    draft_error = None
-    try:
-        restored = await asyncio.to_thread(store.load)
-    except (JsonConfigValidationError, OSError) as exc:
-        restored = {}
-        draft_error = f"Local drafts could not be loaded. {exc}"
-    async with TerminalClient(target) as client:
-        app = ConversationApp(
-            client,
-            agent_id=agent_id,
-            session_id=session_id,
-            project_id=project_id,
-            ssh_directory=ssh_directory,
-            draft_store=store,
-            restored_drafts=restored,
-            draft_error=draft_error,
-            setup_state={},
-        )
+    with closing(DraftStore(target.url)) as store:
+        draft_error = None
         try:
-            return await app.run_async() or 0
-        finally:
-            await app.submissions.persist()
+            restored = await store.load_async()
+        except (JsonConfigValidationError, OSError) as exc:
+            restored = {}
+            draft_error = f"Local drafts could not be loaded. {exc}"
+        async with TerminalClient(target) as client:
+            app = ConversationApp(
+                client,
+                agent_id=agent_id,
+                session_id=session_id,
+                project_id=project_id,
+                ssh_directory=ssh_directory,
+                draft_store=store,
+                restored_drafts=restored,
+                draft_error=draft_error,
+                setup_state={},
+            )
+            try:
+                return await app.run_async() or 0
+            finally:
+                await app.submissions.persist()

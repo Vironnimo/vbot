@@ -267,23 +267,22 @@ async def test_cancelled_ingress_drains_receipt_write_before_restart(
     worker_slot = asyncio.Event()
     loop = asyncio.get_running_loop()
     original_write = database.write
-    run_async = database.run_async
+    write_async = database.write_async
 
     def blocked_write(*args: Any, **kwargs: Any) -> Any:
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(5)
         return original_write(*args, **kwargs)
 
-    async def queue_write(function: Any, *args: Any, **kwargs: Any) -> Any:
-        if function == original_write:
-            entered.set()
-            await worker_slot.wait()
-        return await run_async(function, *args, **kwargs)
+    async def queue_write(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        await worker_slot.wait()
+        return await write_async(*args, **kwargs)
 
     if write_started:
         monkeypatch.setattr(database, "write", blocked_write)
     else:
-        monkeypatch.setattr(database, "run_async", queue_write)
+        monkeypatch.setattr(database, "write_async", queue_write)
     receiving = asyncio.create_task(h.adapter.handle_event(event("slack")))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)

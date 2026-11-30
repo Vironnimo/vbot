@@ -42,6 +42,10 @@ from core.providers.providers import (
 )
 from core.providers.token_store import TokenStore
 from core.utils.errors import ConfigError
+from core.utils.workers import BoundedWorkerPool
+
+# Local Settings, Account and catalog snapshots. Network calls remain asynchronous.
+PROVIDER_ACCESS_WORKERS = BoundedWorkerPool(name="catalog-access", max_workers=4)
 
 
 class ProviderCredentialResolver:

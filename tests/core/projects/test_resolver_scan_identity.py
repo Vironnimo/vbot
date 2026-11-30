@@ -230,13 +230,14 @@ async def test_async_resolution_runs_each_agent_kind_on_its_pool(
 
     # Assert: the ordinary results. The Identity read, which verifies the
     # current-Session pointer, runs on the Session database's pool; the Model
-    # check of Session overrides and Project resolution on the resolution pool.
+    # check of Session overrides uses local configuration, and the selected
+    # repository has its own worker for the fresh Profile read.
     assert resolved == created
     assert overridden.thinking_effort == "high"
     assert isinstance(member, ConfigAgent)
     assert threads["identity"].startswith("vbot-db-sessions")
     assert threads["overrides"].startswith("vbot-agent-resolution")
-    assert threads["project"].startswith("vbot-agent-resolution")
+    assert threads["project"].startswith("vbot-project-repository")
     with pytest.raises(ResolutionAgentNotFoundError):
         await resolver.resolve_agent_async(None, "missing-agent")
 

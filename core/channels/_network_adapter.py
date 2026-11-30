@@ -35,15 +35,9 @@ from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.utils.http_status import parse_retry_after
 from core.utils.tls import shared_ssl_context
-from core.utils.workers import BoundedWorkerPool
 
 # Readable per-message size for Slack, Mattermost and WhatsApp (below each wire limit).
 _MESSAGE_CHUNK_LIMIT = 3500
-_IO_POOL = BoundedWorkerPool(name="channel-network-io", max_workers=4)
-
-
-async def channel_io(function: Callable[..., Any], *args: Any) -> Any:
-    return await _IO_POOL.run(function, *args)
 
 
 class NetworkChannelAdapter(ChannelAdapter):

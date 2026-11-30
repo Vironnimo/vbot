@@ -249,11 +249,13 @@ class CronInbox[Item: InboxItem]:
             error=self._state_errors.get(job_id),
         )
 
-    def load_states(self, job_ids: list[str]) -> None:
-        """Read the stored arrivals of these jobs before their tasks start. Blocking."""
+    async def load_states(self, job_ids: list[str]) -> None:
+        """Refresh stored arrivals before their scheduling tasks start."""
         for job_id in job_ids:
-            with suppress(CronStorageError):
-                self._states[job_id] = self._bound_state(self._read_state(job_id))
+            async with self._lock(job_id):
+                with suppress(CronStorageError):
+                    state = await self._owner._writer.call_async(partial(self._read_state, job_id))
+                    self._states[job_id] = self._bound_state(state)
 
     def wake(self, job_id: str) -> asyncio.Event:
         """The event a job's task waits on; set when an arrival is stored."""

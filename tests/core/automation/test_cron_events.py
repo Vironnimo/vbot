@@ -370,7 +370,7 @@ async def test_event_admission_rechecks_the_occurrence_after_waiting(
         monkeypatch.setattr(services.cron._execution, "_save_jobs_after_fire", held_save)
     # Establish a settled scan before the selected occurrence comes due.
     services.clock.now = _local("2030-01-10T08:30")
-    services.cron.start()
+    await services.cron.start()
     try:
         if phase == "slot":
             await asyncio.sleep(0)
@@ -433,7 +433,7 @@ async def test_equal_time_occurrences_each_run_once_with_durable_progress(
 
     services.trigger.trigger_run.return_value = SimpleNamespace(id="run-first", wait=wait_first_run)
     services.clock.now = _local("2030-01-10T09:00")
-    services.cron.start()
+    await services.cron.start()
     try:
         await admitted.wait()
         first_notes = _notes(services)
@@ -442,7 +442,7 @@ async def test_equal_time_occurrences_each_run_once_with_durable_progress(
             services.cron, services.trigger = make_service(
                 tmp_path, tz=_ZONE, calendar=services.calendar
             )
-            services.cron.start()
+            await services.cron.start()
         else:
             services.trigger.trigger_run.return_value = SimpleNamespace(id="run-second")
             finish.set()
@@ -486,7 +486,7 @@ async def test_saved_coverage_reopens_only_occurrences_with_matching_progress(
     path.write_text(json.dumps(data), encoding="utf-8")
     services.clock.now = _local("2030-01-10T09:00")
     parked = _park_idle_scheduler(monkeypatch)
-    services.cron.start()
+    await services.cron.start()
     try:
         await parked.wait()
         assert services.trigger.trigger_run.await_count == (1 if progress == "matching" else 0)
@@ -540,7 +540,7 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
     monkeypatch.setattr(cron_timing, "_sleep", retry_delay)
     parked = _park_idle_scheduler(monkeypatch)
     services.clock.now = _local("2030-01-10T09:00")
-    services.cron.start()
+    await services.cron.start()
     try:
         await parked.wait()
         assert len(delays) == 1

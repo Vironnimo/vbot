@@ -7,16 +7,21 @@ import errno
 import threading
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, override
+from unittest.mock import AsyncMock
 
 import pytest
 
 import core.memory._files as memory_module
 from core.agents import AgentStore
+from core.computers.ssh import SshDirectory
+from core.external_history import ExternalHistory
 from core.memory import MemoryError, MemoryService
 from core.memory._history import MemoryHistory
 from core.projects import ProjectStore
 from server.extension_services import extension_service_context
+from server.rpc import memory_methods
 from tests.server.rpc_test_support import (
     StubAdapter,
     call,
@@ -114,6 +119,166 @@ async def test_memory_history_lists_compares_and_reverts_changes(
     assert 'no entry reads "New fact."' in conflict["message"]
     # Four mutations announced; the refused revert changed nothing.
     assert resource_changes(state) == [_CODER_MEMORIES] * 4
+
+
+@pytest.mark.asyncio
+async def test_stalled_project_memory_read_leaves_other_owners_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    projects = ProjectStore(tmp_path, sessions=state.runtime.chat_sessions)
+    state.runtime.projects = projects
+    state.runtime.memory = MemoryService(
+        history_root=tmp_path / "agents", project_history_root=tmp_path / "projects"
+    )
+    state.runtime.direct_inputs = SimpleNamespace(secret=AsyncMock(return_value="test"))
+    for name in ("slow", "healthy"):
+        repo = tmp_path / "repos" / name
+        repo.mkdir(parents=True)
+        projects.create(name, name, repo)
+    slow_workspace = projects.memory_workspace("slow")
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    list_entries = state.runtime.memory.list_entries
+
+    def delayed_read(workspace: Path, *args: Any, **kwargs: Any) -> Any:
+        if workspace == slow_workspace:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+        return list_entries(workspace, *args, **kwargs)
+
+    monkeypatch.setattr(state.runtime.memory, "list_entries", delayed_read)
+    reading = asyncio.create_task(call(state, "memory.list", project_id="slow"))
+    tasks = [reading]
+    try:
+        async with asyncio.timeout(4):
+            await entered.wait()
+            snapshot = asyncio.Event()
+            identity = memory_methods._directory_identity
+
+            def captured(workspace: Path) -> tuple[int, int]:
+                result = identity(workspace)
+                if workspace == slow_workspace:
+                    loop.call_soon_threadsafe(snapshot.set)
+                return result
+
+            monkeypatch.setattr(memory_methods, "_directory_identity", captured)
+            tasks.append(asyncio.create_task(call(state, "memory.history", project_id="slow")))
+            await snapshot.wait()
+            assert (await rpc_result(state, "input.secret", id="independent")) == {"secret": "test"}
+            assert (await rpc_result(state, "memory.list", project_id="healthy"))["scopes"] == {
+                "project": []
+            }
+            # Reusing a public Project id must not publish the new owner's entries
+            # through the in-flight read of the original Project.
+            slow_workspace.rename(tmp_path / "archived-project")
+            projects.create("slow", "Replacement", tmp_path / "replacement")
+            (slow_workspace / "MEMORY.md").write_text("- replacement facts\n", encoding="utf-8")
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks)
+        projects.close()
+    assert all(result["error"]["code"] == "project_not_found" for result in results)
+    # History synchronizes external edits. The queued read must not append a
+    # baseline revision to the replacement, even when its response is refused.
+    assert not (slow_workspace / "memory-history.jsonl").exists()
+
+
+@pytest.mark.asyncio
+async def test_stalled_project_writes_leave_another_project_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    projects = ProjectStore(tmp_path, sessions=state.runtime.chat_sessions)
+    state.runtime.projects = projects
+    for name in ("slow-a", "slow-b", "healthy"):
+        projects.create(name, name, tmp_path / name)
+    loop = asyncio.get_running_loop()
+    entered: asyncio.Queue[str] = asyncio.Queue()
+    release = threading.Event()
+    add_entry = state.runtime.memory.add_entry
+
+    def delayed_write(workspace: Path, *args: Any, **kwargs: Any) -> Any:
+        if workspace.name.startswith("slow"):
+            loop.call_soon_threadsafe(entered.put_nowait, workspace.name)
+            assert release.wait(4)
+        return add_entry(workspace, *args, **kwargs)
+
+    monkeypatch.setattr(state.runtime.memory, "add_entry", delayed_write)
+
+    async def add(project: str) -> dict[str, Any]:
+        return await rpc_result(
+            state, "memory.add", project_id=project, scope="project", content=project
+        )
+
+    writers = [asyncio.create_task(add(name)) for name in ("slow-a", "slow-b")]
+    try:
+        async with asyncio.timeout(3):
+            assert {await entered.get(), await entered.get()} == {"slow-a", "slow-b"}
+            assert (await add("healthy"))["entry"]["content"] == "healthy"
+            assert (projects.memory_workspace("healthy") / "MEMORY.md").read_text(
+                encoding="utf-8"
+            ) == "- healthy\n"
+            assert resource_changes(state) == [
+                {"kind": "memories", "scope": {"project_id": "healthy"}}
+            ]
+    finally:
+        release.set()
+        await asyncio.gather(*writers)
+        projects.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["recreate", "ssh"])
+async def test_project_memory_import_rechecks_its_admitted_anchor_after_reading_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    projects = ProjectStore(tmp_path, sessions=state.runtime.chat_sessions)
+    state.runtime.projects = projects
+    projects.create("project", "Original", tmp_path / "repo")
+    workspace = projects.memory_workspace("project")
+    archive = tmp_path / "archive" / "original"
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def read_external(*args: Any) -> dict[str, str]:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(4)
+        return {"content": "A fact for the original Project."}
+
+    monkeypatch.setattr(ExternalHistory, "read_memory", read_external)
+    importing = asyncio.create_task(
+        call(
+            state,
+            "memory.import",
+            project_id="project",
+            scope="project",
+            source="claude",
+            path="MEMORY.md",
+        )
+    )
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            if change == "recreate":
+                with projects.archive_files("project", archive):
+                    pass
+                projects.create("project", "Replacement", tmp_path / "replacement")
+            else:
+                projects.update("project", ssh_directory=SshDirectory("changed", "/repo"))
+    finally:
+        release.set()
+        response = await importing
+        projects.close()
+    assert response["error"]["code"] == (
+        "project_not_found" if change == "recreate" else "access_denied"
+    )
+    assert not (workspace / "MEMORY.md").exists()
+    assert not (archive / "MEMORY.md").exists()
+    assert resource_changes(state) == []
 
 
 @pytest.mark.asyncio

@@ -49,6 +49,7 @@ from core.model_tasks import (
     EmbeddingUnsupportedTargetError,
     EmbeddingUsage,
 )
+from core.model_tasks.task_execution import TASK_BINDING_WORKERS
 from core.models.pricing import TokenPricing
 from core.providers.errors import ProviderAuthError
 from core.providers.task_client import TaskRequestRoute
@@ -357,7 +358,7 @@ class SemanticIndexer:
         """Drop every vector and skipped text and index everything again."""
         async with self._rebuild_lock:
             self._pass_revision += 1
-            if self._index.path.exists():
+            if await self._index.exists():
                 await self._index.reset_vectors()
                 self._log_info("Reset Recall Passage vectors")
             self._completed_once = False
@@ -403,10 +404,10 @@ class SemanticIndexer:
 
     async def status(self) -> IndexStatus:
         """The current state, coverage, spent usage and estimate."""
-        configured, identity, _error = await asyncio.to_thread(self._resolve)
+        configured, identity, _error = await TASK_BINDING_WORKERS.run(self._resolve)
         counts, spent = IndexCounts(), IndexSpent()
         # Without its file the index holds nothing; status never creates it.
-        if self._index.path.exists():
+        if await self._index.exists():
             try:
                 counts = await self._index.counts()
                 spent = await self._index.spent()
@@ -590,7 +591,7 @@ class SemanticIndexer:
             return True, None, error
 
     async def _pass(self, revision: int) -> None:
-        configured, identity, error = await asyncio.to_thread(self._resolve)
+        configured, identity, error = await TASK_BINDING_WORKERS.run(self._resolve)
         self._require_current_pass(revision)
         if not configured:
             self._state = "unconfigured"
@@ -599,7 +600,7 @@ class SemanticIndexer:
         if identity is None:
             raise _HaltError(_classify(error or EmbeddingConfigurationError("unusable binding")))
         binding = VectorHeader.for_space(identity)
-        batch_size = await asyncio.to_thread(self._document_batch_size)
+        batch_size = await TASK_BINDING_WORKERS.run(self._document_batch_size)
         await self._refresh_catalog(revision)
         try:
             await self._drain(binding, batch_size, _PassTotals(revision, local=identity.local))
@@ -651,7 +652,9 @@ class SemanticIndexer:
                 and hint.binding == binding
                 and hint.expires > self._monotonic()
             ):
-                if hint.route == await asyncio.to_thread(self._embeddings.document_batch_route):
+                if hint.route == await TASK_BINDING_WORKERS.run(
+                    self._embeddings.document_batch_route
+                ):
                     limit = min(limit, hint.limit)
                 else:
                     self._batch_hint = None

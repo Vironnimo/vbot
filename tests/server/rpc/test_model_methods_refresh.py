@@ -50,7 +50,7 @@ from tests.server.rpc_test_support import (
     JsonObject,
     StubAdapter,
     _no_models_dev_fetch,
-    fake_refresh_models,
+    fake_fetch_model_catalog,
     make_state,
     openrouter_provider,
     resource_changes,
@@ -68,12 +68,12 @@ _SERVING_RESOURCES = "<serving resources>"
 
 @pytest.fixture
 def fake_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Route discovery to ``fake_refresh_models`` and start from empty call records."""
+    """Route discovery to ``fake_fetch_model_catalog`` and start from empty call records."""
 
     FAKE_REFRESH_MODEL_PROVIDER_IDS.clear()
     FAKE_REFRESH_MODEL_CALLS.clear()
     FAKE_REFRESH_MODEL_KWARGS.clear()
-    monkeypatch.setattr(discovery, "refresh_models", fake_refresh_models)
+    monkeypatch.setattr(discovery, "fetch_model_catalog", fake_fetch_model_catalog)
 
 
 def _api_key_provider(provider_id: str, credential_key: str) -> SimpleNamespace:
@@ -313,21 +313,30 @@ async def test_a_provider_change_supersedes_its_inflight_catalog(
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def held_discovery(*args: Any, **kwargs: Any) -> JsonObject:
-        entered.set()
-        await release.wait()
-        return await fake_refresh_models(*args, **kwargs)
+    async def held_discovery(*args: Any, **kwargs: Any) -> discovery.PreparedModelCatalog:
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await fake_fetch_model_catalog(*args, **kwargs)
 
-    monkeypatch.setattr(discovery, "refresh_models", held_discovery)
+    monkeypatch.setattr(discovery, "fetch_model_catalog", held_discovery)
     task = asyncio.create_task(state.runtime.refresh_model_database(provider_id="openrouter"))
     await entered.wait()
     if change == "replace":
         replacement = openrouter_provider()
         replacement.base_url = "https://replacement.invalid/v1"
         state.runtime.providers.add(replacement)
+        try:
+            async with asyncio.timeout(5):
+                await state.runtime.refresh_model_database(provider_id="openrouter")
+            assert not task.done()
+            before, manifest_before = catalog.read_bytes(), manifest.read_bytes()
+            events_before = list(resource_changes(state))
+        finally:
+            release.set()
     else:
         state.runtime.providers._providers.pop("openrouter")
-    release.set()
+        release.set()
     with pytest.raises(ConfigError):
         await task
     assert catalog.read_bytes() == before
@@ -519,10 +528,12 @@ async def test_global_refresh_covers_only_eligible_providers(
     manifest = read_model_database_manifest(destination)
     assert manifest is not None
     assert set(manifest.catalogs) == {"models.json", *(f"{p}.json" for p in refreshed)}
-    assert refreshed == FAKE_REFRESH_MODEL_PROVIDER_IDS
-    assert [
-        "" if provider_id == "ollama-cloud" else f"{provider_id}-key" for provider_id in refreshed
-    ] == FAKE_REFRESH_MODEL_CALLS
+    assert sorted(
+        zip(FAKE_REFRESH_MODEL_PROVIDER_IDS, FAKE_REFRESH_MODEL_CALLS, strict=True)
+    ) == sorted(
+        (provider_id, "" if provider_id == "ollama-cloud" else f"{provider_id}-key")
+        for provider_id in refreshed
+    )
     assert state.runtime.models is registry
     assert registry.get("openrouter", "fresh-model").name == "Fresh Model"
     assert registry.get("secondary", "fresh-model").name == "Fresh Model"
@@ -548,16 +559,16 @@ async def test_manual_and_local_refreshes_preserve_each_others_complete_snapshot
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     first_started = asyncio.Event()
     release_first = asyncio.Event()
-    started: list[str] = []
 
-    async def refresh(provider, credential, target_resources, **kwargs):
-        started.append(provider.id)
+    async def refresh(
+        provider: Any, credential: str, **kwargs: Any
+    ) -> discovery.PreparedModelCatalog:
         if provider.id == "openrouter":
             first_started.set()
             await release_first.wait()
-        return await fake_refresh_models(provider, credential, target_resources, **kwargs)
+        return await fake_fetch_model_catalog(provider, credential, **kwargs)
 
-    monkeypatch.setattr(discovery, "refresh_models", refresh)
+    monkeypatch.setattr(discovery, "fetch_model_catalog", refresh)
     runtime = Runtime(Config(data_dir=data_dir), safe_startup_mode="test")
     runtime.start()
     runtime.storage.set_provider_connection_enabled("ollama:local", True)
@@ -573,11 +584,17 @@ async def test_manual_and_local_refreshes_preserve_each_others_complete_snapshot
             else rpc_result(state, "model.refresh_db", provider_id="ollama")
         )
         tasks.append(second)
-        await asyncio.sleep(0)
-        assert started == ["openrouter"]
+        await asyncio.wait_for(asyncio.shield(second), timeout=5)
+        assert not first.done()
+        models_dir = runtime.storage.layout.models
+        manifest = read_model_database_manifest(models_dir)
+        assert manifest is not None and set(manifest.catalogs) == {"ollama.json"}
+        assert runtime.models.get("ollama", "fresh-model").name == "Fresh Model"
+
         release_first.set()
-        await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
-        assert started == ["openrouter", "ollama"]
+        await asyncio.wait_for(first, timeout=5)
+        manifest = read_model_database_manifest(models_dir)
+        assert manifest is not None and set(manifest.catalogs) == {"ollama.json", "openrouter.json"}
         for provider_id in ("openrouter", "ollama"):
             assert (runtime.storage.layout.models / f"{provider_id}.json").is_file()
             assert runtime.models.get(provider_id, "fresh-model").name == "Fresh Model"
@@ -585,6 +602,70 @@ async def test_manual_and_local_refreshes_preserve_each_others_complete_snapshot
         release_first.set()
         await asyncio.gather(*tasks, return_exceptions=True)
         await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_target", ["runtime", "system"])
+async def test_slow_global_refresh_preserves_newer_observations_only_in_their_own_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_target: str
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    resources = tmp_path / "system-resources"
+    _serve_resources_from(state, resources)
+    state.runtime.providers.add(openrouter_provider())
+    state.runtime.providers.add(_api_key_provider("slow", "SLOW_API_KEY"))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("SLOW_API_KEY", "test-key")
+    first_fetched, slow_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    observations = iter(("Earlier", "Later"))
+    canonical_observations = iter(("Earlier", "Later"))
+
+    async def fetch(
+        provider: Any, credential: str, **kwargs: Any
+    ) -> discovery.PreparedModelCatalog:
+        result = await fake_fetch_model_catalog(provider, credential, **kwargs)
+        if provider.id == "openrouter":
+            result.model_name = next(observations)
+            first_fetched.set()
+        if provider.id == "slow":
+            slow_started.set()
+            await release.wait()
+        return result
+
+    async def canonical() -> str:
+        return next(canonical_observations)
+
+    async def project(marker: str, directory: Path, *_args: Any) -> JsonObject:
+        (directory / "models/models.json").write_text(
+            json.dumps({"models": {}, "marker": marker}), encoding="utf-8"
+        )
+        return {"model_count": 0}
+
+    monkeypatch.setattr(discovery, "fetch_model_catalog", fetch)
+    monkeypatch.setattr(_catalog_refresh, "_fetch_catalog_for_refresh", canonical)
+    monkeypatch.setattr(_catalog_refresh, "_refresh_canonical_layer_if_possible", project)
+    first = asyncio.create_task(state.runtime.refresh_model_database(target=first_target))
+    try:
+        async with asyncio.timeout(5):
+            await first_fetched.wait()
+            await slow_started.wait()
+            await state.runtime.refresh_model_database(provider_id="openrouter", target="runtime")
+        assert not first.done()
+        assert state.runtime.models.get("openrouter", "fresh-model").name == "Later"
+    finally:
+        release.set()
+        result = await first
+    runtime_dir = state.runtime.storage.layout.models
+    roots = [(runtime_dir, "Later")]
+    if first_target == "system":
+        roots.append((resources / "models", "Earlier"))
+        assert not result.get("errors")
+    for root, marker in roots:
+        provider_data = json.loads((root / "openrouter.json").read_text(encoding="utf-8"))
+        assert provider_data["models"]["fresh-model"]["name"] == marker
+        assert json.loads((root / "models.json").read_text(encoding="utf-8"))["marker"] == marker
+    assert state.runtime.models.get("openrouter", "fresh-model").name == "Later"
+    assert state.runtime.models.get("slow", "fresh-model").name == "Fresh Model"
 
 
 @pytest.mark.asyncio
@@ -745,11 +826,12 @@ async def test_provider_refresh_fetches_every_credentialed_catalog_connection(
     await rpc_result(state, "model.refresh_db", provider_id="openai")
 
     # The Connection without a credential is skipped; the others merge into one catalog.
-    assert FAKE_REFRESH_MODEL_CALLS == ["primary-key", "secondary-key"]
-    assert [kwargs["credential_connection"].id for kwargs in FAKE_REFRESH_MODEL_KWARGS] == [
-        "api-key",
-        "secondary",
-    ]
+    assert sorted(
+        (options["credential_connection"].id, credential)
+        for options, credential in zip(
+            FAKE_REFRESH_MODEL_KWARGS, FAKE_REFRESH_MODEL_CALLS, strict=True
+        )
+    ) == [("api-key", "primary-key"), ("secondary", "secondary-key")]
     assert state.runtime.models.get("openai", "fresh-model").name == "Fresh Model"
 
 
@@ -806,9 +888,9 @@ def _openai_with_failing_connections(
 
     attempts: dict[str, int] = {}
 
-    async def selective_refresh_models(
-        provider_config: Any, credential_value: str, resources_dir: Path, **kwargs: Any
-    ) -> JsonObject:
+    async def selective_fetch(
+        provider_config: Any, credential_value: str, **kwargs: Any
+    ) -> discovery.PreparedModelCatalog:
         connection_id = kwargs["credential_connection"].id
         if connection_id in failing:
             # Like discovery, probe through the shared transient-failure retry.
@@ -822,7 +904,7 @@ def _openai_with_failing_connections(
                 raise ModelDiscoveryError(
                     f"Model discovery failed for {connection_id}: {error}"
                 ) from error
-        return await fake_refresh_models(provider_config, credential_value, resources_dir, **kwargs)
+        return await fake_fetch_model_catalog(provider_config, credential_value, **kwargs)
 
     async def skip_backoff(_delay: float) -> None:
         return None
@@ -830,7 +912,7 @@ def _openai_with_failing_connections(
     monkeypatch.setenv("OPENAI_PRIMARY_KEY", "primary-key")
     monkeypatch.setenv("OPENAI_SECONDARY_KEY", "secondary-key")
     monkeypatch.delenv("OPENAI_MISSING_KEY", raising=False)
-    monkeypatch.setattr(discovery, "refresh_models", selective_refresh_models)
+    monkeypatch.setattr(discovery, "fetch_model_catalog", selective_fetch)
     monkeypatch.setattr("core.utils.retry._sleep", skip_backoff)
     state = make_state(tmp_path, StubAdapter())
     provider = _multi_connection_openai()
@@ -885,19 +967,19 @@ async def test_global_refresh_continues_when_one_provider_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def selective_refresh_models(
-        provider_config: Any, credential_value: str, resources_dir: Path, **kwargs: Any
-    ) -> JsonObject:
+    async def selective_fetch(
+        provider_config: Any, credential_value: str, **kwargs: Any
+    ) -> discovery.PreparedModelCatalog:
         if provider_config.id == "openrouter":
             raise ModelDiscoveryError("Model discovery failed for 'openrouter': 503")
-        return await fake_refresh_models(provider_config, credential_value, resources_dir, **kwargs)
+        return await fake_fetch_model_catalog(provider_config, credential_value, **kwargs)
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
     monkeypatch.setenv("SECONDARY_API_KEY", "secondary-key")
-    monkeypatch.setattr(discovery, "refresh_models", selective_refresh_models)
+    monkeypatch.setattr(discovery, "fetch_model_catalog", selective_fetch)
     state = make_state(tmp_path, StubAdapter())
     state.runtime.providers.add(openrouter_provider())
     state.runtime.providers.add(_api_key_provider("secondary", "SECONDARY_API_KEY"))
@@ -1062,18 +1144,16 @@ async def test_model_refresh_db_uses_oauth_token_getter_for_fresh_token(
             refreshed["getter_args"] = self.args
             return "fresh-runtime-token"
 
-    async def fake_refresh(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        assert isinstance(_args[1], StubOAuthTokenGetter)
-        refreshed["credential"] = await _args[1]()
-        refreshed["connection"] = _kwargs["credential_connection"]
-        return {
-            "provider_id": "github-copilot",
-            "model_count": 0,
-            "fetched_at": "2026-05-12T00:00:00+00:00",
-        }
+    async def fake_refresh(
+        provider: Any, credential: Any, **kwargs: Any
+    ) -> discovery.PreparedModelCatalog:
+        assert isinstance(credential, StubOAuthTokenGetter)
+        refreshed["credential"] = await credential()
+        refreshed["connection"] = kwargs["credential_connection"]
+        return await fake_fetch_model_catalog(provider, refreshed["credential"], **kwargs)
 
     monkeypatch.setattr("core.providers._catalog_refresh.OAuthTokenGetter", StubOAuthTokenGetter)
-    monkeypatch.setattr(discovery, "refresh_models", fake_refresh)
+    monkeypatch.setattr(discovery, "fetch_model_catalog", fake_refresh)
 
     await rpc_result(state, "model.refresh_db", provider_id="github-copilot")
 

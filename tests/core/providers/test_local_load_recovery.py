@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ import respx
 
 from core.chat._request_targets import RequestTargets
 from core.compaction._model_request import _reported_input_capacity
+from core.providers import lmstudio
 from core.providers._wire_profile_files import parse_wire_profile_file
 from core.providers.adapter import request_input_budget
 from core.providers.errors import ProviderError
@@ -173,8 +175,15 @@ async def test_ollama_reduces_only_when_the_complete_request_fits(kind: str) -> 
 @respx.mock
 @pytest.mark.asyncio
 async def test_lmstudio_checks_reduced_window_before_inference(
-    remembered: bool, measured: int, served: int
+    remembered: bool, measured: int, served: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    estimate = lmstudio.request_floor
+
+    def checked_estimate(*args: Any) -> int | None:
+        assert threading.current_thread().name.startswith("vbot-provider-request-body")
+        return estimate(*args)
+
+    monkeypatch.setattr(lmstudio, "request_floor", checked_estimate)
     adapter = LMStudioAdapter(LMSTUDIO_CONFIG, "", local_context_resolver=lambda _: 12288)
     if remembered:
         adapter.wire.remember_route(MODEL_ID, "load_window", 6144, setting=12288)

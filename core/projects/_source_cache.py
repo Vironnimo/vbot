@@ -80,11 +80,13 @@ class Snapshot:
         workspace: SnapshotWorkspace,
         temporary: TemporaryDirectory[str],
         *,
+        ssh_host: str,
         windows_target: bool,
         rule_sources_changed: Callable[[set[str]], bool],
     ) -> None:
         self.workspace = workspace
         self.temporary = temporary
+        self.ssh_host = ssh_host
         self.windows_target = windows_target
         self.rule_sources_changed = rule_sources_changed
 

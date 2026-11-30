@@ -9,6 +9,7 @@ canonical refresh, and shape verification.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -227,10 +228,16 @@ def test_provider_section_lookups_tolerate_unknown_models(
 
 @pytest.mark.asyncio
 async def test_canonical_refresh_writes_the_layer_and_seeds_overrides(
-    tmp_path: Path, catalog: ModelsDevCatalog
+    tmp_path: Path, catalog: ModelsDevCatalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     models_dir = tmp_path / "models"
+    event_loop_thread = threading.get_ident()
 
+    def project_on_worker(catalog: ModelsDevCatalog) -> dict[str, dict[str, Any]]:
+        assert threading.get_ident() != event_loop_thread
+        return project_canonical_models(catalog)
+
+    monkeypatch.setattr("core.models.models_dev.project_canonical_models", project_on_worker)
     result = await refresh_canonical_layer(tmp_path, catalog=catalog)
 
     canonical = json.loads((models_dir / "models.json").read_text(encoding="utf-8"))

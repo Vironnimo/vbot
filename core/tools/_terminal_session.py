@@ -52,6 +52,7 @@ from ._terminal_state import (
     _validate_dimensions,
 )
 from ._terminal_waits import TerminalWaits
+from ._terminal_workers import TerminalWorkers, lifecycle_workers
 from ._terminal_writing import TerminalWriting
 from .process_tree import TREE_POLL_SECONDS, ProcessTree
 
@@ -103,6 +104,7 @@ class TerminalSession:
         self._launch = launch
         # The prompt and folder an integrated shell reports (Permission Rules).
         self.shell_state = ShellState(str(launch.cwd)) if launch.shell is not None else None
+        self._workers = TerminalWorkers()
         self._adapter = adapter
         self._services = services
         self._lock = asyncio.Lock()
@@ -160,6 +162,7 @@ class TerminalSession:
         self._writing = TerminalWriting(
             terminal_id,
             adapter=adapter,
+            workers=self._workers,
             output=self._output,
             notices=self._notices,
             waits=self._waits,
@@ -258,7 +261,7 @@ class TerminalSession:
         if self._termination_pending or not self.finished:
             self._termination_pending = True
             try:
-                await asyncio.to_thread(self._kill_tree)
+                await lifecycle_workers.for_owner(self).run(self._kill_tree)
             except RemoteStopError as error:
                 raise TerminalManagerError(
                     f"Could not stop terminal {self.terminal_id}: {error}."
@@ -270,16 +273,23 @@ class TerminalSession:
                 ) from error
             self._termination_pending = False
             self._tree_killed.set()
-        await asyncio.to_thread(self._adapter.close)
+        await lifecycle_workers.for_owner(self).run(self._adapter.close)
+        self._workers.close()
         reader = self._reader_task
         if reader is not None and reader is not asyncio.current_task() and not reader.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(reader), timeout=5)
-            except TimeoutError:
+            _, pending = await asyncio.wait({reader}, timeout=5)
+            if pending:
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
         if not self.finished:
             await self._mark_finished()
+
+    async def shutdown(self) -> None:
+        """Leave remote PTYs to their Desktop and stop local trees off the Event Loop."""
+        if isinstance(self._adapter, RemoteTerminalAdapter):
+            self.stop_now()
+        else:
+            await self.terminate(suppress_attention=True)
 
     def stop_now(self) -> bool:
         """Synchronously stop the process for Runtime shutdown; False if the tree survived."""
@@ -289,6 +299,7 @@ class TerminalSession:
             # Runtime shutdown runs synchronously on its own Event Loop. The
             # Desktop owns these processes and detects a new server instance.
             self._adapter.detach()
+            self._workers.close()
             for pending in self.pending_tasks():
                 self._cancel_task(pending)
             self._finish_files()
@@ -301,6 +312,7 @@ class TerminalSession:
                 return False
             self._termination_pending = False
         self._adapter.close()
+        self._workers.close()
         for task in (
             self._reader_task,
             self._settle_task,
@@ -318,9 +330,12 @@ class TerminalSession:
             return
         terminal_backend.terminate_process_tree(self._adapter, targets=self._termination_targets)
 
-    def program_runs(self, program: str) -> bool:
+    async def program_runs(self, program: str) -> bool:
         """Probe the program on the computer that owns this Terminal's PTY."""
-        return self._services.program_probe(self.pid, program)
+        try:
+            return await self._workers.query(self._services.program_probe, self.pid, program)
+        except EOFError:
+            return False
 
     def pending_tasks(self) -> list[asyncio.Task[Any]]:
         """Background tasks to await after ``stop_now``."""
@@ -341,6 +356,7 @@ class TerminalSession:
 
     def release(self) -> None:
         """Drop a finished Session's retained resources when it leaves the catalog."""
+        self._workers.close()
         self._notices.cancel()
         self._cancel_task(self._output.redraw_task)
         self._finish_files()
@@ -365,7 +381,7 @@ class TerminalSession:
         """Whether the Session's process has ended; False while that is unknown."""
         key = (self.terminal_id, "end_check")
         try:
-            ended = not await asyncio.to_thread(self._adapter.is_alive)
+            ended = not await self._workers.query(self._adapter.is_alive)
         except Exception:
             if _CONDITIONS.started(key):
                 _LOGGER.warning(
@@ -547,7 +563,7 @@ class TerminalSession:
 
     async def _resize_screen(self, columns: int, rows: int, *, restart_quiet: bool = False) -> None:
         """Resize the PTY and the screen to new dimensions; the lock is held."""
-        await asyncio.to_thread(self._adapter.resize, rows, columns)
+        await self._workers.query(self._adapter.resize, rows, columns)
         self._output.resizes.append((self._output.log.size, columns, rows))
         try:
             await self._output.screen.resize(columns, rows)
@@ -642,9 +658,7 @@ class TerminalSession:
         """
         ended = False
         try:
-            await self._output.read(
-                self._adapter, self._services.reader_executor, self._render_output
-            )
+            await self._output.read(self._adapter, self._workers, self._render_output)
             await self._await_end()
             ended = True
         except asyncio.CancelledError:
@@ -852,7 +866,7 @@ class TerminalSession:
             return None
         key = (self.terminal_id, "process_sample")
         try:
-            facts = await asyncio.to_thread(tree.facts)
+            facts = await self._workers.query(tree.facts)
         except Exception:
             if _CONDITIONS.started(key):
                 _LOGGER.warning(
@@ -914,6 +928,7 @@ class TerminalSession:
                 return
             self._termination_pending = False
             self._tree_killed.set()
+        self._workers.close()
         self._cancel_task(self._settle_task)
         self._cancel_task(self._sample_task)
         if self._output.failure is not None and self._output.redrawable() and not self.finished:
@@ -923,7 +938,9 @@ class TerminalSession:
                 return
             self.finished_at = self.finished_at or _utc_now()
             try:
-                self.exit_code = await asyncio.to_thread(self._adapter.exit_code)
+                self.exit_code = await lifecycle_workers.for_owner(self).run(
+                    self._adapter.exit_code
+                )
             except Exception:
                 # Failure to read the code cannot undo confirmation that the process ended.
                 _LOGGER.warning(
@@ -931,7 +948,7 @@ class TerminalSession:
                 )
             # Release the terminal (on Windows also its console host and reader thread).
             with contextlib.suppress(OSError):
-                await asyncio.to_thread(self._adapter.close)
+                await lifecycle_workers.for_owner(self).run(self._adapter.close)
             error = self._output.read_failure
             self._activity.finish(error=error is not None)
             try:

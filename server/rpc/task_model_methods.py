@@ -214,7 +214,7 @@ async def _task_model_patch_options(state: Any, params: JsonObject) -> JsonObjec
     return {"model_tasks": model_tasks}
 
 
-def _local_speech_setup_restart(state: Any, params: JsonObject) -> JsonObject:
+async def _local_speech_setup_restart(state: Any, params: JsonObject) -> JsonObject:
     """Restart the server once a development checkout's STT packages need it."""
     try:
         setup = state.runtime.speech.local_setup_for(
@@ -222,7 +222,7 @@ def _local_speech_setup_restart(state: Any, params: JsonObject) -> JsonObject:
         )
     except ValueError as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
-    if setup.status()["state"] != "restart_required":
+    if (await setup.read_status())["state"] != "restart_required":
         return {"state": "failed", "error": "setup_not_finished"}
     if state.request_restart is None:
         return {"state": "failed", "error": "restart_unavailable"}
@@ -238,12 +238,12 @@ def _local_speech_setup_restart(state: Any, params: JsonObject) -> JsonObject:
     return {"state": "restarting"}
 
 
-def _speech_prepare_transcription(state: Any, params: JsonObject) -> JsonObject:
+async def _speech_prepare_transcription(state: Any, params: JsonObject) -> JsonObject:
     """Start loading the bound local STT model because a transcription is coming."""
     _reject_unsupported(
         params, rpc_request_fields("speech.prepare_transcription"), "speech.prepare_transcription"
     )
-    return {"state": state.runtime.speech.prepare_transcription()}
+    return {"state": await state.runtime.speech.prepare_transcription()}
 
 
 def _local_speech_memory_status(state: Any, params: JsonObject) -> JsonObject:
@@ -294,16 +294,16 @@ def _local_setup(state: Any, params: JsonObject, method: str) -> Any:
     return setup
 
 
-def _local_setup_status(state: Any, params: JsonObject) -> JsonObject:
+async def _local_setup_status(state: Any, params: JsonObject) -> JsonObject:
     """Installation state of one local target's engine, for any local task."""
     setup = _local_setup(state, params, "task_model.local_setup_status")
-    return {**setup.status(), "restart_available": state.request_restart is not None}
+    return {**await setup.read_status(), "restart_available": state.request_restart is not None}
 
 
-def _local_setup_install(state: Any, params: JsonObject) -> JsonObject:
+async def _local_setup_install(state: Any, params: JsonObject) -> JsonObject:
     """Start (or join) the fixed installation of one local target's engine."""
     setup = _local_setup(state, params, "task_model.local_setup_install")
-    return {**setup.install(), "restart_available": state.request_restart is not None}
+    return {**await setup.install(), "restart_available": state.request_restart is not None}
 
 
 async def _local_setup_cancel(state: Any, params: JsonObject) -> JsonObject:

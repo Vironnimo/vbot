@@ -22,7 +22,7 @@ from core.model_tasks.artifacts import (
     write_generated_media_artifact,
 )
 from core.model_tasks.constants import TASK_VIDEO_GENERATION
-from core.model_tasks.image import load_image_inputs
+from core.model_tasks.image import load_image_inputs_async
 from core.model_tasks.image_profile import (
     match_choice,
     missing_choice_message,
@@ -375,11 +375,13 @@ class VideoService:
         directory = (
             await prepare_guarded_output_dir(output_dir, before_output_write)
             if before_output_write is not None
-            else await persist_artifacts(ensure_output_dir, output_dir)
+            else await persist_artifacts(
+                ensure_output_dir, output_dir, resource=Path(output_dir).absolute()
+            )
         )
         receipt: tuple[str, VideoDelivery, Path] | None = None
         if delivery is not None and self.recovery is not None and before_output_write is not None:
-            directory = await persist_artifacts(directory.resolve)
+            directory = await persist_artifacts(directory.resolve, resource=directory.absolute())
             receipt = (new_id("vid"), delivery, directory)
         result = await self.generate(
             prompt,
@@ -450,7 +452,7 @@ class VideoService:
             for frame_type in FRAME_IMAGE_TYPES
             if frame_type in frame_paths
         ]
-        images = await asyncio.to_thread(load_image_inputs, [path for _, path in ordered])
+        images = await load_image_inputs_async([path for _, path in ordered])
         return tuple(
             (frame_type, image) for (frame_type, _), image in zip(ordered, images, strict=True)
         )

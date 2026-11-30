@@ -81,12 +81,12 @@ async def test_tools_stay_registered_but_unoffered_and_refused_until_a_token_is_
     _, tools = load(settings)
 
     assert {tools.get(name).name for name in HA_TOOL_NAMES} == set(HA_TOOL_NAMES)
-    assert {d["name"] for d in tools.provider_definitions()}.isdisjoint(HA_TOOL_NAMES)
+    assert {d["name"] for d in await tools.provider_definitions_async()}.isdisjoint(HA_TOOL_NAMES)
     assert_failure_envelope(await dispatch(tools, HA_LIST_ENTITIES_NAME, {}), "tool_not_ready")
 
     settings.credentials["HASS_TOKEN"] = TOKEN
 
-    assert set(HA_TOOL_NAMES) <= {d["name"] for d in tools.provider_definitions()}
+    assert set(HA_TOOL_NAMES) <= {d["name"] for d in await tools.provider_definitions_async()}
 
 
 def test_provider_schemas_are_open_and_leave_identifier_grammar_to_the_tools() -> None:

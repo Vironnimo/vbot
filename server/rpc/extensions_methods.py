@@ -3,24 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from functools import cache, partial
+from contextlib import suppress
 from typing import Any
 
 from core.chat import latest_session_context_usage
 from core.extensions import ExtensionRecord, ExtensionRegistrationIdentity, SettingsFieldDeclaration
 from core.extensions.operations import ExtensionOperationError
 from core.runs import Run
+from core.tools._tool_readiness import tool_is_ready_async
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server.events import (
     RESOURCE_KIND_COMMANDS,
     RESOURCE_KIND_DATA_STORE,
     RESOURCE_KIND_EXTENSIONS,
     RESOURCE_KIND_SKILLS,
 )
-from server.file_delivery import FILE_PREVIEW_WORKERS
-from server.rpc._mutations import serialized_mutation, serialized_read
+from server.rpc._mutations import mutation_revision, serialized_mutation, state_read_lock
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -38,6 +37,7 @@ _LOGGER = get_logger("server.rpc.extensions")
 # capability checks); the Session read itself runs on the Session database's pool.
 _HISTORY_WORKERS = BoundedWorkerPool(name="extension-history", max_workers=2)
 _SETTINGS_WORKERS = BoundedWorkerPool(name="extension-settings", max_workers=2)
+PAGE_CATALOG_WORKERS = OwnerWorkerPools[int](name="extension-pages", max_workers=2)
 
 
 async def _list_extensions(state: Any, params: JsonObject) -> JsonObject:
@@ -68,15 +68,22 @@ async def _reload_extensions(state: Any, params: JsonObject) -> JsonObject:
     """
     _reject_unsupported(params, rpc_request_fields("extensions.reload"), "extensions.reload")
     try:
-        await state.runtime.reload_extensions()
-        payload = await _extensions_payload(state)
+        await _SERIALIZED_RELOAD(state, params)
+        return await _extensions_payload(state)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+
+
+async def _publish_reload(state: Any, params: JsonObject) -> JsonObject:
+    await state.runtime.reload_extensions()
     # The rebuild also rescans the Skill layer, including Extension Skill folders.
     publish_resource_changed(state, RESOURCE_KIND_COMMANDS)
     publish_resource_changed(state, RESOURCE_KIND_EXTENSIONS)
     publish_resource_changed(state, RESOURCE_KIND_SKILLS)
-    return payload
+    return {}
+
+
+_SERIALIZED_RELOAD = serialized_mutation(_publish_reload, lock_attribute="_settings_mutation_lock")
 
 
 async def _extensions_payload(state: Any) -> JsonObject:
@@ -86,20 +93,55 @@ async def _extensions_payload(state: Any) -> JsonObject:
     writes it, entries without a record and the saved ``disabled`` order included,
     so a writer can change one entry and send the section it read as ``base``.
     """
-    settings = await _SETTINGS_WORKERS.run(state.runtime.storage.load_extensions_settings)
-    registry = state.runtime.extensions
-    if registry is not None:
-        await FILE_PREVIEW_WORKERS.run(registry.page_declarations)
-        # A concurrent reload has its own load-time availability snapshot. This
-        # payload also follows a successful reload mutation, so a replacement
-        # must not turn that committed change into a reported failure.
+    while True:
         registry = state.runtime.extensions
-    config_map = settings["config"]
-    records = registry.records() if registry is not None else []
-    return {
-        "extensions": [_extension_response(record, config_map, state) for record in records],
-        "settings": settings,
-    }
+        revision = mutation_revision(state, "_settings_mutation_lock")
+        if registry is not None:
+            # Page diagnostics depend on filesystem I/O, independent of Settings.
+            await PAGE_CATALOG_WORKERS.for_owner(id(registry)).run(registry.page_declarations)
+        async with state_read_lock(state, "_settings_mutation_lock"):
+            settings = await _SETTINGS_WORKERS.run(state.runtime.storage.load_extensions_settings)
+            if state.runtime.extensions is not registry or revision != mutation_revision(
+                state, "_settings_mutation_lock"
+            ):
+                continue
+            records = registry.records() if registry is not None else []
+            rows = [_extension_response(record, settings["config"], state) for record in records]
+            readiness = []
+            for record, row in zip(records, rows, strict=True):
+                required = (
+                    [tool.name for tool in record.declarations.tools]
+                    if record.status == "loaded"
+                    else []
+                )
+                visible = [item["name"] for item in row["capabilities"]["tools"]]
+                tools = {}
+                for name in dict.fromkeys((*required, *visible)):
+                    # A declared Tool may have been skipped on a name collision.
+                    with suppress(Exception):
+                        tool = state.runtime.tools.get(name)
+                        if tool.extension == record.name:
+                            tools[name] = tool
+                if required or visible:
+                    readiness.append((row, required, tools))
+        # The registry, its Tools, command ownership and secret indicators were
+        # captured together. Only their potentially blocking live predicates remain.
+        await asyncio.gather(
+            *(_fill_readiness(row, required, tools) for row, required, tools in readiness)
+        )
+        async with state_read_lock(state, "_settings_mutation_lock"):
+            if state.runtime.extensions is registry and revision == mutation_revision(
+                state, "_settings_mutation_lock"
+            ):
+                return {"extensions": rows, "settings": settings}
+
+
+async def _fill_readiness(row: JsonObject, required: list[str], tools: dict[str, Any]) -> None:
+    checks = await asyncio.gather(*(tool_is_ready_async(tool) for tool in tools.values()))
+    ready = dict(zip(tools, checks, strict=True))
+    for item in row["capabilities"]["tools"]:
+        item["ready"] = ready.get(item["name"], False)
+    row["ready_state"] = "ready" if all(ready.get(name, False) for name in required) else "waiting"
 
 
 def _extension_response(
@@ -108,7 +150,6 @@ def _extension_response(
     state: Any,
 ) -> JsonObject:
     manifest = record.manifest
-    ready = cache(partial(_tool_is_ready, state))
     return {
         "name": record.name,
         "status": record.status,
@@ -124,8 +165,8 @@ def _extension_response(
         "api_version": manifest.api_version if manifest is not None else None,
         "config": config_map.get(record.name, {}),
         "settings_schema": _settings_schema_response(record, state),
-        "capabilities": _extension_capabilities(record, state, ready),
-        "ready_state": _extension_ready_state(record, ready),
+        "capabilities": _extension_capabilities(record, state),
+        "ready_state": "ready",
     }
 
 
@@ -169,9 +210,7 @@ def _credential_is_set(state: Any, env_key: str) -> bool:
     return resolved.strip() != ""
 
 
-def _extension_capabilities(
-    record: ExtensionRecord, state: Any, ready: Callable[[str], bool]
-) -> JsonObject:
+def _extension_capabilities(record: ExtensionRecord, state: Any) -> JsonObject:
     """Summarize what a loaded extension contributed (empty for failed/disabled).
 
     Each declared tool becomes ``{"name", "ready"}``: the declared name is looked
@@ -191,7 +230,7 @@ def _extension_capabilities(
         "hooks": {
             event: len(handlers) for event, handlers in declarations.hooks.items() if handlers
         },
-        "tools": [{"name": name, "ready": ready(name)} for name in tool_names],
+        "tools": [{"name": name} for name in tool_names],
         "commands": [
             {
                 "name": declaration.name,
@@ -218,39 +257,6 @@ def _command_is_registered(
     command_name: str,
 ) -> bool:
     return bool(state.command_dispatcher.extension_command_owner(command_name) == extension_name)
-
-
-def _tool_is_ready(state: Any, tool_name: str) -> bool:
-    """Re-evaluate a declared tool's live readiness through the runtime registry.
-
-    An unregistered name (skipped on a collision) is not ready — it is offered
-    nowhere.
-    """
-    from core.tools import tool_is_ready as tool_readiness
-
-    try:
-        tool = state.runtime.tools.get(tool_name)
-    except Exception:
-        return False
-    return tool_readiness(tool)
-
-
-def _extension_ready_state(record: ExtensionRecord, ready: Callable[[str], bool]) -> str:
-    """Return the derived, display-only extension readiness state.
-
-    ``"waiting"`` when the record is ``loaded``, declares at least one tool, and
-    at least one declared tool is not ready (e.g. its credential is unset);
-    ``"ready"`` otherwise (including a loaded record with no tools). Not a stored
-    state — purely computed from per-tool readiness for the Extensions tab.
-    """
-    if record.status != "loaded":
-        return "ready"
-    tools = record.declarations.tools
-    if not tools:
-        return "ready"
-    if any(not ready(declaration.name) for declaration in tools):
-        return "waiting"
-    return "ready"
 
 
 async def _set_extension_secret(state: Any, params: JsonObject) -> JsonObject:
@@ -364,7 +370,9 @@ async def _extension_pages(state: Any, params: JsonObject) -> JsonObject:
     if registry is None:
         return {"pages": []}
     try:
-        pages = await FILE_PREVIEW_WORKERS.run(_page_projection, registry, state.file_delivery)
+        pages = await PAGE_CATALOG_WORKERS.for_owner(id(registry)).run(
+            _page_projection, registry, state.file_delivery
+        )
         return {"pages": pages}
     except (OSError, ValueError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
@@ -897,9 +905,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
 
     return {
         **presentation_handlers(),
-        "extensions.list": serialized_read(
-            _list_extensions, lock_attribute="_settings_mutation_lock"
-        ),
+        "extensions.list": _list_extensions,
         "extensions.operation": _extension_operation,
         "extensions.page_history": _extension_page_history,
         "extensions.page_session": _extension_page_session,
@@ -912,9 +918,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "extensions.page_cancel_tool": _extension_page_cancel_tool,
         "extensions.pages": _extension_pages,
         "extensions.requests": _extension_requests,
-        "extensions.reload": serialized_mutation(
-            _reload_extensions, lock_attribute="_settings_mutation_lock"
-        ),
+        "extensions.reload": _reload_extensions,
         "extensions.set_secret": serialized_mutation(
             _set_extension_secret, lock_attribute="_settings_mutation_lock"
         ),

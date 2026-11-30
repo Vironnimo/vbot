@@ -758,6 +758,44 @@ def test_a_slow_connection_close_keeps_other_databases_available(tmp_path: Path)
     assert not has_live_connection(path)
 
 
+@pytest.mark.parametrize("fail_open", [False, True])
+def test_pending_open_reserves_only_its_file(tmp_path: Path, fail_open: bool) -> None:
+    entered, release = threading.Event(), threading.Event()
+    path = tmp_path / "opening.db"
+    other = tmp_path / "independent.db"
+
+    class SlowOpen(sqlite3.Connection):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            entered.set()
+            assert release.wait(5)
+            if fail_open:
+                raise sqlite3.OperationalError("failed to open")
+            super().__init__(*args, **kwargs)
+
+    def check_independent_open() -> None:
+        with closing(connections_module.connect_tracked(other)):
+            assert has_live_connection(path)
+            assert has_live_connection(other)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        opening = pool.submit(
+            connections_module.connect_tracked, path, factory=SlowOpen, check_same_thread=False
+        )
+        try:
+            assert entered.wait(5)
+            pool.submit(check_independent_open).result(timeout=1)
+        finally:
+            release.set()
+        if fail_open:
+            with pytest.raises(sqlite3.OperationalError, match="failed to open"):
+                opening.result(timeout=5)
+        else:
+            with closing(opening.result(timeout=5)):
+                assert has_live_connection(path)
+    assert not has_live_connection(path)
+    assert not has_live_connection(other)
+
+
 @pytest.mark.parametrize("phase", ["opening", "closing"])
 def test_close_waits_for_reader_connection_io(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, phase: str
@@ -858,6 +896,40 @@ async def test_async_work_runs_on_the_database_worker_pool(data_dir: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_writer_can_commit_with_every_read_worker_in_use(wal_database: Database) -> None:
+    database = wal_database
+    all_reading = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    count_lock = threading.Lock()
+    count = 0
+    readers = 8  # The supported number of concurrent reader transactions.
+
+    def hold_reader(connection: sqlite3.Connection) -> int:
+        nonlocal count
+        assert connection.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0
+        with count_lock:
+            count += 1
+            if count == readers:
+                loop.call_soon_threadsafe(all_reading.set)
+        assert release.wait(5)
+        return int(connection.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
+
+    pending = [asyncio.create_task(database.read_async(hold_reader)) for _ in range(readers)]
+    try:
+        async with asyncio.timeout(2):
+            await all_reading.wait()
+            await database.write_async(
+                lambda connection: connection.execute("INSERT INTO notes (body) VALUES ('new')")
+            )
+    finally:
+        release.set()
+        snapshots = await asyncio.gather(*pending)
+    assert snapshots == [0] * readers
+    assert note_bodies(database) == ["new"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["run", "read", "write"])
 async def test_async_admission_keeps_the_loop_running_during_a_write(
     data_dir: Path, operation: str
@@ -874,6 +946,11 @@ async def test_async_admission_keeps_the_loop_running_during_a_write(
     writer = asyncio.create_task(database.write_async(hold_write))
     try:
         await asyncio.wait_for(asyncio.wrap_future(started), timeout=10)
+        if operation == "write":
+            with pytest.raises(DatabaseUnavailableError, match="admission"):
+                await database.write_async(
+                    lambda _conn: pytest.fail("an expired writer must never run"), patience_s=0
+                )
         # No clock threshold: the callback can run only once admission yields.
         # A regression blocks the loop until the writer's bounded wait fails.
         asyncio.get_running_loop().call_soon(release.set)

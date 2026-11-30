@@ -26,11 +26,16 @@ rows reject, or an unreadable declared relation is
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
 import sqlite3
+import threading
+import time
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +80,7 @@ from core.database.spec import (
     DatabaseSpec,
     canonical_data_dir,
 )
+from core.performance.performance import measure
 from core.utils.file_status import exists_strict
 from core.utils.timestamps import utc_now_timestamp
 from core.utils.version import detect_vbot_version
@@ -89,9 +95,47 @@ IO_WORKERS = 8
 SYNCHRONOUS_OVERRIDE: Synchronous | None = None
 
 
-def database_worker_pool(spec: DatabaseSpec) -> BoundedWorkerPool:
-    """The bounded worker pool of one database, named after it."""
-    return BoundedWorkerPool(name=f"db-{spec.name}", max_workers=IO_WORKERS)
+class DatabaseWorkers:
+    """Keep reads and general work off the one transaction writer's thread."""
+
+    def __init__(self, spec: DatabaseSpec) -> None:
+        self._name = spec.name
+        self.general = BoundedWorkerPool(name=f"db-{spec.name}", max_workers=IO_WORKERS)
+        self._writer = BoundedWorkerPool(name=f"db-{spec.name}-writer", max_workers=1)
+        self._lock = threading.Lock()
+        self._writes: deque[Future[None]] = deque()
+
+    async def write[T](self, operation: Callable[[float], T], *, patience_s: float) -> T:
+        # One FIFO across all calling loops, just like the one physical writer.
+        # Waiting jobs can leave without submitting anything to the executor.
+        deadline = time.monotonic() + patience_s
+        turn: Future[None] = Future()
+        with self._lock:
+            self._writes.append(turn)
+            if len(self._writes) == 1:
+                turn.set_result(None)
+        try:
+            if not turn.done():
+                with measure(f"sqlite.{self._name}.writer_queue", track="sqlite"):
+                    ready = asyncio.wrap_future(turn)
+                    done, _ = await asyncio.wait(
+                        (ready,), timeout=max(0, deadline - time.monotonic())
+                    )
+                    if not done:
+                        raise DatabaseUnavailableError(
+                            f"{self._name} writer admission stayed busy for {patience_s:g}s"
+                        )
+            return await self._writer.run(operation, max(0.0, deadline - time.monotonic()))
+        finally:
+            with self._lock:
+                was_first = self._writes[0] is turn
+                self._writes.remove(turn)
+                if was_first and self._writes:
+                    self._writes[0].set_result(None)
+
+    def close(self) -> None:
+        self.general.shutdown(wait=False)
+        self._writer.shutdown(wait=False)
 
 
 class _ProjectionMismatchError(Exception):
@@ -104,14 +148,14 @@ class _ProjectionMismatchError(Exception):
 
 
 class Database:
-    """One open database: serialized writes, pooled reads, and its own worker pool.
+    """One open database with serialized writes and pooled reads.
 
     ``read()`` and ``write()`` block the calling thread; ``read_async``,
     ``write_async`` and ``run_async`` run blocking work on this database's
-    bounded worker pool instead of the Event Loop's shared executor. A
+    workers. The serialized writer has a dedicated thread. A
     disposable database's :class:`~core.database.disposable.DisposableDatabase`
-    lends its pool to every handle it opens, so the pool outlives rebuilds; a
-    handle shuts down only a pool it created.
+    lends its workers to every handle it opens, so they outlive rebuilds. A
+    handle shuts down only workers it created.
     """
 
     def __init__(
@@ -121,7 +165,7 @@ class Database:
         *,
         database_id: str,
         data_dir: Path | None,
-        workers: BoundedWorkerPool | None = None,
+        workers: DatabaseWorkers | None = None,
         restore_id: str | None = None,
     ) -> None:
         self.spec = spec
@@ -130,7 +174,7 @@ class Database:
         self._data_dir = data_dir
         self._restore_id = restore_id
         self._owns_workers = workers is None
-        self._workers = database_worker_pool(spec) if workers is None else workers
+        self._workers = DatabaseWorkers(spec) if workers is None else workers
         self._held = spec.snapshot_capture == HELD_CAPTURE
 
     @property
@@ -210,7 +254,7 @@ class Database:
         if self.is_closed():
             raise DatabaseUnavailableError(f"{self.name} is closed")
         try:
-            return await self._workers.run(function, *arguments, **keyword_arguments)
+            return await self._workers.general.run(function, *arguments, **keyword_arguments)
         except RuntimeError as exc:
             if self.is_closed():
                 raise DatabaseUnavailableError(f"{self.name} is closed") from exc
@@ -231,7 +275,17 @@ class Database:
         *,
         patience_s: float = WRITE_PATIENCE_S,
     ) -> Result:
-        return await self.run_async(self.write, operation, patience_s=patience_s)
+        if self.is_closed():
+            raise DatabaseUnavailableError(f"{self.name} is closed")
+        try:
+            return await self._workers.write(
+                lambda remaining: self.write(operation, patience_s=remaining),
+                patience_s=patience_s,
+            )
+        except RuntimeError as exc:
+            if self.is_closed():
+                raise DatabaseUnavailableError(f"{self.name} is closed") from exc
+            raise
 
     def backup(self, destination: Path, *, cancelled: Callable[[], bool] | None = None) -> bool:
         """Write one consistent standalone copy; ``False`` when ``cancelled`` stopped it.
@@ -284,7 +338,7 @@ class Database:
         """Stop admission and close idle connections; active readers close on return."""
         self._runtime.close()
         if self._owns_workers:
-            self._workers.shutdown(wait=False)
+            self._workers.close()
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +465,7 @@ def _bootstrap_canonical(spec: DatabaseSpec, data_dir: Path) -> Database:
     return database
 
 
-def _open_disposable(spec: DatabaseSpec, *, workers: BoundedWorkerPool | None = None) -> Database:
+def _open_disposable(spec: DatabaseSpec, *, workers: DatabaseWorkers | None = None) -> Database:
     for attempt in range(2):
         if not _has_content(spec.path):
             _discard(spec)
@@ -556,7 +610,7 @@ def _open_existing(
     *,
     expected_database_id: str | None,
     data_dir: Path | None,
-    workers: BoundedWorkerPool | None = None,
+    workers: DatabaseWorkers | None = None,
     restore_id: str | None = None,
 ) -> Database:
     runtime = ConnectionRuntime(

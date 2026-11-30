@@ -227,7 +227,7 @@ async def test_artifact_batch_settles_on_cancel_and_waiting_preflight_is_not_bil
 ) -> None:
     service = ImageService(_MissingModelTasks(), cast(Any, object()))
     pool = BoundedWorkerPool(name="test-artifacts", max_workers=1)
-    monkeypatch.setattr(artifact_module, "_PERSISTENCE_WORKERS", pool)
+    monkeypatch.setattr(artifact_module._PERSISTENCE_WORKERS, "for_owner", lambda _resource: pool)
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
     release = threading.Event()

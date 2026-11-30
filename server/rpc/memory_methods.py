@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
+from core.agents import AgentNotFoundError
 from core.external_history import ExternalHistory, ExternalHistoryError
 from core.external_history.history import memory_entries
 from core.memory import (
@@ -19,29 +23,40 @@ from core.memory import (
     MemoryWriter,
 )
 from core.memory._file_backend import memory_source_path
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 from server.events import RESOURCE_KIND_MEMORIES
 from server.extension_services import is_extension_service_call
 from server.rpc._mutations import MutationHandler, serialized_mutation
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
-from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
+from server.rpc.errors import (
+    RPC_ERROR_AGENT_NOT_FOUND,
+    RPC_ERROR_INVALID_REQUEST,
+    RPC_ERROR_PROJECT_NOT_FOUND,
+    RpcError,
+)
 from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
 
 JsonObject = dict[str, Any]
 _MEMORY_SCOPES: tuple[MemoryScope, ...] = ("agent", "user")
 # Memory files are read and rewritten here, never on the Event Loop.
-_MEMORY_RPC_WORKERS = BoundedWorkerPool(name="memory-rpc", max_workers=2)
+_MEMORY_RPC_WORKERS = OwnerWorkerPools[Path | tuple[int, str]](name="memory-rpc", max_workers=2)
+_PROJECT_WRITES: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, int, str], asyncio.Lock] = (
+    WeakValueDictionary()
+)
+_MEMORY_READS = OwnerWorkerPools[Path](name="memory-read", max_workers=1)
 
 
 @dataclass(frozen=True)
 class _MemoryOwner:
     workspace: Path
+    workers: BoundedWorkerPool = field(compare=False, repr=False)
     agent_id: str | None = None
     project_id: str | None = None
     actor: str = "rpc"
+    identity: str | tuple[int, int] | None = None
     expected_incarnation: str | None = None
 
     @property
@@ -65,6 +80,12 @@ def _guard_memory_mutation(handler: MutationHandler) -> MutationHandler:
     mutate = serialized_mutation(handler, lock_attribute="_memory_mutation_lock")
 
     async def guarded(state: Any, params: JsonObject) -> JsonObject:
+        if "project_id" in params and "agent_id" not in params:
+            project_id = _required_string(params, "project_id")
+            key = (asyncio.get_running_loop(), id(state.runtime.projects), project_id)
+            lock = _PROJECT_WRITES.setdefault(key, asyncio.Lock())
+            async with lock:
+                return await settle_before_cancelling(handler(state, params))
         # Resolve the Workspace only after admission, and keep it attached to
         # its Agent through the write and publication even if the caller cancels.
         async with _agent_reference_lock(state):
@@ -75,11 +96,8 @@ def _guard_memory_mutation(handler: MutationHandler) -> MutationHandler:
 
 async def _list_memories(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.list"), "memory.list")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
-        return await _MEMORY_RPC_WORKERS.run(
-            _operate, state, owner, partial(_memory_response, state, owner)
-        )
+    async with _read_owner(state, params) as owner:
+        return await _MEMORY_READS.for_owner(owner.workspace).run(_memory_response, state, owner)
 
 
 @_guard_memory_mutation
@@ -115,8 +133,7 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
     ):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_digest must be a SHA-256 digest.")
 
-    def import_entries() -> JsonObject:
-        document = ExternalHistory().read_memory(source, path)
+    def import_entries(document: JsonObject) -> JsonObject:
         if expected_digest is not None and document["digest"] != expected_digest:
             raise RpcError(
                 "external_memory_changed",
@@ -152,7 +169,11 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
         }
 
     try:
-        result: JsonObject = await _MEMORY_RPC_WORKERS.run(_operate, state, owner, import_entries)
+        workers = owner.workers
+        document = await workers.run(ExternalHistory().read_memory, source, path)
+        result: JsonObject = await workers.run(
+            _operate, state, owner, partial(import_entries, document)
+        )
     except ExternalHistoryError as exc:
         raise RpcError("external_history_error", str(exc)) from exc
     except Exception as exc:
@@ -214,10 +235,10 @@ async def _remove_memory(state: Any, params: JsonObject) -> JsonObject:
 async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.history"), "memory.history")
     limit = _optional_positive_int(params, "limit")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
+    async with _read_owner(state, params) as owner:
         scope = _memory_scope(params, owner) if params.get("scope") is not None else None
-        revisions = await _MEMORY_RPC_WORKERS.run(
+        # History services may journal an external file edit while reading it.
+        revisions = await _MEMORY_READS.for_owner(owner.workspace).run(
             _operate,
             state,
             owner,
@@ -236,9 +257,8 @@ async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
 async def _memory_show(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.show"), "memory.show")
     revision = _optional_positive_int(params, "revision")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
-        scopes = await _MEMORY_RPC_WORKERS.run(
+    async with _read_owner(state, params) as owner:
+        scopes = await _MEMORY_READS.for_owner(owner.workspace).run(
             _operate,
             state,
             owner,
@@ -258,9 +278,8 @@ async def _memory_diff(state: Any, params: JsonObject) -> JsonObject:
     if from_id is None:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.from must be a positive integer")
     to_id = _optional_positive_int(params, "to")
-    async with _agent_reference_lock(state):
-        owner = await _memory_owner(state, params)
-        changes = await _MEMORY_RPC_WORKERS.run(
+    async with _read_owner(state, params) as owner:
+        changes = await _MEMORY_READS.for_owner(owner.workspace).run(
             _operate,
             state,
             owner,
@@ -301,37 +320,39 @@ async def _memory_revert(state: Any, params: JsonObject) -> JsonObject:
             "params.revisions must be a non-empty list of positive integers",
         )
     owner = await _memory_owner(state, params)
+    changed = False
+
+    def revert() -> JsonObject:
+        nonlocal changed
+        result = state.runtime.memory.revert(owner.workspace, revision_ids, writer=owner.writer)
+        changed = result.changed
+        response = _memory_response(state, owner)
+        response["revisions"] = [_revision_response(revision) for revision in result.revisions]
+        return response
+
     try:
-        result = await _MEMORY_RPC_WORKERS.run(
-            _operate,
-            state,
-            owner,
-            partial(
-                state.runtime.memory.revert, owner.workspace, revision_ids, writer=owner.writer
-            ),
-        )
+        return await owner.workers.run(_operate, state, owner, revert)
     except MemoryRevertIncompleteError as exc:
-        # The scopes it names keep their reverted entries, so open views refresh.
-        _publish_memory_changed(state, owner)
+        changed = True
         raise _map_expected_error(exc) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    # Announce every changed file, whether or not the history recorded it.
-    if result.changed:
-        _publish_memory_changed(state, owner)
-    response: JsonObject = await _MEMORY_RPC_WORKERS.run(
-        _operate, state, owner, partial(_memory_response, state, owner)
-    )
-    response["revisions"] = [_revision_response(revision) for revision in result.revisions]
-    return response
+    finally:
+        # Refresh even if file or history settlement prevented a complete response.
+        if changed:
+            _publish_memory_changed(state, owner)
 
 
 def _operate[Result](state: Any, owner: _MemoryOwner, operation: Callable[[], Result]) -> Result:
     """Keep Project lookup and file work inside its lifecycle/snapshot guard."""
     try:
         if owner.project_id is not None:
-            with state.runtime.projects.configuration_guard():
-                state.runtime.projects.memory_workspace(owner.project_id)
+            with state.runtime.projects.memory_guard(owner.project_id) as (workspace, _enabled):
+                if workspace != owner.workspace or _directory_identity(workspace) != owner.identity:
+                    raise RpcError(
+                        RPC_ERROR_PROJECT_NOT_FOUND,
+                        "The original Project Memory owner no longer exists.",
+                    )
                 return operation()
         if owner.agent_id is not None and owner.expected_incarnation is not None:
             with state.runtime.agents.incarnation_guard(owner.agent_id, owner.expected_incarnation):
@@ -359,7 +380,24 @@ def _revision_response(revision: MemoryRevision) -> JsonObject:
     return data
 
 
-async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
+@asynccontextmanager
+async def _read_owner(state: Any, params: JsonObject) -> AsyncIterator[_MemoryOwner]:
+    """Publish a read only if the same owner still occupies the same Workspace."""
+    try:
+        owner = await _memory_owner(state, params, reading=True)
+        yield owner
+        if owner != await _memory_owner(state, params, reading=True):
+            code = RPC_ERROR_PROJECT_NOT_FOUND if owner.project_id else RPC_ERROR_AGENT_NOT_FOUND
+            raise RpcError(
+                code, "The original Memory owner or its Workspace changed during this read."
+            )
+    except RpcError:
+        raise
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+
+
+async def _memory_owner(state: Any, params: JsonObject, *, reading: bool = False) -> _MemoryOwner:
     actor = "extension" if is_extension_service_call() else "rpc"
     if ("agent_id" in params) == ("project_id" in params):
         raise RpcError(
@@ -370,8 +408,13 @@ async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
         if "expected_incarnation" in params:
             raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_incarnation requires an agent_id")
         project_id = _required_string(params, "project_id")
-        workspace = await _MEMORY_RPC_WORKERS.run(_project_workspace, state, project_id)
-        return _MemoryOwner(workspace=workspace, project_id=project_id, actor=actor)
+        try:
+            workers = _MEMORY_RPC_WORKERS.for_owner((id(state.runtime.projects), project_id))
+            return await workers.run(
+                _project_owner, state, project_id, actor, workers, reading=reading
+            )
+        except Exception as exc:
+            raise _map_expected_error(exc) from exc
     agent_id = _required_string(params, "agent_id")
     expected_incarnation = (
         _required_string(params, "expected_incarnation")
@@ -382,20 +425,45 @@ async def _memory_owner(state: Any, params: JsonObject) -> _MemoryOwner:
         agent = await state.runtime.agents.get_async(agent_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+    incarnation = agent.created_at if getattr(agent, "creation_time_persisted", True) else None
+    if reading and expected_incarnation is not None and expected_incarnation != incarnation:
+        raise _map_expected_error(
+            AgentNotFoundError(f"The original Agent at {agent_id} no longer exists")
+        )
+    workspace = Path(agent.workspace)
     return _MemoryOwner(
-        workspace=Path(agent.workspace),
+        workspace=workspace,
+        workers=_MEMORY_RPC_WORKERS.for_owner(workspace),
+        identity=incarnation,
         agent_id=agent_id,
         actor=actor,
         expected_incarnation=expected_incarnation,
     )
 
 
-def _project_workspace(state: Any, project_id: str) -> Path:
-    try:
-        with state.runtime.projects.configuration_guard():
-            return cast(Path, state.runtime.projects.memory_workspace(project_id))
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
+def _directory_identity(workspace: Path) -> tuple[int, int]:
+    status = workspace.stat()
+    return status.st_dev, status.st_ino
+
+
+def _project_owner(
+    state: Any, project_id: str, actor: str, workers: BoundedWorkerPool, *, reading: bool
+) -> _MemoryOwner:
+    projects = state.runtime.projects
+
+    def capture(workspace: Path) -> _MemoryOwner:
+        return _MemoryOwner(
+            workspace=workspace,
+            workers=workers,
+            identity=_directory_identity(workspace),
+            project_id=project_id,
+            actor=actor,
+        )
+
+    if reading:
+        return capture(projects.memory_workspace(project_id))
+    with projects.memory_guard(project_id) as (workspace, _enabled):
+        return capture(workspace)
 
 
 async def _mutate_memory(
@@ -404,7 +472,7 @@ async def _mutate_memory(
     mutation: Callable[[], MemoryEntry],
 ) -> JsonObject:
     """Apply one memory file mutation off the Event Loop, then announce it."""
-    response: JsonObject = await _MEMORY_RPC_WORKERS.run(
+    response: JsonObject = await owner.workers.run(
         _operate, state, owner, partial(_apply_mutation, state, owner, mutation)
     )
     _publish_memory_changed(state, owner)

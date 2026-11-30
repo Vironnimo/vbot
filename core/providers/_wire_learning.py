@@ -42,7 +42,6 @@ decides whether a rebuild changed anything.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
 from contextlib import aclosing
@@ -65,6 +64,7 @@ from core.providers.errors import (
 from core.providers.http import (
     PreparedRequest,
     RequestPlan,
+    estimate_local_request_floor,
     prepare_request,
     revise_request,
 )
@@ -444,7 +444,9 @@ async def _wire_attempts(
                 raise
             if plan.local_load_floor and configured and load_oom(error, load_endpoint=False):
                 if floor is None:
-                    floor = await asyncio.to_thread(plan.local_load_floor, request.payload)
+                    floor = await estimate_local_request_floor(
+                        partial(plan.local_load_floor, request.payload)
+                    )
                 if floor is None:
                     raise
                 current = request.payload["options"]["num_ctx"]
