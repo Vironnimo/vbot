@@ -896,8 +896,8 @@ def list_completion_activity(
 ) -> dict[tuple[str | None, str], list[JsonObject]]:
     """Map every ``(project_id, agent_id)`` scope to its live Sessions with a completion.
 
-    Sessions without a latest completion are omitted. The scopes join the live
-    address index, so each scope is one index search in the caller's snapshot.
+    Ephemeral Sessions and Sessions without a latest completion are omitted.
+    Each scope joins the live address index in the caller's snapshot.
     """
     result: dict[tuple[str | None, str], list[JsonObject]] = {
         (project_id or None, agent_id): [] for project_id, agent_id in scopes
@@ -912,6 +912,7 @@ def list_completion_activity(
             "FROM scopes JOIN sessions AS s "
             "ON s.project_id = scopes.project_id AND s.agent_id = scopes.agent_id "
             "WHERE s.state = 'live' AND s.latest_completion_run_key IS NOT NULL "
+            f"AND {_store_values._NON_EPHEMERAL_SESSION_SQL} "
             "ORDER BY s.project_id, s.agent_id, s.session_id",
             [value for scope in chunk for value in scope],
         ).fetchall():

@@ -42,9 +42,17 @@ RUN_HISTORY_TASK_INPUT_ID = (
     "= json_extract(s.metadata_json, '$.input_source_id')))"
 )
 
+# Ephemeral Sessions can be opened by address, but their results never ask
+# for attention in Chat. The partial expiry index in schema.py uses this bit.
+_LIST_VISIBILITY_EPHEMERAL = 1 << 12
+_NON_EPHEMERAL_SESSION_SQL = f"(s.list_visibility_mask & {_LIST_VISIBILITY_EPHEMERAL}) = 0"
+_CHAT_NOTIFICATION_POLICY_SQL = (
+    f"CASE WHEN {_NON_EPHEMERAL_SESSION_SQL} THEN s.notification_policy ELSE 'muted' END"
+)
+
 # The Session columns every state read selects; metadata facade reads add the
 # derived values in ``_SESSION_METADATA_SQL``.
-_SESSION_STATE_COLUMNS = """
+_SESSION_STATE_COLUMNS = f"""
     s.session_key, s.generation_id, s.project_id, s.agent_id, s.session_id, s.state,
     s.created_at, s.archived_at, s.next_seq, s.history_revision, s.state_revision,
     s.cursor_floor_seq, s.cursor_floor_revision, s.last_activity_at, s.last_entry_id, s.fork_parent_key,
@@ -57,7 +65,7 @@ _SESSION_STATE_COLUMNS = """
     s.latest_completion_at, s.read_completion_run_key, s.prompt_cache_affinity_id,
     s.seen_skills_initialized, s.compaction_policy_json, s.metadata_json,
     s.agent_overrides_json, s.working_project_id, s.ssh_directory_json, s.subagent_parent_generation_id,
-    s.notification_policy
+    {_CHAT_NOTIFICATION_POLICY_SQL} AS chat_notification_policy
 """
 # Derived facade values: the direct fork source's address and the Run kinds.
 _DERIVED_METADATA_COLUMNS = """
@@ -73,9 +81,9 @@ _COMPLETION_ACTIVITY_COLUMNS = """
       AS latest_completion_run_id
 """
 # Counters use the source's policy; local read state remains independent.
-_CHAT_NOTIFICATION_WHERE = """
+_CHAT_NOTIFICATION_WHERE = f"""
     n.session_key = s.session_key AND n.schedule_id IS NULL
-    AND n.eligible = 1 AND n.is_read = 0
+    AND n.eligible = 1 AND n.is_read = 0 AND {_NON_EPHEMERAL_SESSION_SQL}
     AND (s.notification_policy = 'all' OR
          (s.notification_policy = 'errors' AND r.status IN ('failed', 'interrupted')))
 """
@@ -202,9 +210,6 @@ _LIST_VISIBILITY_LIBRARIAN = 1 << 10
 # A Session with a Live Run: never recalled, listed only in the scope of a
 # built-in Agent of a Live call.
 _LIST_VISIBILITY_LIVE = 1 << 11
-# An Ephemeral Session: never listed or recalled. ``schema.py`` repeats the value
-# in the partial index that finds the expired ones.
-_LIST_VISIBILITY_EPHEMERAL = 1 << 12
 
 # Metadata facade keys stored in dedicated columns.
 _TITLE_KEYS = ("title", "auto_title")
@@ -499,7 +504,7 @@ def _session_list_listable_sql() -> str:
     from core.agents import LIBRARIAN_AGENT_ID, LIVE_BACKEND_AGENT_ID, LIVE_VOICE_AGENT_ID
 
     return (
-        f"(s.list_visibility_mask & {_LIST_VISIBILITY_EPHEMERAL}) = 0 AND "
+        f"{_NON_EPHEMERAL_SESSION_SQL} AND "
         f"((s.list_visibility_mask & {_LIST_VISIBILITY_LIBRARIAN}) = 0 OR "
         f"(s.project_id = '' AND s.agent_id = '{LIBRARIAN_AGENT_ID}')) AND "
         f"((s.list_visibility_mask & {_LIST_VISIBILITY_LIVE}) = 0 OR (s.project_id = '' AND "

@@ -373,7 +373,7 @@ def finish_run(
     policy = (
         (completion.notification_policy or source["policy"])
         if source is not None and source["schedule_id"] is not None
-        else state["notification_policy"]
+        else state["chat_notification_policy"]
     )
     connection.execute(
         "INSERT INTO run_notifications (run_key, session_key, eligible, is_read, policy) "

@@ -22,7 +22,7 @@ from core.sessions import (
 )
 from core.sessions._types import SessionRunCompletion
 from core.sessions.errors import SessionNotFoundError
-from tests.core.sessions.history_fixtures import complete_run
+from tests.core.sessions.history_fixtures import complete_run, settle_run
 
 
 @pytest.mark.asyncio
@@ -58,6 +58,33 @@ async def test_notification_policy_filters_attention_without_marking_results_rea
     assert manager.summary(session.address)["has_unread_completion"] is True
     manager.notifications.mark_read(session.address, ["result_0"])
     assert manager.summary(session.address)["local_unread_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_results_stay_out_of_chat_attention(manager):
+    session = manager.create("scout")
+    # Earlier versions persisted eligible, unread results with the default policy.
+    settle_run(manager, session.address, "earlier")
+    manager.set_metadata(session.address, {"ephemeral": True})
+    assert manager.summary(session.address)["notification_count"] == 0
+    assert manager.notifications.run_status(session.address, "earlier")["policy"] == "muted"
+
+    run = Run(run_id="setup", agent_id="scout", session_id=session.id)
+    await manager.start_run(run)
+    result = await manager.finish_run(
+        run, "completed", {"timing": _summary(run.id).timing}, completion_reason=None
+    )
+
+    assert result["notification_allowed"] is False
+    assert result["notification_activity"]["notification_count"] == 0
+    assert result["notification_activity"]["notification_run_id"] is None
+    assert manager.list_completion_activity([(None, "scout")]) == {(None, "scout"): []}
+    assert manager.notifications.run_status(session.address, run.id)["policy"] == "muted"
+    # The result is still available and unread when explicitly opened by address.
+    summary = manager.summary(session.address)
+    assert summary["notification_policy"] == "all"
+    assert summary["local_unread_count"] == 1
+    assert summary["unread_run_id"] == run.id
 
 
 @pytest.mark.asyncio
