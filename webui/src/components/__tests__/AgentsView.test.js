@@ -598,12 +598,9 @@ describe('AgentsView', () => {
     flushSync();
     expect(navigation.place[0]).toBe('~system-prompt');
     expect(document.querySelector('.agent-editor-host').hidden).toBe(true);
-    await vi.waitFor(() => {
-      flushSync();
-      expect(
-        document.querySelector('.agent-shared-pane .sp-view'),
-      ).toBeTruthy();
-    });
+    await vi.dynamicImportSettled();
+    flushSync();
+    expect(document.querySelector('.agent-shared-pane .sp-view')).toBeTruthy();
     getAgentButton('Alpha').click();
     flushSync();
     expect(navigation.place).toEqual(['alpha']);
