@@ -8,7 +8,10 @@ import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
 
 import { readStyleSheet } from '../../__tests__/styles.support.js';
 import { init, t } from '../../lib/i18n.js';
-import { CONNECTION_STATUS_CONNECTED } from '../../lib/connectionState.js';
+import {
+  CONNECTION_STATUS_CONNECTED,
+  CONNECTION_STATUS_DISCONNECTED,
+} from '../../lib/connectionState.js';
 
 const appStyles = readStyleSheet(
   join(dirname(fileURLToPath(import.meta.url)), '../../styles/app.css'),
@@ -240,17 +243,71 @@ describe('AppShell sidebar', () => {
     },
   );
 
-  it('shows the connection status as an icon with the matching state class', () => {
-    mountShell({ connectionStatus: CONNECTION_STATUS_CONNECTED });
+  // A status at rest is only its icon; one with something to say adds its
+  // words on a full-width row above Settings.
+  it.each([
+    [CONNECTION_STATUS_CONNECTED, 'conn-icon--connected', null],
+    [
+      CONNECTION_STATUS_DISCONNECTED,
+      'conn-icon--disconnected',
+      'status.notReachable',
+    ],
+  ])(
+    'shows the %s connection as an icon with words only when not connected',
+    (connectionStatus, iconClass, textKey) => {
+      mountShell({ connectionStatus });
 
+      const status = document.querySelector('.sidebar-footer__connection');
+      expect(
+        status.querySelector('.conn-icon').classList.contains(iconClass),
+      ).toBe(true);
+      expect(status.querySelector('.footer-text')?.textContent ?? null).toBe(
+        textKey && t(textKey),
+      );
+      expect(
+        status.classList.contains('sidebar-footer__status--announced'),
+      ).toBe(Boolean(textKey));
+    },
+  );
+
+  it.each([
+    ['listening', { enabled: true, state: 'listening' }, false],
+    ['recording', { enabled: true, state: 'listening', recording: {} }, true],
+  ])(
+    'labels the microphone only while %s needs words',
+    (_label, voiceStatus, announced) => {
+      mountShell({ voiceAvailable: true, voiceStatus });
+
+      const mic = document.querySelector('.sidebar-footer__mic');
+      expect(Boolean(mic.querySelector('.sidebar-footer__label'))).toBe(
+        announced,
+      );
+      expect(mic.classList.contains('sidebar-footer__status--announced')).toBe(
+        announced,
+      );
+    },
+  );
+
+  it('places Settings in the footer beside the status, not in the navigation', () => {
+    mountShell({
+      items: [CHAT, SETTINGS],
+      connectionStatus: CONNECTION_STATUS_CONNECTED,
+    });
+
+    const footer = document.querySelector('.app-shell__footer');
+    const settings = footer.querySelector('.sidebar-footer__destination');
+    expect(settings.textContent.trim()).toBe(t('navigation.settings'));
     expect(
       document
-        .querySelector('.conn-icon')
-        .classList.contains('conn-icon--connected'),
-    ).toBe(true);
-    expect(document.querySelector('.footer-text').textContent).toBe(
-      t('status.connected'),
-    );
+        .querySelector('nav.app-shell__navigation')
+        .textContent.includes(t('navigation.settings')),
+    ).toBe(false);
+    // Settings comes first, the status icons follow it in the same row.
+    expect(
+      settings.compareDocumentPosition(
+        footer.querySelector('.sidebar-footer__connection'),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it.each([
@@ -551,8 +608,51 @@ describe('AppShell Voice indicator', () => {
   });
 });
 
+// A minimal matchMedia stand-in that evaluates the min/max-width queries
+// AppShell uses and notifies listeners when the simulated width changes.
+function stubViewport(initialWidth) {
+  let width = initialWidth;
+  const lists = [];
+  const evaluate = (query) =>
+    [...query.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)].every(
+      ([, bound, value]) =>
+        bound === 'min' ? width >= Number(value) : width <= Number(value),
+    );
+  window.matchMedia = vi.fn((query) => {
+    const listeners = new Set();
+    const list = {
+      media: query,
+      get matches() {
+        return evaluate(query);
+      },
+      addEventListener: (_type, listener) => listeners.add(listener),
+      removeEventListener: (_type, listener) => listeners.delete(listener),
+      listeners,
+    };
+    lists.push(list);
+    return list;
+  });
+  return {
+    resize(nextWidth) {
+      const before = new Map(lists.map((list) => [list, list.matches]));
+      width = nextWidth;
+      for (const list of lists) {
+        if (list.matches !== before.get(list)) {
+          for (const listener of list.listeners) {
+            listener({ matches: list.matches, media: list.media });
+          }
+        }
+      }
+      flushSync();
+    },
+    listenerCount: () =>
+      lists.reduce((count, list) => count + list.listeners.size, 0),
+  };
+}
+
 describe('AppShell mobile More sheet', () => {
   function mountSheet(onSelectView = vi.fn()) {
+    stubViewport(390);
     mountShell({
       items: [CHAT, SETTINGS],
       activeViewId: 'settings',
@@ -609,48 +709,6 @@ describe('AppShell mobile More sheet', () => {
 
 describe('AppShell tablet navigation', () => {
   let viewport;
-
-  // A minimal matchMedia stand-in that evaluates the min/max-width queries
-  // AppShell uses and notifies listeners when the simulated width changes.
-  function stubViewport(initialWidth) {
-    let width = initialWidth;
-    const lists = [];
-    const evaluate = (query) =>
-      [...query.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)].every(
-        ([, bound, value]) =>
-          bound === 'min' ? width >= Number(value) : width <= Number(value),
-      );
-    window.matchMedia = vi.fn((query) => {
-      const listeners = new Set();
-      const list = {
-        media: query,
-        get matches() {
-          return evaluate(query);
-        },
-        addEventListener: (_type, listener) => listeners.add(listener),
-        removeEventListener: (_type, listener) => listeners.delete(listener),
-        listeners,
-      };
-      lists.push(list);
-      return list;
-    });
-    return {
-      resize(nextWidth) {
-        const before = new Map(lists.map((list) => [list, list.matches]));
-        width = nextWidth;
-        for (const list of lists) {
-          if (list.matches !== before.get(list)) {
-            for (const listener of list.listeners) {
-              listener({ matches: list.matches, media: list.media });
-            }
-          }
-        }
-        flushSync();
-      },
-      listenerCount: () =>
-        lists.reduce((count, list) => count + list.listeners.size, 0),
-    };
-  }
 
   function mountAtWidth(width, onSelectView = vi.fn()) {
     viewport = stubViewport(width);

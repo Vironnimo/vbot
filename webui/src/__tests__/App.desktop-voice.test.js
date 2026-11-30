@@ -71,8 +71,19 @@ function pushEvent(sequence, kind, extra = {}) {
 }
 
 const indicator = () => document.querySelector('.sidebar-footer__mic');
+// A resting status shows only its icon, so the indicator's accessible name
+// carries the state.
+const INDICATOR_NAMES = {
+  listening: () => t('voice.mic.tooltip.listening'),
+  off: () => t('voice.mic.tooltip.off'),
+  starting: () => t('voice.mic.tooltip.starting'),
+  recording: () => t('voice.mic.tooltip.recording'),
+  microphone_disconnected: () => t('voice.mic.tooltip.microphoneDisconnected'),
+};
 const indicatorShows = (stateKey) =>
-  expect(indicator().textContent).toContain(t(`voice.state.${stateKey}`));
+  expect(indicator().getAttribute('aria-label')).toBe(
+    INDICATOR_NAMES[stateKey](),
+  );
 const toasts = (variant) =>
   [...document.querySelectorAll(`.toast.${variant}`)].map((toast) => ({
     title: toast.querySelector('.toast-title')?.textContent,

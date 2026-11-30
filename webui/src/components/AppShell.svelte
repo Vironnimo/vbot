@@ -78,6 +78,9 @@
     Boolean(viewportQuery(TABLET_NAV_MEDIA_QUERY)?.matches),
   );
   let tabletMenuOpen = $state(false);
+  let mobileLayout = $state(
+    Boolean(viewportQuery(MOBILE_NAV_MEDIA_QUERY)?.matches),
+  );
   let shellElement = $state(null);
   let navigationElement = $state(null);
   let moreButton = $state(null);
@@ -120,8 +123,8 @@
 
   const focusCurrentDestination = () => {
     const target =
-      navigationElement?.querySelector(
-        '.app-shell__nav-item[aria-current="page"]',
+      shellElement?.querySelector(
+        '.app-shell__sidebar .app-shell__nav-item[aria-current="page"]',
       ) ?? navigationElement?.querySelector('.app-shell__nav-item');
     target?.focus();
   };
@@ -199,10 +202,11 @@
   });
 
   // The sidebar groups navigation by subject: the daily places without a
-  // heading, then Agents, Planning and System. Settings follows System behind
-  // a hairline instead of a heading (`divided`). Order and membership come
+  // heading, then Agents, Planning and System. Order and membership come
   // from each item's `section` field (set in App.svelte); a group with no
-  // visible items renders neither its label nor its gap.
+  // visible items renders neither its label nor its gap. Settings sits in
+  // the sidebar footer beside the status icons; only the phone's More sheet
+  // lists it as a destination, after System behind a hairline (`divided`).
   const NAV_SECTIONS = [
     { id: 'main' },
     { id: 'agents', label: () => t('nav.section.agents') },
@@ -210,6 +214,7 @@
     { id: 'system', label: () => t('nav.section.system') },
     { id: 'settings', divided: true },
   ];
+  const FOOTER_SECTION = 'settings';
 
   // An entry with an indicator names it, since the badge alone is a number.
   function navItemName(item, compact) {
@@ -232,10 +237,18 @@
   }
 
   const navGroups = $derived(
-    NAV_SECTIONS.map((section) => ({
-      ...section,
-      items: items.filter((item) => item.section === section.id),
-    })).filter((group) => group.items.length > 0),
+    NAV_SECTIONS.filter(
+      (section) => mobileLayout || section.id !== FOOTER_SECTION,
+    )
+      .map((section) => ({
+        ...section,
+        items: items.filter((item) => item.section === section.id),
+      }))
+      .filter((group) => group.items.length > 0),
+  );
+
+  const footerItems = $derived(
+    mobileLayout ? [] : items.filter((item) => item.section === FOOTER_SECTION),
   );
 
   const statusIconClass = $derived(
@@ -310,6 +323,16 @@
   // offers Desktop Voice.
   const micIndicator = $derived(voiceIndicator(voiceStatus));
 
+  // A status at rest is only its colored icon beside Settings; one with
+  // something to say - a problem, or a recording in progress - adds its words
+  // on a row of its own above.
+  const micAnnounced = $derived(
+    micIndicator.tone !== 'off' && micIndicator.tone !== 'listening',
+  );
+  const connectionAnnounced = $derived(
+    connectionStatus !== CONNECTION_STATUS_CONNECTED,
+  );
+
   const handleMicIndicatorClick = () => {
     if (micIndicator.recording) {
       onStopVoiceRecording();
@@ -334,6 +357,7 @@
     const stopWatchingMobile = watchViewport(
       MOBILE_NAV_MEDIA_QUERY,
       (matches) => {
+        mobileLayout = matches;
         if (!matches) mobileNavOpen = false;
       },
     );
@@ -360,6 +384,88 @@
   }
 </script>
 
+{#snippet navItemButton(item, extraClass = '')}
+  <button
+    class:app-shell__nav-item--active={item.id === activeViewId}
+    class:app-shell__nav-item--mobile-secondary={!MOBILE_PRIMARY_VIEW_IDS.has(
+      item.id,
+    )}
+    class="app-shell__nav-item {extraClass}"
+    type="button"
+    aria-current={item.id === activeViewId ? 'page' : undefined}
+    aria-label={navItemName(item, railCompact)}
+    use:tooltip={{
+      text: navItemTooltip(item, railCompact),
+      placement: 'right',
+    }}
+    onclick={() => handleSelectView(item.id)}
+  >
+    {#if item.icon && (typeof item.icon === 'object' || ['network', 'panel', 'grid', 'sparkles', 'factory'].includes(item.icon))}
+      <ContributionIcon icon={item.icon} size={15} />
+    {:else}
+      <svg
+        class="app-shell__nav-icon"
+        viewBox="0 0 16 16"
+        aria-hidden="true"
+        style="width: 15px; height: 15px; flex-shrink: 0"
+      >
+        {#if item.id === 'chat'}
+          <path d="M2 3h12v8H9l-4 3v-3H2z" />
+        {:else if item.id === 'agents'}
+          <circle cx="8" cy="5" r="2.5" />
+          <path d="M2 14c0-3.3 2.7-6 6-6s6 2.7 6 6" />
+        {:else if item.id === 'terminals'}
+          <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+          <path d="m4 6 2 2-2 2m4 0h3.5" />
+        {:else if item.id === 'skills'}
+          <path d="M4 2h8v12l-4-2.5L4 14z" />
+        {:else if item.id === 'projects'}
+          <path d="M2 12.5V4h4l1.5 1.5h6.5v7z" />
+        {:else if item.id === 'calendar'}
+          <rect x="2" y="3" width="12" height="11" rx="1.5" />
+          <path d="M2 6.5h12M5.5 1.5v3m5-3v3" />
+        {:else if item.id === 'cron'}
+          <circle cx="8" cy="8" r="6" />
+          <path d="M8 4.5V8l2.5 2.5" />
+        {:else if item.id === 'system-prompt'}
+          <rect x="2" y="2" width="12" height="12" rx="2" />
+          <path d="M5 6h6M5 9h4" />
+        {:else if item.id === 'settings'}
+          <path
+            d="M6.88 3.13 7.02 1.47h1.96l.14 1.66a5 5 0 0 1 1.53.63l1.28-1.07 1.38 1.38-1.07 1.28a5 5 0 0 1 .63 1.53l1.66.14v1.96l-1.66.14a5 5 0 0 1-.63 1.53l1.07 1.28-1.38 1.38-1.28-1.07a5 5 0 0 1-1.53.63l-.14 1.66H7.02l-.14-1.66a5 5 0 0 1-1.53-.63l-1.28 1.07-1.38-1.38 1.07-1.28a5 5 0 0 1-.63-1.53l-1.66-.14V7.02l1.66-.14a5 5 0 0 1 .63-1.53L2.69 4.07l1.38-1.38 1.28 1.07a5 5 0 0 1 1.53-.63z"
+          />
+          <circle cx="8" cy="8" r="2" />
+        {:else if item.id === 'logs'}
+          <path
+            d="M3 2.5h10a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5z"
+          />
+          <path d="M5 5.5h6M5 8h6M5 10.5h4" />
+        {:else if item.id === 'statistics'}
+          <path d="M2.5 13.5h11" />
+          <path d="M4.5 13.5V10.5M8 13.5V8M11.5 13.5V5" />
+        {:else}
+          <path d="m7 5-3 5m5-5 3 5M5 12h6" />
+          <circle cx="8" cy="3" r="2" />
+          <circle cx="3" cy="12" r="2" />
+          <circle cx="13" cy="12" r="2" />
+        {/if}
+      </svg>
+    {/if}
+    <span class="app-shell__nav-label">
+      {item.label()}
+    </span>
+    {#if indicators[item.id]}
+      {@const indicator = indicators[item.id]}
+      <span
+        class="count-badge app-shell__nav-indicator app-shell__nav-indicator--{indicator.tone}"
+        aria-hidden="true"
+      >
+        {indicator.count > 99 ? '99+' : indicator.count}
+      </span>
+    {/if}
+  </button>
+{/snippet}
+
 {#snippet navigationContribution()}
   <nav
     bind:this={navigationElement}
@@ -379,85 +485,7 @@
           </span>
         {/if}
         {#each group.items as item (item.id)}
-          <button
-            class:app-shell__nav-item--active={item.id === activeViewId}
-            class:app-shell__nav-item--mobile-secondary={!MOBILE_PRIMARY_VIEW_IDS.has(
-              item.id,
-            )}
-            class="app-shell__nav-item"
-            type="button"
-            aria-current={item.id === activeViewId ? 'page' : undefined}
-            aria-label={navItemName(item, railCompact)}
-            use:tooltip={{
-              text: navItemTooltip(item, railCompact),
-              placement: 'right',
-            }}
-            onclick={() => handleSelectView(item.id)}
-          >
-            {#if item.icon && (typeof item.icon === 'object' || ['network', 'panel', 'grid', 'sparkles', 'factory'].includes(item.icon))}
-              <ContributionIcon icon={item.icon} size={15} />
-            {:else}
-              <svg
-                class="app-shell__nav-icon"
-                viewBox="0 0 16 16"
-                aria-hidden="true"
-                style="width: 15px; height: 15px; flex-shrink: 0"
-              >
-                {#if item.id === 'chat'}
-                  <path d="M2 3h12v8H9l-4 3v-3H2z" />
-                {:else if item.id === 'agents'}
-                  <circle cx="8" cy="5" r="2.5" />
-                  <path d="M2 14c0-3.3 2.7-6 6-6s6 2.7 6 6" />
-                {:else if item.id === 'terminals'}
-                  <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
-                  <path d="m4 6 2 2-2 2m4 0h3.5" />
-                {:else if item.id === 'skills'}
-                  <path d="M4 2h8v12l-4-2.5L4 14z" />
-                {:else if item.id === 'projects'}
-                  <path d="M2 12.5V4h4l1.5 1.5h6.5v7z" />
-                {:else if item.id === 'calendar'}
-                  <rect x="2" y="3" width="12" height="11" rx="1.5" />
-                  <path d="M2 6.5h12M5.5 1.5v3m5-3v3" />
-                {:else if item.id === 'cron'}
-                  <circle cx="8" cy="8" r="6" />
-                  <path d="M8 4.5V8l2.5 2.5" />
-                {:else if item.id === 'system-prompt'}
-                  <rect x="2" y="2" width="12" height="12" rx="2" />
-                  <path d="M5 6h6M5 9h4" />
-                {:else if item.id === 'settings'}
-                  <path
-                    d="M6.88 3.13 7.02 1.47h1.96l.14 1.66a5 5 0 0 1 1.53.63l1.28-1.07 1.38 1.38-1.07 1.28a5 5 0 0 1 .63 1.53l1.66.14v1.96l-1.66.14a5 5 0 0 1-.63 1.53l1.07 1.28-1.38 1.38-1.28-1.07a5 5 0 0 1-1.53.63l-.14 1.66H7.02l-.14-1.66a5 5 0 0 1-1.53-.63l-1.28 1.07-1.38-1.38 1.07-1.28a5 5 0 0 1-.63-1.53l-1.66-.14V7.02l1.66-.14a5 5 0 0 1 .63-1.53L2.69 4.07l1.38-1.38 1.28 1.07a5 5 0 0 1 1.53-.63z"
-                  />
-                  <circle cx="8" cy="8" r="2" />
-                {:else if item.id === 'logs'}
-                  <path
-                    d="M3 2.5h10a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5z"
-                  />
-                  <path d="M5 5.5h6M5 8h6M5 10.5h4" />
-                {:else if item.id === 'statistics'}
-                  <path d="M2.5 13.5h11" />
-                  <path d="M4.5 13.5V10.5M8 13.5V8M11.5 13.5V5" />
-                {:else}
-                  <path d="m7 5-3 5m5-5 3 5M5 12h6" />
-                  <circle cx="8" cy="3" r="2" />
-                  <circle cx="3" cy="12" r="2" />
-                  <circle cx="13" cy="12" r="2" />
-                {/if}
-              </svg>
-            {/if}
-            <span class="app-shell__nav-label">
-              {item.label()}
-            </span>
-            {#if indicators[item.id]}
-              {@const indicator = indicators[item.id]}
-              <span
-                class="count-badge app-shell__nav-indicator app-shell__nav-indicator--{indicator.tone}"
-                aria-hidden="true"
-              >
-                {indicator.count > 99 ? '99+' : indicator.count}
-              </span>
-            {/if}
-          </button>
+          {@render navItemButton(item)}
         {/each}
       </div>
     {/each}
@@ -496,32 +524,35 @@
 
 {#snippet voiceStatusContribution()}
   {#if voiceAvailable}
-    <div class="sidebar-footer__row">
-      <button
-        type="button"
-        class="sidebar-footer__mic"
-        use:tooltip={micDetails}
-        aria-label={micIndicator.tooltip}
-        onclick={handleMicIndicatorClick}
+    <button
+      type="button"
+      class:sidebar-footer__status--announced={micAnnounced}
+      class="sidebar-footer__status sidebar-footer__mic"
+      use:tooltip={micDetails}
+      aria-label={micIndicator.tooltip}
+      onclick={handleMicIndicatorClick}
+    >
+      <svg
+        class="mic-icon mic-icon--{micIndicator.tone}"
+        viewBox="0 0 16 16"
+        aria-hidden="true"
       >
-        <svg
-          class="mic-icon mic-icon--{micIndicator.tone}"
-          viewBox="0 0 16 16"
-          aria-hidden="true"
-        >
-          <rect x="6" y="2" width="4" height="7.5" rx="2" />
-          <path d="M3.5 9.5a4.5 4.5 0 0 0 9 0" />
-          <path d="M8 14v1.5" />
-        </svg>
+        <rect x="6" y="2" width="4" height="7.5" rx="2" />
+        <path d="M3.5 9.5a4.5 4.5 0 0 0 9 0" />
+        <path d="M8 14v1.5" />
+      </svg>
+      {#if micAnnounced}
         <span class="sidebar-footer__label">{micIndicator.label}</span>
-      </button>
-    </div>
+      {/if}
+    </button>
   {/if}
 {/snippet}
 
 {#snippet connectionContribution()}
   <div
-    class="sidebar-footer__row sidebar-footer__connection"
+    class:sidebar-footer__status--announced={connectionAnnounced}
+    class="sidebar-footer__status sidebar-footer__connection"
+    role="img"
     aria-label={statusAriaLabel}
     use:tooltip={connectionDetails}
   >
@@ -534,9 +565,9 @@
       <rect x="3.5" y="5" width="9" height="5.5" rx="1.2" />
       <path d="M8 10.5V14" />
     </svg>
-    <span class="footer-text">
-      {statusLabel}
-    </span>
+    {#if connectionAnnounced}
+      <span class="footer-text" aria-hidden="true">{statusLabel}</span>
+    {/if}
   </div>
 {/snippet}
 
@@ -615,6 +646,9 @@
     />
 
     <div class="sidebar-footer app-shell__footer">
+      {#each footerItems as item (item.id)}
+        {@render navItemButton(item, 'sidebar-footer__destination')}
+      {/each}
       <ContributionSurface
         surface="shell.status"
         context={{
@@ -750,17 +784,20 @@
 
 <style>
   .sidebar-footer__mic {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0;
     border: none;
     background: none;
     color: var(--text-lo);
+    font: inherit;
     font-size: var(--fs-label-sm);
     text-align: left;
     cursor: pointer;
-    transition: color 0.15s;
+    transition:
+      color 0.15s,
+      background 0.15s;
+  }
+
+  .sidebar-footer__mic:hover {
+    background: var(--surface-2);
   }
 
   .sidebar-footer__mic:hover .sidebar-footer__label {

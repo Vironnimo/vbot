@@ -413,11 +413,11 @@ export function buttonWithText(selector, text) {
 }
 
 // Sidebar button of a NAVIGATION_ITEMS view id, or of an Extension page by
-// its title.
+// its title (Settings sits in the sidebar footer, outside the navigation).
 export function sidebarNavButton(viewIdOrTitle) {
   const item = NAVIGATION_ITEMS.find(({ id }) => id === viewIdOrTitle);
   return buttonWithText(
-    'nav.app-shell__navigation .app-shell__nav-item',
+    '.app-shell__sidebar .app-shell__nav-item',
     item ? item.label() : viewIdOrTitle,
   );
 }

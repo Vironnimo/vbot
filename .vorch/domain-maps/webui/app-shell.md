@@ -23,7 +23,7 @@ App provides one `lib/computers.svelte.js` catalog through Svelte context. It re
 App also creates the speech playback owner (`lib/speechAudio.svelte.js`) and destroys it on teardown. `appController.js` forwards connection and Run events to it independently of the selected view. The background playback bar shares this owner's media resource with Chat and links to its originating Session (`chat.md` -> Usage and errors).
 
 
-AppShell's optional `sidebarFooter` snippet precedes the existing microphone and connection rows. App mounts the Live voice control there, shown while a `model_tasks.live_voice` binding exists; its lifecycle lives in `model_tasks/live.md`.
+AppShell's optional `sidebarFooter` snippet precedes the microphone and connection status in the sidebar footer, whose last row is the Settings destination (`section: 'settings'`) with the resting status icons at its end; the phone layout lists Settings in the More sheet instead. App mounts the Live voice control there, shown while a `model_tasks.live_voice` binding exists; its lifecycle lives in `model_tasks/live.md`.
 
 ## Main menu responsiveness
 
