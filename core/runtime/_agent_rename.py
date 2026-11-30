@@ -27,10 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from core.agents import Agent, AgentRename, AgentStore
-from core.automation import BootstrapService, CronService
-from core.automation.bootstrap import TERMINAL_BOOTSTRAP_STATUSES
+from core.automation import CronService
 from core.automation.cron import TERMINAL_CRON_JOB_STATUSES
-from core.automation.inputs import DirectInputService
 from core.channels import ChannelService
 from core.database import SnapshotBarrier
 from core.secrets.agent_secrets import AgentSecrets
@@ -53,7 +51,6 @@ class AgentRenameServices:
     sessions: ChatSessionManager
     channels: ChannelService
     cron: CronService
-    bootstrap: BootstrapService
     snapshot_barrier: SnapshotBarrier
     # None while startup builds the owners; no Terminal Session, command or
     # Portal survives a restart.
@@ -62,7 +59,6 @@ class AgentRenameServices:
     portals: PortalRegistry | None
     # Agent Secret grants to the Agent and its Sessions.
     secrets: AgentSecrets | None = None
-    inputs: DirectInputService | None = None
     skill_policy: SkillPolicyService | None = None
 
 
@@ -73,23 +69,19 @@ class AgentRenameOutcome:
     agent: Agent
     session_ids: tuple[str, ...]
     channel_ids: tuple[str, ...]
-    cron_job_ids: tuple[str, ...]
-    bootstrap_job_ids: tuple[str, ...]
+    automation_ids: tuple[str, ...]
     policy_agent_ids: tuple[str, ...]
     session_link_count: int
     terminal_count: int
     command_count: int
-    input_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class _References:
     channel_ids: tuple[str, ...]
-    cron_job_ids: tuple[str, ...]
-    bootstrap_job_ids: tuple[str, ...]
+    automation_ids: tuple[str, ...]
     terminal_count: int = 0
     command_count: int = 0
-    input_ids: tuple[str, ...] = ()
 
 
 async def rename_identity_agent(
@@ -126,22 +118,12 @@ async def identity_agent_references(
         if channel.agent_id == agent_id
     ]
     references.extend(
-        f"cron:{job_id}"
+        f"automation:{job_id}"
         for job_id in _identity_job_ids(services.cron, agent_id, TERMINAL_CRON_JOB_STATUSES)
-    )
-    references.extend(
-        f"bootstrap:{job_id}"
-        for job_id in _identity_job_ids(services.bootstrap, agent_id, TERMINAL_BOOTSTRAP_STATUSES)
     )
     if services.secrets is not None:
         references.extend(
             f"secret:{secret.name}" for secret in services.secrets.naming_identity_agent(agent_id)
-        )
-    if services.inputs is not None:
-        references.extend(
-            f"input:{row['id']}"
-            for row in services.inputs.list_inputs()
-            if row["agent_id"] == agent_id and row.get("project_id") is None
         )
     if services.skill_policy is not None and await services.sessions.run_async(
         services.skill_policy.references_agent, agent_id
@@ -225,23 +207,20 @@ async def _rename_and_retarget(
         agent=result.agent,
         session_ids=result.session_ids,
         channel_ids=references.channel_ids,
-        cron_job_ids=references.cron_job_ids,
-        bootstrap_job_ids=references.bootstrap_job_ids,
+        automation_ids=references.automation_ids,
         policy_agent_ids=result.policy_agent_ids,
         session_link_count=result.session_link_count,
         terminal_count=references.terminal_count,
         command_count=references.command_count,
-        input_ids=references.input_ids,
     )
     _LOGGER.info(
-        "Agent renamed (agent=%s new_agent=%s sessions=%s channels=%s cron=%s "
-        "bootstrap=%s policies=%s session_links=%s terminals=%s commands=%s)",
+        "Agent renamed (agent=%s new_agent=%s sessions=%s channels=%s automations=%s "
+        "policies=%s session_links=%s terminals=%s commands=%s)",
         agent_id,
         new_agent_id,
         len(outcome.session_ids),
         len(outcome.channel_ids),
-        len(outcome.cron_job_ids),
-        len(outcome.bootstrap_job_ids),
+        len(outcome.automation_ids),
         len(outcome.policy_agent_ids),
         outcome.session_link_count,
         outcome.terminal_count,
@@ -323,26 +302,18 @@ def _retarget_references(services: AgentRenameServices, rename: AgentRename) -> 
     source, target = rename.source_id, rename.target_id
     services.channels.retarget_owed_run_replies(source, target, rename.channel_reply_keys)
     channel_ids = services.channels.retarget_agent(source, target)
-    cron_job_ids = _identity_job_ids(services.cron, source, TERMINAL_CRON_JOB_STATUSES)
-    for job_id in cron_job_ids:
+    automation_ids = _identity_job_ids(services.cron, source, TERMINAL_CRON_JOB_STATUSES)
+    for job_id in automation_ids:
         services.cron.retarget_agent(job_id, target)
     # Chat messages still waiting in other jobs follow the Agent's Channels too.
     services.cron.retarget_notifications(source, target)
-    bootstrap_job_ids = _identity_job_ids(services.bootstrap, source, TERMINAL_BOOTSTRAP_STATUSES)
-    for job_id in bootstrap_job_ids:
-        services.bootstrap.retarget_agent(job_id, target)
-    input_ids = (
-        services.inputs.retarget_agent(source, target) if services.inputs is not None else ()
-    )
     if services.secrets is not None:
         services.secrets.retarget_agent(source, target)
     if services.skill_policy is not None:
         services.skill_policy.retarget_agent(source, target)
     return _References(
         channel_ids=channel_ids,
-        cron_job_ids=cron_job_ids,
-        bootstrap_job_ids=bootstrap_job_ids,
-        input_ids=input_ids,
+        automation_ids=automation_ids,
     )
 
 
@@ -357,19 +328,10 @@ async def _retarget_on_loop(services: AgentRenameServices, rename: AgentRename) 
     # A running Channel service rebuilds each adapter; a stopped one only
     # rewrites the configs and starts none.
     channel_ids = await services.channels.retarget_agent_async(source, target)
-    cron_job_ids = _identity_job_ids(services.cron, source, TERMINAL_CRON_JOB_STATUSES)
-    for job_id in cron_job_ids:
+    automation_ids = _identity_job_ids(services.cron, source, TERMINAL_CRON_JOB_STATUSES)
+    for job_id in automation_ids:
         await services.cron.retarget_agent_async(job_id, target)
     await services.cron.retarget_notifications_async(source, target)
-    bootstrap_job_ids = _identity_job_ids(services.bootstrap, source, TERMINAL_BOOTSTRAP_STATUSES)
-    for job_id in bootstrap_job_ids:
-        # Bootstrap changes its jobs synchronously on the Event Loop.
-        services.bootstrap.retarget_agent(job_id, target)
-    input_ids = (
-        await services.sessions.run_async(services.inputs.retarget_agent, source, target)
-        if services.inputs is not None
-        else ()
-    )
     if services.secrets is not None:
         # A Secret Store write blocks.
         await services.secrets.run_async(services.secrets.retarget_agent, source, target)
@@ -385,21 +347,19 @@ async def _retarget_on_loop(services: AgentRenameServices, rename: AgentRename) 
     command_count = 0 if commands is None else await commands.transfer_agent_scope(source, target)
     return _References(
         channel_ids=channel_ids,
-        cron_job_ids=cron_job_ids,
-        bootstrap_job_ids=bootstrap_job_ids,
-        input_ids=input_ids,
+        automation_ids=automation_ids,
         terminal_count=terminal_count,
         command_count=command_count,
     )
 
 
 def _identity_job_ids(
-    service: CronService | BootstrapService, agent_id: str, terminal_statuses: frozenset[str]
+    service: CronService, agent_id: str, terminal_statuses: frozenset[str]
 ) -> tuple[str, ...]:
     """Return the ids of the non-terminal jobs that target the Identity Agent ``agent_id``."""
     return tuple(
         job.id
-        for job in service.list_jobs()
+        for job in service.reference_jobs()
         if job.agent_id == agent_id
         and job.project_id is None
         and getattr(job, "status", "active") not in terminal_statuses

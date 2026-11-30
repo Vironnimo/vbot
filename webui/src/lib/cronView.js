@@ -26,8 +26,7 @@ export const CRON_FREQUENCY_DAILY = 'daily';
 export const CRON_FREQUENCY_WEEKLY = 'weekly';
 export const CRON_FREQUENCY_MONTHLY = 'monthly';
 export const CRON_FREQUENCY_CUSTOM = 'custom';
-// A job bound to a calendar event runs at each occurrence; it is not a
-// planner frequency and is only ever loaded, never chosen.
+// The Calendar trigger runs at the selected point of each event occurrence.
 export const CRON_FREQUENCY_EVENT = 'event';
 // Runs on each webhook request, as its own schedule type.
 export const CRON_FREQUENCY_WEBHOOK = 'webhook';
@@ -145,10 +144,6 @@ export function buildCronExpression(values) {
 export function updateCronSchedule(formValues, patch) {
   const previousFrequency = formValues.frequency;
   Object.assign(formValues, patch);
-  // An event job keeps its event; only its event time changes.
-  if (formValues.schedule_type === CRON_SCHEDULE_TYPE_EVENT) {
-    return;
-  }
   const frequency = formValues.frequency;
 
   // A one-time schedule runs exactly once: its hidden repeat limit is 1, and
@@ -163,6 +158,14 @@ export function updateCronSchedule(formValues, patch) {
     formValues.repeat = '';
   }
 
+  if (['task', 'startup', 'event'].includes(frequency)) {
+    formValues.schedule_type = frequency;
+    if (frequency === 'task' && previousFrequency !== frequency) {
+      formValues.prompt = '';
+      formValues.delivery_kind = 'none';
+    }
+    return;
+  }
   if (frequency === CRON_FREQUENCY_ONCE) {
     formValues.schedule_type = CRON_SCHEDULE_TYPE_ONCE;
     return;
@@ -225,7 +228,7 @@ function intervalFormFields(seconds) {
 
 // An event job runs at its event's start or end, shifted by a signed offset
 // in minutes. Forms edit it as an edge (start, end), a direction (before, at,
-// after) and an amount in one unit (m, h, d); `cron.create` and `cron.update`
+// after) and an amount in one unit (m, h, d); `automation.create` and `automation.update`
 // take it as event time text such as `start - 30m`.
 export const EVENT_TIME_UNIT_MINUTES = { m: 1, h: 60, d: 1440 };
 const MAX_EVENT_OFFSET_MINUTES = 31 * 1440;
@@ -386,6 +389,7 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       id: '',
       agent_id: '',
       name: '',
+      startup_mode: 'once',
       prompt: '',
       schedule_type: CRON_SCHEDULE_TYPE_CRON,
       cron_expression: buildCronExpression(schedule),
@@ -415,7 +419,9 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
 
   const normalized = normalizeCronJob(job, systemTimezone);
   const schedule = cronScheduleFields(normalized.cron_expression);
-  if (normalized.schedule_type === CRON_SCHEDULE_TYPE_ONCE) {
+  if (['task', 'startup'].includes(normalized.schedule_type)) {
+    schedule.frequency = normalized.schedule_type;
+  } else if (normalized.schedule_type === CRON_SCHEDULE_TYPE_ONCE) {
     schedule.frequency = CRON_FREQUENCY_ONCE;
   } else if (normalized.schedule_type === CRON_SCHEDULE_TYPE_INTERVAL) {
     schedule.frequency = CRON_FREQUENCY_INTERVAL;
@@ -445,7 +451,12 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
         ? ''
         : String(normalized.remaining_runs),
     session_id: normalized.session_id ?? '',
-    session_mode: normalized.session_id ? 'existing' : 'new',
+    session_mode:
+      normalized.session_rule === 'pinned'
+        ? 'existing'
+        : normalized.session_rule,
+    original_session_rule: normalized.session_rule,
+    startup_mode: normalized.startup_mode ?? 'once',
     working_project_choice: Object.hasOwn(normalized, 'working_project_id')
       ? normalized.working_project_id === null
         ? 'workspace'
@@ -477,7 +488,7 @@ function deliveryFormFields(delivery) {
   };
 }
 
-// The `delivery` param of `cron.create` and `cron.update` the form describes.
+// The `delivery` param of `automation.create` and `automation.update` the form describes.
 // Only a chat carries its Channel, chat and optional thread.
 function cronDeliveryPayload(formValues) {
   const kind = normalizeDeliveryKind(formValues?.delivery_kind);
@@ -522,7 +533,7 @@ export function emailSenders(text) {
     .filter(Boolean);
 }
 
-// The `email` param of `cron.create` and `cron.update` the form describes:
+// The `email` param of `automation.create` and `automation.update` the form describes:
 // the email Channel and the filters it sets; null for another schedule.
 function cronEmailPayload(formValues) {
   if (
@@ -552,7 +563,7 @@ export function canWatch(scheduleType) {
   );
 }
 
-// The `watch` param of `cron.create` and `cron.update` the form describes:
+// The `watch` param of `automation.create` and `automation.update` the form describes:
 // `{command}` or `{url}` with `always` when every due time starts a Run, or
 // null for none and for a schedule that cannot watch.
 function cronWatchPayload(formValues) {
@@ -616,6 +627,8 @@ export function cronFormFingerprint(formValues) {
   return JSON.stringify({
     agent_id: requiredText(values.agent_id),
     name: requiredText(values.name),
+    startup_mode:
+      values.schedule_type === 'startup' ? values.startup_mode : null,
     prompt: requiredText(values.prompt),
     schedule_type: normalizeScheduleType(values.schedule_type),
     cron_expression: requiredText(values.cron_expression),
@@ -652,8 +665,8 @@ function repeatFingerprint(value) {
 
 export function cronNeedsProjectChoice(values) {
   return (
-    (values.session_mode ?? (values.session_id ? 'existing' : 'new')) ===
-      'new' &&
+    (values.session_mode ?? (values.session_id ? 'existing' : 'new')) !==
+      'existing' &&
     parseAgentAddress(values.agent_id).projectId === null &&
     !values.working_project_choice
   );
@@ -670,7 +683,15 @@ function cronRunOverrides(values) {
 }
 
 function cronExecutionPayload(values, updating = false) {
+  const rule =
+    values.session_mode === 'existing' || values.session_id
+      ? 'pinned'
+      : (values.session_mode ?? 'new');
   const payload = {};
+  if (rule === 'same' || (updating && values.original_session_rule === 'same'))
+    payload.session_rule = rule;
+  if (values.schedule_type === 'startup')
+    payload.startup_mode = values.startup_mode ?? 'once';
   const existing =
     (values.session_mode ?? (values.session_id ? 'existing' : 'new')) ===
     'existing';
@@ -717,7 +738,9 @@ export function buildCreateCronPayload(formValues) {
 
   const payload = {
     agent_id: requiredText(formValues?.agent_id),
-    prompt: requiredText(formValues?.prompt),
+    ...(scheduleType === 'task'
+      ? {}
+      : { prompt: requiredText(formValues?.prompt) }),
     schedule_type: scheduleType,
   };
   const name = optionalText(formValues?.name);
@@ -767,7 +790,9 @@ export function buildUpdateCronPayload(formValues, originalDelivery) {
     id: requiredText(formValues?.id),
     agent_id: requiredText(formValues?.agent_id),
     name: requiredText(formValues?.name),
-    prompt: requiredText(formValues?.prompt),
+    ...(scheduleType === 'task'
+      ? {}
+      : { prompt: requiredText(formValues?.prompt) }),
     schedule_type: scheduleType,
     session_id: optionalText(formValues?.session_id),
     notification_policy: formValues.notification_policy ?? 'all',
@@ -839,8 +864,8 @@ function normalizeCronJob(job, systemTimezone = 'UTC') {
     id: asText(job?.id),
     // The form pre-fill and save round-trip key on the full outside address so a
     // project job preselects its `agent@projekt` dropdown option and writes the
-    // address back to `cron.create/update` (not the bare id, which would silently
-    // strip the project). `cron.list` formats `target` server-side; we fall back
+    // address back to `automation.create/update` (not the bare id, which would silently
+    // strip the project). `automation.list` formats `target` server-side; we fall back
     // to building it from `agent_id` + `project_id` if `target` is ever absent.
     agent_id: cronJobTarget(job),
     name: asText(job?.name) || asText(job?.prompt),
@@ -858,6 +883,8 @@ function normalizeCronJob(job, systemTimezone = 'UTC') {
     event_title: optionalText(job?.event_title),
     remaining_runs: remainingRuns,
     session_id: optionalText(job?.session_id),
+    session_rule: job?.session_rule ?? (job?.session_id ? 'pinned' : 'new'),
+    startup_mode: job?.startup_mode ?? null,
     ...(Object.hasOwn(job ?? {}, 'working_project_id')
       ? { working_project_id: optionalText(job.working_project_id) }
       : {}),
@@ -1119,7 +1146,7 @@ function formatTimestamp(value, timezone) {
   }
 }
 
-// The readable + savable target of a cron job. `cron.list` returns `target`
+// The readable + savable target of a cron job. `automation.list` returns `target`
 // already formatted as `agent@projekt` (bare `agent` for identity); we use it
 // verbatim and only synthesize it from `agent_id`/`project_id` as a fallback so
 // the view never has to format the address itself.
@@ -1138,7 +1165,7 @@ function cronJobTarget(job) {
 // `agentTargetOptions` module now that System Prompt previews reuse it. Cron
 // keeps its historical builder names for its callers: the option VALUE is
 // still the `agent@projekt` address (bare id for identity), so saving sends it
-// straight through as the `cron.create/update` `agent_id`.
+// straight through as the `automation.create/update` `agent_id`.
 export {
   buildAgentTargetOptions as buildCronAgentOptions,
   buildAgentTargetDropdownOptions as buildCronAgentDropdownOptions,
@@ -1146,6 +1173,8 @@ export {
 
 function normalizeScheduleType(value) {
   if (
+    value === 'task' ||
+    value === 'startup' ||
     value === CRON_SCHEDULE_TYPE_INTERVAL ||
     value === CRON_SCHEDULE_TYPE_EVENT ||
     value === CRON_SCHEDULE_TYPE_WEBHOOK ||

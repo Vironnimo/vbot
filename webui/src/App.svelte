@@ -644,6 +644,9 @@
     onLoadProjects: selection.loadProjects,
     canRemountViews: () => !autosave.hasPending(),
     onAgentIdChanged: (oldAgentId, newAgentId) => {
+      if (cronNewJobDraft?.agent_id === oldAgentId) {
+        cronNewJobDraft = { ...cronNewJobDraft, agent_id: newAgentId };
+      }
       renameComposerAgent(oldAgentId, newAgentId);
       appChats.renameAgent(oldAgentId, newAgentId);
       renameWidgetStatesAgent(oldAgentId, newAgentId);

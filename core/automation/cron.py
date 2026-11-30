@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, tzinfo
 from functools import partial
 from pathlib import Path
@@ -78,6 +79,7 @@ from core.automation._cron_jobs import (
     job_permission_rules,
     normalize_job_fields,
     patch_run_overrides,
+    require_editable_trigger,
     validate_cron_jobs_data,
     validate_cron_jobs_file,
 )
@@ -99,6 +101,8 @@ from core.automation._cron_webhooks import (
     WebhookReceipt,
     WebhookStatus,
 )
+from core.automation.bootstrap import StartupTriggers
+from core.automation.inputs import ProgramTasks
 from core.calendar import BoundJob, CalendarProjection, CalendarStorageError
 from core.config_validation import JsonDiagnostic
 from core.json_documents import JsonDocumentWriteError, has_retained_id, write_json_document
@@ -251,6 +255,7 @@ class CronService:
         sessions: ChatSessionManager | None = None,
         tz: str | tzinfo | None = None,
         calendar: EventCalendar | None = None,
+        startup_id: str | None = None,
         secret_masker: Callable[[], SecretMasker] = lambda: EMPTY_MASKER,
     ) -> None:
         self._secret_masker = secret_masker
@@ -295,6 +300,8 @@ class CronService:
         self._watcher: CronWatcher = CronWatcher(self)
         self._webhooks: CronWebhooks = CronWebhooks(self)
         self._emails: CronEmails = CronEmails(self)
+        self.tasks = ProgramTasks(self)
+        self.startup = StartupTriggers(self, startup_id)
         if calendar is not None:
             calendar.add_changed_callback(self._event_binding._on_calendar_changed)
 
@@ -325,6 +332,7 @@ class CronService:
         stored webhook job are refused.
         """
         self._webhooks.set_secret_store(store)
+        self.tasks.store = store
 
     def bind_webhook_url(self, base_url: str | None, reach: WebhookReach | None) -> None:
         """Tell the service the address its webhook URLs start with, and who reaches it.
@@ -333,9 +341,12 @@ class CronService:
         None while no server serves the webhooks.
         """
         self._webhooks.bind_url(base_url, reach)
+        self.tasks.bind_url(base_url, reach)
 
     def webhook_status(self, job: CronJob) -> WebhookStatus | None:
         """The URL and the received requests of a webhook job; None for any other job."""
+        if job.schedule_type == "task":
+            return self.tasks.status(job)
         if job.schedule_type != "webhook":
             return None
         return self._webhooks.status(job)
@@ -349,6 +360,10 @@ class CronService:
         ``owner`` names the Extension whose job it is; None for the user's jobs.
         """
         await self.load_projection()
+        job = self._owned_job(job_id, owner)
+        if job.schedule_type == "task":
+            await self.tasks.check_binding(job)
+            return await self.tasks.secret(job)
         self._webhook_job(job_id, owner=owner)
         secret = await self._webhooks.secret(job_id)
         if secret is None:
@@ -362,8 +377,13 @@ class CronService:
     ) -> str:
         """Replace a webhook job's secret; requests proving the old one are refused from now on."""
         async with self._edits:
-            self._webhook_job(job_id, owner=owner)
-            secret = await settle_before_cancelling(self._webhooks.rotate_secret(job_id))
+            job = self.get_job(job_id, owner=owner)
+            if job.schedule_type == "task":
+                await self.tasks.check_binding(job)
+                secret = await settle_before_cancelling(self.tasks.issue(job))
+            else:
+                self._webhook_job(job_id, owner=owner)
+                secret = await settle_before_cancelling(self._webhooks.rotate_secret(job_id))
         _LOGGER.info("Cron webhook secret rotated (job=%s actor=%s)", job_id, actor)
         return secret
 
@@ -449,7 +469,7 @@ class CronService:
         *,
         agent_id: str,
         name: str | None = None,
-        prompt: str,
+        prompt: str = "",
         schedule_type: ScheduleType,
         cron_expression: str | None = None,
         interval_seconds: int | None = None,
@@ -460,6 +480,9 @@ class CronService:
         event_offset_minutes: int | None = None,
         remaining_runs: int | None = None,
         session_id: str | None = None,
+        session_rule: str | None = None,
+        startup_mode: str | None = None,
+        system_owned: bool = False,
         status: CronJobStatus = "active",
         project_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
@@ -495,13 +518,18 @@ class CronService:
         :meth:`create_owned_job`): it has no Agent or prompt, and its fires
         call that Extension's fire handler instead of starting a Run.
         """
+        require_editable_trigger(schedule_type, actor)
         if schedule_type != "event" and (
             event_id is not None or event_edge is not None or event_offset_minutes is not None
         ):
             raise CronJobValidationError(_EVENT_FIELDS_ELSEWHERE)
         async with self._edits:
             self._ensure_jobs_loaded()
-            if len(self._jobs) >= MAX_STORED_CRON_JOBS:
+            # Update continuations are private to the updater, including their history.
+            if (
+                not system_owned
+                and sum(not job.system_owned for job in self._jobs.values()) >= MAX_STORED_CRON_JOBS
+            ):
                 raise CronJobValidationError(
                     f"Cron stores at most {MAX_STORED_CRON_JOBS} jobs; delete history first"
                 )
@@ -528,6 +556,15 @@ class CronService:
                 event_offset_minutes=event_offset_minutes,
                 remaining_runs=remaining_runs,
                 session_id=session_id,
+                session_rule=session_rule
+                if session_rule is not None
+                else ("pinned" if session_id else "new"),
+                startup_mode=startup_mode,
+                system_owned=system_owned,
+                credential_owner="task" if schedule_type == "task" else "webhook",
+                armed_after_startup_id=self.startup.startup_id
+                if schedule_type == "startup"
+                else None,
                 status=status,
                 last_fired_at=None,
                 created_at=_timing._utc_now_iso(),
@@ -559,14 +596,19 @@ class CronService:
             )
             self._reject_past_once_run(job)
             self._validate_capacity(job)
+            if job.owner is None:
+                job.ssh_target = await self._configured_directory(job)
             if actor == "rpc" and owner is None:
                 job.operator_approval = job.approval_scope()
             self._jobs[job.id] = job
 
             async def save() -> None:
-                if job.schedule_type == "webhook":
+                if job.schedule_type in {"webhook", "task"}:
                     try:
-                        await self._webhooks.issue_secret(job.id)
+                        if job.schedule_type == "task":
+                            await self.tasks.issue(job)
+                        else:
+                            await self._webhooks.issue_secret(job.id)
                     except BaseException:
                         self._jobs.pop(job.id, None)
                         raise
@@ -575,6 +617,8 @@ class CronService:
                 except BaseException:
                     if job.schedule_type == "webhook":
                         await self._webhooks.discard_secret(job.id)
+                    elif job.schedule_type == "task":
+                        await self.tasks.discard(job)
                     raise
                 if self._started and job.status == "active":
                     self._scheduler._start_job_task(job)
@@ -609,7 +653,8 @@ class CronService:
         return [
             self._clone_job(job)
             for job in ordered
-            if _owner_name(job) == owner
+            if not job.system_owned
+            and _owner_name(job) == owner
             and (event_id is None or (job.schedule_type == "event" and job.event_id == event_id))
         ]
 
@@ -617,6 +662,48 @@ class CronService:
         """Get one cron job by id; ``owner`` names the Extension whose job it is."""
         self._ensure_jobs_loaded()
         return self._clone_job(self._owned_job(job_id, owner))
+
+    def reference_jobs(self) -> list[CronJob]:
+        """Include vBot-owned startup work when protecting its Agent, Project and Session."""
+        self._ensure_jobs_loaded(allow_degraded=True)
+        return [self._clone_job(job) for job in self._jobs.values() if job.owner is None]
+
+    async def session_for_run(self, job: CronJob) -> str | None:
+        if job.session_rule != "same" or job.same_session_id is None:
+            return job.session_id
+        if self._sessions is not None:
+            address = SessionAddress(job.project_id, job.agent_id, job.same_session_id)
+            (generation,) = self._sessions.live_generations().lookup([address])
+            if generation is None or generation != job.same_session_generation:
+                return None
+        return job.same_session_id
+
+    async def remember_run_session(
+        self, job: CronJob, session_id: str | None, generation_id: str | None = None
+    ) -> None:
+        """Bind only the configuration whose admission created this Session."""
+        live = self._jobs.get(job.id)
+        if (
+            job.session_rule != "same"
+            or not session_id
+            or live is None
+            or live.session_rule != "same"
+            or live.ssh_target != job.ssh_target
+            or (live.agent_id, live.project_id, live.working_project_id, live.schedule_type)
+            != (job.agent_id, job.project_id, job.working_project_id, job.schedule_type)
+        ):
+            return
+        generation = None
+        if self._sessions is not None:
+            address = SessionAddress(live.project_id, live.agent_id, session_id)
+            (generation,) = self._sessions.live_generations().lookup([address])
+            if generation is None or generation_id not in (None, generation):
+                return
+        if (live.same_session_id, live.same_session_generation) == (session_id, generation):
+            return
+        live.same_session_generation = generation
+        live.same_session_id = session_id
+        await settle_before_cancelling(self._save_jobs_async())
 
     def list_all_owned_jobs(self) -> list[CronJob]:
         """Every Extension's jobs, for cleaning up after removed Extensions."""
@@ -626,7 +713,7 @@ class CronService:
     def _owned_job(self, job_id: str, owner: str | None) -> CronJob:
         """The live job ``job_id`` when it belongs to ``owner`` (None: the user)."""
         job = self._jobs.get(job_id)
-        if job is None or _owner_name(job) != owner:
+        if job is None or job.system_owned or _owner_name(job) != owner:
             raise CronJobNotFoundError(f"Cron job not found: {job_id}")
         return job
 
@@ -859,7 +946,13 @@ class CronService:
     def projection(self) -> CronProjection:
         """Detach scheduled jobs and their bound event records from the live owner."""
         self._ensure_jobs_loaded(allow_degraded=True)
-        jobs = tuple(self._clone_job(job) for job in self._jobs.values() if job.owner is None)
+        jobs = tuple(
+            self._clone_job(job)
+            for job in self._jobs.values()
+            if job.owner is None
+            and not job.system_owned
+            and job.schedule_type not in {"task", "startup"}
+        )
         events = []
         incomplete = self._storage_load_error is not None
         for job in jobs:
@@ -953,11 +1046,11 @@ class CronService:
             prompt = rename_skill_triggers(job.prompt, name, new_name)
             fields = {"prompt": prompt}
             before, candidate, changed, restart = self._stage_update(
-                job_id, fields, validate_references=False, actor="tool"
+                job_id, fields, validate_references=False, actor="skill_merge"
             )
             if changed:
                 await self._apply_edit(
-                    job_id, before, candidate, fields, changed, restart, actor="tool"
+                    job_id, before, candidate, fields, changed, restart, actor="skill_merge"
                 )
 
     def retarget_agent(self, job_id: str, agent_id: str) -> CronJob:
@@ -1124,16 +1217,32 @@ class CronService:
         and one that leaves it loses its secret and waiting requests after it.
         """
         async with self._edits:
+            current = self._jobs.get(job_id)
+            if current is not None and current.pending_task_id is not None:
+                await self.tasks.reconcile(current)
             job, candidate, changed_fields, restart_task = self._stage_update(
                 job_id, fields, validate_references=False, rename=rename, actor=actor
             )
             issued = False
+            issued_task: CronJob | None = None
             try:
                 if not rename and set(fields) != {"notification_policy"}:
                     await self._check_ssh_target(candidate, allowed_ssh_directory)
+                target_changed = False
+                directory = job.ssh_target
                 if (
-                    changed_fields and changed_fields != ["notification_policy"]
-                ) or "delivery" in fields:
+                    not rename
+                    and candidate.owner is None
+                    and set(fields) - {"notification_policy"}
+                    and fields.get("status") != "paused"
+                ):
+                    directory = await self._configured_directory(candidate)
+                    target_changed = directory != job.ssh_target
+                if (
+                    target_changed
+                    or (changed_fields and changed_fields != ["notification_policy"])
+                    or "delivery" in fields
+                ):
                     candidate = self._clone_job(candidate)
                     snapshot_target = (
                         not rename
@@ -1157,6 +1266,9 @@ class CronService:
                         snapshot_new=snapshot_target,
                         allowed_ssh_directory="operator" if rename else allowed_ssh_directory,
                     )
+                    if candidate.owner is None and not rename and fields.get("status") != "paused":
+                        directory = await self._configured_directory(candidate)
+                        target_changed = directory != job.ssh_target
                     if snapshot_target:
                         fields = {**fields, "working_project_id": candidate.working_project_id}
                     if "delivery" in fields:
@@ -1168,6 +1280,20 @@ class CronService:
                     job, candidate, changed_fields, restart_task = self._stage_update(
                         job_id, fields, validate_references=False, rename=rename, actor=actor
                     )
+                if candidate.owner is None and not rename:
+                    if target_changed or changed_fields:
+                        candidate = self._clone_job(candidate)
+                        candidate.ssh_target = directory
+                    if target_changed:
+                        candidate.same_session_id = candidate.same_session_generation = None
+                        changed_fields.append("ssh_target")
+                    if actor == "rpc" and (target_changed or "operator_approval" in changed_fields):
+                        candidate.operator_approval = candidate.approval_scope()
+                if candidate.schedule_type == "task" and (
+                    job.schedule_type != "task" or target_changed
+                ):
+                    issued_task = candidate
+                    await settle_before_cancelling(self.tasks.issue(candidate))
                 if changed_fields:
                     job, candidate, changed_fields = await self._apply_edit(
                         job_id,
@@ -1180,6 +1306,13 @@ class CronService:
                         actor=actor,
                     )
             except BaseException:
+                live = self._jobs.get(job_id)
+                if issued_task is not None and (
+                    live is None
+                    or live.schedule_type != "task"
+                    or live.ssh_target != issued_task.ssh_target
+                ):
+                    await settle_before_cancelling(self.tasks.discard(issued_task))
                 if issued and self._jobs[job_id].schedule_type != "webhook":
                     await settle_before_cancelling(self._webhooks.discard_secret(job_id))
                 raise
@@ -1198,6 +1331,7 @@ class CronService:
         actor: str = _DEFAULT_ACTOR,
     ) -> tuple[CronJob, CronJob, list[str]]:
         """Apply a staged edit to memory and the job tasks at once, then save; undo on failure."""
+        directory = candidate.ssh_target
         edited = self._clone_job(candidate)
 
         def publish() -> None:
@@ -1213,6 +1347,15 @@ class CronService:
             job, candidate, changed_fields, restart_task = self._stage_update(
                 job_id, fields, validate_references=False, rename=rename, actor=actor
             )
+            if directory != job.ssh_target:
+                candidate = self._clone_job(candidate)
+                candidate.same_session_id = candidate.same_session_generation = None
+                changed_fields.append("ssh_target")
+            candidate.ssh_target = directory
+            if actor == "rpc" and (
+                directory != job.ssh_target or "operator_approval" in changed_fields
+            ):
+                candidate.operator_approval = candidate.approval_scope()
             edited = self._clone_job(candidate)
             publish()
             await self._save_edit(undo)
@@ -1241,6 +1384,10 @@ class CronService:
             await settle_before_cancelling(self._save_edit(undo))
         if job.schedule_type == "webhook" and candidate.schedule_type != "webhook":
             await settle_before_cancelling(self._webhooks.discard(job_id))
+        if job.schedule_type == "task" and (
+            candidate.schedule_type != "task" or candidate.ssh_target != job.ssh_target
+        ):
+            await settle_before_cancelling(self.tasks.discard(job))
         if _new_check(job, candidate, rename=rename):
             await self._renew_watch(candidate)
         return job, candidate, changed_fields
@@ -1314,6 +1461,10 @@ class CronService:
         if job is None:
             raise CronJobNotFoundError(f"Cron job not found: {job_id}")
 
+        if not rename:
+            require_editable_trigger(job.schedule_type, actor)
+            require_editable_trigger(fields.get("schedule_type", job.schedule_type), actor)
+
         unknown_fields = sorted(set(fields) - _MUTABLE_FIELDS)
         if unknown_fields:
             joined = ", ".join(unknown_fields)
@@ -1323,6 +1474,14 @@ class CronService:
             return job, job, [], False
 
         fields = dict(fields)
+        if "session_id" in fields and "session_rule" not in fields:
+            fields["session_rule"] = "pinned" if fields["session_id"] else "new"
+        if fields.get("session_rule") in {"new", "same"}:
+            fields.setdefault("session_id", None)
+        if fields.get("schedule_type", job.schedule_type) == "task" and job.schedule_type != "task":
+            fields.setdefault("prompt", "")
+        if fields.get("schedule_type", job.schedule_type) != "startup" and job.startup_mode:
+            fields.setdefault("startup_mode", None)
         if isinstance(fields.get("run_overrides"), dict):
             fields["run_overrides"] = patch_run_overrides(
                 job.run_overrides, fields["run_overrides"]
@@ -1357,6 +1516,38 @@ class CronService:
 
         for field_name, field_value in fields.items():
             setattr(candidate, field_name, field_value)
+        if not rename and any(
+            getattr(candidate, key) != getattr(job, key)
+            for key in (
+                "agent_id",
+                "project_id",
+                "working_project_id",
+                "session_rule",
+                "schedule_type",
+            )
+        ):
+            candidate.same_session_id = candidate.same_session_generation = None
+        if (
+            not rename
+            and actor != "skill_merge"
+            and (candidate.schedule_type == "startup" or job.schedule_type == "startup")
+            and any(
+                getattr(candidate, key) != getattr(job, key)
+                for key in fields
+                if key != "notification_policy"
+            )
+        ):
+            self.startup.require_idle(job_id)
+            if candidate.schedule_type == "startup" and "status" not in fields:
+                candidate.status = "active"
+            candidate.armed_after_startup_id = (
+                self.startup.startup_id if candidate.schedule_type == "startup" else None
+            )
+            candidate.last_started_startup_id = candidate.last_work_id = (
+                candidate.last_started_at
+            ) = None
+            candidate.last_session_id = candidate.last_run_id = candidate.last_completed_at = None
+            candidate.last_outcome = candidate.last_error = None
         if rename and candidate.agent_id != job.agent_id:
             candidate.notifications = tuple(
                 dataclasses.replace(item, agent_id=candidate.agent_id)
@@ -1480,8 +1671,9 @@ class CronService:
         """
         async with self._edits:
             self._ensure_jobs_loaded()
-            self._owned_job(job_id, owner)
+            require_editable_trigger(self._owned_job(job_id, owner).schedule_type, actor)
             self._check_deletion_id(job_id)
+            self.startup.require_idle(job_id)
 
             removed = self._jobs.pop(job_id)
             # A fire in flight withdraws at once; the claim removal follows the save.
@@ -1501,7 +1693,11 @@ class CronService:
                     await self._watcher.remove_baseline(job_id)
                 self._watcher.forget(job_id)
                 if removed.schedule_type == "webhook":
-                    await self._webhooks.discard(job_id)
+                    await self._webhooks.discard(
+                        job_id, task_credential=removed.credential_owner == "task"
+                    )
+                if removed.schedule_type == "task":
+                    await self.tasks.discard(removed)
                 if removed.schedule_type == "email":
                     await self._emails.discard(job_id)
 
@@ -1543,11 +1739,14 @@ class CronService:
 
     def stop(self) -> None:
         """Cancel all running cron tasks. Idempotent."""
-        return self._scheduler.stop()
+        self.startup.stop()
+        self._scheduler.stop()
 
     async def aclose(self) -> None:
         """Stop cron scheduling and await canceled job tasks and pending saves."""
-        return await self._scheduler.aclose()
+        await self.startup.aclose()
+        await self.tasks.aclose()
+        await self._scheduler.aclose()
 
     def _check_deletion_id(self, job_id: str) -> None:
         if has_retained_id(self._invalid_job_entries, job_id):
@@ -1558,6 +1757,10 @@ class CronService:
 
     def _load_jobs(self) -> tuple[dict[str, CronJob], list[Any]]:
         """Load valid jobs while preserving invalid sibling entries verbatim."""
+        from core.automation.conversion import CONVERSION_HINT, SOURCES
+
+        if any(exists_strict(self._data_root / relative) for relative in SOURCES):
+            raise CronStorageError(CONVERSION_HINT)
         self._ensure_storage_exists()
         raw_payload = _load_cron_jobs_payload(self._jobs_path)
         invalid: list[Any] = []
@@ -1788,20 +1991,31 @@ class CronService:
     ) -> None:
         if allowed == "operator" or job.owner is not None:
             return
-        target = None
-        try:
-            if self._ssh_target is not None:
-                target = (
-                    await self._sessions.run_async(self._ssh_target, job)
-                    if self._sessions is not None
-                    else self._ssh_target(job)
-                )
-        except Exception as error:
-            raise _target_validation_error(job, error) from error
+        target = await self._configured_directory(job)
         if target != allowed:
             raise CronJobValidationError(
                 "This job targets a different SSH working directory. Ask the user to schedule it."
             )
+
+    async def verify_run_directory(self, job: CronJob, session_id: str | None) -> None:
+        """Verify the saved location, including when an SSH Project has moved to the server."""
+        if self._ssh_target is None or job.owner is not None:
+            return
+        target = job if session_id == job.session_id else replace(job, session_id=session_id)
+        if await self._configured_directory(target) != job.ssh_target:
+            raise CronJobValidationError(
+                "The working directory changed. Update or enable the automation."
+            )
+
+    async def _configured_directory(self, job: CronJob) -> SshDirectory | None:
+        if self._ssh_target is None:
+            return None
+        try:
+            if self._sessions is not None:
+                return await self._sessions.run_async(self._ssh_target, job)
+            return self._ssh_target(job)
+        except Exception as error:
+            raise _target_validation_error(job, error) from error
 
     async def _validate_references_async(
         self,
@@ -1900,12 +2114,12 @@ class CronService:
             )
 
     def _validate_capacity(self, candidate: CronJob, *, replacing_id: str | None = None) -> None:
-        if candidate.status != "active":
+        previous = self._jobs.get(replacing_id) if replacing_id is not None else None
+        if candidate.status != "active" or (previous is not None and previous.status == "active"):
             return
         active_jobs = sum(
-            1
-            for job_id, job in self._jobs.items()
-            if job_id != replacing_id and job.status == "active"
+            job.status == "active" and job.system_owned == candidate.system_owned
+            for job in self._jobs.values()
         )
         if active_jobs >= MAX_ACTIVE_CRON_JOBS:
             raise CronJobValidationError(

@@ -70,6 +70,10 @@ def parse_schedule(
     normalized = " ".join(schedule.split())
     if normalized.casefold() == "webhook":
         return ParsedSchedule(schedule_type="webhook")
+    if normalized.casefold() == "task":
+        return ParsedSchedule(schedule_type="task")
+    if normalized.casefold() == "startup":
+        return ParsedSchedule(schedule_type="startup")
     if normalized.casefold() == "email":
         return ParsedSchedule(schedule_type="email")
     reference_utc = _as_utc(reference_time or now)
@@ -120,7 +124,7 @@ def parse_schedule(
 MAX_COUNTED_MISSED_FIRES = 100
 
 # Schedule types whose fires no clock decides: calendar events, webhook requests and mails.
-_UNTIMED_SCHEDULE_TYPES = frozenset(("event", "webhook", "email"))
+_UNTIMED_SCHEDULE_TYPES = frozenset(("event", "webhook", "email", "task", "startup"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,7 +307,7 @@ def format_schedule(job: CronJob) -> str:
         )
     if job.schedule_type == "event":
         return format_event_time(job.event_edge, job.event_offset_minutes)
-    if job.schedule_type in {"webhook", "email"}:
+    if job.schedule_type in {"webhook", "email", "task", "startup"}:
         return job.schedule_type
     return job.run_at or ""
 
@@ -547,7 +551,7 @@ def normalize_job_schedule(timezone: tzinfo, now: datetime, job: CronJob) -> Non
     job.event_id = None
     job.event_edge = None
     job.event_offset_minutes = None
-    if job.schedule_type in {"webhook", "email"}:
+    if job.schedule_type in {"webhook", "email", "task", "startup"}:
         job.cron_expression = None
         job.interval_seconds = None
         job.interval_anchor_at = None

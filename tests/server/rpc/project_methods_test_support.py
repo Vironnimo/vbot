@@ -166,7 +166,6 @@ def _make_state(
     tmp_path: Path,
     *,
     cron_jobs: list | None = None,
-    bootstrap_jobs: list | None = None,
 ) -> SimpleNamespace:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -184,7 +183,6 @@ def _make_state(
     )
     chat_runs = ChatRunManager()
     cron_service = StubJobService(cron_jobs or ())
-    bootstrap_service = StubJobService(bootstrap_jobs or ())
     calendar_service = StubCalendarService()
     runtime = SimpleNamespace(
         projects=projects,
@@ -196,10 +194,8 @@ def _make_state(
         terminal_manager=_FakeTerminalManager(),
         command_manager=CommandManager(),
         cron_service=cron_service,
-        bootstrap_service=bootstrap_service,
         calendar_service=calendar_service,
         automation_references=AutomationReferences(
-            bootstrap=cast(Any, bootstrap_service),
             cron=cast(Any, cron_service),
         ),
         skills=SimpleNamespace(list_all=lambda: []),

@@ -215,7 +215,7 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
         ),
         secrets=secrets,
     )
-    nothing = SimpleNamespace(list_jobs=lambda: [])
+    nothing = SimpleNamespace(reference_jobs=lambda: [])
 
     async def no_references(_agent_id: str) -> tuple[str, ...]:
         return ()
@@ -236,7 +236,7 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
         projects=projects,
         agent_resolver=cast(Any, world.team),
         runs=world.runs,
-        automation=AutomationReferences(bootstrap=cast(Any, nothing), cron=cast(Any, nothing)),
+        automation=AutomationReferences(cron=cast(Any, nothing)),
         terminals=cast(Any, _Terminals()),
         commands=cast(Any, world.commands),
         scratch_areas=world.scratch_areas,

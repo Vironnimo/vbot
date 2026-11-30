@@ -1,5 +1,4 @@
 <script>
-  import DirectInputsView from './cron/DirectInputsView.svelte';
   import CronRunHistory from './cron/CronRunHistory.svelte';
   import NotificationPolicySelect from './sessions/NotificationPolicySelect.svelte';
   import CronTimingSettings from './cron/CronTimingSettings.svelte';
@@ -28,7 +27,6 @@
   import { t } from '$lib/i18n.js';
   import Button from './ui/Button.svelte';
   import SaveStatus from './ui/SaveStatus.svelte';
-  import TabList from './ui/TabList.svelte';
   import Banner from './ui/Banner.svelte';
   import ContextMenu from './ui/ContextMenu.svelte';
   import { contextMenuAnchor, isContextMenuKey } from './ui/contextMenu.js';
@@ -59,18 +57,12 @@
   } from '$lib/api.js';
   import { createAgentTargetCatalogLoader } from '$lib/agentTargetOptions.js';
   import { createCronEditor, NEW_JOB_PLACE } from './cron/editor.svelte.js';
-  import {
-    SCHEDULES,
-    WEBHOOKS,
-    INPUTS,
-    automationCategory,
-    readAutomationPlace,
-  } from './cron/navigation.js';
+  import { readAutomationPlace } from './cron/navigation.js';
 
   const noop = () => {};
 
   let {
-    // Category followed by the job id or 'new'; old job-only links still open.
+    // The job id or 'new'. Earlier categorized links open the same record.
     navigation = createStandaloneNavigation(),
     // The changed new job's form values, kept while the view is closed; null
     // without one.
@@ -89,9 +81,6 @@
   const editor = createCronEditor({
     get navigation() {
       return navigation;
-    },
-    get category() {
-      return category;
     },
     get newJobDraft() {
       return newJobDraft;
@@ -123,7 +112,6 @@
   });
 
   let viewState = $state(createCronViewState());
-  let category = $state(SCHEDULES);
   let expandedJobs = $state({});
   let deliveryRepairJob = $state(null);
 
@@ -162,19 +150,8 @@
   let jobs = $derived(
     visibleCronJobs(viewState.jobs, viewState.systemTimezone, scheduleActivity),
   );
-  let categoryJobs = $derived(
-    jobs.filter((job) => automationCategory(job) === category),
-  );
-  let categoryTabs = $derived([
-    { id: SCHEDULES, label: t('cron.categories.schedules') },
-    { id: WEBHOOKS, label: t('cron.categories.webhooks') },
-    { id: INPUTS, label: t('inputs.title') },
-  ]);
-  let createTitle = $derived(
-    category === WEBHOOKS
-      ? t('cron.detail.createWebhookTitle')
-      : t('cron.detail.createTitle'),
-  );
+  const createTitle = t('cron.detail.createTitle');
+
   // Identity agents (bare ids, unchanged) plus project agents addressed as
   // `agent@projekt`. A project option's value IS the address, so saving sends it
   // straight through as the `agent_id` param. Group headers are inserted only
@@ -199,8 +176,10 @@
   );
   onMount(() => {
     loadInitialData();
+    const unsubscribe = subscribeAgentRenames?.(editor.renameAgent);
 
     return () => {
+      unsubscribe?.();
       destroyed = true;
       targetCatalog.dispose();
     };
@@ -213,16 +192,7 @@
     const place = navigation.place;
     if (!placeReady) return;
     untrack(() => {
-      const { category: selectedCategory, target } = readAutomationPlace(
-        place,
-        jobs,
-      );
-      category = selectedCategory;
-      if (category === INPUTS) {
-        void loadProjectTeams();
-        return;
-      }
-      showPlace(target);
+      showPlace(readAutomationPlace(place));
       showJobInPlace();
     });
   });
@@ -231,12 +201,12 @@
   // empty list keeps it, so a job saved a moment ago survives a reload that
   // does not name it yet.
   $effect(() => {
-    void categoryJobs;
+    void jobs;
     if (!placeReady) return;
     untrack(() => {
-      if (editor.isCreating || categoryJobs.length === 0) return;
-      if (!categoryJobs.some((job) => job.id === editor.selectedJobId)) {
-        editor.selectJobNow(categoryJobs[0]);
+      if (editor.isCreating || jobs.length === 0) return;
+      if (!jobs.some((job) => job.id === editor.selectedJobId)) {
+        editor.selectJobNow(jobs[0]);
       }
     });
   });
@@ -252,28 +222,18 @@
 
   function showPlace(target) {
     if (target === NEW_JOB_PLACE && hasAgents) {
-      // A direct new-form link must not erase the one unsaved draft. The
-      // category's Create action offers the explicit discard before replacing it.
-      if (newJobDraft && automationCategory(newJobDraft) !== category) {
-        category = automationCategory(newJobDraft);
-      }
-      if (
-        !editor.isCreating ||
-        automationCategory(editor.formValues) !== category
-      ) {
-        editor.startCreateNow();
-      }
+      if (!editor.isCreating) editor.startCreateNow();
       return;
     }
     // A job saved a moment ago is shown before the list names it.
     if (target && !editor.isCreating && target === editor.selectedJobId) {
       return;
     }
-    const listed = (id) => categoryJobs.find((job) => job.id === id);
+    const listed = (id) => jobs.find((job) => job.id === id);
     const job =
       listed(target) ??
       (target && !editor.isCreating ? listed(editor.selectedJobId) : null) ??
-      categoryJobs[0];
+      jobs[0];
     if (!job) {
       editor.isCreating = false;
       editor.selectedJobId = '';
@@ -283,16 +243,11 @@
   }
 
   function showJobInPlace() {
-    if (category === INPUTS) return;
     const shown = editor.isCreating ? NEW_JOB_PLACE : editor.selectedJobId;
-    const next = shown ? [category, shown] : [category];
+    const next = shown ? [shown] : [];
     if (navigation.place.join('/') !== next.join('/')) {
       navigation.replace(next);
     }
-  }
-
-  function showCategory(next) {
-    if (next !== category) navigation.navigate([next]);
   }
 
   $effect(() => {
@@ -485,711 +440,675 @@
 </script>
 
 <section class="cron-view view active" aria-labelledby="cron-list-title">
-  <div class="view-toolbar view-toolbar--tabs cron-categories">
-    <TabList
-      class="view-toolbar__tabs"
-      items={categoryTabs}
-      value={category}
-      ariaLabel={t('cron.title')}
-      idPrefix="automation-categories"
-      onChange={showCategory}
-    />
-  </div>
-  {#if category === INPUTS}
-    <DirectInputsView
-      {navigation}
-      agents={viewState.agents}
-      projects={projectCatalog}
-      {agentOptions}
-      {subscribeAgentRenames}
-      bind:newDraft={newJobDraft}
-      refreshToken={cronRefreshToken}
-      {serverUnavailable}
-    />
-  {:else}
-    <div
-      class="cron-layout"
-      role="tabpanel"
-      id={`automation-categories-panel-${category}`}
-      aria-labelledby={`automation-categories-tab-${category}`}
+  <div class="cron-layout">
+    <aside
+      class="cron-list-pane secondary-pane"
+      aria-labelledby="cron-list-title"
     >
-      <aside
-        class="cron-list-pane secondary-pane"
-        aria-labelledby="cron-list-title"
-      >
-        <div class="pane-header secondary-pane__header">
-          <span id="cron-list-title" class="secondary-pane__title">
-            {t('cron.title')}
-          </span>
-          <div class="pane-header-actions">
+      <div class="pane-header secondary-pane__header">
+        <span id="cron-list-title" class="secondary-pane__title">
+          {t('cron.title')}
+        </span>
+        <div class="pane-header-actions">
+          <Button
+            variant="tertiary"
+            icon
+            ariaLabel={createTitle}
+            tooltip={createTitle}
+            disabled={!hasAgents}
+            onClick={editor.startCreate}
+          >
+            <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
+              <path d="M7 1.5v11M1.5 7h11" />
+            </svg>
+          </Button>
+        </div>
+      </div>
+
+      <div class="cron-list-scroll secondary-pane__scroll secondary-list">
+        {#if activityError && !serverUnavailable}
+          <Banner variant="error">{activityError}</Banner>
+          <Button variant="tertiary" onClick={onRefreshActivity}
+            >{t('common.retry')}</Button
+          >
+        {/if}
+        {#if viewState.agentsError && !serverUnavailable}
+          <div class="cron-load-error">
+            <Banner variant="error" role="alert">
+              {viewState.agentsError}
+            </Banner>
+            <Button variant="secondary" onClick={loadAgents}>
+              {t('common.retry')}
+            </Button>
+          </div>
+        {:else if !serverUnavailable && !hasAgents && !viewState.loadingAgents}
+          <p class="cron-list-state cron-list-state--warn" role="status">
+            {t('cron.noAgents')}
+          </p>
+        {/if}
+
+        {#if isLoading && !serverUnavailable}
+          <p class="cron-list-state" role="status">
+            {t('cron.loading')}
+          </p>
+        {:else if viewState.jobsError && !serverUnavailable}
+          <div class="cron-load-error">
+            <Banner variant="error" role="alert">
+              {viewState.jobsError}
+            </Banner>
+            <Button variant="secondary" onClick={() => loadJobs()}>
+              {t('common.retry')}
+            </Button>
+          </div>
+        {:else if jobs.length === 0}
+          <EmptyState density="compact" description={t('cron.emptyTitle')} />
+        {:else}
+          <ul class="cron-list" aria-label={t('cron.list.ariaLabel')}>
+            {#each jobs as job (job.id)}
+              {@const detail = listRowDetail(job, viewState.systemTimezone)}
+              <li>
+                <div
+                  class="cron-item-row"
+                  class:cron-item-row--expanded={expandedJobs[job.id]}
+                >
+                  <button
+                    type="button"
+                    class="cron-item secondary-list__item"
+                    class:active={!editor.isCreating &&
+                      job.id === editor.selectedJobId}
+                    data-testid={`cron-item-${job.id}`}
+                    use:tooltip={() => scheduleRowDetails(job, { agentLabel })}
+                    onclick={() => editor.selectJob(job)}
+                    oncontextmenu={(event) => openMenu(job, event)}
+                    onkeydown={(event) => {
+                      if (isContextMenuKey(event)) openMenu(job, event);
+                    }}
+                  >
+                    <span class="cron-item-inner">
+                      <span class="cron-item-head">
+                        <span
+                          class="cron-status-dot cron-status-dot--{statusChipVariant(
+                            job,
+                          )}"
+                          role="img"
+                          aria-label={statusLabel(job.status)}
+                        ></span>
+                        <span class="cron-item-name">
+                          {job.name}
+                        </span>
+                        {#if job.unread_alert || (scheduleActivity[job.id]?.visible_unread_count ?? scheduleActivity[job.id]?.unread_count) > 0}
+                          <span
+                            class="cron-item-alert"
+                            role="img"
+                            aria-label={job.unread_alert
+                              ? t('cron.alert.unread')
+                              : t('notifications.unread')}
+                            data-testid={`cron-item-alert-${job.id}`}
+                          ></span>
+                        {/if}
+                      </span>
+                      <span class="cron-item-meta"
+                        >{agentLabel(job.agent_id)} · {scheduleSummary(
+                          job,
+                        )}</span
+                      >
+                      {#if detail}<span class="cron-item-detail">{detail}</span
+                        >{/if}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="cron-expand"
+                    aria-expanded={Boolean(expandedJobs[job.id])}
+                    aria-controls={`cron-runs-${job.id}`}
+                    aria-label={expandedJobs[job.id]
+                      ? t('cron.runs.collapse', { name: job.name })
+                      : t('cron.runs.expand', { name: job.name })}
+                    onclick={() =>
+                      (expandedJobs[job.id] = !expandedJobs[job.id])}
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      width="12"
+                      height="12"
+                      aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg
+                    >
+                  </button>
+                </div>
+                <div id={`cron-runs-${job.id}`}>
+                  {#if expandedJobs[job.id]}
+                    <CronRunHistory
+                      jobId={job.id}
+                      activity={scheduleActivity[job.id] ?? {}}
+                      {onOpenSession}
+                      onRead={onRefreshActivity}
+                    />
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    </aside>
+
+    {#if !editor.showDetailForm}
+      <div class="cron-detail-pane">
+        <EmptyState
+          fill
+          class="master-detail-empty"
+          title={jobs.length === 0
+            ? t('cron.emptyDetailTitle')
+            : t('cron.selectTitle')}
+          description={!serverUnavailable && !hasAgents
+            ? t('cron.noAgents')
+            : t('cron.emptySubtitle')}
+        >
+          {#snippet actions()}
             <Button
-              variant="tertiary"
-              icon
-              ariaLabel={createTitle}
-              tooltip={createTitle}
+              variant={jobs.length === 0 ? 'primary' : 'secondary'}
               disabled={!hasAgents}
               onClick={editor.startCreate}
             >
-              <svg
-                viewBox="0 0 14 14"
-                width="14"
-                height="14"
-                aria-hidden="true"
-              >
-                <path d="M7 1.5v11M1.5 7h11" />
-              </svg>
+              {createTitle}
             </Button>
-          </div>
-        </div>
-
-        <div class="cron-list-scroll secondary-pane__scroll secondary-list">
-          {#if activityError && !serverUnavailable}
-            <Banner variant="error">{activityError}</Banner>
-            <Button variant="tertiary" onClick={onRefreshActivity}
-              >{t('common.retry')}</Button
-            >
-          {/if}
-          {#if viewState.agentsError && !serverUnavailable}
-            <div class="cron-load-error">
-              <Banner variant="error" role="alert">
-                {viewState.agentsError}
-              </Banner>
-              <Button variant="secondary" onClick={loadAgents}>
-                {t('common.retry')}
-              </Button>
-            </div>
-          {:else if !serverUnavailable && !hasAgents && !viewState.loadingAgents}
-            <p class="cron-list-state cron-list-state--warn" role="status">
-              {t('cron.noAgents')}
-            </p>
-          {/if}
-
-          {#if isLoading && !serverUnavailable}
-            <p class="cron-list-state" role="status">
-              {t('cron.loading')}
-            </p>
-          {:else if viewState.jobsError && !serverUnavailable}
-            <div class="cron-load-error">
-              <Banner variant="error" role="alert">
-                {viewState.jobsError}
-              </Banner>
-              <Button variant="secondary" onClick={() => loadJobs()}>
-                {t('common.retry')}
-              </Button>
-            </div>
-          {:else if categoryJobs.length === 0}
-            <EmptyState
-              density="compact"
-              description={category === WEBHOOKS
-                ? t('cron.webhooks.emptyTitle')
-                : t('cron.emptyTitle')}
-            />
-          {:else}
-            <ul class="cron-list" aria-label={t('cron.list.ariaLabel')}>
-              {#each categoryJobs as job (job.id)}
-                <li>
-                  <div
-                    class="cron-item-row"
-                    class:cron-item-row--expanded={expandedJobs[job.id]}
-                  >
-                    <button
-                      type="button"
-                      class="cron-item secondary-list__item"
-                      class:active={!editor.isCreating &&
-                        job.id === editor.selectedJobId}
-                      data-testid={`cron-item-${job.id}`}
-                      use:tooltip={() =>
-                        scheduleRowDetails(job, { agentLabel })}
-                      onclick={() => editor.selectJob(job)}
-                      oncontextmenu={(event) => openMenu(job, event)}
-                      onkeydown={(event) => {
-                        if (isContextMenuKey(event)) openMenu(job, event);
-                      }}
-                    >
-                      <span class="cron-item-inner">
-                        <span class="cron-item-head">
-                          <span
-                            class="cron-status-dot cron-status-dot--{statusChipVariant(
-                              job,
-                            )}"
-                            role="img"
-                            aria-label={statusLabel(job.status)}
-                          ></span>
-                          <span class="cron-item-name">
-                            {job.name}
-                          </span>
-                          {#if job.unread_alert || (scheduleActivity[job.id]?.visible_unread_count ?? scheduleActivity[job.id]?.unread_count) > 0}
-                            <span
-                              class="cron-item-alert"
-                              role="img"
-                              aria-label={job.unread_alert
-                                ? t('cron.alert.unread')
-                                : t('notifications.unread')}
-                              data-testid={`cron-item-alert-${job.id}`}
-                            ></span>
-                          {/if}
-                        </span>
-                        <span class="cron-item-detail">
-                          {listRowDetail(job, viewState.systemTimezone)}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      class="cron-expand"
-                      aria-expanded={Boolean(expandedJobs[job.id])}
-                      aria-controls={`cron-runs-${job.id}`}
-                      aria-label={expandedJobs[job.id]
-                        ? t('cron.runs.collapse', { name: job.name })
-                        : t('cron.runs.expand', { name: job.name })}
-                      onclick={() =>
-                        (expandedJobs[job.id] = !expandedJobs[job.id])}
-                    >
-                      <svg
-                        viewBox="0 0 16 16"
-                        width="12"
-                        height="12"
-                        aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg
-                      >
-                    </button>
-                  </div>
-                  <div id={`cron-runs-${job.id}`}>
-                    {#if expandedJobs[job.id]}
-                      <CronRunHistory
-                        jobId={job.id}
-                        activity={scheduleActivity[job.id] ?? {}}
-                        {onOpenSession}
-                        onRead={onRefreshActivity}
-                      />
-                    {/if}
-                  </div>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-      </aside>
-
-      {#if !editor.showDetailForm}
+          {/snippet}
+        </EmptyState>
+      </div>
+    {:else}
+      {#key editor.isCreating ? 'cron-create' : editor.selectedJobId}
         <div class="cron-detail-pane">
-          <EmptyState
-            fill
-            class="master-detail-empty"
-            title={categoryJobs.length === 0
-              ? category === WEBHOOKS
-                ? t('cron.webhooks.emptyDetailTitle')
-                : t('cron.emptyDetailTitle')
-              : t('cron.selectTitle')}
-            description={!serverUnavailable && !hasAgents
-              ? t('cron.noAgents')
-              : category === WEBHOOKS
-                ? t('cron.webhooks.emptySubtitle')
-                : t('cron.emptySubtitle')}
+          <form
+            class="cron-detail-scroll page-scroll"
+            onsubmit={editor.submitForm}
           >
-            {#snippet actions()}
-              <Button
-                variant={categoryJobs.length === 0 ? 'primary' : 'secondary'}
-                disabled={!hasAgents}
-                onClick={editor.startCreate}
-              >
-                {createTitle}
-              </Button>
-            {/snippet}
-          </EmptyState>
-        </div>
-      {:else}
-        {#key editor.isCreating ? 'cron-create' : editor.selectedJobId}
-          <div class="cron-detail-pane">
-            <form
-              class="cron-detail-scroll page-scroll"
-              onsubmit={editor.submitForm}
-            >
-              <div class="detail-top">
-                <div>
-                  <h2 class="detail-heading view-header__title">
-                    {editor.detailTitle}
-                  </h2>
-                  {#if editor.isCreating}
-                    <div class="detail-sub">
-                      {t('cron.detail.createSubtitle')}
-                    </div>
-                  {/if}
-                </div>
-
-                <div class="detail-btns">
-                  {#if !editor.isCreating && editor.selectedJob}
-                    <!-- The Enabled switch already says active or paused; the
-                       chip only names states the switch cannot. -->
-                    {#if headerStatusVisible(editor.selectedJob)}
-                      <StatusChip
-                        variant={statusChipVariant(editor.selectedJob)}
-                      >
-                        {statusLabel(editor.selectedJob.status)}
-                      </StatusChip>
-                    {/if}
-                    {#if !isTerminalJob(editor.selectedJob)}
-                      <label class="cron-enabled-control">
-                        <span>{t('cron.actions.enabled')}</span>
-                        <Toggle
-                          checked={editor.selectedJob.status ===
-                            CRON_STATUS_ACTIVE}
-                          ariaLabel={editor.selectedJob.status ===
-                          CRON_STATUS_ACTIVE
-                            ? t('cron.actions.disableJob', {
-                                id: editor.selectedJob.id,
-                              })
-                            : t('cron.actions.enableJob', {
-                                id: editor.selectedJob.id,
-                              })}
-                          disabled={editor.submittingForm ||
-                            editor.mutatingJobId === editor.selectedJob.id}
-                          data-testid={`cron-toggle-${editor.selectedJob.id}`}
-                          onChange={() => editor.toggleJob(editor.selectedJob)}
-                        />
-                      </label>
-                    {/if}
-                  {/if}
-                </div>
+            <div class="detail-top">
+              <div>
+                <h2 class="detail-heading view-header__title">
+                  {editor.detailTitle}
+                </h2>
+                {#if editor.isCreating}
+                  <div class="detail-sub">
+                    {t('cron.detail.createSubtitle')}
+                  </div>
+                {/if}
               </div>
 
-              {#if !editor.isCreating && editor.selectedJob}
-                <div class="s-group cron-overview">
-                  <div
-                    class="cron-summary"
-                    aria-label={t('cron.detail.summary')}
-                  >
-                    <div class="cron-summary-item">
-                      <span class="cron-summary-label">
-                        {t('cron.detail.nextFire')}
-                      </span>
-                      <strong class="cron-summary-value">
-                        {nextRunText(editor.selectedJob)}
-                      </strong>
-                      <span class="cron-summary-support">
-                        {viewState.systemTimezone}
-                      </span>
-                    </div>
-                    <div class="cron-summary-item">
-                      <span class="cron-summary-label">
-                        {t('cron.detail.cadence')}
-                      </span>
-                      <strong
-                        class="cron-summary-value cron-summary-value--wrap"
-                      >
-                        {scheduleSummary(editor.selectedJob)}
-                      </strong>
-                      {#if scheduleTechnicalValue(editor.selectedJob)}
-                        <span
-                          class="cron-summary-support"
-                          class:cron-summary-support--mono={editor.selectedJob
-                            .schedule_type === 'cron'}
-                        >
-                          {scheduleTechnicalValue(editor.selectedJob)}
-                        </span>
-                      {/if}
-                    </div>
-                    <div class="cron-summary-item">
-                      <span class="cron-summary-label">
-                        {t('cron.detail.lastResult')}
-                      </span>
-                      <strong class="cron-summary-value">
-                        {outcomeLabel(
-                          editor.selectedJob.last_outcome,
-                          editor.selectedJob.last_run_silent,
-                        )}
-                      </strong>
-                      <span class="cron-summary-support">
-                        {lastResultSupport(editor.selectedJob)}
-                      </span>
-                    </div>
-                    <div class="cron-summary-item">
-                      <span class="cron-summary-label">
-                        {t('cron.detail.target')}
-                      </span>
-                      <strong class="cron-summary-value">
-                        {agentLabel(editor.selectedJob.agent_id)}
-                      </strong>
-                      <span class="cron-summary-support">
-                        {sessionSummary(editor.selectedJob)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <details class="s-disclosure cron-execution-details">
-                    <summary>
-                      {t('cron.detail.executionDetails')}
-                    </summary>
-                    <dl class="s-disclosure__body cron-execution-grid">
-                      <div>
-                        <dt>{t('cron.detail.lastAttempt')}</dt>
-                        <dd>
-                          {displayValue(
-                            editor.selectedJob.last_attempt_at_display,
-                          )}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>{t('cron.detail.lastFired')}</dt>
-                        <dd>
-                          {displayValue(
-                            editor.selectedJob.last_fired_at_display,
-                          )}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>
-                          {t('cron.detail.lastCompleted')}
-                        </dt>
-                        <dd>
-                          {displayValue(
-                            editor.selectedJob.last_completed_at_display,
-                          )}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>{t('cron.detail.lastRun')}</dt>
-                        <dd class="cron-execution-grid__id">
-                          {displayValue(editor.selectedJob.last_run_id)}
-                        </dd>
-                      </div>
-                      {#if editor.selectedJob.watch}
-                        <div>
-                          <dt>{t('cron.detail.lastCheck')}</dt>
-                          <dd>
-                            {displayValue(
-                              editor.selectedJob.last_checked_at_display,
-                            )}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt>{t('cron.detail.lastChange')}</dt>
-                          <dd>
-                            {displayValue(
-                              editor.selectedJob.last_changed_at_display,
-                            )}
-                          </dd>
-                        </div>
-                      {/if}
-                      <div>
-                        <dt>{t('cron.detail.failures')}</dt>
-                        <dd>{editor.selectedJob.consecutive_failures}</dd>
-                      </div>
-                      <div>
-                        <dt>
-                          {t('cron.detail.remainingRuns')}
-                        </dt>
-                        <dd>{remainingRunsLabel(editor.selectedJob)}</dd>
-                      </div>
-                      <div>
-                        <dt>{t('cron.detail.scheduleId')}</dt>
-                        <dd class="cron-execution-grid__id">
-                          {editor.selectedJob.id}
-                        </dd>
-                      </div>
-                    </dl>
-                  </details>
-
-                  <!-- The latest answer that was not silent; a silent Run
-                     keeps the one before it. -->
-                  {#if editor.selectedJob.last_result}
-                    <details class="s-disclosure cron-last-answer">
-                      <summary>
-                        {t('cron.detail.lastAnswer')}
-                        {#if editor.selectedJob.last_result.at_display}
-                          <span
-                            class="s-disclosure__meta cron-last-answer__time"
-                          >
-                            {editor.selectedJob.last_result.at_display}
-                          </span>
-                        {/if}
-                      </summary>
-                      <p class="s-disclosure__body cron-last-answer__text">
-                        {editor.selectedJob.last_result.text}
-                      </p>
-                    </details>
+              <div class="detail-btns">
+                {#if !editor.isCreating && editor.selectedJob}
+                  <!-- The Enabled switch already says active or paused; the
+                       chip only names states the switch cannot. -->
+                  {#if headerStatusVisible(editor.selectedJob)}
+                    <StatusChip variant={statusChipVariant(editor.selectedJob)}>
+                      {statusLabel(editor.selectedJob.status)}
+                    </StatusChip>
                   {/if}
-                </div>
-
-                {#if editor.selectedJob.unread_alert}
-                  <!-- Stays until marked read, or the job's next success (or retried delivery). -->
-                  <Banner
-                    variant="error"
-                    role="alert"
-                    data-testid="cron-unread-alert"
-                  >
-                    <div>
-                      <p>{editor.selectedJob.unread_alert.message}</p>
-                      {#if editor.selectedJob.unread_alert.at_display}
-                        <p class="cron-alert-time">
-                          {t('cron.alert.at', {
-                            time: editor.selectedJob.unread_alert.at_display,
-                          })}
-                        </p>
-                      {/if}
-                    </div>
-                    <Button
-                      disabled={Boolean(editor.mutatingJobId)}
-                      onClick={() =>
-                        editor.acknowledgeAlert(editor.selectedJob)}
-                    >
-                      {t('cron.alert.acknowledge')}
-                    </Button>
-                  </Banner>
-                {/if}
-                {#if editor.selectedJob.delivery_progress.waiting}
-                  <Banner
-                    variant={editor.selectedJob.delivery_progress.uncertain
-                      ? 'error'
-                      : 'warn'}
-                    role="status"
-                    data-testid="cron-delivery-progress"
-                  >
-                    <div>
-                      <p>
-                        {t('cron.delivery.waiting', {
-                          count: editor.selectedJob.delivery_progress.waiting,
-                        })}
-                      </p>
-                      {#if editor.selectedJob.delivery_progress.uncertain}
-                        <p>{t('cron.delivery.uncertain')}</p>
-                      {:else if editor.selectedJob.delivery_progress.error}
-                        <p>{editor.selectedJob.delivery_progress.error}</p>
-                      {/if}
-                      {#if editor.selectedJob.delivery_progress.platform_blocked}
-                        <p>
-                          {t('cron.delivery.platformBlocked', {
-                            count:
-                              editor.selectedJob.delivery_progress
-                                .platform_blocked,
-                          })}
-                        </p>
-                      {/if}
-                      {#if editor.selectedJob.delivery_progress.dropped}
-                        <p>
-                          {t('cron.delivery.dropped', {
-                            count: editor.selectedJob.delivery_progress.dropped,
-                          })}
-                        </p>
-                      {/if}
-                    </div>
-                    <Button
-                      disabled={Boolean(editor.mutatingJobId)}
-                      onClick={() => editor.retryDelivery(editor.selectedJob)}
-                    >
-                      {editor.selectedJob.delivery_progress.uncertain
-                        ? t('cron.delivery.checkedRetry')
-                        : t('cron.delivery.retry')}
-                    </Button>
-                    {#if editor.selectedJob.delivery_progress.platform_blocked}
-                      <Button
-                        disabled={Boolean(editor.mutatingJobId)}
-                        onClick={() => (deliveryRepairJob = editor.selectedJob)}
-                      >
-                        {t('cron.delivery.chooseTarget')}
-                      </Button>
-                    {/if}
-                  </Banner>
-                {/if}
-                {#if editor.selectedJob.last_error}
-                  <Banner variant="error" role="status">
-                    {editor.selectedJob.last_error}
-                  </Banner>
-                {/if}
-                <!-- Cleared by the next successful check. -->
-                {#if editor.selectedJob.watch && editor.selectedJob.last_check_error}
-                  <Banner
-                    variant="error"
-                    role="status"
-                    data-testid="cron-check-error"
-                  >
-                    {editor.selectedJob.last_check_error}
-                  </Banner>
-                {/if}
-              {/if}
-
-              <section
-                class="s-section cron-task-section"
-                aria-labelledby="cron-section-task"
-              >
-                <header class="s-section__head">
-                  <h3 class="s-section__title" id="cron-section-task">
-                    {t('cron.sections.task')}
-                  </h3>
-                </header>
-                <p class="s-section__desc">
-                  {t('cron.sections.taskSubtitle')}
-                </p>
-                <div class="s-section__body">
-                  <div class="s-group">
-                    <div class="s-row">
-                      <div class="s-row-info">
-                        <label class="s-row-label" for="cron-job-name">
-                          {t('cron.form.name')}
-                        </label>
-                      </div>
-                      <div class="s-row-control">
-                        <TextField
-                          id="cron-job-name"
-                          value={editor.formValues.name}
-                          placeholder={t('cron.form.namePlaceholder')}
-                          disabled={editor.isCreating && editor.submittingForm}
-                          onInput={(value) =>
-                            editor.updateFormField('name', value)}
-                        />
-                      </div>
-                    </div>
-
-                    <div class="s-row s-row--stacked cron-prompt-row">
-                      <label class="s-row-label" for="cron-job-prompt">
-                        {t('cron.form.prompt')}
-                        <span class="cron-required" aria-hidden="true">*</span>
-                      </label>
-                      <TextArea
-                        id="cron-job-prompt"
-                        class="cron-prompt-editor"
-                        value={editor.formValues.prompt}
-                        rows={8}
-                        placeholder={t('cron.form.promptPlaceholder')}
-                        disabled={editor.isCreating && editor.submittingForm}
-                        onInput={(value) =>
-                          editor.updateFormField('prompt', value)}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              <CronExecutionSettings
-                {editor}
-                {agentOptions}
-                agents={viewState.agents}
-                projects={projectCatalog}
-              />
-
-              {#if !editor.isWebhookSchedule}
-                <CronTimingSettings
-                  {editor}
-                  {channels}
-                  systemTimezone={viewState.systemTimezone}
-                />
-              {/if}
-
-              {#if canWatch(editor.formValues.schedule_type)}
-                <CronWatchSettings {editor} />
-              {/if}
-
-              {#if editor.isWebhookSchedule}
-                <CronWebhookSettings
-                  {editor}
-                  systemTimezone={viewState.systemTimezone}
-                />
-              {/if}
-
-              <section
-                class="s-section"
-                aria-labelledby="cron-notifications-title"
-              >
-                <header class="s-section__head">
-                  <h3 class="s-section__title" id="cron-notifications-title">
-                    {t('notifications.label')}
-                  </h3>
-                </header>
-                <div class="s-section__body">
-                  <div class="s-group">
-                    <div class="s-row">
-                      <div class="s-row-info">
-                        <p class="s-row-desc">
-                          {t('notifications.scheduleHelp')}
-                        </p>
-                      </div>
-                      <div class="s-row-control">
-                        <NotificationPolicySelect
-                          value={editor.formValues.notification_policy}
-                          onChange={(value) =>
-                            editor.updateFormField(
-                              'notification_policy',
-                              value,
-                            )}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </section>
-              <CronDeliverySettings {editor} {channels} />
-
-              <!-- Identifier and deletion close the page, after everything the
-                 user edits. -->
-              {#if !editor.isCreating && editor.selectedJob}
-                <div class="s-group cron-technical-group">
-                  <details class="s-disclosure cron-technical-details">
-                    <summary>
-                      {t('cron.detail.technicalDetails')}
-                    </summary>
-                    <div class="s-disclosure__body cron-technical-content">
-                      <div class="cron-technical-id">
-                        <span class="cron-technical-label">
-                          {t('cron.detail.scheduleId')}
-                        </span>
-                        <code>{editor.selectedJob.id}</code>
-                      </div>
-                      <Button
-                        variant="danger"
-                        ariaLabel={t('cron.actions.deleteJob', {
-                          id: editor.selectedJob.id,
-                        })}
-                        data-testid={`cron-delete-${editor.selectedJob.id}`}
+                  {#if !isTerminalJob(editor.selectedJob)}
+                    <label class="cron-enabled-control">
+                      <span>{t('cron.actions.enabled')}</span>
+                      <Toggle
+                        checked={editor.selectedJob.status ===
+                          CRON_STATUS_ACTIVE}
+                        ariaLabel={editor.selectedJob.status ===
+                        CRON_STATUS_ACTIVE
+                          ? t('cron.actions.disableJob', {
+                              id: editor.selectedJob.id,
+                            })
+                          : t('cron.actions.enableJob', {
+                              id: editor.selectedJob.id,
+                            })}
                         disabled={editor.submittingForm ||
                           editor.mutatingJobId === editor.selectedJob.id}
-                        onClick={() => editor.deleteJob(editor.selectedJob)}
-                      >
-                        {t('common.delete')}
-                      </Button>
-                    </div>
-                  </details>
-                </div>
-              {/if}
-
-              {#if editor.formErrorMessage}
-                <div class="cron-form-error">
-                  <Banner variant="error" role="alert">
-                    {editor.formErrorMessage}
-                  </Banner>
-                </div>
-              {/if}
-
-              <div class="cron-detail-footer">
-                {#if editor.isCreating}
-                  <Button
-                    variant="secondary"
-                    disabled={editor.submittingForm}
-                    onClick={editor.cancelCreate}
-                  >
-                    {t('common.cancel')}
-                  </Button>
-                  <Button
-                    variant="primary"
-                    type="submit"
-                    disabled={editor.submittingForm}
-                  >
-                    {editor.submittingForm
-                      ? t('common.saving')
-                      : t('common.save')}
-                  </Button>
-                {:else}
-                  <SaveStatus
-                    type="submit"
-                    saving={editor.submittingForm}
-                    pending={editor.isDirty}
-                  />
+                        data-testid={`cron-toggle-${editor.selectedJob.id}`}
+                        onChange={() => editor.toggleJob(editor.selectedJob)}
+                      />
+                    </label>
+                  {/if}
                 {/if}
               </div>
-            </form>
-          </div>
-        {/key}
-      {/if}
-    </div>
-  {/if}
+            </div>
+
+            {#if !editor.isCreating && editor.selectedJob}
+              <div class="s-group cron-overview">
+                <div class="cron-summary" aria-label={t('cron.detail.summary')}>
+                  <div class="cron-summary-item">
+                    <span class="cron-summary-label">
+                      {t('cron.detail.nextFire')}
+                    </span>
+                    <strong class="cron-summary-value">
+                      {nextRunText(editor.selectedJob)}
+                    </strong>
+                    <span class="cron-summary-support">
+                      {viewState.systemTimezone}
+                    </span>
+                  </div>
+                  <div class="cron-summary-item">
+                    <span class="cron-summary-label">
+                      {t('cron.detail.cadence')}
+                    </span>
+                    <strong class="cron-summary-value cron-summary-value--wrap">
+                      {scheduleSummary(editor.selectedJob)}
+                    </strong>
+                    {#if scheduleTechnicalValue(editor.selectedJob)}
+                      <span
+                        class="cron-summary-support"
+                        class:cron-summary-support--mono={editor.selectedJob
+                          .schedule_type === 'cron'}
+                      >
+                        {scheduleTechnicalValue(editor.selectedJob)}
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="cron-summary-item">
+                    <span class="cron-summary-label">
+                      {t('cron.detail.lastResult')}
+                    </span>
+                    <strong class="cron-summary-value">
+                      {outcomeLabel(
+                        editor.selectedJob.last_outcome,
+                        editor.selectedJob.last_run_silent,
+                      )}
+                    </strong>
+                    <span class="cron-summary-support">
+                      {lastResultSupport(editor.selectedJob)}
+                    </span>
+                  </div>
+                  <div class="cron-summary-item">
+                    <span class="cron-summary-label">
+                      {t('cron.detail.target')}
+                    </span>
+                    <strong class="cron-summary-value">
+                      {agentLabel(editor.selectedJob.agent_id)}
+                    </strong>
+                    <span class="cron-summary-support">
+                      {sessionSummary(editor.selectedJob)}
+                    </span>
+                  </div>
+                </div>
+
+                <details class="s-disclosure cron-execution-details">
+                  <summary>
+                    {t('cron.detail.executionDetails')}
+                  </summary>
+                  <dl class="s-disclosure__body cron-execution-grid">
+                    <div>
+                      <dt>{t('cron.detail.lastAttempt')}</dt>
+                      <dd>
+                        {displayValue(
+                          editor.selectedJob.last_attempt_at_display,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{t('cron.detail.lastFired')}</dt>
+                      <dd>
+                        {displayValue(editor.selectedJob.last_fired_at_display)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>
+                        {t('cron.detail.lastCompleted')}
+                      </dt>
+                      <dd>
+                        {displayValue(
+                          editor.selectedJob.last_completed_at_display,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{t('cron.detail.lastRun')}</dt>
+                      <dd class="cron-execution-grid__id">
+                        {displayValue(editor.selectedJob.last_run_id)}
+                      </dd>
+                    </div>
+                    {#if editor.selectedJob.watch}
+                      <div>
+                        <dt>{t('cron.detail.lastCheck')}</dt>
+                        <dd>
+                          {displayValue(
+                            editor.selectedJob.last_checked_at_display,
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t('cron.detail.lastChange')}</dt>
+                        <dd>
+                          {displayValue(
+                            editor.selectedJob.last_changed_at_display,
+                          )}
+                        </dd>
+                      </div>
+                    {/if}
+                    <div>
+                      <dt>{t('cron.detail.failures')}</dt>
+                      <dd>{editor.selectedJob.consecutive_failures}</dd>
+                    </div>
+                    <div>
+                      <dt>
+                        {t('cron.detail.remainingRuns')}
+                      </dt>
+                      <dd>{remainingRunsLabel(editor.selectedJob)}</dd>
+                    </div>
+                    <div>
+                      <dt>{t('cron.detail.scheduleId')}</dt>
+                      <dd class="cron-execution-grid__id">
+                        {editor.selectedJob.id}
+                      </dd>
+                    </div>
+                  </dl>
+                </details>
+
+                <!-- The latest answer that was not silent; a silent Run
+                     keeps the one before it. -->
+                {#if editor.selectedJob.last_result}
+                  <details class="s-disclosure cron-last-answer">
+                    <summary>
+                      {t('cron.detail.lastAnswer')}
+                      {#if editor.selectedJob.last_result.at_display}
+                        <span class="s-disclosure__meta cron-last-answer__time">
+                          {editor.selectedJob.last_result.at_display}
+                        </span>
+                      {/if}
+                    </summary>
+                    <p class="s-disclosure__body cron-last-answer__text">
+                      {editor.selectedJob.last_result.text}
+                    </p>
+                  </details>
+                {/if}
+              </div>
+
+              {#if editor.selectedJob.unread_alert}
+                <!-- Stays until marked read, or the job's next success (or retried delivery). -->
+                <Banner
+                  variant="error"
+                  role="alert"
+                  data-testid="cron-unread-alert"
+                >
+                  <div>
+                    <p>{editor.selectedJob.unread_alert.message}</p>
+                    {#if editor.selectedJob.unread_alert.at_display}
+                      <p class="cron-alert-time">
+                        {t('cron.alert.at', {
+                          time: editor.selectedJob.unread_alert.at_display,
+                        })}
+                      </p>
+                    {/if}
+                  </div>
+                  <Button
+                    disabled={Boolean(editor.mutatingJobId)}
+                    onClick={() => editor.acknowledgeAlert(editor.selectedJob)}
+                  >
+                    {t('cron.alert.acknowledge')}
+                  </Button>
+                </Banner>
+              {/if}
+              {#if editor.selectedJob.delivery_progress.waiting}
+                <Banner
+                  variant={editor.selectedJob.delivery_progress.uncertain
+                    ? 'error'
+                    : 'warn'}
+                  role="status"
+                  data-testid="cron-delivery-progress"
+                >
+                  <div>
+                    <p>
+                      {t('cron.delivery.waiting', {
+                        count: editor.selectedJob.delivery_progress.waiting,
+                      })}
+                    </p>
+                    {#if editor.selectedJob.delivery_progress.uncertain}
+                      <p>{t('cron.delivery.uncertain')}</p>
+                    {:else if editor.selectedJob.delivery_progress.error}
+                      <p>{editor.selectedJob.delivery_progress.error}</p>
+                    {/if}
+                    {#if editor.selectedJob.delivery_progress.platform_blocked}
+                      <p>
+                        {t('cron.delivery.platformBlocked', {
+                          count:
+                            editor.selectedJob.delivery_progress
+                              .platform_blocked,
+                        })}
+                      </p>
+                    {/if}
+                    {#if editor.selectedJob.delivery_progress.dropped}
+                      <p>
+                        {t('cron.delivery.dropped', {
+                          count: editor.selectedJob.delivery_progress.dropped,
+                        })}
+                      </p>
+                    {/if}
+                  </div>
+                  <Button
+                    disabled={Boolean(editor.mutatingJobId)}
+                    onClick={() => editor.retryDelivery(editor.selectedJob)}
+                  >
+                    {editor.selectedJob.delivery_progress.uncertain
+                      ? t('cron.delivery.checkedRetry')
+                      : t('cron.delivery.retry')}
+                  </Button>
+                  {#if editor.selectedJob.delivery_progress.platform_blocked}
+                    <Button
+                      disabled={Boolean(editor.mutatingJobId)}
+                      onClick={() => (deliveryRepairJob = editor.selectedJob)}
+                    >
+                      {t('cron.delivery.chooseTarget')}
+                    </Button>
+                  {/if}
+                </Banner>
+              {/if}
+              {#if editor.selectedJob.last_error}
+                <Banner variant="error" role="status">
+                  {editor.selectedJob.last_error}
+                </Banner>
+              {/if}
+              <!-- Cleared by the next successful check. -->
+              {#if editor.selectedJob.watch && editor.selectedJob.last_check_error}
+                <Banner
+                  variant="error"
+                  role="status"
+                  data-testid="cron-check-error"
+                >
+                  {editor.selectedJob.last_check_error}
+                </Banner>
+              {/if}
+            {/if}
+
+            <CronTimingSettings
+              {editor}
+              {channels}
+              systemTimezone={viewState.systemTimezone}
+            />
+            <CronExecutionSettings
+              {editor}
+              {agentOptions}
+              agents={viewState.agents}
+              projects={projectCatalog}
+            >
+              {#snippet taskSection()}
+                <section
+                  class="s-section cron-task-section"
+                  aria-labelledby="cron-section-task"
+                >
+                  <header class="s-section__head">
+                    <h3 class="s-section__title" id="cron-section-task">
+                      {t('cron.sections.task')}
+                    </h3>
+                  </header>
+                  <p class="s-section__desc">
+                    {t('cron.sections.taskSubtitle')}
+                  </p>
+                  <div class="s-section__body">
+                    <div class="s-group">
+                      <div class="s-row">
+                        <div class="s-row-info">
+                          <label class="s-row-label" for="cron-job-name">
+                            {t('cron.form.name')}
+                          </label>
+                        </div>
+                        <div class="s-row-control">
+                          <TextField
+                            id="cron-job-name"
+                            value={editor.formValues.name}
+                            placeholder={t('cron.form.namePlaceholder')}
+                            disabled={editor.isCreating &&
+                              editor.submittingForm}
+                            onInput={(value) =>
+                              editor.updateFormField('name', value)}
+                          />
+                        </div>
+                      </div>
+
+                      {#if editor.isTaskSchedule}
+                        <p class="s-row-desc">
+                          {t('automation.programPrompt')}
+                        </p>
+                      {:else}
+                        <div class="s-row s-row--stacked cron-prompt-row">
+                          <label class="s-row-label" for="cron-job-prompt">
+                            {t('cron.form.prompt')}
+                            <span class="cron-required" aria-hidden="true"
+                              >*</span
+                            >
+                          </label>
+                          <TextArea
+                            id="cron-job-prompt"
+                            class="cron-prompt-editor"
+                            value={editor.formValues.prompt}
+                            rows={8}
+                            placeholder={t('cron.form.promptPlaceholder')}
+                            disabled={editor.isCreating &&
+                              editor.submittingForm}
+                            onInput={(value) =>
+                              editor.updateFormField('prompt', value)}
+                          />
+                        </div>
+                        {#if editor.isWebhookSchedule || editor.isEmailSchedule || editor.isEventSchedule}
+                          <p class="s-row-desc">{t('automation.eventData')}</p>
+                        {/if}
+                      {/if}
+                    </div>
+                  </div>
+                </section>
+              {/snippet}
+              {#snippet resultSection()}
+                <CronDeliverySettings {editor} {channels} />
+
+                <section
+                  class="s-section"
+                  aria-labelledby="cron-notifications-title"
+                >
+                  <header class="s-section__head">
+                    <h3 class="s-section__title" id="cron-notifications-title">
+                      {t('notifications.label')}
+                    </h3>
+                  </header>
+                  <div class="s-section__body">
+                    <div class="s-group">
+                      <div class="s-row">
+                        <div class="s-row-info">
+                          <p class="s-row-desc">
+                            {t('notifications.scheduleHelp')}
+                          </p>
+                        </div>
+                        <div class="s-row-control">
+                          <NotificationPolicySelect
+                            value={editor.formValues.notification_policy}
+                            onChange={(value) =>
+                              editor.updateFormField(
+                                'notification_policy',
+                                value,
+                              )}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              {/snippet}
+              {#snippet advancedSettings()}
+                {#if canWatch(editor.formValues.schedule_type)}
+                  <CronWatchSettings {editor} />
+                {/if}
+              {/snippet}
+            </CronExecutionSettings>
+            {#if editor.isWebhookSchedule || editor.isTaskSchedule}
+              <CronWebhookSettings
+                {editor}
+                systemTimezone={viewState.systemTimezone}
+              />
+            {/if}
+
+            <!-- Identifier and deletion close the page, after everything the
+                 user edits. -->
+            {#if !editor.isCreating && editor.selectedJob}
+              <div class="s-group cron-technical-group">
+                <details class="s-disclosure cron-technical-details">
+                  <summary>
+                    {t('cron.detail.technicalDetails')}
+                  </summary>
+                  <div class="s-disclosure__body cron-technical-content">
+                    <div class="cron-technical-id">
+                      <span class="cron-technical-label">
+                        {t('cron.detail.scheduleId')}
+                      </span>
+                      <code>{editor.selectedJob.id}</code>
+                    </div>
+                    <Button
+                      variant="danger"
+                      ariaLabel={t('cron.actions.deleteJob', {
+                        id: editor.selectedJob.id,
+                      })}
+                      data-testid={`cron-delete-${editor.selectedJob.id}`}
+                      disabled={editor.submittingForm ||
+                        editor.mutatingJobId === editor.selectedJob.id}
+                      onClick={() => editor.deleteJob(editor.selectedJob)}
+                    >
+                      {t('common.delete')}
+                    </Button>
+                  </div>
+                </details>
+              </div>
+            {/if}
+
+            {#if editor.formErrorMessage}
+              <div class="cron-form-error">
+                <Banner variant="error" role="alert">
+                  {editor.formErrorMessage}
+                </Banner>
+              </div>
+            {/if}
+
+            <div class="cron-detail-footer">
+              {#if editor.isCreating}
+                <Button
+                  variant="secondary"
+                  disabled={editor.submittingForm}
+                  onClick={editor.cancelCreate}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={editor.submittingForm}
+                >
+                  {editor.submittingForm
+                    ? t('common.saving')
+                    : t('common.save')}
+                </Button>
+              {:else}
+                <SaveStatus
+                  type="submit"
+                  saving={editor.submittingForm}
+                  pending={editor.isDirty}
+                />
+              {/if}
+            </div>
+          </form>
+        </div>
+      {/key}
+    {/if}
+  </div>
 
   {#if deliveryRepairJob}
     <CronDeliveryRetryDialog

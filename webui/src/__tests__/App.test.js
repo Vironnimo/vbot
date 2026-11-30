@@ -513,13 +513,13 @@ describe('App', () => {
     rpcMock.mockImplementation(
       createAppRpcMock({
         methods: {
-          'cron.activity': () => ({ jobs, notification_count: 0 }),
+          'automation.activity': () => ({ jobs, notification_count: 0 }),
         },
       }),
     );
     const handlers = mountApp();
     const count = () =>
-      rpcMock.mock.calls.filter(([method]) => method === 'cron.activity')
+      rpcMock.mock.calls.filter(([method]) => method === 'automation.activity')
         .length;
     const advance = async () => {
       flushSync();

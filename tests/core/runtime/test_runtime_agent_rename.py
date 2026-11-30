@@ -76,8 +76,12 @@ async def _seed(runtime: Runtime, *, channel_enabled: bool = False) -> str:
     finished.status = "completed"
     runtime.cron_service._notifications.stage(finished, "Done.")
     await runtime.cron_service._save_jobs_async()
-    runtime.bootstrap_service.create_job(agent_id="coder", prompt="Verify", mode="once")
-    await runtime.direct_inputs.configure(None, {"name": "Build tasks", "agent_id": "coder"})
+    await runtime.cron_service.create_job(
+        agent_id="coder", prompt="Verify", schedule_type="startup", startup_mode="once"
+    )
+    await runtime.cron_service.create_job(
+        name="Build tasks", agent_id="coder", schedule_type="task"
+    )
     # An Agent-wide Secret given in the Session (a grant path through it) and a
     # Session Secret.
     lifetimes: tuple[tuple[str, Lifetime], ...] = (("GITHUB", "permanent"), ("SCRATCH", "session"))
@@ -129,11 +133,9 @@ def _assert_agent_is(runtime: Runtime, agent_id: str, current_session_id: str) -
         channel.id: channel.agent_id for channel in runtime.channel_service.list_channels()
     } == {"tg-coder": agent_id, "tg-previous": "main"}
     jobs = runtime.cron_service.list_jobs()
-    assert [job.agent_id for job in jobs if job.status == "active"] == [agent_id]
+    assert [job.agent_id for job in jobs if job.status == "active"] == [agent_id] * 3
     assert [job.agent_id for job in jobs if job.status == "completed"] == ["coder"]
     assert [item.agent_id for job in jobs for item in job.notifications] == [agent_id]
-    assert [job.agent_id for job in runtime.bootstrap_service.list_jobs()] == [agent_id]
-    assert [row["agent_id"] for row in runtime.direct_inputs.list_inputs()] == [agent_id]
     secrets = runtime.agent_secrets
     kept = SessionAddress(None, agent_id, "kept")
     assert [secret.name for secret in secrets.usable(kept)] == ["GITHUB", "SCRATCH"]
@@ -265,13 +267,12 @@ async def test_a_live_rename_moves_every_reference_or_none(
             (
                 runtime.cron_service,
                 (
-                    "list_jobs",
+                    "reference_jobs",
                     "retarget_agent_async",
                     "retarget_notifications_async",
                     "_notify_changed",
                 ),
             ),
-            (runtime.bootstrap_service, ("list_jobs", "retarget_agent")),
         ):
             _record_threads(owner, names, automation_threads, monkeypatch)
         # Live Terminal Sessions, Portals and commands follow the Agent's
@@ -307,9 +308,8 @@ async def test_a_live_rename_moves_every_reference_or_none(
         else:
             outcome = await runtime.rename_agent("coder", "researcher")
             assert outcome.agent.id == "researcher"
-            assert len(outcome.input_ids) == 1
             assert outcome.channel_ids == ("tg-coder",)
-            assert len(outcome.cron_job_ids) == len(outcome.bootstrap_job_ids) == 1
+            assert len(outcome.automation_ids) == 3
 
         _assert_agent_is(runtime, "coder" if fails else "researcher", current_session_id)
         await _assert_owed_replies(runtime, "coder" if fails else "researcher")
@@ -373,12 +373,12 @@ async def test_a_rename_to_an_id_that_references_still_name_changes_nothing(
 
         # A Secret grant left for the id refuses the rename too; deletion checks only automations.
         assert refused.value.references == (
-            f"cron:{leftover.id}",
+            f"automation:{leftover.id}",
             "secret:LEFT",
             "skill-policy:researcher",
         )
         assert runtime.skill_policy.policy_path.read_bytes() == policy_before
-        assert await runtime.agent_references("researcher") == (f"cron:{leftover.id}",)
+        assert await runtime.agent_references("researcher") == (f"automation:{leftover.id}",)
         # The archived Agent keeps its grant for a restore; a namesake may not take it.
         with pytest.raises(AgentReferencedError) as created:
             runtime.agents.create("researcher")
@@ -388,6 +388,8 @@ async def test_a_rename_to_an_id_that_references_still_name_changes_nothing(
         assert sorted(agent.id for agent in runtime.agents.list()) == ["coder", "main"]
         assert runtime.agents.get("coder").current_session_id == current_session_id
         assert sorted(job.agent_id for job in runtime.cron_service.list_jobs()) == [
+            "coder",
+            "coder",
             "coder",
             "coder",
             "researcher",
@@ -409,7 +411,7 @@ def _kill_moving_agent_files(runtime: Runtime, patch: pytest.MonkeyPatch) -> Non
 
 def _kill_moving_bootstrap_jobs(runtime: Runtime, patch: pytest.MonkeyPatch) -> None:
     _fail_when_retargeted_to(
-        runtime.bootstrap_service, "retarget_agent", "researcher", _Killed(), patch
+        runtime.cron_service, "retarget_agent_async", "researcher", _Killed(), patch
     )
 
 
@@ -422,7 +424,9 @@ def _kill_reverting_bootstrap_jobs(runtime: Runtime, patch: pytest.MonkeyPatch) 
         OSError("command scope is read-only"),
         patch,
     )
-    _fail_when_retargeted_to(runtime.bootstrap_service, "retarget_agent", "coder", _Killed(), patch)
+    _fail_when_retargeted_to(
+        runtime.cron_service, "retarget_agent_async", "coder", _Killed(), patch
+    )
 
 
 def _kill_reverting_owed_replies(runtime: Runtime, patch: pytest.MonkeyPatch) -> None:

@@ -9,6 +9,7 @@ from typing import Any
 from core.sessions import SessionAddress
 from core.tools.update_handoff import (
     CONTINUATION_DIRECTORY,
+    UPDATE_CONTINUATION_PROMPT,
     UpdateHandoffUnavailableError,
     read_update_handoff_ticket,
 )
@@ -24,13 +25,6 @@ from server.update_availability import UpdateAvailabilityWatch, bundled_changelo
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("server.rpc.application")
 _OPERATION_ID_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
-_CONTINUATION_PROMPT = (
-    "vBot restarted after an update this Session requested. Read its saved result with "
-    "`vbot update status {operation_id}`; this command does not wait, so when the result is "
-    "still pending, tell the user and end your turn. Tell the user the verified outcome, then "
-    "continue the task the update interrupted, if one remains. Do not repeat the update or "
-    "replay earlier Tool actions."
-)
 
 
 def _authorize(state: Any, params: JsonObject, fields: set[str], method: str) -> str:
@@ -137,30 +131,33 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
                 "created": False,
             }
 
-        prompt = _CONTINUATION_PROMPT.format(operation_id=operation_id)
         name = f"Update continuation {operation_id}"
-        service = state.runtime.bootstrap_service
+        service = state.runtime.cron_service
         matching = [
             job
-            for job in service.list_jobs()
-            if job.name == name
+            for job in service.reference_jobs()
+            if job.system_owned
+            and job.name == name
             and job.agent_id == ticket.agent_id
             and job.project_id == ticket.project_id
             and job.session_id == ticket.session_id
-            and job.prompt == prompt
-            and job.mode == "once"
+            and job.schedule_type == "startup"
+            and job.startup_mode == "once"
         ]
         created = False
         if matching:
             job = matching[0]
         else:
-            job = service.create_job(
+            job = await service.create_job(
                 agent_id=ticket.agent_id,
                 project_id=ticket.project_id,
                 session_id=ticket.session_id,
                 name=name,
-                prompt=prompt,
-                mode="once",
+                prompt=UPDATE_CONTINUATION_PROMPT.format(operation_id=operation_id),
+                schedule_type="startup",
+                startup_mode="once",
+                system_owned=True,
+                allowed_ssh_directory="operator",
                 actor="application",
             )
             created = True

@@ -671,7 +671,7 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
         else:
             assert result["data"]["content"].endswith(
                 "\nNote: These now use Skill 'deploy' in place of 'deploy-web': the share with "
-                "Agent 'Receiver'; Cron job 'Nightly'."
+                "Agent 'Receiver'; Automation 'Nightly'."
             )
         assert runtime.skill_policy.load().shared == {"main": {"deploy": frozenset({"receiver"})}}
         assert _names(runtime.skills_for(None, "receiver")) >= {"deploy"}
@@ -712,7 +712,7 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
         [revision] = runtime.skill_authoring.history(home, "deploy-web", limit=1)
         assert [reference.to_dict() for reference in revision.followed] == [
             {"kind": "shared", "id": "receiver", "name": "Receiver"},
-            {"kind": "cron", "id": job.id, "name": "Nightly"},
+            {"kind": "automation", "id": job.id, "name": "Nightly"},
         ]
 
         # Without absorbed_into nothing holds the instructions: nothing moves, and
@@ -733,7 +733,7 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
 
         assert result["data"]["content"].endswith(
             "\nWarning: These still name 'deploy-old', which no longer exists: the share with "
-            "Agent 'Receiver'; Cron job 'Weekly'. Name them in your reply so the user can "
+            "Agent 'Receiver'; Automation 'Weekly'. Name them in your reply so the user can "
             "change or remove them."
         )
         assert runtime.skill_policy.load().shared["main"]["deploy-old"] == {"receiver"}

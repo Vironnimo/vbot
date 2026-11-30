@@ -21,6 +21,7 @@ from core.automation._cron_notification_model import (
     CronNotification,
 )
 from core.automation._cron_timing import _utc_now_iso
+from core.computers.ssh import SshDirectory
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -59,7 +60,7 @@ from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 from core.utils.timestamps import named_timezone
 
-ScheduleType = Literal["cron", "interval", "once", "event", "webhook", "email"]
+ScheduleType = Literal["cron", "interval", "once", "event", "webhook", "email", "task", "startup"]
 
 EventEdge = Literal["start", "end"]
 
@@ -71,7 +72,9 @@ DeliveryKind = Literal["none", "chat", "app"]
 
 WatchKind = Literal["command", "url"]
 
-_ALLOWED_SCHEDULE_TYPES = frozenset(("cron", "interval", "once", "event", "webhook", "email"))
+_ALLOWED_SCHEDULE_TYPES = frozenset(
+    ("cron", "interval", "once", "event", "webhook", "email", "task", "startup")
+)
 
 # The schedule types a watch applies to: a check needs a time to repeat at.
 WATCH_SCHEDULE_TYPES = frozenset(("cron", "interval"))
@@ -166,11 +169,25 @@ _MUTABLE_FIELDS = frozenset(
         "permission_rules",
         "notification_policy",
         "owner_schedule",
+        "session_rule",
+        "startup_mode",
     )
 )
 
 _CRON_JOB_FIELDS = _MUTABLE_FIELDS | {
     "operator_approval",
+    "same_session_id",
+    "same_session_generation",
+    "system_owned",
+    "credential_owner",
+    "pending_task_id",
+    "pending_task_bind",
+    "armed_after_startup_id",
+    "last_started_startup_id",
+    "last_started_at",
+    "last_work_id",
+    "last_session_id",
+    "ssh_target",
     "consecutive_failures",
     "covered_until",
     "event_progress",
@@ -195,7 +212,7 @@ _CRON_JOB_FIELDS = _MUTABLE_FIELDS | {
     "owner",
 }
 
-CRON_JOBS_FORMAT_VERSION = 1
+CRON_JOBS_FORMAT_VERSION = 2
 
 _EVENT_PROGRESS_FIELDS = frozenset(("due_at", "occurrence_ids"))
 _DELIVERY_FIELDS = frozenset(("kind", "channel_id", "platform", "platform_target", "thread_id"))
@@ -211,6 +228,7 @@ RUN_OVERRIDE_FIELDS = frozenset(("model", "thinking_effort", "thinking_effort_de
 CRON_JOB_SHAPE = json_object(
     _CRON_JOB_FIELDS,
     {
+        "ssh_target": json_object({"host", "path", "platform", "os_name"}),
         "event_progress": json_object(_EVENT_PROGRESS_FIELDS),
         "owner": json_object(_OWNER_FIELDS),
         "delivery": json_object(_DELIVERY_FIELDS),
@@ -238,6 +256,15 @@ class CronJobNotFoundError(CronServiceError):
 
 class CronJobValidationError(CronServiceError):
     """Raised when cron job data is invalid."""
+
+
+class OperatorAutomationError(CronJobValidationError):
+    """A non-operator attempted to configure a program or startup trigger."""
+
+
+def require_editable_trigger(schedule_type: str, actor: str) -> None:
+    if actor == "tool" and schedule_type in {"task", "startup"}:
+        raise OperatorAutomationError("Only the user can change this automation.")
 
 
 class CronJobInPastError(CronJobValidationError):
@@ -365,6 +392,7 @@ def _validate_cron_jobs_root(data: Any) -> list[JsonDiagnostic]:
         shape=CRON_JOBS_SHAPE,
         collection="jobs",
         label="cron jobs field",
+        older_hint="run vbot data-store convert --yes",
     )
     return diagnostics
 
@@ -379,6 +407,7 @@ def validate_cron_jobs_data(data: Any) -> list[JsonDiagnostic]:
         shape=CRON_JOBS_SHAPE,
         collection="jobs",
         label="cron jobs field",
+        older_hint="run vbot data-store convert --yes",
     )
     for index, item in enumerate(entries or []):
         _validate_cron_job_data(diagnostics, f"$.jobs[{index}]", item)
@@ -435,9 +464,46 @@ def _validate_cron_job_data(diagnostics: list[JsonDiagnostic], item_path: str, i
                 diagnostics, f"{item_path}.owner", owner, _OWNER_FIELDS, "owner field"
             )
     validate_non_empty_string(diagnostics, f"{item_path}.name", item.get("name"), required=True)
-    validate_non_empty_string(
-        diagnostics, f"{item_path}.prompt", item.get("prompt"), required=owner is None
+    if item.get("schedule_type") != "task":
+        validate_non_empty_string(
+            diagnostics, f"{item_path}.prompt", item.get("prompt"), required=owner is None
+        )
+    else:
+        if item.get("prompt") not in ("", None):
+            add_error(diagnostics, f"{item_path}.prompt", "the program supplies the prompt")
+    validate_optional_allowed_string(
+        diagnostics,
+        f"{item_path}.session_rule",
+        item.get("session_rule"),
+        frozenset({"new", "same", "pinned"}),
     )
+    validate_optional_allowed_string(
+        diagnostics,
+        f"{item_path}.startup_mode",
+        item.get("startup_mode"),
+        frozenset({"once", "always"}),
+    )
+    validate_optional_allowed_string(
+        diagnostics,
+        f"{item_path}.credential_owner",
+        item.get("credential_owner"),
+        frozenset({"task", "webhook"}),
+    )
+    if "system_owned" in item and not isinstance(item["system_owned"], bool):
+        add_error(diagnostics, f"{item_path}.system_owned", "must be a boolean")
+    if item.get("ssh_target") is not None:
+        try:
+            SshDirectory.from_dict(item["ssh_target"])
+        except ValueError as error:
+            add_error(diagnostics, f"{item_path}.ssh_target", str(error))
+    if "pending_task_id" in item and (
+        item.get("schedule_type") != "task"
+        or not isinstance(item["pending_task_id"], str)
+        or not item["pending_task_id"]
+    ):
+        add_error(diagnostics, f"{item_path}.pending_task_id", "must identify a task submission")
+    if "pending_task_bind" in item and not isinstance(item["pending_task_bind"], bool):
+        add_error(diagnostics, f"{item_path}.pending_task_bind", "must be a boolean")
     validate_allowed_string(
         diagnostics,
         f"{item_path}.schedule_type",
@@ -459,6 +525,13 @@ def _validate_cron_job_data(diagnostics: list[JsonDiagnostic], item_path: str, i
         "project_id",
         "working_project_id",
         "last_fired_at",
+        "same_session_id",
+        "same_session_generation",
+        "armed_after_startup_id",
+        "last_started_startup_id",
+        "last_started_at",
+        "last_session_id",
+        "last_work_id",
         "last_attempt_at",
         "last_completed_at",
         "last_error",
@@ -748,6 +821,21 @@ class CronJob:
     owner: CronOwner | None = None
     # Preserve relative source expressions across Extension reconciliation.
     owner_schedule: str | None = None
+    session_rule: str = "new"
+    same_session_id: str | None = None
+    same_session_generation: str | None = None
+    startup_mode: str | None = None
+    system_owned: bool = False
+    # Keep each HTTP protocol's credentials distinct across trigger edits.
+    credential_owner: str = "webhook"
+    pending_task_id: str | None = None
+    pending_task_bind: bool = False
+    armed_after_startup_id: str | None = None
+    last_started_startup_id: str | None = None
+    last_started_at: str | None = None
+    last_work_id: str | None = None
+    last_session_id: str | None = None
+    ssh_target: SshDirectory | None = None
     # Retain the container even when only future fields remain after known settings clear.
     _run_overrides_unknown: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -807,6 +895,8 @@ class CronJob:
             - {"name", "notification_policy", "status", "remaining_runs", "owner_schedule"}
             if key in data
         }
+        if self.ssh_target is not None:
+            scope["ssh_target"] = self.ssh_target.identity_dict()
         scope["id"] = self.id
         return hashlib.sha256(
             json.dumps(scope, sort_keys=True, ensure_ascii=False).encode()
@@ -855,6 +945,32 @@ class CronJob:
                 None if self.event_progress is None else self.event_progress.to_dict()
             ),
         }
+        if self.session_rule == "same":
+            data["session_rule"] = self.session_rule
+        if self.pending_task_id is not None:
+            data["pending_task_id"] = self.pending_task_id
+            data["pending_task_bind"] = self.pending_task_bind
+        if self.credential_owner != "webhook":
+            data["credential_owner"] = self.credential_owner
+        if self.system_owned:
+            data["system_owned"] = True
+        if self.ssh_target is not None:
+            data["ssh_target"] = self.ssh_target.to_dict()
+        for key in (
+            "startup_mode",
+            "same_session_generation",
+            "same_session_id",
+            "armed_after_startup_id",
+            "last_started_startup_id",
+            "last_started_at",
+            "last_work_id",
+            "last_session_id",
+        ):
+            value = getattr(self, key)
+            if value is not None:
+                data[key] = value
+        if self.schedule_type == "task":
+            del data["prompt"]
         if self.delivery is not None:
             data["delivery"] = self.delivery.to_dict()
         if self.last_result is not None:
@@ -938,6 +1054,24 @@ class CronJob:
                 else None
             ),
             session_id=payload.get("session_id"),
+            session_rule=payload.get(
+                "session_rule", "pinned" if payload.get("session_id") else "new"
+            ),
+            same_session_id=payload.get("same_session_id"),
+            same_session_generation=payload.get("same_session_generation"),
+            startup_mode=payload.get("startup_mode"),
+            armed_after_startup_id=payload.get("armed_after_startup_id"),
+            last_started_startup_id=payload.get("last_started_startup_id"),
+            last_started_at=payload.get("last_started_at"),
+            last_work_id=payload.get("last_work_id"),
+            last_session_id=payload.get("last_session_id"),
+            system_owned=payload.get("system_owned", False),
+            credential_owner=payload.get("credential_owner", "webhook"),
+            pending_task_id=payload.get("pending_task_id"),
+            pending_task_bind=payload.get("pending_task_bind", False),
+            ssh_target=SshDirectory.from_dict(payload["ssh_target"])
+            if payload.get("ssh_target") is not None
+            else None,
             status=payload.get("status") or "active",
             last_fired_at=payload.get("last_fired_at"),
             created_at=str(payload.get("created_at") or _utc_now_iso()),
@@ -1439,14 +1573,30 @@ def normalize_job_fields(job: CronJob) -> None:
         raise CronJobValidationError("name must be a non-empty string")
     job.name = job.name.strip()
 
-    if not isinstance(job.prompt, str) or not job.prompt.strip():
+    if job.session_rule not in {"new", "same", "pinned"} or (job.session_rule == "pinned") != bool(
+        job.session_id
+    ):
+        raise CronJobValidationError("Only the pinned Session rule requires a session_id")
+    if job.session_rule != "same" and job.same_session_id is not None:
+        raise CronJobValidationError("same_session_id requires the same Session rule")
+    if job.schedule_type == "startup":
+        if job.startup_mode not in {"once", "always"} or not job.armed_after_startup_id:
+            raise CronJobValidationError(
+                "A startup automation needs its startup mode and arming identity"
+            )
+    elif job.startup_mode is not None or job.system_owned:
+        raise CronJobValidationError(
+            "startup_mode and system ownership require a startup automation"
+        )
+    if job.schedule_type == "task":
+        if job.prompt:
+            raise CronJobValidationError("The program supplies the prompt for each request")
+    elif not isinstance(job.prompt, str) or not job.prompt.strip():
         raise CronJobValidationError("prompt must be a non-empty string")
     job.prompt = job.prompt.strip()
 
     if job.schedule_type not in _ALLOWED_SCHEDULE_TYPES:
-        raise CronJobValidationError(
-            "schedule_type must be 'cron', 'interval', 'once', 'event', 'webhook' or 'email'"
-        )
+        raise CronJobValidationError("unknown automation trigger")
 
     if job.status not in _ALLOWED_STATUSES:
         raise CronJobValidationError("status must be active, paused, completed, failed, or missed")

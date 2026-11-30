@@ -38,12 +38,7 @@ import {
   rotateCronWebhookSecret,
 } from '$lib/api.js';
 import { describeCron } from './presentation.js';
-import {
-  INPUTS,
-  WEBHOOKS,
-  automationCategory,
-  automationPlace,
-} from './navigation.js';
+import { automationPlace } from './navigation.js';
 
 // The place segment of a new job's form; any other segment is a job id.
 export const NEW_JOB_PLACE = 'new';
@@ -80,6 +75,13 @@ export function createCronEditor(context) {
   let webhookSecret = $state('');
 
   let webhookSecretBusy = $state(false);
+  let secretRevision = 0;
+
+  function forgetSecret() {
+    secretRevision++;
+    webhookSecret = '';
+    showRotateConfirm = false;
+  }
 
   let showRotateConfirm = $state(false);
 
@@ -102,15 +104,14 @@ export function createCronEditor(context) {
 
   const autosave = createDebouncedAutosave({
     getSnapshot: () => ({ jobId: selectedJobId, values: formValues }),
-    hasChanges: () => context.category !== INPUTS && !isCreating && isDirty,
+    hasChanges: () => !isCreating && isDirty,
     save: () => persistForm(),
   });
 
   const unregisterAutosave = autosaveContext.register(autosave.participant);
 
   $effect(() => {
-    if (context.category === INPUTS || isCreating || !isDirty || submittingForm)
-      return;
+    if (isCreating || !isDirty || submittingForm) return;
     autosave.scheduleRun();
     return autosave.cancelPendingTimer;
   });
@@ -124,7 +125,7 @@ export function createCronEditor(context) {
   // draft, and opening the new job's form again continues it. Only Cancel,
   // a reset and a successful Save discard it.
   $effect(() => {
-    if (context.category === INPUTS || !isCreating) return;
+    if (!isCreating) return;
     const draft = isDirty ? $state.snapshot(formValues) : null;
     untrack(() => {
       context.newJobDraft = draft;
@@ -158,6 +159,9 @@ export function createCronEditor(context) {
   let isWebhookSchedule = $derived(
     formValues.schedule_type === CRON_SCHEDULE_TYPE_WEBHOOK,
   );
+
+  let isTaskSchedule = $derived(formValues.schedule_type === 'task');
+  let isStartupSchedule = $derived(formValues.schedule_type === 'startup');
 
   let isEmailSchedule = $derived(
     formValues.schedule_type === CRON_SCHEDULE_TYPE_EMAIL,
@@ -199,8 +203,7 @@ export function createCronEditor(context) {
 
   function selectJobNow(job) {
     if (job.id !== selectedJobId) {
-      webhookSecret = '';
-      showRotateConfirm = false;
+      forgetSecret();
     }
     isCreating = false;
     selectedJobId = job.id;
@@ -221,38 +224,23 @@ export function createCronEditor(context) {
       return;
     }
     const open = () => {
-      const place = [context.category, NEW_JOB_PLACE];
+      const place = [NEW_JOB_PLACE];
       // The empty category is a seed, with no selected record to return to.
       // Replace it before creating, or Back later resolves it to the new job
       // again and appears to do nothing.
       if (!selectedJobId) context.navigation.replace(place);
       else context.navigation.navigate(place);
     };
-    if (
-      context.newJobDraft &&
-      automationCategory(context.newJobDraft) !== context.category
-    ) {
-      pendingDiscardAction = open;
-      showDiscardConfirm = true;
-      return;
-    }
     open();
   }
 
   function startCreateNow() {
-    webhookSecret = '';
-    showRotateConfirm = false;
+    forgetSecret();
     isCreating = true;
     const blank = createCronFormValues(null, context.viewState.systemTimezone);
-    if (context.category === WEBHOOKS) {
-      updateCronSchedule(blank, { frequency: CRON_SCHEDULE_TYPE_WEBHOOK });
-    }
     blank.agent_id = context.viewState.agents[0]?.id ?? '';
     const draft = context.newJobDraft;
-    formValues =
-      draft && automationCategory(draft) === context.category
-        ? $state.snapshot(draft)
-        : blank;
+    formValues = draft ? $state.snapshot(draft) : blank;
     formBaseline = cronFormFingerprint(blank);
     formErrorMessage = '';
     context.loadProjectTeams();
@@ -266,7 +254,7 @@ export function createCronEditor(context) {
     }
     requestDraftDiscard(() => {
       if (selectedJob) context.navigation.up(automationPlace(selectedJob));
-      else context.navigation.replace([context.category]);
+      else context.navigation.replace([]);
     });
   }
 
@@ -298,7 +286,26 @@ export function createCronEditor(context) {
     action?.();
   }
 
+  function renameAgent(oldId, newId) {
+    if (formValues.agent_id === oldId) formValues.agent_id = newId;
+    const baseline = JSON.parse(formBaseline);
+    if (baseline.agent_id === oldId)
+      formBaseline = JSON.stringify({ ...baseline, agent_id: newId });
+    if (context.newJobDraft?.agent_id === oldId)
+      context.newJobDraft = { ...context.newJobDraft, agent_id: newId };
+  }
+
   function updateFormField(fieldName, value) {
+    if (
+      [
+        'agent_id',
+        'working_project_choice',
+        'session_mode',
+        'session_id',
+      ].includes(fieldName) &&
+      value !== formValues[fieldName]
+    )
+      forgetSecret();
     if (fieldName === 'agent_id' && value !== formValues.agent_id) {
       formValues.session_id = '';
       formValues.session_mode = 'new';
@@ -306,7 +313,8 @@ export function createCronEditor(context) {
     }
     if (fieldName === 'session_mode' && value !== formValues.session_mode) {
       formValues.session_id = '';
-      formValues.working_project_choice = '';
+      if (value === 'existing' || formValues.session_mode === 'existing')
+        formValues.working_project_choice = '';
     }
     formValues[fieldName] = value;
     formErrorMessage = '';
@@ -316,6 +324,8 @@ export function createCronEditor(context) {
   // goes through the pure schedule update, which keeps the persisted schedule
   // fields in step.
   function updateSchedule(patch) {
+    if (patch.frequency && patch.frequency !== formValues.frequency)
+      forgetSecret();
     updateCronSchedule(formValues, patch);
     formErrorMessage = '';
   }
@@ -338,7 +348,9 @@ export function createCronEditor(context) {
     }
     const hasCoreValues =
       formValues.agent_id.trim().length > 0 &&
-      formValues.prompt.trim().length > 0;
+      (isTaskSchedule
+        ? formValues.name.trim().length > 0
+        : formValues.prompt.trim().length > 0);
     let hasScheduleValue = formValues.run_at.trim().length > 0;
     if (isCronSchedule) {
       hasScheduleValue = formValues.cron_expression.trim().length > 0;
@@ -348,7 +360,7 @@ export function createCronEditor(context) {
       hasScheduleValue =
         formValues.event_id.trim().length > 0 &&
         eventTimeText(formValues) !== '';
-    } else if (isWebhookSchedule) {
+    } else if (isWebhookSchedule || isTaskSchedule || isStartupSchedule) {
       // Requests start its Runs; it keeps no time.
       hasScheduleValue = true;
     } else if (isEmailSchedule) {
@@ -490,11 +502,16 @@ export function createCronEditor(context) {
       return;
     }
     const jobId = selectedJobId;
+    const revision = secretRevision;
     if (!jobId || webhookSecretBusy) return;
     webhookSecretBusy = true;
     try {
       const result = await getCronWebhookSecret(jobId);
-      if (!context.destroyed && jobId === selectedJobId) {
+      if (
+        !context.destroyed &&
+        jobId === selectedJobId &&
+        secretRevision === revision
+      ) {
         webhookSecret = typeof result?.secret === 'string' ? result.secret : '';
       }
     } catch (error) {
@@ -516,11 +533,16 @@ export function createCronEditor(context) {
   async function confirmRotateSecret() {
     showRotateConfirm = false;
     const jobId = selectedJobId;
+    const revision = secretRevision;
     if (!jobId || webhookSecretBusy) return;
     webhookSecretBusy = true;
     try {
       const result = await rotateCronWebhookSecret(jobId);
-      if (!context.destroyed && jobId === selectedJobId) {
+      if (
+        !context.destroyed &&
+        jobId === selectedJobId &&
+        secretRevision === revision
+      ) {
         webhookSecret = typeof result?.secret === 'string' ? result.secret : '';
       }
       context.showToast(t('cron.webhook.rotated'));
@@ -631,6 +653,7 @@ export function createCronEditor(context) {
     }
   }
   return {
+    renameAgent,
     get selectedJobId() {
       return selectedJobId;
     },
@@ -726,6 +749,12 @@ export function createCronEditor(context) {
     },
     get isWebhookSchedule() {
       return isWebhookSchedule;
+    },
+    get isTaskSchedule() {
+      return isTaskSchedule;
+    },
+    get isStartupSchedule() {
+      return isStartupSchedule;
     },
     get isEmailSchedule() {
       return isEmailSchedule;

@@ -347,7 +347,10 @@ def test_snapshot_documents_leave_out_blob_sidecars_access_and_setup(
     tmp_path: Path,
 ) -> None:
     assert set(DURABLE_DOCUMENTS) >= DOCUMENTS_OUTSIDE_SNAPSHOTS
-    assert set(SNAPSHOT_DOCUMENTS) == set(DURABLE_DOCUMENTS) - DOCUMENTS_OUTSIDE_SNAPSHOTS
+    assert set(SNAPSHOT_DOCUMENTS) == (set(DURABLE_DOCUMENTS) - DOCUMENTS_OUTSIDE_SNAPSHOTS) | {
+        "direct_inputs",
+        "bootstrap_jobs",
+    }
     assert {DURABLE_DOCUMENTS[kind] for kind in DOCUMENTS_OUTSIDE_SNAPSHOTS} == {
         "artifacts/attachments/*.json",
         "artifacts/speech/*.json",

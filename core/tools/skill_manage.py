@@ -82,6 +82,7 @@ SKILL_MANAGE_ORPHANED_WARNING = (
     "the user can change or remove them."
 )
 _REFERENCE_LABELS = {
+    "automation": "Automation '{name}'",
     "agent": "Agent '{name}'",
     "shared": "the share with Agent '{name}'",
     "bootstrap": "Bootstrap job '{name}'",

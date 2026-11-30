@@ -34,16 +34,68 @@ export function displayValue(value) {
   return value || t('cron.notAvailable');
 }
 
+export function triggerOptions() {
+  const time = t('automation.time');
+  const events = t('automation.events');
+  return [
+    {
+      value: CRON_FREQUENCY_ONCE,
+      label: t('cron.frequency.once'),
+      secondaryLabel: t('automation.onceHelp'),
+      group: time,
+    },
+    {
+      value: CRON_FREQUENCY_INTERVAL,
+      label: t('cron.frequency.interval'),
+      secondaryLabel: t('automation.intervalHelp'),
+      group: time,
+    },
+    {
+      value: 'cron',
+      label: t('automation.recurringSchedule'),
+      secondaryLabel: t('automation.scheduleHelp'),
+      group: time,
+    },
+    {
+      value: 'event',
+      label: t('automation.calendar'),
+      secondaryLabel: t('automation.calendarHelp'),
+      group: time,
+    },
+    {
+      value: CRON_FREQUENCY_EMAIL,
+      label: t('cron.frequency.email'),
+      secondaryLabel: t('automation.emailHelp'),
+      group: events,
+    },
+    {
+      value: 'webhook',
+      label: t('automation.webhook'),
+      secondaryLabel: t('automation.webhookHelp'),
+      group: events,
+    },
+    {
+      value: 'task',
+      label: t('automation.program'),
+      secondaryLabel: t('automation.programHelp'),
+      group: t('automation.programGroup'),
+    },
+    {
+      value: 'startup',
+      label: t('automation.startup'),
+      secondaryLabel: t('automation.startupHelp'),
+      group: t('automation.server'),
+    },
+  ];
+}
+
 export function frequencyOptions() {
   return [
-    { value: CRON_FREQUENCY_ONCE, label: t('cron.frequency.once') },
-    { value: CRON_FREQUENCY_INTERVAL, label: t('cron.frequency.interval') },
     { value: CRON_FREQUENCY_HOURLY, label: t('cron.frequency.hourly') },
     { value: CRON_FREQUENCY_DAILY, label: t('cron.frequency.daily') },
     { value: CRON_FREQUENCY_WEEKLY, label: t('cron.frequency.weekly') },
     { value: CRON_FREQUENCY_MONTHLY, label: t('cron.frequency.monthly') },
     { value: CRON_FREQUENCY_CUSTOM, label: t('cron.frequency.custom') },
-    { value: CRON_FREQUENCY_EMAIL, label: t('cron.frequency.email') },
   ];
 }
 
@@ -99,11 +151,16 @@ export function webhookRequestsText(job, timezone, now = new Date()) {
 }
 
 // Where a job's answers go, vBot first as the form's default.
-export function deliveryKindOptions() {
+export function deliveryKindOptions(programTask = false) {
   return [
     { value: CRON_DELIVERY_APP, label: t('cron.deliveryKind.app') },
     { value: CRON_DELIVERY_CHAT, label: t('cron.deliveryKind.chat') },
-    { value: CRON_DELIVERY_NONE, label: t('cron.deliveryKind.none') },
+    {
+      value: CRON_DELIVERY_NONE,
+      label: programTask
+        ? t('automation.callerOnly')
+        : t('cron.deliveryKind.none'),
+    },
   ];
 }
 
@@ -115,7 +172,9 @@ export function deliverySummary(job) {
     return t('cron.delivery.app');
   }
   if (delivery?.kind !== CRON_DELIVERY_CHAT) {
-    return t('cron.delivery.none');
+    return job?.schedule_type === 'task'
+      ? t('automation.callerOnly')
+      : t('cron.delivery.none');
   }
   if (delivery.thread_id) {
     return t('cron.delivery.chatThread', {
@@ -280,6 +339,11 @@ export function scheduleSummary(job) {
     return t('cron.notAvailable');
   }
 
+  if (job.schedule_type === 'startup')
+    return job.startup_mode === 'always'
+      ? t('automation.everyStart')
+      : t('automation.startOnce');
+  if (job.schedule_type === 'task') return t('automation.program');
   if (job.schedule_type === CRON_SCHEDULE_TYPE_ONCE) {
     return t('cron.schedule.once');
   }
@@ -323,35 +387,35 @@ export function scheduleTechnicalValue(job) {
   return job?.cron_expression ?? '';
 }
 
-// The second line of a list row. An active schedule shows when it runs next,
-// an active event job its event and timing; every other status leads with its
-// name, followed by the cadence or, for finished one-time history, when it
-// ran.
+// Context beyond the trigger and Agent shown on every row.
 export function listRowDetail(job, timezone, now = new Date()) {
-  if (
-    job?.status === CRON_STATUS_ACTIVE &&
-    job.schedule_type === CRON_SCHEDULE_TYPE_EVENT
-  ) {
-    return scheduleSummary(job);
-  }
-  if (job?.status === CRON_STATUS_ACTIVE) {
-    return job.next_fire_at
+  const outcome = job.last_outcome
+    ? outcomeLabel(job.last_outcome, job.last_run_silent)
+    : '';
+  if (job.status === CRON_STATUS_ACTIVE) {
+    const next = job.next_fire_at
       ? t('cron.list.next', {
           time: compactTimestamp(job.next_fire_at, timezone, now),
         })
-      : scheduleSummary(job);
+      : '';
+    return [next, outcome].filter(Boolean).join(' · ');
   }
 
-  const status = statusLabel(job?.status);
-  let detail = scheduleSummary(job);
+  const status = statusLabel(job.status);
+  let at;
   if (isTerminalJob(job)) {
-    const at =
+    at =
       job.status === CRON_STATUS_COMPLETED
         ? job.last_completed_at || job.last_fired_at
         : job.run_at;
-    detail = at ? compactTimestamp(at, timezone, now) : '';
   }
-  return detail ? t('cron.list.statusDetail', { status, detail }) : status;
+  return [
+    status,
+    at && compactTimestamp(at, timezone, now),
+    outcome !== status && outcome,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 // A short, list-friendly time in the schedule timezone: Today/Tomorrow/
@@ -462,6 +526,7 @@ function zonedDayStart(date, timeZone) {
 }
 
 export function sessionSummary(job) {
+  if (job?.session_rule === 'same') return t('automation.sameSession');
   return job?.session_id ? job.session_id : t('cron.detail.newSessionEachRun');
 }
 
@@ -476,7 +541,7 @@ export function lastResultSupport(job) {
 // What a job without a Run waits for: its first due time, for a watching
 // job the first change its check finds, for a webhook job its first request.
 function waitingText(job) {
-  if (job?.schedule_type === CRON_SCHEDULE_TYPE_WEBHOOK) {
+  if (['task', CRON_SCHEDULE_TYPE_WEBHOOK].includes(job?.schedule_type)) {
     return t('cron.detail.waitingForRequest');
   }
   return job?.watch
@@ -488,7 +553,8 @@ function waitingText(job) {
 // job the next request or matching mail.
 export function nextRunText(job) {
   if (job?.status === CRON_STATUS_ACTIVE) {
-    if (job.schedule_type === CRON_SCHEDULE_TYPE_WEBHOOK) {
+    if (job.schedule_type === 'startup') return t('automation.nextStart');
+    if (['task', CRON_SCHEDULE_TYPE_WEBHOOK].includes(job.schedule_type)) {
       return t('cron.detail.nextRequest');
     }
     if (job.schedule_type === CRON_SCHEDULE_TYPE_EMAIL) {
@@ -499,6 +565,8 @@ export function nextRunText(job) {
 }
 
 export function remainingRunsLabel(job) {
+  if (job?.schedule_type === 'startup' && job.startup_mode === 'once')
+    return job.status === 'completed' ? '0' : '1';
   return job?.remaining_runs === null
     ? t('cron.detail.unlimited')
     : String(job?.remaining_runs ?? 0);

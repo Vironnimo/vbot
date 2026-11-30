@@ -139,8 +139,6 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("channels", channels.stop, channels.aclose)
     if (cron := runtime._cron_service) is not None:
         yield _Step("cron", cron.stop, cron.aclose)
-    if (bootstrap := runtime._bootstrap_service) is not None:
-        yield _Step("bootstrap", bootstrap.stop, bootstrap.aclose)
     if (archive := runtime._archive) is not None:
         # A purge in progress ends before its next Session; the next start continues it.
         yield _Step("archive_retention", archive.stop, archive.aclose)

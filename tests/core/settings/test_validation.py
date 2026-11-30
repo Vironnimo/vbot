@@ -63,10 +63,10 @@ _VALID_PROJECT = {
             id="agent-rename",
         ),
         pytest.param(
-            "bootstrap/jobs.json",
-            '{"format_version": 1, "jobs": [{"mode": "sometimes"}]}',
+            "cron/jobs.json",
+            '{"format_version": 2, "jobs": [{}]}',
             ("$.jobs[0].id", "is required"),
-            id="bootstrap-jobs",
+            id="automations",
         ),
         # Undecodable bytes are a diagnostic, never an exception.
         pytest.param(
@@ -124,7 +124,6 @@ _DATA_DIR_DOCUMENTS: dict[str, tuple[str, dict[str, object]]] = {
     "agents/main/librarian.json": ("{}", {}),
     "prompts/layout.json": ("[]", {"entries": []}),
     "cron/jobs.json": ("[]", {"jobs": []}),
-    "bootstrap/jobs.json": ("[]", {"jobs": []}),
     "calendar/events.json": ("[]", {"events": []}),
     "skills/policy.json": ('{"version": 2}', {}),
     "terminals/launch-history.json": ('{"version": 1, "entries": []}', {"entries": []}),
@@ -144,7 +143,7 @@ _DATA_DIR_DOCUMENTS: dict[str, tuple[str, dict[str, object]]] = {
 
 
 # Documents whose current format is past version 1.
-_FORMAT_VERSIONS = {"calendar/events.json": 2}
+_FORMAT_VERSIONS = {"calendar/events.json": 2, "cron/jobs.json": 2}
 
 
 def _write_data_dir_documents(root: Path, *, current: bool) -> None:

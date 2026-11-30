@@ -103,6 +103,32 @@ class SessionExecutionStore:
         )
         return None if row is None else _store_accessor_inputs.decode(row)
 
+    def program_task_progress(self, automation_id: str) -> tuple[bool, str | None, str | None]:
+        """Open receipts and the latest settled Run, in one database snapshot."""
+
+        def read(connection: sqlite3.Connection) -> tuple[bool, str | None, str | None]:
+            row = connection.execute(
+                "WITH started AS ("
+                " SELECT r.run_key, r.run_id, r.status, r.completed_at"
+                " FROM run_notifications n JOIN runs r ON r.run_key = n.run_key"
+                " JOIN session_accessor_inputs i ON i.run_key = r.run_key"
+                " WHERE n.schedule_id = ?"
+                "), latest AS ("
+                " SELECT run_id, status FROM started WHERE status != 'running'"
+                " ORDER BY completed_at DESC, run_key DESC LIMIT 1"
+                ") SELECT EXISTS(SELECT 1 FROM started WHERE status = 'running')"
+                " OR EXISTS(SELECT 1 FROM session_accessor_inputs i"
+                " JOIN session_accessor_input_payloads p USING(input_key)"
+                " JOIN sessions s USING(session_key)"
+                " WHERE i.state = 'queued' AND s.state = 'live'"
+                " AND json_extract(p.payload_json, '$.automation_id') = ?),"
+                " (SELECT run_id FROM latest), (SELECT status FROM latest)",
+                (automation_id, automation_id),
+            ).fetchone()
+            return bool(row[0]), row[1], row[2]
+
+        return self._store._read(read)
+
     def queued_accessor_inputs(self) -> tuple[AccessorInputRecord, ...]:
         rows = self._store._read(_store_accessor_inputs.queued)
         return tuple(_store_accessor_inputs.decode(row) for row in rows)

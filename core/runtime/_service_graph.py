@@ -15,7 +15,6 @@ from core.archive import ArchiveService
 from core.attachments import AttachmentStore
 from core.automation import (
     AutomationReferences,
-    BootstrapService,
     CronService,
     GoalService,
     LearningChanges,
@@ -23,7 +22,6 @@ from core.automation import (
     ReflectionService,
     TriggerService,
 )
-from core.automation.inputs import DirectInputService
 from core.calendar import CalendarService
 from core.channels import ChannelService
 from core.chat import ChatLoop, CommandDispatcher
@@ -174,9 +172,7 @@ class RuntimeServiceGraph:
         self._channel_service: ChannelService | None = None
         self._channel_service_error: str | None = None
         self._cron_service: CronService | None = None
-        self._direct_inputs: DirectInputService | None = None
         self._calendar_service: CalendarService | None = None
-        self._bootstrap_service: BootstrapService | None = None
         self._automation_references: AutomationReferences | None = None
         self._archive: ArchiveService | None = None
         self._config_backups: ConfigBackupSchedule | None = None
@@ -452,19 +448,12 @@ class RuntimeServiceGraph:
             )
         return self._channel_service
 
-    direct_inputs: _StartedService[DirectInputService] = _StartedService(
-        lambda runtime: runtime._direct_inputs, "Task inputs not available"
-    )
     cron_service: _StartedService[CronService] = _StartedService(
         lambda runtime: runtime._cron_service, "Cron service not available"
     )
 
     calendar_service: _StartedService[CalendarService] = _StartedService(
         lambda runtime: runtime._calendar_service, "Calendar service not available"
-    )
-
-    bootstrap_service: _StartedService[BootstrapService] = _StartedService(
-        lambda runtime: runtime._bootstrap_service, "Bootstrap service not available"
     )
 
     automation_references: _StartedService[AutomationReferences] = _StartedService(

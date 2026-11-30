@@ -78,9 +78,6 @@ CRON_STATUSES = ("active", "paused")
 CRON_DELIVERY_KINDS = ("app", "chat", "none")
 
 
-BOOTSTRAP_MODES = ("once", "always")
-
-
 STATISTICS_SECTIONS = (
     "overview",
     "usage",
@@ -143,8 +140,7 @@ AREA_HELP = {
     "memory": "Inspect and manage one agent's pinned memory entries and their history",
     "librarian": "Inspect, start and undo Librarian passes that curate your agents' skills",
     "extensions": "Inspect and toggle loaded extensions",
-    "cron": "Inspect and manage scheduled cron jobs",
-    "bootstrap": "Inspect and manage startup-triggered Agent Runs",
+    "automation": "Manage scheduled and event-triggered Agent Runs",
     "devices": "List, approve, rename and revoke the devices that may sign in to the server",
     "approvals": "Inspect pending Tool calls and answer their permission requests as the user",
     "permission-profiles": "Manage the reusable permissions Agents can select",
@@ -377,23 +373,13 @@ TASK_MODEL_HELP = {
 
 
 CRON_HELP = {
-    "list": "List scheduled cron jobs",
-    "create": "Create a cron job for one agent",
-    "update": "Update a cron job",
-    "delete": "Delete a cron job",
-    "enable": "Enable a cron job",
-    "disable": "Disable a cron job",
-    "secret": "Show or replace the secret that requests to a webhook job's URL send",
-}
-
-
-BOOTSTRAP_HELP = {
-    "list": "List Bootstrap jobs",
-    "create": "Create a Bootstrap job for a future server startup",
-    "update": "Update and rearm a Bootstrap job",
-    "delete": "Delete a Bootstrap job",
-    "enable": "Enable and rearm a Bootstrap job",
-    "disable": "Pause a Bootstrap job",
+    "list": "List Automations",
+    "create": "Create an Automation for one agent",
+    "update": "Update an Automation",
+    "delete": "Delete an Automation",
+    "enable": "Enable an Automation",
+    "disable": "Disable an Automation",
+    "secret": "Show or rotate the secret for a webhook event or a task from a program",
 }
 
 

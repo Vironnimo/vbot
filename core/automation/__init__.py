@@ -2,11 +2,6 @@
 
 from core.automation._cron_projection import CronPreview, CronProjection
 from core.automation.automation import TriggerService
-from core.automation.bootstrap import (
-    BootstrapService,
-    validate_bootstrap_jobs_data,
-    validate_bootstrap_jobs_file,
-)
 from core.automation.cron import (
     CronOccurrence,
     CronService,
@@ -62,7 +57,6 @@ __all__ = [
     "LearningUndoResult",
     "RunLearningChanges",
     "CronService",
-    "BootstrapService",
     "LibrarianBusyError",
     "LibrarianError",
     "LibrarianService",
@@ -73,7 +67,5 @@ __all__ = [
     "GoalService",
     "validate_cron_jobs_data",
     "validate_cron_jobs_file",
-    "validate_bootstrap_jobs_data",
-    "validate_bootstrap_jobs_file",
     "validate_librarian_state_file",
 ]

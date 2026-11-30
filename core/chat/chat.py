@@ -188,6 +188,7 @@ class ChatLoop:
         agent_overrides: AgentOverrides | None = None,
         run_overrides: AgentOverrides | None = None,
         input_source_id: str | None = None,
+        automation_id: str | None = None,
         expected_generation_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
         ssh_directory: SshDirectory | None = None,
@@ -212,6 +213,7 @@ class ChatLoop:
             agent_overrides=agent_overrides,
             run_overrides=run_overrides,
             input_source_id=input_source_id,
+            automation_id=automation_id,
             expected_generation_id=expected_generation_id,
             working_project_id=working_project_id,
             ephemeral=ephemeral,
@@ -588,6 +590,7 @@ class ChatLoop:
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
         steering: bool = False,
+        expected_session_generation_id: str | None = None,
     ) -> QueuedRunItem:
         """Queue one chat run for a busy session or start it immediately when idle.
 
@@ -604,6 +607,8 @@ class ChatLoop:
             session = await self._get_session_async(
                 agent_id, session_id, create_missing=False, project_id=project_id
             )
+            if expected_session_generation_id not in (None, session.generation_id):
+                raise SessionNotFoundError("The target Session was replaced")
             await self._input_binding(session.address)
             resolver = self._dependencies.agent_resolver
             agent = await resolver.resolve_agent_async(

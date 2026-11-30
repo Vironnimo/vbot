@@ -92,12 +92,6 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       Promise.resolve({ state: 'available', reason: null, credentials: [] }),
     setCredential: (name, value) => call('secrets.set', { name, value }),
     unsetCredential: (name) => call('secrets.unset', { name }),
-    listTaskInputs: () => call('input.list'),
-    createTaskInput: (params) => call('input.create', params),
-    updateTaskInput: (params) => call('input.update', params),
-    deleteTaskInput: (id) => call('input.delete', { id }),
-    getTaskInputSecret: (id) => call('input.secret', { id }),
-    rotateTaskInputSecret: (id) => call('input.rotate_secret', { id }),
     listAgents: () => call('agent.list'),
     reorderAgents: (agentIds, expectedRevision) =>
       call('agent.reorder', {
@@ -401,12 +395,16 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     getStatisticsRunActivity: (params) =>
       call('statistics.run_activity', params),
     listProjects: () => call('project.list'),
-    listCronJobs: () => call('cron.list'),
-    loadCronActivity: () => call('cron.activity'),
+    listCronJobs: () => call('automation.list'),
+    loadCronActivity: () => call('automation.activity'),
     listCronRuns: (id, { before = null, limit = 5 } = {}) =>
-      call('cron.runs', { id, limit, ...(before === null ? {} : { before }) }),
+      call('automation.runs', {
+        id,
+        limit,
+        ...(before === null ? {} : { before }),
+      }),
     markCronRead: (id, activity) =>
-      call('cron.mark_read', {
+      call('automation.mark_read', {
         id,
         ...(activity.read_through ? { through: activity.read_through } : {}),
         ...(activity.alert_at ? { alert_at: activity.alert_at } : {}),
@@ -417,8 +415,8 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
         session_id: sessionId,
         policy,
       }),
-    getCronWebhookSecret: (id) => call('cron.webhook_secret', { id }),
-    rotateCronWebhookSecret: (id) => call('cron.rotate_webhook_secret', { id }),
+    getCronWebhookSecret: (id) => call('automation.secret', { id }),
+    rotateCronWebhookSecret: (id) => call('automation.rotate_secret', { id }),
     showProject: (projectId) => call('project.show', { project_id: projectId }),
     detectProject: (cwd) => call('project.detect', { cwd }),
     addProject: (params) => call('project.add', params),

@@ -17,7 +17,7 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
 def test_validate_cron_jobs_data_rejects_path_traversal_agent_id() -> None:
     diagnostics = _diagnostics(
         {
-            "format_version": 1,
+            "format_version": 2,
             "jobs": [{"id": "job-1", "agent_id": "../escape", "name": "x", "prompt": "do it"}],
         }
     )
@@ -28,7 +28,7 @@ def test_validate_cron_jobs_data_rejects_path_traversal_agent_id() -> None:
 def test_validate_cron_jobs_data_accepts_missing_defaulted_metadata() -> None:
     diagnostics = _diagnostics(
         {
-            "format_version": 1,
+            "format_version": 2,
             "jobs": [
                 {
                     "id": "job-1",
@@ -56,7 +56,7 @@ def test_validate_cron_jobs_data_checks_delivery_watch_and_last_answer() -> None
     }
     diagnostics = _diagnostics(
         {
-            "format_version": 1,
+            "format_version": 2,
             "jobs": [
                 {**base, "delivery": {"kind": "chat", "channel_id": "tg-main"}},
                 {**base, "id": "job-2", "delivery": {"kind": "app", "sound": True}},
@@ -101,13 +101,13 @@ def test_validate_cron_jobs_data_checks_delivery_watch_and_last_answer() -> None
 def test_validate_cron_jobs_data_requires_the_versioned_document() -> None:
     assert [path for _, path, _ in _diagnostics([])] == ["$"]
     assert _diagnostics({"jobs": []})[0][1] == "$.format_version"
-    assert _diagnostics({"format_version": 1}) == [("error", "$.jobs", "is required")]
+    assert _diagnostics({"format_version": 2}) == [("error", "$.jobs", "is required")]
 
 
 def test_validate_cron_jobs_data_requires_a_name_and_warns_on_unknown_fields() -> None:
     diagnostics = _diagnostics(
         {
-            "format_version": 1,
+            "format_version": 2,
             "future": True,
             "jobs": [
                 {

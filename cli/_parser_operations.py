@@ -6,8 +6,6 @@ import argparse
 
 from cli._parser_common import (
     AREA_HELP,
-    BOOTSTRAP_HELP,
-    BOOTSTRAP_MODES,
     CONFIG_HELP,
     CRON_DELIVERY_KINDS,
     CRON_HELP,
@@ -37,27 +35,27 @@ from core.utils.config import DEFAULT_HOST
 
 def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     cron_parser = subparsers.add_parser(
-        "cron",
-        help=AREA_HELP["cron"],
-        description=AREA_HELP["cron"],
+        "automation",
+        help=AREA_HELP["automation"],
+        description=AREA_HELP["automation"],
     )
     cron_subparsers = cron_parser.add_subparsers(dest="command", required=True)
 
-    _add_command_parser(cron_subparsers, "list", CRON_HELP["list"], example="cron list")
+    _add_command_parser(cron_subparsers, "list", CRON_HELP["list"], example="automation list")
     show = _add_command_parser(
         cron_subparsers,
         "show",
-        "Show the complete saved job and prompt",
-        example="cron show <job-id>",
+        "Show an Automation’s trigger, Session rule and saved configuration",
+        example="automation show <job-id>",
     )
-    show.add_argument("id", metavar="<job-id>", help="Exact id from cron list")
+    show.add_argument("id", metavar="<job-id>", help="Exact id from automation list")
 
     create_parser = _add_command_parser(
         cron_subparsers,
         "create",
         CRON_HELP["create"],
         example=(
-            'cron create builder@vbot --name "Morning news" '
+            'automation create builder@vbot --name "Morning news" '
             '--prompt "Check the news" --cron "0 9 * * *"'
         ),
     )
@@ -68,8 +66,10 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         "--name",
         help="Human-readable job name; defaults to the first useful prompt line",
     )
-    create_prompt = create_parser.add_mutually_exclusive_group(required=True)
-    create_prompt.add_argument("--prompt", help="Prompt text injected when the job fires")
+    create_prompt = create_parser.add_mutually_exclusive_group()
+    create_prompt.add_argument(
+        "--prompt", help="Instruction for the Agent, required except for --task"
+    )
     _add_text_file_argument(create_prompt, content="prompt text", dest="prompt_file")
     create_schedule_group = create_parser.add_mutually_exclusive_group(required=True)
     _add_cron_schedule_arguments(create_schedule_group)
@@ -80,7 +80,7 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         metavar="<count>",
         help="Maximum future fires; recurring schedules are unlimited when omitted",
     )
-    _add_cron_session_argument(create_parser)
+    _add_cron_session_argument(create_parser.add_mutually_exclusive_group())
     _add_cron_execution_arguments(create_parser, update=False)
     _add_cron_delivery_arguments(create_parser, update=False)
     _add_cron_email_filter_arguments(create_parser, update=False)
@@ -96,15 +96,17 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         cron_subparsers,
         "update",
         CRON_HELP["update"],
-        example='cron update <job-id> --prompt "Check status and report"',
+        example='automation update <job-id> --prompt "Check status and report"',
     )
-    update_parser.add_argument("id", metavar="<job-id>", help="Cron job id to update")
+    update_parser.add_argument("id", metavar="<job-id>", help="Automation id to update")
     update_parser.add_argument(
         "--agent", metavar="<agent>", help="Agent that runs the job, as agent or agent@project"
     )
     update_parser.add_argument("--name", help="Replace the human-readable job name")
     update_prompt = update_parser.add_mutually_exclusive_group()
-    update_prompt.add_argument("--prompt", help="Prompt text injected when the job fires")
+    update_prompt.add_argument(
+        "--prompt", help="Instruction for the Agent, required except for --task"
+    )
     _add_text_file_argument(update_prompt, content="prompt text", dest="prompt_file")
     update_schedule_group = update_parser.add_mutually_exclusive_group()
     _add_cron_schedule_arguments(update_schedule_group)
@@ -116,9 +118,7 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         help="Replace the number of remaining fires",
     )
     session_group = update_parser.add_mutually_exclusive_group()
-    session_group.add_argument(
-        "--session", metavar="<session-id>", help="Replace the pinned Session"
-    )
+    _add_cron_session_argument(session_group)
     session_group.add_argument(
         "--clear-session", action="store_true", help="Create a fresh Session for each future fire"
     )
@@ -148,15 +148,15 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
 
     for command in ("delete", "enable", "disable"):
         command_parser = _add_command_parser(
-            cron_subparsers, command, CRON_HELP[command], example=f"cron {command} <job-id>"
+            cron_subparsers, command, CRON_HELP[command], example=f"automation {command} <job-id>"
         )
-        command_parser.add_argument("id", metavar="<job-id>", help=f"Cron job id to {command}")
+        command_parser.add_argument("id", metavar="<job-id>", help=f"Automation id to {command}")
 
     retry_parser = _add_command_parser(
         cron_subparsers,
         "retry-delivery",
         "Retry retained messages after checking the chat for an uncertain send",
-        example="cron retry-delivery <job-id>",
+        example="automation retry-delivery <job-id>",
     )
     retry_parser.epilog = (
         "With --channel and --chat, select a destination for pending messages blocked by an "
@@ -165,20 +165,24 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         "check the chat first because an uncertain send may already be visible. "
         "Prints the retry request and retained counts. Exit 0 on acceptance, 1 on refusal."
     )
-    retry_parser.add_argument("id", metavar="<job-id>", help="Cron job id from vbot cron list")
+    retry_parser.add_argument(
+        "id", metavar="<job-id>", help="Automation id from vbot automation list"
+    )
     _add_cron_chat_arguments(retry_parser)
     retry_parser.add_argument(
         "--json", action="store_true", help="Print the complete result as JSON"
     )
 
     secret_parser = _add_command_parser(
-        cron_subparsers, "secret", CRON_HELP["secret"], example="cron secret <job-id>"
+        cron_subparsers, "secret", CRON_HELP["secret"], example="automation secret <job-id>"
     )
     secret_parser.epilog = (
-        "Prints the job's webhook URL, the secret and how a request proves it. Exit 0 when "
-        "shown or replaced; 1 when the job has no webhook or is not found."
+        "Prints the URL, secret and request authentication for a webhook event or program task. "
+        "Exit 0 when shown or replaced, 1 when the Automation has no request URL or is missing."
     )
-    secret_parser.add_argument("id", metavar="<job-id>", help="Exact id of a webhook job")
+    secret_parser.add_argument(
+        "id", metavar="<job-id>", help="Exact id of a webhook or program Automation"
+    )
     secret_parser.add_argument(
         "--rotate",
         action="store_true",
@@ -190,6 +194,16 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
 
 
 def _add_cron_schedule_arguments(group: argparse._MutuallyExclusiveGroup) -> None:
+    group.add_argument(
+        "--task",
+        action="store_true",
+        help="A program sends its own prompt and receives a result for each request",
+    )
+    group.add_argument(
+        "--on-startup",
+        choices=("once", "always"),
+        help="Run on the next server start or on every start",
+    )
     group.add_argument(
         "--cron",
         metavar="<cron-expression>",
@@ -278,6 +292,11 @@ _CRON_WATCH_RUNS = ("on_change", "always")
 
 def _add_cron_execution_arguments(parser: argparse.ArgumentParser, *, update: bool) -> None:
     """Explicit working context and Run-only overrides, shared by create and update."""
+    parser.add_argument(
+        "--notification-policy",
+        choices=("all", "errors", "muted"),
+        help="Choose which Automation results need attention in vBot",
+    )
     project = parser.add_mutually_exclusive_group()
     project.add_argument(
         "--working-project",
@@ -383,7 +402,12 @@ def _add_cron_event_time_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_cron_session_argument(parser: argparse.ArgumentParser) -> None:
+def _add_cron_session_argument(parser: argparse._MutuallyExclusiveGroup) -> None:
+    parser.add_argument(
+        "--same-session",
+        action="store_true",
+        help="Continue the conversation this Automation starts on its first Run",
+    )
     parser.add_argument(
         "--session",
         metavar="<session-id>",
@@ -464,87 +488,6 @@ def _add_server_address(parser: argparse.ArgumentParser, help_text: str) -> None
         metavar="<url>",
         help=f"{help_text}. Omit to use VBOT_SERVER_URL",
     )
-
-
-def _add_bootstrap_parsers(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
-) -> None:
-    bootstrap_parser = subparsers.add_parser(
-        "bootstrap",
-        help=AREA_HELP["bootstrap"],
-        description=AREA_HELP["bootstrap"],
-    )
-    commands = bootstrap_parser.add_subparsers(dest="command", required=True)
-    _add_command_parser(commands, "list", BOOTSTRAP_HELP["list"], example="bootstrap list")
-    show = _add_command_parser(
-        commands,
-        "show",
-        "Show the complete saved job and prompt",
-        example="bootstrap show <job-id>",
-    )
-    show.add_argument("id", metavar="<job-id>", help="Exact id from bootstrap list")
-    create = _add_command_parser(
-        commands,
-        "create",
-        BOOTSTRAP_HELP["create"],
-        example=(
-            'bootstrap create --current-session --name "Verify update" '
-            '--prompt "Check status and logs" --mode once'
-        ),
-    )
-    create.add_argument(
-        "agent",
-        nargs="?",
-        metavar="<agent>",
-        help="Agent that runs the job, as agent or agent@project",
-    )
-    create.add_argument(
-        "--current-session",
-        action="store_true",
-        help="Use the current vBot Run Agent and Session; available only inside its Bash command",
-    )
-    create.add_argument("--name", help="Human-readable job name")
-    create_prompt = create.add_mutually_exclusive_group(required=True)
-    create_prompt.add_argument("--prompt", help="Prompt injected after startup")
-    _add_text_file_argument(create_prompt, content="prompt text", dest="prompt_file")
-    create.add_argument(
-        "--mode", required=True, choices=BOOTSTRAP_MODES, help="How the prompt is delivered"
-    )
-    create.add_argument(
-        "--session",
-        metavar="<session-id>",
-        help="Run in this existing Session; omit to create a fresh Session",
-    )
-    update = _add_command_parser(
-        commands,
-        "update",
-        BOOTSTRAP_HELP["update"],
-        example='bootstrap update <job-id> --prompt "Check status and logs"',
-    )
-    update.add_argument("id", metavar="<job-id>", help="Exact id from bootstrap list")
-    update.add_argument("--agent", metavar="<agent>", help="Replace the Agent that runs the job")
-    update.add_argument("--name", help="Replace the human-readable job name")
-    update_prompt = update.add_mutually_exclusive_group()
-    update_prompt.add_argument("--prompt", help="Replace the prompt injected after startup")
-    _add_text_file_argument(update_prompt, content="prompt text", dest="prompt_file")
-    update.add_argument(
-        "--mode", choices=BOOTSTRAP_MODES, help="Replace how the prompt is delivered"
-    )
-    session_group = update.add_mutually_exclusive_group()
-    session_group.add_argument(
-        "--session", metavar="<session-id>", help="Replace the Session the job runs in"
-    )
-    session_group.add_argument(
-        "--clear-session", action="store_true", help="Create a fresh Session on each run"
-    )
-    for command in ("delete", "enable", "disable"):
-        command_parser = _add_command_parser(
-            commands,
-            command,
-            BOOTSTRAP_HELP[command],
-            example=f"bootstrap {command} <job-id>",
-        )
-        command_parser.add_argument("id", metavar="<job-id>", help="Exact id from bootstrap list")
 
 
 def _add_statistics_parsers(

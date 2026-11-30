@@ -2,7 +2,7 @@
 //
 // The calendar renders a server-owned projection: `calendar.window` returns
 // expanded event occurrences plus the live cron projection for one window, and
-// `cron.list` names the Cron jobs bound to events (their Agent jobs). All
+// `automation.list` names the Cron jobs bound to events (their Agent jobs). All
 // instants arrive as UTC ISO strings and are rendered in the SERVER timezone
 // (reported per response) — never the browser's accidental local zone, matching
 // the Cron view's convention. Grid math itself works on plain calendar day
@@ -335,7 +335,7 @@ export function createCalendarViewState() {
     // events show.
     cron: [],
     cronIncomplete: false,
-    // The Cron jobs bound to events (`schedule_type` event), as `cron.list`
+    // The Cron jobs bound to events (`schedule_type` event), as `automation.list`
     // returns them; `jobsError` says why they could not be read.
     jobs: [],
     jobsError: '',

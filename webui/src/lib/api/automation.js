@@ -97,45 +97,45 @@ export function setTerminalGroupOrder(groupId, order, options = {}) {
 }
 
 export function listCronJobs(options = {}) {
-  return rpc('cron.list', {}, options);
+  return rpc('automation.list', {}, options);
 }
 
 export function createCronJob(params = {}, options = {}) {
-  return rpc('cron.create', params, options);
+  return rpc('automation.create', params, options);
 }
 
 export function updateCronJob(params = {}, options = {}) {
-  return rpc('cron.update', params, options);
+  return rpc('automation.update', params, options);
 }
 
 export function deleteCronJob(id, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.delete',
+    'automation.delete',
   );
 
-  return rpc('cron.delete', { id }, options);
+  return rpc('automation.delete', { id }, options);
 }
 
 export function enableCronJob(id, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.enable',
+    'automation.enable',
   );
 
-  return rpc('cron.enable', { id }, options);
+  return rpc('automation.enable', { id }, options);
 }
 
 export function retryCronDelivery(id, { delivery, ...options } = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.retry_delivery',
+    'automation.retry_delivery',
   );
   return rpc(
-    'cron.retry_delivery',
+    'automation.retry_delivery',
     { id, ...(delivery ? { delivery } : {}) },
     options,
   );
@@ -146,19 +146,19 @@ export function acknowledgeCronAlert(id, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.acknowledge_alert',
+    'automation.acknowledge_alert',
   );
-  return rpc('cron.acknowledge_alert', { id }, options);
+  return rpc('automation.acknowledge_alert', { id }, options);
 }
 
 export function disableCronJob(id, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.disable',
+    'automation.disable',
   );
 
-  return rpc('cron.disable', { id }, options);
+  return rpc('automation.disable', { id }, options);
 }
 
 // The secret a webhook job's requests prove, with the job's `webhook`.
@@ -166,10 +166,10 @@ export function getCronWebhookSecret(id, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.webhook_secret',
+    'automation.secret',
   );
 
-  return rpc('cron.webhook_secret', { id }, options);
+  return rpc('automation.secret', { id }, options);
 }
 
 // Replace a webhook job's secret; requests with the old one are refused.
@@ -177,10 +177,10 @@ export function rotateCronWebhookSecret(id, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
-    'cron.rotate_webhook_secret',
+    'automation.rotate_secret',
   );
 
-  return rpc('cron.rotate_webhook_secret', { id }, options);
+  return rpc('automation.rotate_secret', { id }, options);
 }
 
 export function getCalendarWindow(params = {}, options = {}) {
@@ -239,7 +239,7 @@ export function deleteCalendarEvent(id, options = {}) {
 }
 
 export function loadCronActivity(options = {}) {
-  return rpc('cron.activity', {}, options);
+  return rpc('automation.activity', {}, options);
 }
 
 export function listCronRuns(
@@ -248,7 +248,7 @@ export function listCronRuns(
   options = {},
 ) {
   return rpc(
-    'cron.runs',
+    'automation.runs',
     { id, limit, ...(before === null ? {} : { before }) },
     options,
   );
@@ -260,7 +260,7 @@ export function markCronRead(
   options = {},
 ) {
   return rpc(
-    'cron.mark_read',
+    'automation.mark_read',
     {
       id,
       ...(through ? { through } : {}),
@@ -268,23 +268,4 @@ export function markCronRead(
     },
     options,
   );
-}
-
-export function listTaskInputs(options = {}) {
-  return rpc('input.list', {}, options);
-}
-export function createTaskInput(params, options = {}) {
-  return rpc('input.create', params, options);
-}
-export function updateTaskInput(params, options = {}) {
-  return rpc('input.update', params, options);
-}
-export function deleteTaskInput(id, options = {}) {
-  return rpc('input.delete', { id }, options);
-}
-export function getTaskInputSecret(id, options = {}) {
-  return rpc('input.secret', { id }, options);
-}
-export function rotateTaskInputSecret(id, options = {}) {
-  return rpc('input.rotate_secret', { id }, options);
 }

@@ -2,6 +2,8 @@
 
 Manages persisted automation jobs through `CronService`: at times, before, at or after the occurrences of a calendar event (`automation.md` -> Event jobs), on the requests a job's webhook URL receives (`automation/cron-webhooks.md`), and on the mails an email Channel receives (`automation/cron-email.md`).
 
+The Tool also lists program-task and startup automations. Their result block says `Only the user can change this automation.` so the Agent can identify who may act. The service refuses their creation and mutation by the Tool. Operator-approved update continuations stay hidden.
+
 ## Interfaces
 
 - Tool name: `cron`

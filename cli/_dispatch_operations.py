@@ -13,15 +13,6 @@ from cli._input import (
     _read_stdin_utf8,
     _read_text_file,
 )
-from cli.bootstrap_management import (
-    bootstrap_create,
-    bootstrap_delete,
-    bootstrap_disable,
-    bootstrap_enable,
-    bootstrap_list,
-    bootstrap_show,
-    bootstrap_update,
-)
 from cli.config_management import coerce_config_value
 from cli.cron_management import (
     cron_create,
@@ -376,7 +367,7 @@ def dispatch_librarian_command(
     raise ValueError(f"Unsupported librarian command: {args.command}")
 
 
-def dispatch_cron_command(
+def dispatch_automation_command(
     args: argparse.Namespace,
     instance: ServerInstance,
     *,
@@ -400,6 +391,16 @@ def dispatch_cron_command(
                 message="--event-time needs --event <event-id>",
                 instance=instance,
                 refused=True,
+            )
+        has_prompt = args.prompt is not None or args.prompt_file is not None
+        if bool(args.task) == has_prompt:
+            return CommandResult(
+                ok=False,
+                refused=True,
+                instance=instance,
+                message="The program supplies the prompt for --task."
+                if args.task
+                else "Supply --prompt or --file for this trigger.",
             )
         fields = _cron_create_fields_from_args(args)
         refusal = _add_cron_delivery_and_watch(args, fields)
@@ -451,72 +452,12 @@ def dispatch_devices_command(args: argparse.Namespace, instance: ServerInstance)
     raise ValueError(f"Unsupported devices command: {args.command}")
 
 
-def dispatch_bootstrap_command(
-    args: argparse.Namespace,
-    instance: ServerInstance,
-    *,
-    create_fn: Callable[..., CommandResult] = bootstrap_create,
-    list_fn: Callable[[ServerInstance], CommandResult] = bootstrap_list,
-    update_fn: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] = bootstrap_update,
-    delete_fn: Callable[[ServerInstance, str], CommandResult] = bootstrap_delete,
-    enable_fn: Callable[[ServerInstance, str], CommandResult] = bootstrap_enable,
-    disable_fn: Callable[[ServerInstance, str], CommandResult] = bootstrap_disable,
-) -> CommandResult:
-    if args.command == "list":
-        return list_fn(instance)
-    if args.command == "show":
-        return bootstrap_show(instance, args.id)
-    if args.command == "create":
-        if args.current_session and (args.agent is not None or args.session is not None):
-            return CommandResult(
-                ok=False,
-                message="--current-session cannot be combined with <agent> or --session",
-                instance=instance,
-                refused=True,
-            )
-        if not args.current_session and args.agent is None:
-            return CommandResult(
-                ok=False,
-                message="provide <agent> or use --current-session",
-                instance=instance,
-                refused=True,
-            )
-        fields: dict[str, Any] = {"prompt": _automation_prompt(args), "mode": args.mode}
-        if args.agent is not None:
-            fields["agent_id"] = args.agent
-        if args.name is not None:
-            fields["name"] = args.name
-        if args.session is not None:
-            fields["session_id"] = args.session
-        return create_fn(instance, fields, current_session=args.current_session)
-    if args.command == "update":
-        changes: dict[str, Any] = {}
-        for argument, field in (
-            (args.agent, "agent_id"),
-            (args.name, "name"),
-            (_automation_prompt(args), "prompt"),
-            (args.mode, "mode"),
-            (args.session, "session_id"),
-        ):
-            if argument is not None:
-                changes[field] = argument
-        if args.clear_session:
-            changes["session_id"] = None
-        return update_fn(instance, args.id, changes)
-    if args.command == "delete":
-        return delete_fn(instance, args.id)
-    if args.command == "enable":
-        return enable_fn(instance, args.id)
-    if args.command == "disable":
-        return disable_fn(instance, args.id)
-    raise ValueError(f"Unsupported Bootstrap command: {args.command}")
-
-
 def _cron_create_fields_from_args(args: argparse.Namespace) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "agent_id": args.agent,
-        "prompt": _automation_prompt(args),
     }
+    if not args.task:
+        fields["prompt"] = _automation_prompt(args)
     if args.name is not None:
         fields["name"] = args.name
     if args.cron is not None:
@@ -530,6 +471,11 @@ def _cron_create_fields_from_args(args: argparse.Namespace) -> dict[str, Any]:
         fields["event_id"] = args.event
         if args.event_time is not None:
             fields["event_time"] = args.event_time
+    elif args.task:
+        fields["schedule_type"] = "task"
+    elif args.on_startup:
+        fields["schedule_type"] = "startup"
+        fields["startup_mode"] = args.on_startup
     elif args.webhook:
         fields["schedule_type"] = "webhook"
     elif args.email is not None:
@@ -566,6 +512,11 @@ def _cron_changes_from_args(args: argparse.Namespace) -> dict[str, Any]:
     elif args.event is not None:
         changes["schedule_type"] = "event"
         changes["event_id"] = args.event
+    elif args.task:
+        changes["schedule_type"] = "task"
+    elif args.on_startup:
+        changes["schedule_type"] = "startup"
+        changes["startup_mode"] = args.on_startup
     elif args.webhook:
         changes["schedule_type"] = "webhook"
     elif args.email is not None:
@@ -586,6 +537,10 @@ def _cron_changes_from_args(args: argparse.Namespace) -> dict[str, Any]:
 
 def _add_cron_execution_fields(args: argparse.Namespace, fields: dict[str, Any]) -> None:
     """Send only chosen settings; the server merges override leaves atomically."""
+    if args.notification_policy is not None:
+        fields["notification_policy"] = args.notification_policy
+    if args.same_session:
+        fields["session_rule"] = "same"
     if args.working_project is not None:
         fields["working_project_id"] = args.working_project
     elif args.no_project:

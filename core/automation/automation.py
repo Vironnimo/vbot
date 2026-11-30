@@ -264,6 +264,7 @@ class TriggerService:
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
         cron_approval_scope: str | None = None,
+        expected_session_generation_id: str | None = None,
         notification_policy: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
     ) -> Run:
@@ -342,6 +343,8 @@ class TriggerService:
                 self.release_waiting_work(waiting_work_admission)
 
         target_session_id = session_id
+        if expected_session_generation_id is not None:
+            run_kwargs["expected_session_generation_id"] = expected_session_generation_id
         try:
             if internal:
                 run = await self._chat_loop.start_run(

@@ -73,9 +73,9 @@ EXTERNAL_ACTOR = "external"
 _KINDS = frozenset(
     {"baseline", "create", "change", "external", "archive", "restore", "revert", "pin", "unpin"}
 )
-SkillReferenceKind = Literal["shared", "bootstrap", "cron", "calendar", "agent"]
+SkillReferenceKind = Literal["shared", "automation", "bootstrap", "cron", "calendar", "agent"]
 # Agent-access failures are response-only references, never stored in ``followed``.
-_REFERENCE_KINDS = frozenset({"shared", "bootstrap", "cron", "calendar"})
+_REFERENCE_KINDS = frozenset({"shared", "automation", "bootstrap", "cron", "calendar"})
 _ACTORS = frozenset({*SKILL_ACTORS, EXTERNAL_ACTOR})
 _CHANGES = frozenset({"created", "updated", "deleted"})
 _REASONS = frozenset(ARCHIVE_REASONS)

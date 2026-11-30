@@ -681,6 +681,12 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
             refused=True,
         )
     from core.archive import archived_projects_need_conversion, convert_archived_projects
+    from core.automation.conversion import (
+        convert_automation_documents,
+        pending_automation_documents,
+    )
+    from core.database import create_data_snapshot
+    from core.database.config_backups import capture_config_backup
     from core.projects.conversion import convert_project_documents, pending_project_documents
     from core.sessions import SessionArchiveLedger
     from core.sessions.store import SessionStore
@@ -689,10 +695,12 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
     data_dir = instance.data_dir
     try:
         # Check before stopping the server: nothing changes yet.
-        pending = bool(pending_project_documents(data_dir)) or archived_projects_need_conversion(
-            data_dir
+        pending = (
+            pending_automation_documents(data_dir)
+            or bool(pending_project_documents(data_dir))
+            or archived_projects_need_conversion(data_dir)
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return CommandResult(
             ok=False, message=f"the data directory cannot be checked: {exc}", instance=instance
         )
@@ -704,16 +712,35 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
         )
 
     def convert() -> str:
+        automation = pending_automation_documents(data_dir)
+        if automation:
+            marker = read_marker(data_dir)
+            if marker is not None and marker.databases:
+                if (
+                    create_data_snapshot(
+                        data_dir, reason="automation conversion", reuse_unchanged=True
+                    )
+                    is None
+                ):
+                    raise ValueError("Could not snapshot the data directory before conversion")
+            else:
+                capture_config_backup(data_dir, reason="automation conversion")
         live = convert_project_documents(data_dir)
         archived: tuple[str, ...] = ()
         sessions_path = canonical_database_path(data_dir, "sessions")
         if exists_strict(sessions_path):
             store = SessionStore(sessions_path)
             try:
+                if automation:
+                    convert_automation_documents(data_dir, sessions=store)
                 archived = convert_archived_projects(data_dir, SessionArchiveLedger(store))
             finally:
                 store.close()
+        elif automation:
+            convert_automation_documents(data_dir)
         parts: list[str] = []
+        if automation:
+            parts.append("converted the automation catalog")
         if live.converted:
             parts.append("converted " + ", ".join(live.converted))
         if archived:

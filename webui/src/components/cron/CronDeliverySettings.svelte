@@ -24,7 +24,7 @@
   // A chat chosen before the target became a Project Agent stays shown, so
   // the form says why it cannot be saved.
   let deliveryKinds = $derived(
-    deliveryKindOptions().filter(
+    deliveryKindOptions(editor.isTaskSchedule).filter(
       (option) =>
         option.value !== CRON_DELIVERY_CHAT || !isProjectTarget || isChat,
     ),
@@ -98,7 +98,9 @@
     </h3>
   </header>
   <p class="s-section__desc">
-    {t('cron.sections.deliverySubtitle')}
+    {editor.isTaskSchedule
+      ? t('automation.programResult')
+      : t('cron.sections.deliverySubtitle')}
   </p>
   <div class="s-section__body">
     <div class="s-group">

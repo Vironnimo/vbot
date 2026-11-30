@@ -24,21 +24,13 @@ class _Automations:
     """
 
     def __init__(self) -> None:
-        self.bootstrap_jobs: list[Any] = []
         self.cron_jobs: list[Any] = []
         self.edits: list[tuple[str, str, dict[str, Any]]] = []
-        self.bootstrap = SimpleNamespace(
-            list_jobs=lambda: list(self.bootstrap_jobs),
-            get_job=lambda job_id: _find(self.bootstrap_jobs, job_id),
-            rename_prompt_skill=lambda job_id, prompt, actor: self.edits.append(
-                ("bootstrap", job_id, {"prompt": prompt})
-            ),
-        )
         self.cron = SimpleNamespace(
-            list_jobs=lambda: list(self.cron_jobs),
+            reference_jobs=lambda: list(self.cron_jobs),
             get_job=lambda job_id: _find(self.cron_jobs, job_id),
             rename_prompt_skill=self._rename_cron_skill,
-            can_fire=lambda job: job.fires,
+            can_fire=lambda job: job.fires and job.status != "completed",
             references_project=lambda job, project_id: (
                 job.project_id == project_id or job.working_project_id == project_id
             ),
@@ -56,7 +48,7 @@ class _Automations:
         )
 
     def references(self) -> AutomationReferences:
-        return AutomationReferences(bootstrap=cast(Any, self.bootstrap), cron=cast(Any, self.cron))
+        return AutomationReferences(cron=cast(Any, self.cron))
 
 
 def _find(jobs: list[Any], job_id: str) -> Any:
@@ -81,7 +73,7 @@ def _job(**fields: Any) -> Any:
 
 
 def _bootstrap(**fields: Any) -> Callable[[_Automations], None]:
-    return lambda automations: automations.bootstrap_jobs.append(_job(**fields))
+    return _cron(schedule_type="startup", **fields)
 
 
 def _cron(**fields: Any) -> Callable[[_Automations], None]:
@@ -93,18 +85,18 @@ def _cron(**fields: Any) -> Callable[[_Automations], None]:
     [
         pytest.param(
             _bootstrap(id="boot-1", name="Warm up"),
-            AutomationReference("bootstrap", "boot-1", "Warm up"),
+            AutomationReference("automation", "boot-1", "Warm up"),
             id="bootstrap",
         ),
         # A paused or failed job can be enabled again, so its Session still counts.
         pytest.param(
             _cron(id="cron-1", status="failed"),
-            AutomationReference("cron", "cron-1", "Daily report"),
+            AutomationReference("automation", "cron-1", "Daily report"),
             id="cron-failed",
         ),
         pytest.param(
             _cron(id="cron-1", status="paused"),
-            AutomationReference("cron", "cron-1", "Daily report"),
+            AutomationReference("automation", "cron-1", "Daily report"),
             id="cron-paused",
         ),
     ],
@@ -152,15 +144,15 @@ def _project(references: AutomationReferences) -> tuple[AutomationReference, ...
     ("query", "arrange", "labels"),
     [
         # Any Session, or a fresh one per start, of the Identity Agent counts.
-        pytest.param(_agent, _cron(session_id=None), ["cron:job-1"], id="agent-cron"),
+        pytest.param(_agent, _cron(session_id=None), ["automation:job-1"], id="agent-cron"),
         # A Project target names that Project's Agent, even with the same id.
         pytest.param(_agent, _bootstrap(project_id="vbot"), [], id="agent-not-project-agent"),
-        pytest.param(_project, _bootstrap(project_id="vbot"), ["bootstrap:job-1"], id="project"),
+        pytest.param(_project, _bootstrap(project_id="vbot"), ["automation:job-1"], id="project"),
         pytest.param(_project, _cron(), [], id="project-not-identity-agent"),
         pytest.param(_project, _cron(project_id="other"), [], id="project-not-other-project"),
         pytest.param(_project, _cron(project_id="vbot", fires=False), [], id="project-not-history"),
         pytest.param(
-            _project, _cron(working_project_id="vbot"), ["cron:job-1"], id="working-project"
+            _project, _cron(working_project_id="vbot"), ["automation:job-1"], id="working-project"
         ),
         pytest.param(
             _project,
@@ -219,8 +211,8 @@ def test_a_skill_merge_renames_the_triggers_in_the_identity_agents_automations()
     for reference in found:
         asyncio.run(references.rename_skill_triggers("builder", reference, "deploy-web", "deploy"))
 
-    assert [reference.label for reference in found] == ["bootstrap:boot-1", "cron:job-1"]
+    assert [reference.label for reference in found] == ["automation:boot-1", "automation:job-1"]
     assert automations.edits == [
-        ("bootstrap", "boot-1", {"prompt": "Warm up with $deploy."}),
+        ("cron", "boot-1", {"prompt": "Warm up with $deploy."}),
         ("cron", "job-1", {"prompt": "/deploy the release, not /deploy-web or $deploy-webhook."}),
     ]

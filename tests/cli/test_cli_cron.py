@@ -1,4 +1,4 @@
-"""Tests for the ``vbot cron`` commands: schedule options, RPC requests and output."""
+"""Tests for the ``vbot automation`` commands: schedule options, RPC requests and output."""
 
 from __future__ import annotations
 
@@ -11,7 +11,15 @@ import pytest
 from core.permissions import apply_preset
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
-CREATE = ("cron", "create", "assistant", "--name", "Morning news", "--prompt", "Check the news")
+CREATE = (
+    "automation",
+    "create",
+    "assistant",
+    "--name",
+    "Morning news",
+    "--prompt",
+    "Check the news",
+)
 CREATED = {"agent_id": "assistant", "prompt": "Check the news", "name": "Morning news"}
 HOOK_URL = "https://vbot.example.com/api/hooks/job-1"
 
@@ -21,10 +29,10 @@ def test_cron_retry_delivery_preserves_or_explicitly_reselects_the_destination(
     rpc: FakeRpc, run_cli: RunCli, mode: str
 ) -> None:
     if mode == "missing":
-        rpc.fail("cron.retry_delivery", "cron_job_not_found", "Unknown job")
+        rpc.fail("automation.retry_delivery", "cron_job_not_found", "Unknown job")
     else:
         rpc.reply(
-            "cron.retry_delivery",
+            "automation.retry_delivery",
             {
                 "id": "job-1",
                 "status": "completed",
@@ -37,7 +45,7 @@ def test_cron_retry_delivery_preserves_or_explicitly_reselects_the_destination(
     )
     if mode == "incomplete":
         options = ("--channel", "chosen")
-    code, out, _err = run_cli("cron", "retry-delivery", "job-1", *options)
+    code, out, _err = run_cli("automation", "retry-delivery", "job-1", *options)
     if mode == "incomplete":
         assert code != 0 and rpc.calls == []
         return
@@ -49,7 +57,7 @@ def test_cron_retry_delivery_preserves_or_explicitly_reselects_the_destination(
             "platform_target": "42",
             "thread_id": "7",
         }
-    assert rpc.calls == [("cron.retry_delivery", expected)]
+    assert rpc.calls == [("automation.retry_delivery", expected)]
     assert code == (1 if mode == "missing" else 0)
     if mode != "missing":
         assert "job-1" in out and "waiting=3" in out and "uncertain=1" in out
@@ -179,12 +187,12 @@ def _webhook(reach: str = "internet") -> dict[str, Any]:
 def test_cron_create_sends_the_schedule_fields(
     rpc: FakeRpc, run_cli: RunCli, options: tuple[str, ...], schedule: dict[str, Any]
 ) -> None:
-    rpc.reply("cron.create", {"id": "job-1"})
+    rpc.reply("automation.create", {"id": "job-1"})
 
     code, out, _err = run_cli(*CREATE, *options)
 
     assert code == 0
-    assert rpc.calls == [("cron.create", CREATED | schedule)]
+    assert rpc.calls == [("automation.create", CREATED | schedule)]
     assert "job-1" in out
 
 
@@ -196,14 +204,14 @@ def test_cron_prompt_file_is_decoded_before_the_request(
     prompt = 'Prüfe den Build.\nAntworte mit "fertig".\n'
     source = tmp_path / "prompt.txt"
     source.write_bytes(prompt.encode("utf-16") if valid_file else b"\xffnot-valid")
-    rpc.reply(f"cron.{command}", {"id": "job-one"})
+    rpc.reply(f"automation.{command}", {"id": "job-one"})
     target = ("assistant", "--every", "15") if command == "create" else ("job-one",)
 
-    code, _out, _err = run_cli("cron", command, *target, "--file", str(source))
+    code, _out, _err = run_cli("automation", command, *target, "--file", str(source))
 
     assert code == (0 if valid_file else 1)
     if valid_file:
-        assert rpc.params(f"cron.{command}")["prompt"] == prompt
+        assert rpc.params(f"automation.{command}")["prompt"] == prompt
     else:
         assert rpc.calls == []
 
@@ -254,7 +262,7 @@ def test_cron_create_confirms_the_target_schedule_and_next_fire(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
     rpc.reply(
-        "cron.create",
+        "automation.create",
         {
             "id": "job-1",
             "agent_id": "builder",
@@ -274,12 +282,13 @@ def test_cron_create_confirms_the_target_schedule_and_next_fire(
     )
 
     code, out, _err = run_cli(
-        "cron", "create", "builder@vbot", "--name", "Build check", "--prompt", "Check the build",
+        "automation", "create", "builder@vbot", "--name", "Build check",
+        "--prompt", "Check the build",
         "--cron", "0 9 * * *",
     )  # fmt: skip
 
     assert code == 0
-    assert rpc.params("cron.create")["agent_id"] == "builder@vbot"
+    assert rpc.params("automation.create")["agent_id"] == "builder@vbot"
     for text in (
         "name=Build check",
         "agent=builder@vbot",
@@ -293,7 +302,7 @@ def test_cron_create_confirms_the_target_schedule_and_next_fire(
 
 def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply(
-        "cron.list",
+        "automation.list",
         {
             "jobs": [
                 {
@@ -351,10 +360,10 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
         },
     )
 
-    code, out, _err = run_cli("cron", "list")
+    code, out, _err = run_cli("automation", "list")
 
     assert code == 0
-    assert rpc.calls == [("cron.list", {})]
+    assert rpc.calls == [("automation.list", {})]
     assert out.splitlines()[1:] == [
         "- name=Morning news id=job-1 agent=assistant status=active "
         "schedule=cron[0 9 * * *] remaining_runs=unlimited "
@@ -376,9 +385,9 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
 
 
 def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> None:
-    rpc.reply("cron.list", {"jobs": []})
+    rpc.reply("automation.list", {"jobs": []})
 
-    code, out, _err = run_cli("cron", "list")
+    code, out, _err = run_cli("automation", "list")
 
     assert code == 0
     assert out.strip()
@@ -398,11 +407,11 @@ def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> Non
 def test_cron_show_prints_exactly_the_complete_saved_job(
     rpc: FakeRpc, run_cli: RunCli, jobs: list[dict[str, Any]]
 ) -> None:
-    rpc.reply("cron.list", {"jobs": jobs})
+    rpc.reply("automation.list", {"jobs": jobs})
 
-    code, out, _err = run_cli("cron", "show", "wanted")
+    code, out, _err = run_cli("automation", "show", "wanted")
 
-    assert rpc.calls == [("cron.list", {})]
+    assert rpc.calls == [("automation.list", {})]
     if jobs and jobs[0]["id"] == "wanted":
         assert (code, json.loads(out)) == (0, jobs[0])
     else:
@@ -473,12 +482,12 @@ def test_cron_show_prints_exactly_the_complete_saved_job(
 def test_cron_update_sends_only_the_given_changes(
     rpc: FakeRpc, run_cli: RunCli, options: tuple[str, ...], changes: dict[str, Any]
 ) -> None:
-    rpc.reply("cron.update", {"ok": True})
+    rpc.reply("automation.update", {"ok": True})
 
-    code, out, _err = run_cli("cron", "update", "job-1", *options)
+    code, out, _err = run_cli("automation", "update", "job-1", *options)
 
     assert code == 0
-    assert rpc.calls == [("cron.update", {"id": "job-1", **changes})]
+    assert rpc.calls == [("automation.update", {"id": "job-1", **changes})]
     assert "job-1" in out
 
 
@@ -506,13 +515,13 @@ def test_cron_update_keeps_what_the_watch_options_leave_out(
     options: tuple[str, ...],
     watch: dict[str, Any],
 ) -> None:
-    rpc.reply("cron.list", {"jobs": [{"id": "job-1", "watch": stored}]})
-    rpc.reply("cron.update", {"ok": True})
+    rpc.reply("automation.list", {"jobs": [{"id": "job-1", "watch": stored}]})
+    rpc.reply("automation.update", {"ok": True})
 
-    code, _out, _err = run_cli("cron", "update", "job-1", *options)
+    code, _out, _err = run_cli("automation", "update", "job-1", *options)
 
     assert code == 0
-    assert rpc.calls[-1] == ("cron.update", {"id": "job-1", "watch": watch})
+    assert rpc.calls[-1] == ("automation.update", {"id": "job-1", "watch": watch})
 
 
 @pytest.mark.parametrize(
@@ -539,13 +548,13 @@ def test_cron_update_keeps_what_the_email_options_leave_out(
         "subject": "Bill",
         "waiting": 2,
     }
-    rpc.reply("cron.list", {"jobs": [{"id": "job-1", "email": stored}]})
+    rpc.reply("automation.list", {"jobs": [{"id": "job-1", "email": stored}]})
     rpc.reply(
-        "cron.update",
+        "automation.update",
         {"id": "job-1", "schedule_type": "email", "email": {**email, "waiting": 2}},
     )
 
-    code, out, _err = run_cli("cron", "update", "job-1", *options)
+    code, out, _err = run_cli("automation", "update", "job-1", *options)
 
     assert code == 0
     assert rpc.calls[-1][1]["email"] == email
@@ -554,31 +563,31 @@ def test_cron_update_keeps_what_the_email_options_leave_out(
 
 
 def test_email_filters_need_an_email_job(rpc: FakeRpc, run_cli: RunCli) -> None:
-    rpc.reply("cron.list", {"jobs": [{"id": "job-1", "email": None}]})
+    rpc.reply("automation.list", {"jobs": [{"id": "job-1", "email": None}]})
 
     created, created_out, _err = run_cli(*CREATE, "--every", "15", "--email-subject", "Bill")
-    updated, updated_out, _err = run_cli("cron", "update", "job-1", "--email-from", "@a.org")
+    updated, updated_out, _err = run_cli("automation", "update", "job-1", "--email-from", "@a.org")
 
     assert (created, updated) == (2, 2)
     assert "narrow an --email <channel-id> job" in created_out
-    assert "cron job job-1 runs on no mail; add --email <channel-id>" in updated_out
-    assert [method for method, _params in rpc.calls] == ["cron.list"]
+    assert "automation job-1 runs on no mail; add --email <channel-id>" in updated_out
+    assert [method for method, _params in rpc.calls] == ["automation.list"]
 
 
 def test_watch_runs_needs_a_watch(rpc: FakeRpc, run_cli: RunCli) -> None:
-    rpc.reply("cron.list", {"jobs": [{"id": "job-1", "watch": None}]})
+    rpc.reply("automation.list", {"jobs": [{"id": "job-1", "watch": None}]})
 
     created, created_out, _err = run_cli(*CREATE, "--every", "15", "--watch-runs", "always")
-    updated, updated_out, _err = run_cli("cron", "update", "job-1", "--watch-runs", "always")
+    updated, updated_out, _err = run_cli("automation", "update", "job-1", "--watch-runs", "always")
 
     assert (created, updated) == (2, 2)
     assert "--watch-runs needs --watch <command-or-url>" in created_out
-    assert "cron job job-1 has none" in updated_out
-    assert [method for method, _params in rpc.calls] == ["cron.list"]
+    assert "automation job-1 has none" in updated_out
+    assert [method for method, _params in rpc.calls] == ["automation.list"]
 
 
 def test_cron_update_without_changes_names_every_option(rpc: FakeRpc, run_cli: RunCli) -> None:
-    code, out, _err = run_cli("cron", "update", "job-1")
+    code, out, _err = run_cli("automation", "update", "job-1")
 
     assert code == 2
     assert rpc.calls == []
@@ -606,12 +615,12 @@ def test_cron_update_without_changes_names_every_option(rpc: FakeRpc, run_cli: R
 def test_cron_job_commands_address_the_job_by_id(
     rpc: FakeRpc, run_cli: RunCli, command: str
 ) -> None:
-    rpc.reply(f"cron.{command}", {"ok": True})
+    rpc.reply(f"automation.{command}", {"ok": True})
 
-    code, out, _err = run_cli("cron", command, "job-1")
+    code, out, _err = run_cli("automation", command, "job-1")
 
     assert code == 0
-    assert rpc.calls == [(f"cron.{command}", {"id": "job-1"})]
+    assert rpc.calls == [(f"automation.{command}", {"id": "job-1"})]
     assert "job-1" in out
 
 
@@ -620,21 +629,21 @@ def test_cron_job_commands_address_the_job_by_id(
     [
         pytest.param(CREATE, "internet", id="create"),
         # Only a caller on the same computer reaches it, so GitHub cannot.
-        pytest.param(("cron", "update", "job-1"), "computer", id="update"),
+        pytest.param(("automation", "update", "job-1"), "computer", id="update"),
     ],
 )
 def test_a_webhook_job_prints_its_url_and_secret(
     rpc: FakeRpc, run_cli: RunCli, command: tuple[str, ...], reach: str
 ) -> None:
-    method = f"cron.{command[1]}"
+    method = f"automation.{command[1]}"
     rpc.reply(method, {"id": "job-1", "schedule_type": "webhook", "webhook": _webhook(reach)})
-    rpc.reply("cron.webhook_secret", {"secret": "vbw_s3cret", "webhook": _webhook(reach)})
+    rpc.reply("automation.secret", {"secret": "vbw_s3cret", "webhook": _webhook(reach)})
 
     code, out, _err = run_cli(*command, "--webhook")
 
     assert code == 0
     assert rpc.calls[0][1]["schedule_type"] == "webhook"
-    assert rpc.calls[1] == ("cron.webhook_secret", {"id": "job-1"})
+    assert rpc.calls[1] == ("automation.secret", {"id": "job-1"})
     assert f"schedule=webhook[{HOOK_URL}]" in out
     assert f"url: {HOOK_URL}" in out
     assert "secret: vbw_s3cret" in out
@@ -645,21 +654,23 @@ def test_a_webhook_job_prints_its_url_and_secret(
 def test_a_created_webhook_job_names_how_to_show_an_unreadable_secret(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
-    rpc.reply("cron.create", {"id": "job-1", "schedule_type": "webhook", "webhook": _webhook()})
-    rpc.fail("cron.webhook_secret", "storage_error", "The Secret Store is locked")
+    rpc.reply(
+        "automation.create", {"id": "job-1", "schedule_type": "webhook", "webhook": _webhook()}
+    )
+    rpc.fail("automation.secret", "storage_error", "The Secret Store is locked")
 
     code, out, _err = run_cli(*CREATE, "--webhook")
 
     assert code == 0
     assert "job-1" in out
-    assert "vbot cron secret job-1" in out
+    assert "vbot automation secret job-1" in out
 
 
 @pytest.mark.parametrize(
     ("options", "method"),
     [
-        pytest.param((), "cron.webhook_secret", id="show"),
-        pytest.param(("--rotate",), "cron.rotate_webhook_secret", id="rotate"),
+        pytest.param((), "automation.secret", id="show"),
+        pytest.param(("--rotate",), "automation.rotate_secret", id="rotate"),
     ],
 )
 def test_cron_secret_shows_or_replaces_the_secret_with_the_url(
@@ -667,10 +678,38 @@ def test_cron_secret_shows_or_replaces_the_secret_with_the_url(
 ) -> None:
     rpc.reply(method, {"secret": "vbw_s3cret", "webhook": _webhook()})
 
-    code, out, _err = run_cli("cron", "secret", "job-1", *options)
+    code, out, _err = run_cli("automation", "secret", "job-1", *options)
 
     assert code == 0
     assert rpc.calls == [(method, {"id": "job-1"})]
     assert f"url: {HOOK_URL} (reachable from the internet)" in out
     assert "secret: vbw_s3cret" in out
     assert ("old secret" in out) is bool(options)
+
+
+@pytest.mark.parametrize(
+    ("flags", "kind", "fields"),
+    [
+        (
+            ("--task", "--name", "Program", "--notification-policy", "muted"),
+            "task",
+            {"name": "Program", "notification_policy": "muted"},
+        ),
+        (
+            ("--on-startup", "always", "--prompt", "Check updates", "--same-session"),
+            "startup",
+            {"prompt": "Check updates", "startup_mode": "always", "session_rule": "same"},
+        ),
+    ],
+)
+def test_program_and_startup_automation(
+    rpc: FakeRpc, run_cli: RunCli, flags: tuple[str, ...], kind: str, fields: dict[str, Any]
+) -> None:
+    rpc.reply("automation.create", {"id": "job", "schedule_type": kind})
+    rpc.reply("automation.secret", {"secret": "test", "webhook": {"path": "/api/inputs/job"}})
+    code, _, _ = run_cli("automation", "create", "assistant", *flags)
+    assert code == 0
+    assert rpc.calls[0] == (
+        "automation.create",
+        {"agent_id": "assistant", "schedule_type": kind, **fields},
+    )

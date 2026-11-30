@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,8 +15,12 @@ from fastapi import FastAPI
 from starlette.types import Message, Scope
 
 from core.access.config import access_config
+from core.automation.conversion import convert_automation_documents
+from core.secrets import WEBHOOK_SECRETS
 from server._direct_inputs import register_input_routes
 from server.access import AccessService
+from tests.core.automation.test_inputs import harness
+from tests.core.chat.chat_loop_support import StubAdapter
 
 
 @pytest_asyncio.fixture
@@ -38,7 +44,7 @@ async def input_http():
         result=AsyncMock(return_value=completed),
         wait=AsyncMock(return_value=completed),
     )
-    app.state.runtime = SimpleNamespace(direct_inputs=service)
+    app.state.runtime = SimpleNamespace(cron_service=SimpleNamespace(tasks=service))
     app.state.agent_delete_lock = asyncio.Lock()
     register_input_routes(app, AccessService(access_config("local"), local_token=None))
     async with httpx.AsyncClient(
@@ -142,3 +148,65 @@ async def test_disconnect_ends_only_the_task_inputs_http_wait(input_http):
         if not queued.done():
             queued.cancel()
         await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_old_task_url_secret_and_session_continue_across_offline_conversion(
+    tmp_path, input_http
+):
+    client, _stub, app = input_http
+    identity = "in_original"
+    path = f"/api/inputs/{identity}"
+    headers = {"Authorization": "Bearer vbi_original", "Idempotency-Key": "first"}
+    request_id = "key_" + hashlib.sha256(b"first").hexdigest()
+    body = {"prompt": "Before the update"}
+    request_hash = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    adapter = StubAdapter([{"content": "old answer"}, {"content": "continued"}])
+    async with harness(tmp_path, adapter) as (runtime, _old, store, loop):
+        source = tmp_path / "automation" / "inputs.json"
+        source.parent.mkdir(exist_ok=True)
+        source.write_text(
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "inputs": [{"id": identity, "agent_id": "coder", "name": "Tasks"}],
+                }
+            ),
+            encoding="utf8",
+        )
+        store.set_entry(WEBHOOK_SECRETS, identity, "vbi_original")
+        # Exactly the original input contract: source namespaced by the id, with no
+        # Automation metadata on the receipt, Run, or Session beyond input_source_id.
+        old = await loop.submit_accessor_input(
+            "coder",
+            body["prompt"],
+            input_id=f"{identity}:{request_id}",
+            request_hash=request_hash,
+            input_source_id=identity,
+            new_session=True,
+            working_project_id=None,
+        )
+        assert old.run is not None
+        await old.run.wait()
+        session_id = old.record.address.session_id
+        assert (
+            runtime.chat_sessions.metadata_value(old.record.address, "input_source_id") == identity
+        )
+    assert convert_automation_documents(tmp_path)
+    async with harness(tmp_path, adapter) as (_runtime, service, _store, _loop):
+        app.state.runtime.cron_service = service
+        polled = await client.get(f"{path}/requests/{request_id}", headers=headers)
+        assert polled.status_code == 200 and polled.json()["content"] == "old answer"
+        replay = await client.post(path, headers=headers, json=body)
+        assert replay.json()["run_id"] == old.run.id and replay.json()["session_id"] == session_id
+        follow_up = await client.post(
+            path,
+            headers={**headers, "Idempotency-Key": "again"},
+            json={"prompt": "After the update", "session_id": session_id, "wait": True},
+        )
+        assert follow_up.status_code == 200
+        assert (follow_up.json()["session_id"], follow_up.json()["content"]) == (
+            session_id,
+            "continued",
+        )
+        assert len(adapter.requests) == 2

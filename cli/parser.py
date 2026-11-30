@@ -46,7 +46,6 @@ from cli._parser_lifecycle import (
     _add_update_parsers,
 )
 from cli._parser_operations import (
-    _add_bootstrap_parsers,
     _add_config_parsers,
     _add_cron_parsers,
     _add_debug_parsers,
@@ -209,7 +208,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_librarian_parsers(subparsers)
     _add_extensions_parsers(subparsers)
     _add_cron_parsers(subparsers)
-    _add_bootstrap_parsers(subparsers)
     _add_devices_parsers(subparsers)
     _add_statistics_parsers(subparsers)
     _add_config_parsers(subparsers)

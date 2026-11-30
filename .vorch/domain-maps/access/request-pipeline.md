@@ -44,7 +44,7 @@ The exempt set today: `/health`, `GET /api/auth/status`, `POST /api/auth/pair/st
 
 A Cron webhook request passes the peer, transport and Host rules like any request, then the guard hands it on with no principal and without `authenticate`: its `Authorization` header carries the job's secret, so it is never read, refused or counted as a vBot credential. The route then applies `AccessService.admit_webhook` (its own per-client and overall request windows and a refusal window), the 256 KB body limit and the job's secret (`automation/cron-webhooks.md` -> Route and authentication).
 
-Task input submission and status routes also verify their own scoped Bearer secret without a Device principal; other shapes remain protected (`automation/direct-inputs.md`). They share ingress request/refusal limits with Cron webhooks.
+Task input submission and status routes also verify their own scoped Bearer secret without a Device principal; other shapes remain protected (`automation/triggers.md`). They share ingress request/refusal limits with Cron webhooks.
 
 ## Refusal reasons
 

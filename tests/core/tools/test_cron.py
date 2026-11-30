@@ -1337,3 +1337,19 @@ def test_notification_policy_controls_app_attention_independently_of_delivery(tm
     tool.succeeded({"action": "update", "id": job_id, "notification_policy": "all"})
     assert tool.only_job().status == "completed"
     assert tool.only_job().notification_policy == "all"
+
+
+@pytest.mark.parametrize("kind", ["task", "startup"])
+def test_program_and_startup_automations_are_read_only_to_the_agent(tmp_path, kind):
+    tool = cron_tool(tmp_path)
+    fields = {"startup_mode": "once", "prompt": "Check the server."} if kind == "startup" else {}
+    job = asyncio.run(
+        tool.service.create_job(name="Operator work", agent_id="main", schedule_type=kind, **fields)
+    )
+    envelope, body = tool.call({"action": "list", "id": job.id})
+    assert envelope["ok"] and "Only the user can change this automation." in body
+    for action in ("update", "enable", "disable", "delete"):
+        arguments = {"name": "Edited"} if action == "update" else {}
+        envelope, _ = tool.call({"action": action, "id": job.id, **arguments})
+        assert _error(envelope)["code"] == "permission_denied"
+    assert tool.service.get_job(job.id).name == "Operator work"

@@ -1,24 +1,28 @@
-# Cron jobs
+# Automations
 
-Schedule an Agent Run at a time, repeatedly, at every occurrence of a calendar event, whenever a request reaches the job's webhook URL, or whenever an email Channel of the Agent receives a mail. A bare Agent id targets an Identity Agent; `agent@project` targets that Project Agent.
+Schedule an Agent Run at a time, repeatedly, at every occurrence of a calendar event, whenever a request reaches the job's webhook URL, or when an email Channel of the Agent receives a mail, on a program request, or on server startup. A bare Agent id targets an Identity Agent; `agent@project` targets that Project Agent.
 
 ```bash
-vbot cron list
-vbot cron show <job-id>
-vbot cron create <agent> (--prompt <text> | --file <path>) [--name <name>] (--cron "<five fields>" | --every <minutes> | --at <iso-datetime> | --event <event-id> [--event-time "<event time>"] | --webhook | --email <channel-id> [--email-from <address-or-@domain>]... [--email-subject <text>]) [--repeat <count>] [--session <session-id>] [--working-project <project-id> | --no-project] [--model <provider/model>] [--thinking-effort <level>] [--deliver app|chat|none [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]]] [--watch <command-or-url> [--watch-runs on_change|always]]
-vbot cron update <job-id> [--agent <agent>] [--name <name>] [--prompt <text> | --file <path>] [--cron "<five fields>" | --every <minutes> | --at <iso-datetime> | --event <event-id> | --webhook | --email <channel-id>] [--email-from <address-or-@domain>... | --clear-email-from] [--email-subject <text> | --clear-email-subject] [--event-time "<event time>"] [--repeat <count>] [--session <session-id> | --clear-session] [--status active|paused] [--working-project <project-id> | --no-project] [--model <provider/model> | --clear-model] [--thinking-effort <level> | --clear-thinking-effort] [--deliver app|chat|none [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]]] [--watch <command-or-url> | --clear-watch] [--watch-runs on_change|always]
-vbot cron enable <job-id>
-vbot cron disable <job-id>
-vbot cron delete <job-id>
-vbot cron secret <job-id> [--rotate]
-vbot cron retry-delivery <job-id> [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]] [--json]
+vbot automation list
+vbot automation show <job-id>
+vbot automation create <agent> [--prompt <text> | --file <path>] [--name <name>] (--cron "<five fields>" | --every <minutes> | --at <iso-datetime> | --event <event-id> [--event-time "<event time>"] | --webhook | --task | --on-startup once|always | --email <channel-id> [--email-from <address-or-@domain>]... [--email-subject <text>]) [--repeat <count>] [--same-session | --session <session-id>] [--working-project <project-id> | --no-project] [--model <provider/model>] [--thinking-effort <level>] [--notification-policy all|errors|muted] [--deliver app|chat|none [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]]] [--watch <command-or-url> [--watch-runs on_change|always]]
+vbot automation update <job-id> [--agent <agent>] [--name <name>] [--prompt <text> | --file <path>] [--cron "<five fields>" | --every <minutes> | --at <iso-datetime> | --event <event-id> | --webhook | --task | --on-startup once|always | --email <channel-id>] [--email-from <address-or-@domain>... | --clear-email-from] [--email-subject <text> | --clear-email-subject] [--event-time "<event time>"] [--repeat <count>] [--same-session | --session <session-id> | --clear-session] [--status active|paused] [--working-project <project-id> | --no-project] [--model <provider/model> | --clear-model] [--thinking-effort <level> | --clear-thinking-effort] [--notification-policy all|errors|muted] [--deliver app|chat|none [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]]] [--watch <command-or-url> | --clear-watch] [--watch-runs on_change|always]
+vbot automation enable <job-id>
+vbot automation disable <job-id>
+vbot automation delete <job-id>
+vbot automation secret <job-id> [--rotate]
+vbot automation retry-delivery <job-id> [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]] [--json]
 ```
 
 Create requires exactly one schedule: `--cron` is minute/hour/day/month/weekday, `--every` is a positive whole-minute interval, `--at` is a one-time ISO timestamp, and `--event` is a calendar event id. Cron and offset-free timestamps use `vbot config get server.timezone`. Choose a future date for one-time jobs.
 
 An `--event` job runs once at every occurrence of the event. `--event-time` says when: `start` or `end`, optionally `+` or `-` a duration in minutes, hours or days of at most 31 days, such as `"start - 30m"` or `"end + 1h"`; the default is `start`. The job follows moved occurrences, skips removed ones and is deleted together with its event. The Run receives the prompt together with the event's title, time, location and description. `--repeat` is not available for it. On update, `--event-time` alone changes the time of a job that already has an event.
 
-A `--webhook` job runs whenever a POST request reaches its URL, `/api/hooks/<job-id>` on vBot's server address, and proves the job's secret: with the header `Authorization: Bearer <secret>`, or as a GitHub webhook whose secret is the job's secret (`X-Hub-Signature-256`). vBot makes the secret; create prints the URL, who can reach it and the secret, `vbot cron secret <job-id>` shows them again, and `--rotate` replaces the secret, after which requests with the old one are refused. Services on the internet, such as GitHub, reach the URL only while vBot is open to the internet with a public URL (`vbot application access show`). The Run receives each request's arrival time, selected headers (such as `X-GitHub-Event`) and body, at most 16,000 characters of it, as data; a body over 256 KB is refused. GitHub's setup ping starts no Run. vBot acknowledges repeated signed bodies without another Run for the life of the secret, including after a restart. Requests that arrive while a Run is busy wait and reach the next Run together, at most 10 requests and 16,000 characters; the oldest are dropped first and the Run is told. `--repeat` counts Runs. Paused, deleted and non-webhook jobs answer like unknown URLs.
+A person configuring an Automation can choose `--task --name <name>` to let a program send its own prompt. Each accepted request has a receipt and result. Submit JSON with `prompt` and an optional `session_id` to its URL using Bearer authentication. Reuse an Idempotency-Key when retrying the same task and GET the returned `status_url` with the same secret. A Session id must belong to this Automation. The program always receives the result, including when the Automation also delivers a copy to vBot or a Channel.
+
+A person can choose `--on-startup once|always` with a prompt for the next eligible server start or every start. Changes arm the job for a future startup. The update command arranges its own continuation in its Session. Agents can inspect program and startup Automations and cannot configure them.
+
+A `--webhook` job runs whenever a POST request reaches its URL, `/api/hooks/<job-id>` on vBot's server address, and proves the job's secret: with the header `Authorization: Bearer <secret>`, or as a GitHub webhook whose secret is the job's secret (`X-Hub-Signature-256`). vBot makes the secret; create prints the URL, who can reach it and the secret, `vbot automation secret <job-id>` shows them again, and `--rotate` replaces the secret, after which requests with the old one are refused. Services on the internet, such as GitHub, reach the URL only while vBot is open to the internet with a public URL (`vbot application access show`). The Run receives each request's arrival time, selected headers (such as `X-GitHub-Event`) and body, at most 16,000 characters of it, as data; a body over 256 KB is refused. GitHub's setup ping starts no Run. vBot acknowledges repeated signed bodies without another Run for the life of the secret, including after a restart. Requests that arrive while a Run is busy wait and reach the next Run together, at most 10 requests and 16,000 characters; the oldest are dropped first and the Run is told. `--repeat` counts Runs. Paused, deleted and non-webhook jobs answer like unknown URLs.
 
 An `--email <channel-id>` job runs on matching mail that no Channel conversation takes. `vbot channel list` shows the Channels, and a Project Agent's job cannot use one. `--email-from <address-or-@domain>` matches a From header address or domain such as `@example.com`. Repeat the flag for several. A Channel with trusted authentication servers also requires them to verify the From domain for this filter. Without them the From header alone is used and can be forged. The individual mailbox remains unverified. `--email-subject <text>` matches part of the subject, ignoring case. Omit both filters for every mail handed over. On update, omitted filters stay, a new `--email-from` replaces the senders, and `--clear-email-from` and `--clear-email-subject` remove a filter. The Run receives metadata, text (at most 16,000 characters), From-domain verification and attachment names as mail data. Attachments can only be listed. Mails that arrive while a Run is busy wait and reach the next Run together, at most 10. The oldest are dropped first and the Run is told. `--repeat` counts Runs.
 
@@ -28,7 +32,7 @@ Recurring schedules are unlimited unless `--repeat` sets a finite number of futu
 
 A fire missed while vBot was not running, for example while the server was off or the computer was asleep, starts once when vBot runs again, for the most recent missed time. Earlier missed times do not run separately. An `--event` job instead starts late for each missed occurrence while that occurrence is still relevant: until the event starts when the job was due before it, until the event ends when due during it, and otherwise until the next occurrence starts. That Run receives a System Reminder with the due time, the actual start time and the earlier missed times. To have a late Run skip the work, say so in the prompt, for example "Skip this if it starts more than 30 minutes late."
 
-On create, omitting `--session` creates a fresh Session per fire. On update, omission preserves the current target; `--clear-session` restores fresh Sessions. A pinned Session must belong to the chosen Agent. Other omitted update fields stay unchanged.
+By default each Run starts a fresh Session. With `--same-session`, the first Run starts a conversation and later Runs continue it. Archiving that Session starts a new conversation at the next Run. On update, omission preserves the current target; `--clear-session` restores fresh Sessions. A pinned Session must belong to the chosen Agent. Other omitted update fields stay unchanged.
 
 For new Sessions of an Identity Agent, `--working-project <project-id>` fixes their Project and `--no-project` fixes the Agent's Workspace. These choices stay unchanged when the Agent's Default Project changes. Omitting both on create fixes the Agent's current Default Project once. A pinned Session or Project Agent keeps its own Project. Project ids come from `vbot project list`.
 
@@ -45,7 +49,7 @@ Write self-contained prompts stating the work, relevant constraints and expected
 For these examples, replace `<agent>` with the requested Agent's id or address, and `<job-id>` with the created job's id. `--deliver app` makes the reports reach the user in vBot.
 
 ```bash
-vbot cron create <agent> --name "Morning news" --prompt "Check the news and report relevant changes" --cron "0 9 * * *" --deliver app
-vbot cron create <agent> --prompt "Check the build and report a changed result; answer exactly [SILENT] when nothing changed" --every 15 --repeat 4 --deliver app
-vbot cron update <job-id> --status paused
+vbot automation create <agent> --name "Morning news" --prompt "Check the news and report relevant changes" --cron "0 9 * * *" --deliver app
+vbot automation create <agent> --prompt "Check the build and report a changed result; answer exactly [SILENT] when nothing changed" --every 15 --repeat 4 --deliver app
+vbot automation update <job-id> --status paused
 ```

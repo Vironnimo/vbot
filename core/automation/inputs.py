@@ -1,81 +1,54 @@
-"""Configured, authenticated inputs for concrete tasks supplied by programs.
-
-Configuration belongs here; Chat owns durable acceptance, Sessions and execution.
-An input never creates a Cron job or a second waiting-work queue.
-"""
+"""Execution and authenticated HTTP receipts for tasks supplied by a program."""
 
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import hmac
 import json
+import re
 import secrets
-import threading
-from pathlib import Path
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from core.automation import _cron_delivery as delivery
+from core.automation._cron_jobs import (
+    CronJob,
+    CronJobNotFoundError,
+    CronStorageError,
+    patch_run_overrides,
+)
+from core.automation._cron_timing import _utc_now_iso
+from core.automation._cron_webhooks import WebhookReach, WebhookStatus
 from core.computers.ssh import SshDirectory
-from core.config_validation import (
-    JsonDiagnostic,
-    JsonValidationReport,
-    add_error,
-    read_json_file,
-    validate_json_file,
-)
-from core.json_documents import (
-    JsonDocumentFormat,
-    json_document,
-    json_list,
-    json_object,
-    validate_collection_root,
-    write_json_document,
-)
+from core.database import DatabaseError
 from core.projects import AgentOverrides
 from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
-from core.runs import SILENT_ANSWER
+from core.runs import SILENT_ANSWER, Run, RunStatus
 from core.secrets import WEBHOOK_SECRETS, SecretStoreError
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.utils.errors import VBotError
-from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 if TYPE_CHECKING:
+    from core.automation.cron import CronService
     from core.chat import ChatLoop
-    from core.projects import AgentResolver
     from core.secrets import SecretStore
     from core.sessions import ChatSessionManager
 
 INPUT_PATH = "/api/inputs/"
-_FIELDS = {"id", "name", "agent_id", "project_id", "working_project_id", "enabled", "run_overrides"}
 _OVERRIDES = {"model", "thinking_effort", "thinking_effort_default"}
-_SHAPE = json_document(
-    {"inputs"},
-    {
-        "inputs": json_list(
-            json_object(
-                _FIELDS | {"ssh_target"},
-                {
-                    "ssh_target": json_object({"host", "path", "platform"}),
-                    "run_overrides": json_object(_OVERRIDES),
-                },
-            ),
-            key="id",
-        )
-    },
-)
-_WORKERS = BoundedWorkerPool(name="direct-inputs", max_workers=2)
+_WORKERS = BoundedWorkerPool(name="program-tasks", max_workers=2)
 
 
 def _task_input_note(name: str) -> str:
     """The note before a Task input's prompt: it comes from a program, not a person."""
 
     return (
-        f'This task came from the program behind the Task input "{name}", not from a person '
+        f'This task came from the program behind the automation "{name}", not from a person '
         "in a chat, and your final answer goes back to that program. When something you need "
         "is missing, say what in your final answer."
     )
@@ -103,294 +76,211 @@ def input_overrides(value: Any) -> AgentOverrides:
         raise DirectInputError(str(error)) from error
 
 
-def validate_inputs_data(data: Any) -> list[JsonDiagnostic]:
-    diagnostics: list[JsonDiagnostic] = []
-    rows = validate_collection_root(diagnostics, data, version=1, shape=_SHAPE, collection="inputs")
-    ids: set[str] = set()
-    for index, row in enumerate(rows or ()):
-        path = f"$.inputs[{index}]"
-        if not isinstance(row, dict):
-            add_error(diagnostics, path, "must be an object")
-            continue
-        for field in ("id", "name", "agent_id"):
-            if not isinstance(row.get(field), str) or not row[field].strip():
-                add_error(diagnostics, f"{path}.{field}", "must be a non-empty string")
-        identity = row.get("id")
-        if isinstance(identity, str):
-            if identity in ids or not is_safe_id(identity):
-                add_error(diagnostics, f"{path}.id", "must be a unique opaque id")
-            ids.add(identity)
-        for field in ("project_id", "working_project_id"):
-            if row.get(field) is not None and (not isinstance(row[field], str) or not row[field]):
-                add_error(diagnostics, f"{path}.{field}", "must be a non-empty string or null")
-        if not isinstance(row.get("enabled", True), bool):
-            add_error(diagnostics, f"{path}.enabled", "must be a boolean")
-        try:
-            _stored_target(row)
-        except ValueError as error:
-            add_error(diagnostics, f"{path}.ssh_target", str(error))
-        try:
-            input_overrides(
-                {
-                    key: value
-                    for key, value in row.get("run_overrides", {}).items()
-                    if key in _OVERRIDES
-                }
-            )
-        except DirectInputError, AttributeError:
-            add_error(
-                diagnostics,
-                f"{path}.run_overrides",
-                "must contain valid Model and Reasoning overrides",
-            )
-    return diagnostics
+def credential_key(job: CronJob) -> str:
+    """Request receipts, Session provenance and the credential share this namespace."""
+    namespace = job.id if job.credential_owner == "task" else "task_" + job.id
+    if job.ssh_target is None:
+        return namespace
+    binding = json.dumps(job.ssh_target.identity_dict(), sort_keys=True).encode()
+    return f"{namespace}_{hashlib.sha256(binding).hexdigest()}"
 
 
-def validate_inputs_file(path: Path) -> JsonValidationReport:
-    return validate_json_file(path, validate_inputs_data, missing_ok=True)
+class ProgramTasks:
+    """The task trigger's ingress; the owner stores configuration and Chat accepts work."""
 
-
-_FORMAT = JsonDocumentFormat("direct inputs", 1, _SHAPE, validate_inputs_data)
-
-
-def _stored_target(row: dict[str, Any]) -> SshDirectory | None:
-    value = row.get("ssh_target")
-    return None if value is None else SshDirectory.from_dict(value)
-
-
-def _credential_key(row: dict[str, Any]) -> str:
-    """Secrets, request history and Sessions belong to this input at this SSH target."""
-    identity = str(row["id"])
-    directory = _stored_target(row)
-    if directory is None:
-        return identity
-    binding = json.dumps(directory.identity_dict(), sort_keys=True).encode()
-    return f"{identity}_{hashlib.sha256(binding).hexdigest()}"
-
-
-class DirectInputService:
-    def __init__(
-        self,
-        data_dir: Path,
-        *,
-        chat: ChatLoop,
-        sessions: ChatSessionManager,
-        resolver: AgentResolver,
-        secret_store: SecretStore,
-    ) -> None:
-        self._path = data_dir / "automation" / "inputs.json"
-        self._chat = chat
-        self._sessions = sessions
-        self._resolver = resolver
-        self._secrets = secret_store
-        self._lock = asyncio.Lock()
-        self._file_lock = threading.RLock()
+    def __init__(self, owner: CronService) -> None:
+        self._owner = owner
+        self._chat: ChatLoop | None = None
+        self.store: SecretStore | None = None
         self._base_url = ""
-        self._reach: str | None = None
+        self._reach: WebhookReach | None = None
         self._decoy = secrets.token_urlsafe(32)
-        report, document = read_json_file(self._path, validate_inputs_data, missing_ok=True)
-        self._error = (
-            None
-            if report.ok
-            else "Task input configuration is unreadable; repair automation/inputs.json"
+        self._open_budgets: set[str] = set()
+        self._queue_check: asyncio.Task[None] | None = None
+        self._check_requested = False
+
+    def bind_chat(self, chat: ChatLoop) -> None:
+        self._chat = chat
+
+    @property
+    def sessions(self) -> ChatSessionManager:
+        if self._owner._sessions is None:
+            raise DirectInputError("Task submission is unavailable")
+        return self._owner._sessions
+
+    @property
+    def chat(self) -> ChatLoop:
+        if self._chat is None:
+            raise DirectInputError("Task submission is unavailable")
+        return self._chat
+
+    def bind_url(self, base: str | None, reach: WebhookReach | None) -> None:
+        self._base_url = base.rstrip("/") if base else ""
+        self._reach = reach
+
+    def status(self, job: CronJob) -> WebhookStatus:
+        path = INPUT_PATH + job.id
+        return WebhookStatus(
+            self._base_url + path if self._base_url else None,
+            path,
+            self._reach,
+            job.last_attempt_at,
+            0,
+            0,
         )
-        self._rows = document["inputs"] if report.ok and document is not None else []
-        if self._error:
-            _LOGGER.warning("Task input configuration unavailable")
 
-    def bind_url(self, base_url: str, reach: str) -> None:
-        self._base_url, self._reach = base_url.rstrip("/"), reach
+    def get(self, identity: str) -> CronJob:
+        job = self._owner._jobs.get(identity)
+        if job is None or job.schedule_type != "task" or job.system_owned:
+            raise DirectInputNotFoundError("Program automation not found")
+        return job
 
-    def list_inputs(self) -> list[dict[str, Any]]:
-        if self._error:
-            raise DirectInputError(self._error)
-        return copy.deepcopy(self._rows)
-
-    def get(self, identity: str) -> dict[str, Any]:
-        for row in self.list_inputs():
-            if row["id"] == identity:
-                return row
-        raise DirectInputNotFoundError("Task input not found")
-
-    def payload(self, row: dict[str, Any]) -> dict[str, Any]:
-        path = INPUT_PATH + row["id"]
-        return {
-            **{key: value for key, value in row.items() if key != "ssh_target"},
-            "path": path,
-            "url": self._base_url + path if self._base_url else None,
-            "reach": self._reach,
-        }
-
-    async def configure(self, identity: str | None, changes: dict[str, Any]) -> dict[str, Any]:
-        async with self._lock:
-            return await settle_before_cancelling(self._configure(identity, changes))
-
-    async def _configure(self, identity: str | None, changes: dict[str, Any]) -> dict[str, Any]:
-        rows = self.list_inputs()
-        previous = self.get(identity) if identity else None
-        row: dict[str, Any] = (
-            self.get(identity)
-            if identity
-            else {
-                "id": new_id("in", claim=lambda value: all(entry["id"] != value for entry in rows)),
-                "enabled": True,
-                "run_overrides": {},
-            }
-        )
-        if set(changes) - (_FIELDS - {"id"}):
-            raise DirectInputError("Unsupported task input setting")
-        if "run_overrides" in changes:
-            input_overrides(changes["run_overrides"])
-        if previous is not None:
-            await self._check_target(previous)
-        row.update(changes)
-        diagnostics = validate_inputs_data({"format_version": 1, "inputs": [row]})
-        if any(item.severity == "error" for item in diagnostics):
-            raise DirectInputError("Task input requires a name, Agent and valid execution settings")
-        overrides = input_overrides(
-            {key: value for key, value in row.get("run_overrides", {}).items() if key in _OVERRIDES}
-        )
-        agent = await self._resolver.resolve_agent_async(
-            row.get("project_id"), row["agent_id"], run_overrides=overrides, require_model=False
-        )
-        working = await self._resolver.resolve_working_project_async(
-            row.get("project_id"),
-            agent,
-            requested=row.get("working_project_id"),
-        )
-        row["working_project_id"] = working
-        target = await self._live_target(row)
-        row["ssh_target"] = target.identity_dict() if target else None
-        if row == previous:
-            return self.payload(row)
-        rows = [entry for entry in rows if entry["id"] != row["id"]] + [row]
-        previous_key = _credential_key(previous) if previous else None
-        key = _credential_key(row)
-        if previous_key != key:
-            await self._issue_secret(key)
+    def history_job(self, source_id: str) -> CronJob:
+        """Resolve an older Session's receipt namespace into the creating Automation."""
         try:
-            await _WORKERS.run(self._save, rows)
-        except BaseException:
-            if previous_key != key:
-                await _WORKERS.run(self._secrets.remove_entry, WEBHOOK_SECRETS, key)
-            raise
-        if previous_key is not None and previous_key != key:
-            try:
-                await _WORKERS.run(self._secrets.remove_entry, WEBHOOK_SECRETS, previous_key)
-            except SecretStoreError:
-                # Only the newly published key can authenticate. Returning to a
-                # previous target also replaces its secret before publishing.
-                _LOGGER.warning(
-                    "Could not remove inactive Task input credential (input=%s)", identity
-                )
-        _LOGGER.info(
-            "Task input %s (input=%s actor=rpc)", "updated" if identity else "created", row["id"]
-        )
-        return self.payload(row)
+            return self._owner.get_job(source_id)
+        except CronJobNotFoundError:
+            identity, _, binding = source_id.rpartition("_")
+            if not identity or not re.fullmatch(r"[0-9a-f]{64}", binding):
+                raise
+            job = self._owner.get_job(identity)
+            if job.credential_owner != "task":
+                raise
+            return job
 
-    def _save(self, rows: list[dict[str, Any]]) -> None:
-        with self._file_lock:
-            write_json_document(self._path, {"inputs": rows}, _FORMAT)
-            self._rows = copy.deepcopy(rows)
+    async def live_target(self, job: CronJob, session_id: str | None) -> SshDirectory | None:
+        resolve = self._owner._ssh_target
+        if resolve is None:
+            return None
+        return await _WORKERS.run(resolve, replace(job, session_id=session_id))
 
-    async def delete(self, identity: str) -> None:
-        async with self._lock:
+    async def check_binding(self, job: CronJob) -> None:
+        if job.ssh_target is not None:
+            require_source_access(job.ssh_target)
+        if await self.live_target(job, job.session_id) != job.ssh_target:
+            raise DirectInputError("Update the automation to authorize its current directory.")
 
-            async def remove() -> None:
-                row = self.get(identity)
-                await _WORKERS.run(
-                    self._save, [row for row in self.list_inputs() if row["id"] != identity]
-                )
-                await _WORKERS.run(
-                    self._secrets.remove_entry, WEBHOOK_SECRETS, _credential_key(row)
-                )
-                _LOGGER.info("Task input deleted (input=%s actor=rpc)", identity)
+    def _store(self) -> SecretStore:
+        if self.store is None:
+            raise CronStorageError("Program tasks require a Secret Store")
+        return self.store
 
-            await settle_before_cancelling(remove())
-
-    def retarget_agent(self, old: str, new: str) -> tuple[str, ...]:
-        rows = self.list_inputs()
-        changed: list[str] = []
-        for row in rows:
-            if row["agent_id"] == old and row.get("project_id") is None:
-                row["agent_id"] = new
-                changed.append(row["id"])
-        if changed:
-            self._save(rows)
-        return tuple(changed)
-
-    async def _live_target(
-        self, row: dict[str, Any], session_id: str | None = None
-    ) -> SshDirectory | None:
-        return await _WORKERS.run(
-            self._resolver.run_target_ssh_directory,
-            row.get("project_id"),
-            row["agent_id"],
-            working_project_id=row.get("working_project_id"),
-            session_id=session_id,
-        )
-
-    async def _check_target(self, row: dict[str, Any], *, require_binding: bool = False) -> None:
-        target = _stored_target(row)
-        if target is not None:
-            require_source_access(target)
-        live = await self._live_target(row)
-        if require_binding and live != target:
-            raise DirectInputError("Update the Task input to authorize its current directory.")
-
-    async def secret(self, identity: str) -> str:
-        async with self._lock:
-            row = self.get(identity)
-            await self._check_target(row, require_binding=True)
-            return await self._read_secret(_credential_key(row))
-
-    async def _read_secret(self, key: str) -> str:
-        value = await _WORKERS.run(self._secrets.entry, WEBHOOK_SECRETS, key)
-        if not value:
-            raise DirectInputError("Task input has no secret; replace it to create one")
-        return value
-
-    async def _issue_secret(self, key: str) -> str:
+    async def issue(self, job: CronJob) -> str:
         value = "vbi_" + secrets.token_urlsafe(32)
-        await _WORKERS.run(self._secrets.set_entry, WEBHOOK_SECRETS, key, value)
+        await _WORKERS.run(self._store().set_entry, WEBHOOK_SECRETS, credential_key(job), value)
         return value
 
-    async def rotate_secret(self, identity: str) -> str:
-        async with self._lock:
-            row = self.get(identity)
-            await self._check_target(row, require_binding=True)
-            value = await self._issue_secret(_credential_key(row))
-            _LOGGER.info("Task input secret rotated (input=%s actor=rpc)", identity)
-            return value
+    async def discard(self, job: CronJob) -> None:
+        try:
+            await _WORKERS.run(self._store().remove_entry, WEBHOOK_SECRETS, credential_key(job))
+        except SecretStoreError:
+            _LOGGER.warning("Inactive program credential could not be removed (job=%s)", job.id)
+
+    async def secret(self, job: CronJob) -> str:
+        value = await _WORKERS.run(self._store().entry, WEBHOOK_SECRETS, credential_key(job))
+        if not value:
+            raise DirectInputError("Program automation has no secret; rotate it to create one")
+        return value
 
     async def authenticate(
         self, identity: str, authorization: str, *, submitting: bool
     ) -> str | None:
+        await self._owner.load_projection()
         try:
-            row = self.get(identity)
-            key = _credential_key(row)
-            expected = await self._read_secret(key)
-        except DirectInputError, SecretStoreError:
-            row, expected, key = {}, self._decoy, ""
+            job = self.get(identity)
+            expected = await self.secret(job)
+        except DirectInputError, SecretStoreError, CronStorageError:
+            job, expected = None, self._decoy
         scheme, _, token = authorization.partition(" ")
         valid = hmac.compare_digest(expected.encode(), token.encode())
-        if (
-            row
-            and (not submitting or row.get("enabled", True))
-            and scheme.lower() == "bearer"
-            and valid
-        ):
-            if "ssh_target" not in row:
-                # Legacy credentials may have been issued before target authorization.
-                try:
-                    with ssh_work_scope(False):
-                        await self._live_target(row)
-                except SshProjectAccessError:
-                    return None
-            return key
-        return None
+        if job is None or scheme.lower() != "bearer" or not valid:
+            return None
+        if submitting and job.status == "paused":
+            return None
+        try:
+            with ssh_work_scope(job.ssh_target or False):
+                await self.check_binding(job)
+        except DirectInputError, SshProjectAccessError:
+            return None
+        return credential_key(job)
 
     async def submit(
+        self, identity: str, body: dict[str, Any], *, request_id: str
+    ) -> dict[str, Any]:
+        # Serialize the durable acceptance and its configuration checkpoint with
+        # edits and other admissions. No HTTP wait holds the catalog lock.
+        await self._owner.load_projection()
+        async with self._owner._edits:
+            return await settle_before_cancelling(
+                self._submit(identity, body, request_id=request_id)
+            )
+
+    async def reconcile(self, job: CronJob, *, recovering: bool = False) -> None:
+        """Resolve the previous in-flight checkpoint from Chat's durable receipt.
+
+        No receipt means admission never happened. A committed receipt identifies
+        both the consumed slot and the Session, even if the submission process died.
+        The caller holds the catalog edit lock.
+        """
+        if job.pending_task_id is None:
+            return
+        record = await self.sessions.lookup_accessor_input_async(job.pending_task_id)
+        if (
+            recovering
+            and record is not None
+            and record.run_id is not None
+            and record.run_id != job.last_run_id
+            and record.run_status in {"completed", "cancelled", "failed", "interrupted"}
+        ):
+            # The process can die between Chat's terminal receipt and our completion
+            # observer. Record the outcome before clearing the claim so retry is idempotent.
+            status = RunStatus(record.run_status)
+            final_message = None
+            if status == RunStatus.COMPLETED and record.live:
+                try:
+                    session = await self.sessions.get_async(record.address)
+                    if session.generation_id == record.generation_id:
+                        answer = await session.load_run_result_async(run_id=record.run_id)
+                        final_message = answer.assistant if answer else None
+                except SessionNotFoundError:
+                    pass
+            job.last_fired_at, job.last_run_id = record.created_at, record.run_id
+            if status == RunStatus.COMPLETED:
+                await self._owner._execution.record_success(
+                    job, final_message, record.run_id, record.address.session_id
+                )
+            else:
+                await self._owner._execution.record_failure(
+                    job, status, RuntimeError(f"Program task {status.value}")
+                )
+        remaining, bound, generation = (
+            job.remaining_runs,
+            job.same_session_id,
+            job.same_session_generation,
+        )
+        claim, bind = job.pending_task_id, job.pending_task_bind
+        if record is not None:
+            if remaining is not None:
+                job.remaining_runs = max(0, remaining - 1)
+            if bind:
+                job.same_session_id = record.address.session_id
+                job.same_session_generation = record.generation_id
+        job.pending_task_id, job.pending_task_bind = None, False
+        try:
+            await self._owner._save_jobs_async()
+        except BaseException:
+            job.pending_task_id, job.pending_task_bind = claim, bind
+            job.remaining_runs, job.same_session_id, job.same_session_generation = (
+                remaining,
+                bound,
+                generation,
+            )
+            raise
+        self._owner._notify_changed()
+        if job.remaining_runs == 0:
+            await self._owner._execution._finalize_exhausted_job(job.id)
+
+    async def _submit(
         self, identity: str, body: dict[str, Any], *, request_id: str
     ) -> dict[str, Any]:
         allowed = {"prompt", "session_id", "run_overrides", "wait", "wait_timeout_seconds"}
@@ -402,83 +292,195 @@ class DirectInputService:
         prompt = body.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise DirectInputError("prompt must be a non-empty string")
-        session_id = body.get("session_id")
-        if session_id is not None and (not isinstance(session_id, str) or not session_id):
+        supplied_session = body.get("session_id")
+        if supplied_session is not None and (
+            not isinstance(supplied_session, str) or not supplied_session
+        ):
             raise DirectInputError("session_id must be a non-empty string")
         requested = body.get("run_overrides", {})
         input_overrides(requested)
         digest = hashlib.sha256(
             json.dumps(
-                {
-                    key: value
-                    for key, value in body.items()
-                    if key not in {"wait", "wait_timeout_seconds"}
-                },
+                {k: v for k, v in body.items() if k not in {"wait", "wait_timeout_seconds"}},
                 sort_keys=True,
                 ensure_ascii=True,
             ).encode()
         ).hexdigest()
-        row = self.get(identity)
-        key = _credential_key(row)
+        job = self.get(identity)
+        await self.reconcile(job)
+        key = credential_key(job)
         input_id = f"{key}:{request_id}"
-        prior = await self._chat.lookup_accessor_input(input_id, request_hash=digest)
+        prior = await self.chat.lookup_accessor_input(input_id, request_hash=digest)
         if prior is None:
-            values = {
-                key: value
-                for key, value in row.get("run_overrides", {}).items()
-                if key in _OVERRIDES
-            }
-            if "thinking_effort" in requested:
-                values.pop("thinking_effort_default", None)
-            if requested.get("thinking_effort_default"):
-                values.pop("thinking_effort", None)
-            values.update(requested)
-            overrides = input_overrides(values)
-            generation = None
-            if session_id is not None:
-                session = await self._sessions.get_async(
-                    SessionAddress(
-                        project_id=row.get("project_id"),
-                        agent_id=row["agent_id"],
-                        session_id=session_id,
+            if job.status != "active" or job.remaining_runs == 0:
+                raise DirectInputNotFoundError("Program automation is inactive")
+            overrides = patch_run_overrides(job.run_overrides, requested) or AgentOverrides()
+            overrides = replace(
+                overrides,
+                permission_rules=job.permission_rules,
+                permission_ceiling=job.permission_ceiling,
+            )
+            with ssh_work_scope(job.ssh_target or False):
+                target = supplied_session or await self._owner.session_for_run(job)
+                generation = None
+                if target is not None:
+                    session = await self.sessions.get_async(
+                        SessionAddress(job.project_id, job.agent_id, target)
                     )
-                )
-                if (
-                    await self._sessions.metadata_value_async(session.address, "input_source_id")
-                    != key
-                ):
-                    raise DirectInputNotFoundError("Session does not belong to this task input")
-                generation = session.generation_id
-            target = _stored_target(row)
-            with ssh_work_scope(target or False):
-                if await self._live_target(row, session_id) != target:
+                    if supplied_session or job.session_rule == "same":
+                        source = await self.sessions.metadata_value_async(
+                            session.address, "input_source_id"
+                        )
+                        if source != key:
+                            if supplied_session:
+                                raise DirectInputNotFoundError(
+                                    "Session does not belong to this automation"
+                                )
+                            # An older or recovered binding can originate from a previous
+                            # SSH authority. Its conversation never crosses credentials.
+                            target = None
+                    if target is not None:
+                        generation = (
+                            job.same_session_generation
+                            if job.session_rule == "same" and supplied_session is None
+                            else session.generation_id
+                        )
+                if await self.live_target(job, target) != job.ssh_target:
                     raise DirectInputError(
-                        "The working directory changed. Update this Task input before submitting."
+                        "The working directory changed. Update the automation before submitting."
                     )
-                await self._chat.submit_accessor_input(
-                    row["agent_id"],
+                bind_session = (
+                    supplied_session is None and job.session_rule == "same" and target is None
+                )
+                claimed = bind_session or job.remaining_runs is not None
+                job.last_attempt_at = _utc_now_iso()
+                if claimed:
+                    job.pending_task_id, job.pending_task_bind = input_id, bind_session
+                    try:
+                        await self._owner._save_jobs_async()
+                    except BaseException:
+                        job.pending_task_id, job.pending_task_bind = None, False
+                        raise
+                await self.chat.submit_accessor_input(
+                    job.agent_id,
                     prompt,
                     input_id=input_id,
                     request_hash=digest,
-                    project_id=row.get("project_id"),
-                    session_id=session_id,
-                    new_session=session_id is None,
-                    working_project_id=row.get("working_project_id"),
+                    project_id=job.project_id,
+                    session_id=target,
+                    new_session=target is None,
+                    working_project_id=job.working_project_id,
                     run_overrides=overrides,
                     input_source_id=key,
                     expected_generation_id=generation,
-                    context_note=_task_input_note(row["name"]),
+                    automation_id=job.id,
+                    context_note=_task_input_note(job.name),
                 )
+            if claimed:
+                await self.reconcile(job)
+            else:
+                await self._owner._execution._save_jobs_after_fire(identity)
         return await self.result(identity, request_id, credential_key=key)
+
+    async def budget_settled(self, job: CronJob) -> bool:
+        pending, run_id, status = await self.sessions.program_task_progress_async(job.id)
+        if self._owner._jobs.get(job.id) is not job or job.remaining_runs != 0:
+            return False
+        if pending:
+            self._open_budgets.add(job.id)
+            return False
+        self._open_budgets.discard(job.id)
+        if status is not None:
+            job.last_run_id = run_id
+            job.last_outcome = (
+                "success"
+                if status == "completed"
+                else "cancelled"
+                if status == "cancelled"
+                else "failed"
+            )
+            if status == "completed":
+                job.last_error = None
+            elif not job.last_error:
+                job.last_error = f"Program task {status}"
+        return True
+
+    def queue_changed(self, _address: SessionAddress) -> None:
+        # A withdrawn queued request has no Run completion observer. Recheck only
+        # exhausted budgets still waiting on Chat, including ones recovered at startup.
+        if not self._open_budgets:
+            return
+        self._check_requested = True
+        if self._queue_check is None or self._queue_check.done():
+            self._queue_check = asyncio.create_task(self._check_open_budgets())
+
+    async def _check_open_budgets(self) -> None:
+        while self._check_requested:
+            self._check_requested = False
+            async with self._owner._edits:
+                for job_id in tuple(self._open_budgets):
+                    job = self._owner._jobs.get(job_id)
+                    if not job or job.remaining_runs != 0 or job.status != "active":
+                        self._open_budgets.discard(job_id)
+                        continue
+                    try:
+                        await self._owner._execution._finalize_exhausted_job(job_id)
+                    except (DatabaseError, CronStorageError) as error:
+                        _LOGGER.warning("Deferred task completion (job=%s): %s", job_id, error)
+
+    async def aclose(self) -> None:
+        self._open_budgets.clear()
+        if self._queue_check is not None:
+            await self._queue_check
+
+    def run_started(self, run: Run) -> None:
+        if not run.schedule_id or not run.accessor_input_id:
+            return
+        job_id = run.schedule_id
+        decides_activity = delivery.completion_activity(lambda: self._owner._jobs.get(job_id))
+        final_result: object | None = None
+
+        def completion(status: RunStatus, result: object) -> bool:
+            nonlocal final_result
+            final_result = result
+            return decides_activity(status, result)
+
+        # Silent answers bypass the activity callback and deliver no content.
+        run.completion_activity = completion
+        run.notification_policy = lambda: (
+            self._owner._jobs[job_id].notification_policy
+            if job_id in self._owner._jobs
+            else "muted"
+        )
+
+        async def finished(status: RunStatus) -> None:
+            job = self._owner._jobs.get(job_id)
+            if job is None or job.schedule_type != "task":
+                return
+            job.last_run_id = run.id
+            job.last_fired_at = run.created_at
+            if status == RunStatus.COMPLETED:
+                await self._owner._execution.record_success(
+                    job, final_result, run.id, run.session_id
+                )
+            else:
+                await self._owner._execution.record_failure(
+                    job, status, RuntimeError(f"Program task {status.value}")
+                )
+
+        run.add_completion_observer(finished)
+
+    def _namespace(self, identity: str) -> str:
+        return credential_key(self.get(identity))
 
     async def wait(
         self, identity: str, request_id: str, timeout: float, *, credential_key: str | None = None
     ) -> dict[str, Any]:
-        key = credential_key or _credential_key(self.get(identity))
-        record = await self._sessions.lookup_accessor_input_async(f"{key}:{request_id}")
+        key = credential_key or self._namespace(identity)
+        record = await self.sessions.lookup_accessor_input_async(f"{key}:{request_id}")
         if record is None:
             raise DirectInputNotFoundError("Request not found")
-        submission = await self._chat.lookup_accessor_input(
+        submission = await self.chat.lookup_accessor_input(
             record.input_id, request_hash=record.request_hash
         )
         if submission is not None:
@@ -511,8 +513,8 @@ class DirectInputService:
     async def result(
         self, identity: str, request_id: str, *, credential_key: str | None = None
     ) -> dict[str, Any]:
-        key = credential_key or _credential_key(self.get(identity))
-        record = await self._sessions.lookup_accessor_input_async(f"{key}:{request_id}")
+        key = credential_key or self._namespace(identity)
+        record = await self.sessions.lookup_accessor_input_async(f"{key}:{request_id}")
         if record is None:
             raise DirectInputNotFoundError("Request not found")
         status = record.run_status or record.state
@@ -527,7 +529,7 @@ class DirectInputService:
             result["status"] = "unavailable"
         elif record.run_id and status in {"completed", "failed", "cancelled", "interrupted"}:
             try:
-                session = await self._sessions.get_async(record.address)
+                session = await self.sessions.get_async(record.address)
                 if session.generation_id == record.generation_id:
                     answer = await session.load_run_result_async(run_id=record.run_id)
                     content = answer.assistant.content if answer and answer.assistant else ""

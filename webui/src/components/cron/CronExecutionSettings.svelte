@@ -29,6 +29,7 @@
   import Dropdown from '../Dropdown.svelte';
   import PermissionRulesEditor from '../permissions/PermissionRulesEditor.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
+  import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
 
   let {
@@ -36,7 +37,9 @@
     agentOptions = [],
     agents = [],
     projects = [],
-    taskInput = false,
+    taskSection,
+    resultSection,
+    advancedSettings,
   } = $props();
   let values = $derived(editor.formValues);
   let address = $derived(parseAgentAddress(values.agent_id));
@@ -315,65 +318,6 @@
           />
         </div>
       </div>
-      {#if !taskInput}
-        <div class="s-row">
-          <div class="s-row-info">
-            <label class="s-row-label" for="cron-session-mode"
-              >{t('cron.execution.sessionMode')}</label
-            >
-          </div>
-          <div class="s-row-control">
-            <Dropdown
-              id="cron-session-mode"
-              disabled={busy}
-              value={values.session_mode}
-              options={[
-                { value: 'new', label: t('cron.execution.newSession') },
-                {
-                  value: 'existing',
-                  label: t('cron.execution.existingSession'),
-                },
-              ]}
-              ariaLabel={t('cron.execution.sessionMode')}
-              onValueChange={(value) =>
-                editor.updateFormField('session_mode', value)}
-            />
-          </div>
-        </div>
-      {/if}
-      {#if existing}
-        <div class="s-row">
-          <div class="s-row-info">
-            <label class="s-row-label" for="cron-job-session"
-              >{t('cron.execution.session')}</label
-            >
-            <div class="s-row-desc">{t('cron.execution.sessionHelp')}</div>
-          </div>
-          <div class="s-row-control">
-            <SearchableDropdown
-              id="cron-job-session"
-              disabled={busy}
-              value={values.session_id}
-              options={sessionOptions}
-              ariaLabel={t('cron.execution.session')}
-              placeholder={sessionLoading
-                ? t('common.loading')
-                : t('cron.execution.selectSession')}
-              searchPlaceholder={t('cron.execution.searchSessions')}
-              emptyLabel={t('cron.execution.noSessions')}
-              footerActionLabel={nextCursor
-                ? t('cron.execution.moreSessions')
-                : ''}
-              onFooterAction={() => loadSessions(values.agent_id, nextCursor)}
-              onValueChange={(value) =>
-                editor.updateFormField('session_id', value)}
-            />
-          </div>
-        </div>
-        {#if sessionError}<Banner variant="error"
-            >{t('cron.execution.loadSessionsError')} {sessionError}</Banner
-          >{/if}
-      {/if}
       <div class="s-row">
         <div class="s-row-info">
           <label class="s-row-label" for="cron-working-project"
@@ -424,6 +368,76 @@
     </div>
   </div>
 </section>
+
+{@render taskSection()}
+<section class="s-section">
+  <div class="s-section__body">
+    <div class="s-group">
+      <div class="s-row">
+        <div class="s-row-info">
+          <label class="s-row-label" for="cron-session-mode"
+            >{t('cron.execution.sessionMode')}</label
+          >
+          {#if values.session_mode === 'same'}<p class="s-row-desc">
+              {t('automation.sameSessionHelp')}
+            </p>{/if}
+        </div>
+        <div class="s-row-control">
+          <Dropdown
+            id="cron-session-mode"
+            disabled={busy}
+            value={values.session_mode}
+            options={[
+              { value: 'new', label: t('cron.execution.newSession') },
+              { value: 'same', label: t('automation.sameSession') },
+              {
+                value: 'existing',
+                label: t('cron.execution.existingSession'),
+              },
+            ]}
+            ariaLabel={t('cron.execution.sessionMode')}
+            onValueChange={(value) =>
+              editor.updateFormField('session_mode', value)}
+          />
+        </div>
+      </div>
+      {#if existing}
+        <div class="s-row">
+          <div class="s-row-info">
+            <label class="s-row-label" for="cron-job-session"
+              >{t('cron.execution.session')}</label
+            >
+            <div class="s-row-desc">{t('cron.execution.sessionHelp')}</div>
+          </div>
+          <div class="s-row-control">
+            <SearchableDropdown
+              id="cron-job-session"
+              disabled={busy}
+              value={values.session_id}
+              options={sessionOptions}
+              ariaLabel={t('cron.execution.session')}
+              placeholder={sessionLoading
+                ? t('common.loading')
+                : t('cron.execution.selectSession')}
+              searchPlaceholder={t('cron.execution.searchSessions')}
+              emptyLabel={t('cron.execution.noSessions')}
+              footerActionLabel={nextCursor
+                ? t('cron.execution.moreSessions')
+                : ''}
+              onFooterAction={() => loadSessions(values.agent_id, nextCursor)}
+              onValueChange={(value) =>
+                editor.updateFormField('session_id', value)}
+            />
+          </div>
+        </div>
+        {#if sessionError}<Banner variant="error"
+            >{t('cron.execution.loadSessionsError')} {sessionError}</Banner
+          >{/if}
+      {/if}
+    </div>
+  </div>
+</section>
+{@render resultSection()}
 
 <details
   class="s-section cron-advanced"
@@ -483,30 +497,47 @@
       </div>
     </div>
   </div>
-</details>
-
-{#if !taskInput && values.agent_id}
-  <section class="s-section" aria-labelledby="cron-permissions-title">
-    <header class="s-section__head">
-      <h3 class="s-section__title" id="cron-permissions-title">
-        {t('cron.permissions.title')}
-      </h3>
-    </header>
-    <p class="s-section__desc">{t('cron.permissions.help')}</p>
-    <div class="s-section__body">
-      <PermissionRulesEditor
-        value={values.permission_rules}
-        level="override"
-        agentId={values.agent_id}
-        cronJob
-        inset
+  {#if values.agent_id}
+    <section class="s-section" aria-labelledby="cron-permissions-title">
+      <header class="s-section__head">
+        <h3 class="s-section__title" id="cron-permissions-title">
+          {t('cron.permissions.title')}
+        </h3>
+      </header>
+      <p class="s-section__desc">{t('cron.permissions.help')}</p>
+      <div class="s-section__body">
+        <PermissionRulesEditor
+          value={values.permission_rules}
+          level="override"
+          agentId={values.agent_id}
+          cronJob
+          inset
+          disabled={busy}
+          idPrefix="cron-permission-rules"
+          onChange={(next) => editor.updateFormField('permission_rules', next)}
+        />
+      </div>
+    </section>
+  {/if}
+  {@render advancedSettings()}
+  {#if !editor.isOnceSchedule && !editor.isEventSchedule && !(editor.isStartupSchedule && values.startup_mode === 'once')}
+    <div class="s-row">
+      <label class="s-row-label" for="cron-job-repeat"
+        >{t('cron.form.repeat')}</label
+      >
+      <TextField
+        id="cron-job-repeat"
+        type="number"
+        min="1"
+        step="1"
+        value={values.repeat}
         disabled={busy}
-        idPrefix="cron-permission-rules"
-        onChange={(next) => editor.updateFormField('permission_rules', next)}
+        placeholder={t('cron.form.repeatPlaceholder')}
+        onInput={(next) => editor.updateFormField('repeat', next)}
       />
     </div>
-  </section>
-{/if}
+  {/if}
+</details>
 
 <style>
   .cron-advanced > summary {

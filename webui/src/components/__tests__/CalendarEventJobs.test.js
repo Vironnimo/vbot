@@ -20,9 +20,9 @@ vi.mock('$lib/api.js', () =>
   rpcBackedApiMock(rpcMock, {
     listSessions: (agentId, query = {}) =>
       rpcMock('session.list', { agent_id: agentId, ...query }),
-    createCronJob: (params) => rpcMock('cron.create', params),
-    updateCronJob: (params) => rpcMock('cron.update', params),
-    deleteCronJob: (id) => rpcMock('cron.delete', { id }),
+    createCronJob: (params) => rpcMock('automation.create', params),
+    updateCronJob: (params) => rpcMock('automation.update', params),
+    deleteCronJob: (id) => rpcMock('automation.delete', { id }),
   }),
 );
 const { default: CalendarEventJobs } =
@@ -241,14 +241,17 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
   // Delete asks first.
   menuItem(row, t('calendar.jobs.delete')).click();
   await settle();
-  expect(rpcMock).not.toHaveBeenCalledWith('cron.delete', expect.anything());
+  expect(rpcMock).not.toHaveBeenCalledWith(
+    'automation.delete',
+    expect.anything(),
+  );
   const confirm = document.querySelector('[role="dialog"][aria-modal="true"]');
   expect(confirm.textContent).toContain(
     t('calendar.jobs.deleteTitle', { name: '30 minutes before start' }),
   );
   button(t('common.delete'), confirm).click();
   await settle();
-  expect(rpcMock).toHaveBeenCalledWith('cron.delete', { id: 'cron-1' });
+  expect(rpcMock).toHaveBeenCalledWith('automation.delete', { id: 'cron-1' });
   expect(onChanged).toHaveBeenCalledOnce();
   expect(document.querySelector('[aria-modal="true"]')).toBeNull();
 });
@@ -280,7 +283,7 @@ it('adds a job 30 minutes before the start in a new Session, keeping the edit af
 
   button(t('calendar.jobs.create')).click();
   await settle();
-  expect(rpcMock).toHaveBeenLastCalledWith('cron.create', {
+  expect(rpcMock).toHaveBeenLastCalledWith('automation.create', {
     agent_id: 'main',
     prompt: 'Prepare meeting',
     event_time: 'start - 30m',
@@ -327,7 +330,7 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   button(t('common.save')).click();
   await settle();
 
-  expect(rpcMock).toHaveBeenCalledWith('cron.update', {
+  expect(rpcMock).toHaveBeenCalledWith('automation.update', {
     id: 'cron-1',
     agent_id: 'helper',
     prompt: 'Prepare the agenda',
@@ -347,7 +350,7 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     });
     let updates = 0;
     rpcMock.mockImplementation(async (method, params) => {
-      if (method === 'cron.update') {
+      if (method === 'automation.update') {
         updates += 1;
         if (updates === 1) await first;
         if (updates === 2) throw new Error('test-update-refused');
@@ -389,7 +392,7 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     await settle();
     expect(updates).toBe(3);
     expect(rpcMock).toHaveBeenCalledWith(
-      'cron.update',
+      'automation.update',
       expect.objectContaining({ prompt: 'Latest edit' }),
     );
     expect(document.querySelector('.calendar-job-editor')).toBeNull();

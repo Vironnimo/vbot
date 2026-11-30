@@ -401,6 +401,9 @@ class StubJobService:
     def list_jobs(self) -> list[Any]:
         return list(self.jobs)
 
+    def reference_jobs(self) -> list[Any]:
+        return self.list_jobs()
+
     def can_fire(self, job: Any) -> bool:
         """Whether a cron job can start another Run: it is not finished history."""
         return job.status not in TERMINAL_CRON_JOB_STATUSES
@@ -637,7 +640,6 @@ class StubRuntime:
         self.bootstrap_service: Any = StubJobService()
         self.calendar_service: Any = StubCalendarService()
         self.automation_references = AutomationReferences(
-            bootstrap=cast(Any, self.bootstrap_service),
             cron=cast(Any, self.cron_service),
         )
         self.channel_service: Any = StubChannelService()
@@ -726,7 +728,6 @@ class StubRuntime:
             sessions=self.chat_sessions,
             channels=cast(Any, self.channel_service),
             cron=cast(Any, self.cron_service),
-            bootstrap=cast(Any, self.bootstrap_service),
             snapshot_barrier=self.snapshot_barrier,
             terminals=cast(Any, self.terminal_manager),
             commands=self.command_manager,

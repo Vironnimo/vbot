@@ -328,7 +328,6 @@ def stub_session_state() -> tuple[SimpleNamespace, FakeResolver, FakeSessions]:
         projects=SimpleNamespace(get=lambda _id: SimpleNamespace(ssh_directory=None)),
         chat_run_manager=chat_runs,
         snapshot_barrier=SnapshotBarrier(),
-        bootstrap_service=StubJobService(),
         cron_service=StubJobService(),
         terminal_manager=FakeTerminalManager(),
         command_manager=CommandManager(),
@@ -355,7 +354,6 @@ def stub_session_state() -> tuple[SimpleNamespace, FakeResolver, FakeSessions]:
     runtime.agents.get_raw = lambda agent_id: runtime.agents.get(agent_id)
     # Tests arrange pinned automations by replacing these fakes' listings.
     runtime.automation_references = AutomationReferences(
-        bootstrap=cast(Any, runtime.bootstrap_service),
         cron=cast(Any, runtime.cron_service),
     )
     # The real archive service composes these fakes, as the server's Runtime does.

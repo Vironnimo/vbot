@@ -61,8 +61,8 @@ describe('rpc()', () => {
     await api.retryCronDelivery('job', { fetch });
     await api.retryCronDelivery('job', { delivery, fetch });
     expect(sentEnvelopes(fetch)).toEqual([
-      { method: 'cron.retry_delivery', params: { id: 'job' } },
-      { method: 'cron.retry_delivery', params: { id: 'job', delivery } },
+      { method: 'automation.retry_delivery', params: { id: 'job' } },
+      { method: 'automation.retry_delivery', params: { id: 'job', delivery } },
     ]);
   });
   it('posts the RPC envelope to the server and returns its result', async () => {

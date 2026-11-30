@@ -16,7 +16,7 @@ vi.mock('svelte', async () => {
 
 vi.mock('$lib/api.js', () =>
   rpcBackedApiMock(rpcMock, {
-    updateCronJob: (params) => rpcMock('cron.update', params),
+    updateCronJob: (params) => rpcMock('automation.update', params),
   }),
 );
 
@@ -94,7 +94,7 @@ function weeklyStandup() {
   });
 }
 
-// An Agent job of `evt-1` as `cron.list` returns it.
+// An Agent job of `evt-1` as `automation.list` returns it.
 function eventJob(overrides = {}) {
   return {
     id: 'cron-1',
@@ -141,7 +141,7 @@ function serveWindow(window, jobs = []) {
     if (method === 'calendar.window') {
       return Promise.resolve(window);
     }
-    if (method === 'cron.list') {
+    if (method === 'automation.list') {
       return Promise.resolve({ jobs, system_timezone: window.system_timezone });
     }
     if (method === 'agent.list') {
@@ -703,7 +703,7 @@ describe('CalendarView', () => {
       const backend = rpcMock.getMockImplementation();
       let refuse = true;
       rpcMock.mockImplementation((method, params) => {
-        if (method === 'cron.update') {
+        if (method === 'automation.update') {
           return refuse
             ? Promise.reject(new Error('test-job-write-refused'))
             : Promise.resolve({});
@@ -728,7 +728,7 @@ describe('CalendarView', () => {
         flushSync();
       };
       close();
-      await waitForCondition(() => rpcCalls('cron.update').length === 1);
+      await waitForCondition(() => rpcCalls('automation.update').length === 1);
       await waitForCondition(() =>
         document.body.textContent.includes('test-job-write-refused'),
       );
@@ -740,7 +740,7 @@ describe('CalendarView', () => {
       await waitForCondition(
         () => document.getElementById('calendar-job-prompt') === null,
       );
-      expect(rpcCalls('cron.update')).toHaveLength(2);
+      expect(rpcCalls('automation.update')).toHaveLength(2);
       // The event's card stays open below the closed job dialog.
       expect(document.querySelector('.calendar-event-card')).not.toBeNull();
     });

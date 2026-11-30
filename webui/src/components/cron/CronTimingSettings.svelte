@@ -1,4 +1,6 @@
 <script>
+  import { getCalendarWindow } from '$lib/api.js';
+  import Banner from '../ui/Banner.svelte';
   import { t } from '$lib/i18n.js';
   import {
     EVENT_TIME_UNIT_MINUTES,
@@ -10,6 +12,7 @@
   import {
     emailMailsText,
     frequencyOptions,
+    triggerOptions,
     intervalUnitOptions,
     weekdayOptions,
     eventTimeLabel,
@@ -53,6 +56,39 @@
       editor.updateFormField('email_channel_id', emailChannelOptions[0].value);
     }
   }
+  let events = $state([]);
+  let eventError = $state('');
+  $effect(() => {
+    if (!editor.isEventSchedule) return;
+    let active = true;
+    eventError = '';
+    // The response includes every event definition even for a short occurrence window.
+    const now = Date.now();
+    getCalendarWindow({
+      from: new Date(now).toISOString(),
+      to: new Date(now + 60000).toISOString(),
+    })
+      .then((result) => {
+        if (active) events = result.events ?? [];
+      })
+      .catch((error) => {
+        if (active) eventError = error.message;
+      });
+    return () => {
+      active = false;
+    };
+  });
+  let eventOptions = $derived.by(() => {
+    const options = events.map((event) => ({
+      value: event.id,
+      label: event.title,
+    }));
+    const id = editor.formValues.event_id;
+    if (id && !options.some((option) => option.value === id))
+      options.push({ value: id, label: editor.formValues.event_title || id });
+    return options;
+  });
+  const triggers = triggerOptions();
   const scheduleFrequencies = frequencyOptions();
   const intervalUnits = intervalUnitOptions();
   const weekdays = weekdayOptions();
@@ -95,13 +131,61 @@
       {t('cron.sections.timing')}
     </h3>
   </header>
-  <p class="s-section__desc">
-    {editor.isEventSchedule
-      ? t('cron.sections.timingEventSubtitle')
-      : t('cron.sections.timingSubtitle')}
-  </p>
   <div class="s-section__body">
     <div class="s-group">
+      <div class="s-row">
+        <div class="s-row-info">
+          <label class="s-row-label" for="cron-job-frequency">
+            {t('cron.form.frequency')}
+          </label>
+        </div>
+        <div class="s-row-control">
+          <Dropdown
+            id="cron-job-frequency"
+            value={editor.formValues.schedule_type}
+            options={triggers}
+            ariaLabel={t('cron.form.frequency')}
+            disabled={editor.isCreating && editor.submittingForm}
+            triggerClass="cron-dropdown"
+            listClass="cron-dropdown-list"
+            onValueChange={(kind) =>
+              chooseFrequency(kind === 'cron' ? CRON_FREQUENCY_DAILY : kind)}
+          />
+        </div>
+      </div>
+
+      {#if editor.isCronSchedule}
+        <div class="s-row">
+          <div class="s-row-info">
+            <label for="cron-job-recurrence" class="s-row-label"
+              >{t('automation.recurrence')}</label
+            >
+            {#if editor.showsGeneratedExpression}
+              <div class="s-row-desc cron-schedule-preview">
+                <span>{editor.scheduleDescription}</span>
+                <code
+                  class="cron-schedule-preview__code"
+                  aria-label={t('cron.form.cronExpression')}
+                  >{editor.formValues.cron_expression}</code
+                >
+              </div>
+            {/if}
+          </div>
+          <div class="s-row-control">
+            <Dropdown
+              id="cron-job-recurrence"
+              value={editor.formValues.frequency}
+              options={scheduleFrequencies}
+              ariaLabel={t('automation.recurrence')}
+              disabled={editor.isCreating && editor.submittingForm}
+              triggerClass="cron-dropdown"
+              listClass="cron-dropdown-list"
+              onValueChange={chooseFrequency}
+            />
+          </div>
+        </div>
+      {/if}
+
       {#if editor.isEventSchedule}
         <div class="s-row">
           <div class="s-row-info">
@@ -111,10 +195,21 @@
             </div>
           </div>
           <div class="s-row-control">
-            <span class="cron-event-title" data-testid="cron-event-title"
-              >{editor.formValues.event_title ||
-                editor.formValues.event_id}</span
-            >
+            <Dropdown
+              id="cron-job-event"
+              value={editor.formValues.event_id}
+              options={eventOptions}
+              ariaLabel={t('cron.form.event')}
+              disabled={editor.submittingForm}
+              placeholder={t('automation.chooseEvent')}
+              onValueChange={(event_id) =>
+                editor.updateSchedule({
+                  event_id,
+                  event_title:
+                    events.find((event) => event.id === event_id)?.title ?? '',
+                })}
+            />
+            {#if eventError}<Banner variant="error">{eventError}</Banner>{/if}
           </div>
         </div>
         <div class="s-row">
@@ -189,37 +284,24 @@
           </div>
         {/if}
       {:else}
-        <div class="s-row">
-          <div class="s-row-info">
-            <label class="s-row-label" for="cron-job-frequency">
-              {t('cron.form.frequency')}
-            </label>
-            {#if editor.showsGeneratedExpression}
-              <div class="s-row-desc cron-schedule-preview">
-                <span>{editor.scheduleDescription}</span>
-                <code
-                  class="cron-schedule-preview__code"
-                  aria-label={t('cron.form.cronExpression')}
-                  >{editor.formValues.cron_expression}</code
-                >
-              </div>
-            {/if}
-          </div>
-          <div class="s-row-control">
+        {#if editor.isStartupSchedule}
+          <div class="s-row">
+            <label class="s-row-label" for="cron-startup-mode"
+              >{t('automation.startupMode')}</label
+            >
             <Dropdown
-              id="cron-job-frequency"
-              value={editor.formValues.frequency}
-              options={scheduleFrequencies}
-              ariaLabel={t('cron.form.frequency')}
-              disabled={editor.isCreating && editor.submittingForm}
-              triggerClass="cron-dropdown"
-              listClass="cron-dropdown-list"
-              onValueChange={chooseFrequency}
+              id="cron-startup-mode"
+              value={editor.formValues.startup_mode}
+              ariaLabel={t('automation.startupMode')}
+              options={[
+                { value: 'once', label: t('automation.nextStart') },
+                { value: 'always', label: t('automation.everyStart') },
+              ]}
+              onValueChange={(value) =>
+                editor.updateFormField('startup_mode', value)}
             />
           </div>
-        </div>
-
-        {#if editor.isEmailSchedule}
+        {:else if editor.isEmailSchedule}
           <div class="s-row">
             <div class="s-row-info">
               <label class="s-row-label" for="cron-job-email-channel">
@@ -504,27 +586,6 @@
             </div>
           {/if}
         {/if}
-      {/if}
-      {#if !editor.isOnceSchedule && !editor.isEventSchedule}
-        <div class="s-row s-row--compact">
-          <div class="s-row-info">
-            <label class="s-row-label" for="cron-job-repeat">
-              {t('cron.form.repeat')}
-            </label>
-          </div>
-          <div class="s-row-control s-row-control--number">
-            <TextField
-              id="cron-job-repeat"
-              type="number"
-              min="1"
-              step="1"
-              value={editor.formValues.repeat}
-              placeholder={t('cron.form.repeatPlaceholder')}
-              disabled={editor.isCreating && editor.submittingForm}
-              onInput={(next) => editor.updateFormField('repeat', next)}
-            />
-          </div>
-        </div>
       {/if}
     </div>
   </div>

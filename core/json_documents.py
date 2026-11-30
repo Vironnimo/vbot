@@ -77,8 +77,6 @@ DURABLE_DOCUMENTS: Mapping[str, str] = MappingProxyType(
         "project": "projects/*/project.json",
         "project_order": "projects/order.json",
         "cron_jobs": "cron/jobs.json",
-        "direct_inputs": "automation/inputs.json",
-        "bootstrap_jobs": "bootstrap/jobs.json",
         "calendar_events": "calendar/events.json",
         "skill_policy": "skills/policy.json",
         "terminal_launch_history": "terminals/launch-history.json",
@@ -116,9 +114,14 @@ DOCUMENTS_OUTSIDE_SNAPSHOTS: frozenset[str] = frozenset(
 #: The JSON document set of a data snapshot: every other durable document.
 SNAPSHOT_DOCUMENTS: Mapping[str, str] = MappingProxyType(
     {
-        kind: pattern
-        for kind, pattern in DURABLE_DOCUMENTS.items()
-        if kind not in DOCUMENTS_OUTSIDE_SNAPSHOTS
+        **{
+            kind: pattern
+            for kind, pattern in DURABLE_DOCUMENTS.items()
+            if kind not in DOCUMENTS_OUTSIDE_SNAPSHOTS
+        },
+        # Earlier snapshots and the converter's pre-change snapshot include both source files.
+        "direct_inputs": "automation/inputs.json",
+        "bootstrap_jobs": "bootstrap/jobs.json",
     }
 )
 _SNAPSHOT_PATTERNS: tuple[tuple[str, ...], ...] = tuple(
@@ -331,6 +334,7 @@ def validate_collection_root(
     shape: JsonShape,
     collection: str,
     label: str = "field",
+    older_hint: str = "convert the file first",
 ) -> list[Any] | None:
     """Check the root of a document that holds a named array of entries.
 
@@ -344,7 +348,7 @@ def validate_collection_root(
             error_diagnostic("$", f"Expected a JSON object, got {type(data).__name__}")
         )
         return None
-    if not validate_format_version(diagnostics, data, version):
+    if not validate_format_version(diagnostics, data, version, older_hint=older_hint):
         return None
     warn_unknown_keys(diagnostics, "$", data, shape.fields, label)
     entries_path = child_path("$", collection)
