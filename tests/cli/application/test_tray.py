@@ -319,6 +319,18 @@ def test_a_failed_check_for_updates_becomes_the_last_error():
             "Desktop Client",
             id="client",
         ),
+        pytest.param(
+            TrayState("running", "server", approvals=(("coder", "s1"), ("coder", "s2"))),
+            "approvals:2",
+            "Server running",
+            id="approvals",
+        ),
+        pytest.param(
+            TrayState("stopped", "server", approvals=(("coder", "s1"),)),
+            "stopped",
+            "Server stopped",
+            id="approvals-under-server-state",
+        ),
     ],
 )
 def test_icon_and_tooltip_show_the_application_state(state: TrayState, icon: str, status: str):
@@ -330,6 +342,8 @@ def test_icon_and_tooltip_show_the_application_state(state: TrayState, icon: str
     assert presentation.tooltip.startswith("vBot 0.5.0")
     assert status in presentation.tooltip
     assert status in presentation.status.headline
+    if state.approvals:
+        assert f"{len(state.approvals)} approval" in presentation.tooltip
 
 
 def test_status_window_lists_details_activity_and_recovery_actions():
@@ -376,6 +390,11 @@ def test_status_window_lists_details_activity_and_recovery_actions():
         pytest.param(TrayState("running", "server-desktop"), "open_desktop", id="desktop"),
         pytest.param(TrayState("running", "server"), "open_browser", id="browser"),
         pytest.param(TrayState("stopped", "server"), "status", id="status"),
+        pytest.param(
+            TrayState("running", "server-desktop", approvals=(("coder", "s1"), ("coder", "s2"))),
+            "open_session:coder:s1",
+            id="oldest-approval",
+        ),
     ],
 )
 def test_left_click_runs_the_primary_action(state: TrayState, expected: str):
@@ -960,7 +979,7 @@ def test_windows_tray_is_interacting_while_its_menu_toast_or_status_window_shows
     status.hwnd = 0
 
 
-@pytest.mark.parametrize("state", ["stopped", "busy", "error"])
+@pytest.mark.parametrize("state", ["stopped", "busy", "error", "approvals:3", "approvals:12"])
 def test_windows_icon_badges_the_state_and_keeps_the_normal_logo(state: str):
     if sys.platform != "win32":
         pytest.skip("native Windows tray")

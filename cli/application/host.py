@@ -173,6 +173,7 @@ class ApplicationFacade:
             if self._server_exit is not None
             else None,
             recovery_report=str(self._recovery_report) if self._recovery_report else "",
+            approvals=self._notifier.open_approvals() if self._notifier is not None else (),
         )
         # A failed status read must leave an accepted request for the next poll.
         self._server_request = None

@@ -81,6 +81,8 @@ class TrayState:
     ``available_update`` names the newer version the update channel publishes,
     empty when none is known. ``recovery_report`` is the path of the report a
     failed start of this tray wrote, empty when its last start succeeded.
+    ``approvals`` holds the root Session ``(agent, session_id)`` of each approval
+    request waiting for the user, oldest first.
     """
 
     server_state: str
@@ -99,6 +101,7 @@ class TrayState:
     available_update: str = ""
     crashed_server: CrashedServer | None = None
     recovery_report: str = ""
+    approvals: tuple[tuple[str, str], ...] = ()
 
 
 class TraySink(Protocol):
@@ -308,8 +311,13 @@ class TrayController:
         title, status, _failed = self._status_line(state)
         separator = TrayMenuItem("", enabled=False, separator=True)
         items: list[TrayMenuItem] = [TrayMenuItem(f"{title}\n{status}", enabled=False), separator]
+        if state.approvals:
+            # A left click opens the oldest request until every request is answered.
+            items.append(
+                TrayMenuItem(_approvals_label(len(state.approvals)), "open_approval", default=True)
+            )
         if state.install_shape in _DESKTOP_SHAPES:
-            items.append(TrayMenuItem("Open Desktop", "open_desktop", default=True))
+            items.append(TrayMenuItem("Open Desktop", "open_desktop", default=not state.approvals))
         if state.install_shape in _SERVER_SHAPES:
             lifecycle = not update_active
             if server == "running":
@@ -318,7 +326,8 @@ class TrayController:
                         TrayMenuItem(
                             "Open in browser",
                             "open_browser",
-                            default=state.install_shape not in _DESKTOP_SHAPES,
+                            default=state.install_shape not in _DESKTOP_SHAPES
+                            and not state.approvals,
                         ),
                         separator,
                         TrayMenuItem("Restart server", "restart_server", enabled=lifecycle),
@@ -385,6 +394,8 @@ class TrayController:
             icon = "busy"
         elif state.install_shape in _SERVER_SHAPES and server == "stopped":
             icon = "stopped"
+        elif state.approvals:
+            icon = f"approvals:{len(state.approvals)}"
         else:
             icon = "normal"
         with self._state_lock:
@@ -413,7 +424,10 @@ class TrayController:
                 "Server running", f"Server running since {local_time(state.running_since)}", 1
             )
         status = TrayStatus(title, headline, failed, rows, state.activity, buttons)
-        return TrayPresentation(icon, f"{title} — {line}"[:127], menu, status)
+        tooltip = f"{title} — {line}"
+        if state.approvals:
+            tooltip = f"{title} — {_approvals_label(len(state.approvals))} · {line}"
+        return TrayPresentation(icon, tooltip[:127], menu, status)
 
     def invoke(self, action: str) -> None:
         """Queue one enabled facade action; native callbacks return immediately."""
@@ -426,6 +440,12 @@ class TrayController:
         if action == "show_status":
             if self._view is not None:
                 self._view.show_status()
+            return
+        if action == "open_approval":
+            state = self._current_state()
+            if state is not None and state.approvals:
+                agent, session = state.approvals[0]
+                self._queue("open_session", lambda: self._actions.open_session(agent, session))
             return
         if action in _OPEN_ACTIONS:
             callback = getattr(self._actions, action)
@@ -700,3 +720,7 @@ def run_tray(actions: TrayActions, icon_path: Path, *, start_server: bool = Fals
     finally:
         actions.unwatch()
         controller.close()
+
+
+def _approvals_label(count: int) -> str:
+    return "1 approval waiting" if count == 1 else f"{count} approvals waiting"

@@ -82,6 +82,8 @@ class Toast:
 
 
 class ToastSink(Protocol):
+    def changed(self) -> None: ...
+
     def show(self, toast: Toast) -> None: ...
 
     def dismiss(self, key: str) -> None: ...
@@ -156,7 +158,11 @@ class Notifier:
         self._busy: dict[SessionKey, str] = {}
         self._held: dict[SessionKey, _HeldRun] = {}
         self._approval_revision = -1
+        # Pending requests by ``approval:<id>`` and the requests a server restart
+        # dropped unanswered by ``unanswered:<id>``, each keyed by its toast.
         self._approval_requests: dict[str, dict[str, Any]] = {}
+        # The root Session of each pending request, oldest first, for the tray.
+        self._open_approvals: tuple[tuple[str, str], ...] = ()
         self._armed = False
         self._expect_stop = False
         self._server_toast = False
@@ -363,13 +369,21 @@ class Notifier:
             Toast(AVAILABILITY_TOAST_KEY, "update_available", "vBot is up to date", body)
         )
 
+    def open_approvals(self) -> tuple[tuple[str, str], ...]:
+        """Return the root Session ``(agent, session_id)`` of each pending request, oldest first."""
+
+        with self._lock:
+            return self._open_approvals
+
     # Internals.
 
     def _connection_ready(self, hello: dict[str, Any]) -> None:
         """Start over from the hello's activity: a Session it does not list is idle."""
 
         self._approval_revision = -1
-        self._approvals_changed(hello.get("permissions_approvals", {"revision": 0, "requests": []}))
+        self._approvals_changed(
+            hello.get("permissions_approvals", {"revision": 0, "requests": [], "unanswered": []})
+        )
 
         if hello.get("replay_status") == "resumed":
             # The replay that follows brings every change since the last event
@@ -386,27 +400,33 @@ class Notifier:
             self._release(session, None)
 
     def _approvals_changed(self, snapshot: dict[str, Any]) -> None:
-        """Notify once per pending request and retire it with the authoritative snapshot."""
+        """Notify once per request and retire it with the authoritative snapshot.
+
+        A pending request's toast asks for an answer; a request the server's
+        restart dropped unanswered gets one toast saying so, until its Run is read.
+        """
         if not isinstance(snapshot, dict):
             return
         revision, rows = snapshot.get("revision"), snapshot.get("requests")
+        dropped = snapshot.get("unanswered", [])
         if (
             not isinstance(revision, int)
             or revision <= self._approval_revision
             or not isinstance(rows, list)
+            or not isinstance(dropped, list)
         ):
             return
         self._approval_revision = revision
         requests = {
-            row["id"]: row
-            for row in rows
+            f"{prefix}:{row['id']}": row
+            for prefix, group in (("approval", rows), ("unanswered", dropped))
+            for row in group
             if isinstance(row, dict)
             and isinstance(row.get("id"), str)
             and row.get("agent_id")
             and row.get("session_id")
         }
-        for request_id in self._approval_requests.keys() - requests.keys():
-            key = f"approval:{request_id}"
+        for key in self._approval_requests.keys() - requests.keys():
             task = self._pending.pop(key, None)
             if task is not None:
                 task.cancel()
@@ -414,26 +434,31 @@ class Notifier:
         previous = self._approval_requests
         # Preserve object identity while a delivery waits for its RPCs.
         self._approval_requests = {key: previous.get(key, row) for key, row in requests.items()}
-        for request_id in requests.keys() - previous.keys():
-            key = f"approval:{request_id}"
+        for key in requests.keys() - previous.keys():
             task = asyncio.get_running_loop().create_task(
-                self._deliver_approval(self._approval_requests[request_id]), name=key
+                self._deliver_approval(key, self._approval_requests[key]), name=key
             )
             self._pending[key] = task
             task.add_done_callback(lambda done: self._pending.pop(done.get_name(), None))
             self._track(task)
+        open_approvals = tuple(
+            _approval_root(row) for key, row in requests.items() if key.startswith("approval:")
+        )
+        with self._lock:
+            changed, self._open_approvals = self._open_approvals != open_approvals, open_approvals
+        if changed:
+            self._sink.changed()
 
-    async def _deliver_approval(self, request: dict[str, Any]) -> None:
+    async def _deliver_approval(self, key: str, request: dict[str, Any]) -> None:
         ancestors = request.get("ancestors")
-        root = ancestors[-1] if isinstance(ancestors, list) and ancestors else request
-        project_id, agent_id, session_id = _session_key(root)
-        address = f"{agent_id}@{project_id}" if project_id else agent_id
+        address, session_id = _approval_root(request)
+        agent_id = address.partition("@")[0]
         _, session, agent = await asyncio.gather(
             self._refresh_settings(),
             self._rpc("session.get", {"agent_id": address, "session_id": session_id}),
-            self._rpc("agent.get", {"id": agent_id}) if not project_id else _none(),
+            self._rpc("agent.get", {"id": agent_id}) if "@" not in address else _none(),
         )
-        if self._approval_requests.get(request["id"]) is not request:
+        if self._approval_requests.get(key) is not request:
             return
         with self._lock:
             if not self._enabled.get("approval_required", True):
@@ -445,16 +470,21 @@ class Notifier:
             if isinstance(row, dict)
             else ""
         )
-        detail = (
-            f"Sub-Agent {request['agent_id']} needs your approval to continue."
-            if ancestors
-            else "A Tool call needs your approval to continue."
-        )
+        if key.startswith("unanswered:"):
+            heading = f"{name}: approval not answered"
+            detail = "vBot restarted while a Run waited for your approval; the Run was stopped."
+        else:
+            heading = f"{name} needs your approval"
+            detail = (
+                f"Sub-Agent {request['agent_id']} needs your approval to continue."
+                if ancestors
+                else "A Tool call needs your approval to continue."
+            )
         self._sink.show(
             Toast(
-                f"approval:{request['id']}",
+                key,
                 "approval_required",
-                f"{name} needs your approval",
+                heading,
                 f"{title or 'New Session'}\n{detail}"[:_TOAST_BODY_MAX_CHARS],
                 session=(address, session_id),
             )
@@ -642,6 +672,18 @@ def _run_body(
     if finished_ms is not None:
         return f"{session_title}\nFinished after {duration_text(finished_ms)}"
     return session_title
+
+
+def _approval_root(request: dict[str, Any]) -> tuple[str, str]:
+    """Return the ``(agent address, session_id)`` of the Session a request belongs to.
+
+    A Sub-Agent's request belongs to the root Session of its spawn chain.
+    """
+
+    ancestors = request.get("ancestors")
+    root = ancestors[-1] if isinstance(ancestors, list) and ancestors else request
+    project_id, agent_id, session_id = _session_key(root)
+    return (f"{agent_id}@{project_id}" if project_id else agent_id), session_id
 
 
 def _session_key(payload: dict[str, Any]) -> SessionKey:
