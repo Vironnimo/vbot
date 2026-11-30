@@ -103,6 +103,7 @@ class AccessorInputs:
         agent_overrides: AgentOverrides | None = None,
         run_overrides: AgentOverrides | None = None,
         input_source_id: str | None = None,
+        automation_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
         ssh_directory: SshDirectory | None = None,
         ephemeral: bool = False,
@@ -144,6 +145,7 @@ class AccessorInputs:
                     agent_overrides=agent_overrides,
                     run_overrides=run_overrides,
                     input_source_id=input_source_id,
+                    automation_id=automation_id,
                     working_project_id=working_project_id,
                     ephemeral=ephemeral,
                     ssh_directory=ssh_directory,
@@ -175,6 +177,7 @@ class AccessorInputs:
         agent_overrides: AgentOverrides | None,
         run_overrides: AgentOverrides | None,
         input_source_id: str | None,
+        automation_id: str | None,
         working_project_id: WorkingProjectChoice,
         ssh_directory: SshDirectory | None,
         ephemeral: bool,
@@ -284,7 +287,11 @@ class AccessorInputs:
             if expected_working_project_id is not None and working != expected_working_project_id:
                 raise ChatError("The receiving Session is not in the same Working Project.")
             run_kind = (
-                RunKind.SESSION_MESSAGE if sender and sender.kind == "session" else RunKind.USER
+                RunKind.CRON
+                if automation_id
+                else RunKind.SESSION_MESSAGE
+                if sender and sender.kind == "session"
+                else RunKind.USER
             )
             _reject_live_input(agent, run_kind)
             await _CHAT_TRANSFORM_WORKERS.run(validate_run_model, deps, agent)
@@ -336,6 +343,7 @@ class AccessorInputs:
                 context_note = replace(context_note, content=masker.mask(context_note.content))
             request = _RunRequest(
                 content=content,
+                automation_id=automation_id,
                 extension_app_chat=app_chat_binding is not None,
                 sender=sender,
                 input_origin=input_origin,
@@ -376,6 +384,8 @@ class AccessorInputs:
                     steering=request.session_message,
                     admission=RunAdmission(
                         run_kind=run_kind,
+                        schedule_id=automation_id,
+                        contributes_to_agent_activity=automation_id is None,
                         working_project_id=working,
                         expected_session_generation_id=session.generation_id,
                         accessor_input_id=input_id,
@@ -435,7 +445,11 @@ class AccessorInputs:
                         steerable=request.supports_steering,
                         steering=bool(record.payload.get("steering")),
                         admission=RunAdmission(
-                            run_kind=RunKind.SESSION_MESSAGE
+                            schedule_id=request.automation_id,
+                            contributes_to_agent_activity=request.automation_id is None,
+                            run_kind=RunKind.CRON
+                            if request.automation_id
+                            else RunKind.SESSION_MESSAGE
                             if request.session_message
                             else RunKind.USER,
                             working_project_id=record.payload.get("working_project_id"),
@@ -597,6 +611,7 @@ def _payload(request: _RunRequest, working_project_id: str | None) -> dict[str, 
     note = request.context_note
     return {
         "format_version": 1,
+        **({"automation_id": request.automation_id} if request.automation_id else {}),
         "allow_ssh": request.allow_ssh,
         "ssh_target": request.ssh_target.to_dict() if request.ssh_target else None,
         "message": ChatMessage.user(
@@ -649,6 +664,7 @@ def _request(record: AccessorInputRecord) -> _RunRequest:
         raise ChatError("accepted input has an invalid app view Note")
     return _RunRequest(
         content=message.content,
+        automation_id=payload.get("automation_id"),
         # Older Task input receipts could record an unrestricted caller. A program
         # may resume remote work only with an explicitly captured directory.
         allow_ssh=payload.get("allow_ssh") is True

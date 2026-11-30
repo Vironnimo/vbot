@@ -397,7 +397,7 @@ async def test_calendar_and_cron_services_share_real_scheduling_and_event_owners
             )
         )["event"]
         created = await services.execute(
-            "cron.create",
+            "automation.create",
             {
                 "agent_id": "coder",
                 "prompt": "Review release",
@@ -412,7 +412,7 @@ async def test_calendar_and_cron_services_share_real_scheduling_and_event_owners
         assert [item["job_id"] for item in window["cron"]] == [job_id]
         deleted = await services.execute("calendar.delete", {"id": event["id"]})
         assert [item["id"] for item in deleted["cron_jobs"]] == [job_id]
-        assert (await services.query("cron.list"))["jobs"] == []
+        assert (await services.query("automation.list"))["jobs"] == []
     finally:
         close()
         cron.stop()

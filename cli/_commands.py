@@ -432,16 +432,10 @@ def run(
         print_management_command_result(result)
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
 
-    if args.area == "cron":
-        from cli._dispatch_operations import dispatch_cron_command
+    if args.area == "automation":
+        from cli._dispatch_operations import dispatch_automation_command
 
-        result = dispatch_cron_command(args, instance)
-        print_management_command_result(result)
-        return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
-    if args.area == "bootstrap":
-        from cli._dispatch_operations import dispatch_bootstrap_command
-
-        result = dispatch_bootstrap_command(args, instance)
+        result = dispatch_automation_command(args, instance)
         print_management_command_result(result)
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
     if args.area == "devices":

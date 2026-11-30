@@ -45,7 +45,7 @@ def _job_service(jobs: list[SimpleNamespace]) -> SimpleNamespace:
         return retarget_agent(job_id, agent_id)
 
     return SimpleNamespace(
-        list_jobs=lambda: jobs,
+        reference_jobs=lambda: jobs,
         retarget_agent=retarget_agent,
         retarget_agent_async=retarget_agent_async,
         retarget_notifications=lambda _agent_id, _new_agent_id: (),
@@ -106,8 +106,8 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
         SimpleNamespace(id="project", agent_id="coder", project_id="vbot", status="active"),
     ]
     state.runtime.cron_service = _job_service(cron_jobs)
-    state.runtime.bootstrap_service = _job_service(
-        [SimpleNamespace(id="boot-job", agent_id="coder", project_id=None, status="paused")]
+    cron_jobs.append(
+        SimpleNamespace(id="boot-job", agent_id="coder", project_id=None, status="paused")
     )
 
     try:
@@ -120,12 +120,11 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
         "old_id": "coder",
         "new_id": "researcher",
         "channels_updated": ["telegram"],
-        "cron_jobs_updated": ["cron-job"],
-        "bootstrap_jobs_updated": ["boot-job"],
+        "automations_updated": ["cron-job", "boot-job"],
         "agent_policies_updated": ["manager", "researcher"],
         "session_links_updated": 1,
     }
-    assert [job.agent_id for job in cron_jobs] == ["researcher", "coder", "coder"]
+    assert [job.agent_id for job in cron_jobs] == ["researcher", "coder", "coder", "researcher"]
     assert state.runtime.skill_policy.load().shared == {
         "researcher": {"deploy": frozenset({"manager"})}
     }
@@ -271,11 +270,13 @@ async def test_a_refused_agent_rename_leaves_every_agent_in_place(
             id="channel",
         ),
         # A bare cron job (no Project) targets the identity Agent.
-        pytest.param(_listed_job("cron_service"), "agent_in_use", "cron:job-coder", id="cron"),
         pytest.param(
-            _listed_job("bootstrap_service", id="boot-coder"),
+            _listed_job("cron_service"), "agent_in_use", "automation:job-coder", id="cron"
+        ),
+        pytest.param(
+            _listed_job("cron_service", id="boot-coder"),
             "agent_in_use",
-            "bootstrap:boot-coder",
+            "automation:boot-coder",
             id="bootstrap",
         ),
     ],

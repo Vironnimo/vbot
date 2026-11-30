@@ -612,9 +612,7 @@ def _pinned_session_refusal(references: Sequence[AutomationReference]) -> str:
 
 
 def _reference_phrase(reference: AutomationReference) -> str:
-    if reference.kind == "cron":
-        return f'the Cron job "{reference.name}"'
-    return f'the Bootstrap job "{reference.name}"'
+    return f'the automation "{reference.name}"'
 
 
 def _session_move_block_reason(metadata: Mapping[str, object]) -> str | None:

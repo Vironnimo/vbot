@@ -11,7 +11,6 @@ from typing import Any, cast
 
 from core.automation import LearningError
 from core.automation.cron import CronServiceError
-from core.automation.inputs import DirectInputError
 from core.chat import (
     latest_session_context_usage,
 )
@@ -740,12 +739,14 @@ def _name_automations(state: Any, messages: list[JsonObject]) -> None:
         if automation is None:
             continue
         try:
-            automation["name"] = (
-                state.runtime.cron_service.get_job(automation["id"]).name
-                if automation["kind"] == "schedule"
-                else state.runtime.direct_inputs.get(automation["id"])["name"]
+            service = state.runtime.cron_service
+            job = (
+                service.tasks.history_job(automation["id"])
+                if automation["kind"] == "task_input"
+                else service.get_job(automation["id"])
             )
-        except CronServiceError, DirectInputError:
+            automation.update(name=job.name, id=job.id)
+        except CronServiceError:
             continue
 
 

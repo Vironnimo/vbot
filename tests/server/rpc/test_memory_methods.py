@@ -9,7 +9,6 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, override
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -131,7 +130,9 @@ async def test_stalled_project_memory_read_leaves_other_owners_available(
     state.runtime.memory = MemoryService(
         history_root=tmp_path / "agents", project_history_root=tmp_path / "projects"
     )
-    state.runtime.direct_inputs = SimpleNamespace(secret=AsyncMock(return_value="test"))
+    state.runtime.cron_service = SimpleNamespace(
+        list_jobs=lambda: [], system_timezone_name=lambda: "UTC"
+    )
     for name in ("slow", "healthy"):
         repo = tmp_path / "repos" / name
         repo.mkdir(parents=True)
@@ -166,7 +167,7 @@ async def test_stalled_project_memory_read_leaves_other_owners_available(
             monkeypatch.setattr(memory_methods, "_directory_identity", captured)
             tasks.append(asyncio.create_task(call(state, "memory.history", project_id="slow")))
             await snapshot.wait()
-            assert (await rpc_result(state, "input.secret", id="independent")) == {"secret": "test"}
+            assert (await rpc_result(state, "automation.list"))["jobs"] == []
             assert (await rpc_result(state, "memory.list", project_id="healthy"))["scopes"] == {
                 "project": []
             }

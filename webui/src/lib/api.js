@@ -357,13 +357,6 @@ export {
   listServerDirectory,
 } from './api/filesystem.js';
 
-export {
-  listTaskInputs,
-  createTaskInput,
-  updateTaskInput,
-  deleteTaskInput,
-  getTaskInputSecret,
-  rotateTaskInputSecret,
-} from './api/automation.js';
+export {} from './api/automation.js';
 
 export { resolvePermissionApproval } from './api/management.js';

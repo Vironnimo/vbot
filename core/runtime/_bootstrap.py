@@ -20,14 +20,12 @@ from core.archive import ArchiveService
 from core.attachments import AttachmentStore
 from core.automation import (
     AutomationReferences,
-    BootstrapService,
     CronService,
     GoalService,
     LearningChanges,
     ReflectionService,
     TriggerService,
 )
-from core.automation.inputs import DirectInputService
 from core.calendar import CalendarService
 from core.channels import ChannelService, ChannelStorage
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, CommandDispatcher
@@ -332,7 +330,10 @@ def bootstrap(runtime: Runtime) -> None:
         if runtime.safe_startup_mode == "verification":
             # Only live Project documents are covered by the update's snapshot.
             # An archive may keep an older document until the user restores it.
+            from core.automation.conversion import convert_automation_documents
+
             convert_project_documents(runtime._storage.data_dir)
+            convert_automation_documents(runtime._storage.data_dir, sessions=runtime._chat_sessions)
         runtime._attachment_store.collect_session_orphans(runtime._chat_sessions)
         runtime._usage_recorder = UsageRecorder(
             canonical_database_path(runtime._storage.data_dir, "model_usage"),
@@ -887,13 +888,6 @@ def bootstrap(runtime: Runtime) -> None:
         # No Run is active yet: goals a previous Runtime left active pause here.
         runtime._goal_service.pause_after_restart()
         runtime._goal_service.install()
-        runtime._bootstrap_service = BootstrapService(
-            runtime._trigger_service,
-            runtime._storage.data_dir,
-            startup_id=runtime._startup_id,
-            agent_resolver=runtime._agent_resolver,
-            sessions=runtime._chat_sessions,
-        )
         runtime._calendar_service = CalendarService(runtime._storage.data_dir, tz=timezone_name)
         # Load before the scheduler and live requests can consult the catalog.
         runtime._calendar_service.list_events()
@@ -905,21 +899,16 @@ def bootstrap(runtime: Runtime) -> None:
             sessions=runtime._chat_sessions,
             tz=timezone_name,
             calendar=runtime._calendar_service,
+            startup_id=runtime._startup_id,
             secret_masker=lambda: runtime.agent_secrets.masker,
         )
         runtime._calendar_service.bind_event_jobs(runtime._cron_service)
-        runtime._direct_inputs = DirectInputService(
-            runtime._storage.data_dir,
-            chat=runtime._chat_loop,
-            sessions=runtime._chat_sessions,
-            resolver=runtime._agent_resolver,
-            secret_store=runtime._storage.secrets,
+        runtime._cron_service.tasks.bind_chat(runtime._chat_loop)
+        runtime._chat_run_manager.add_run_started_callback(runtime._cron_service.tasks.run_started)
+        runtime._chat_run_manager.add_queue_changed_callback(
+            runtime._cron_service.tasks.queue_changed
         )
-        runtime._automation_references = AutomationReferences(
-            bootstrap=runtime._bootstrap_service,
-            cron=runtime._cron_service,
-            inputs=runtime._direct_inputs,
-        )
+        runtime._automation_references = AutomationReferences(cron=runtime._cron_service)
         runtime._librarian_service = _librarian_service(runtime)
         runtime._archive = ArchiveService(_archive_services(runtime))
         runtime._command_dispatcher = CommandDispatcher(

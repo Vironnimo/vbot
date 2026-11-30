@@ -327,12 +327,12 @@ def _cron_job(**fields: Any) -> dict[str, list[Any]]:
 @pytest.mark.parametrize(
     ("jobs", "project_id", "code", "named"),
     [
-        pytest.param(_cron_job(), "vbot", "project_in_use", "cron:job-1", id="cron"),
+        pytest.param(_cron_job(), "vbot", "project_in_use", "automation:job-1", id="cron"),
         pytest.param(
-            {"bootstrap_jobs": [_job(id="boot-1")]},
+            {"cron_jobs": [_job(id="boot-1")]},
             "vbot",
             "project_in_use",
-            "bootstrap:boot-1",
+            "automation:boot-1",
             id="bootstrap",
         ),
         pytest.param({}, "ghost", "project_not_found", "", id="unknown-project"),

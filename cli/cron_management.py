@@ -1,4 +1,4 @@
-"""Cron job management RPC commands for the vBot CLI."""
+"""Automation management RPC commands for the vBot CLI."""
 
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ CRON_UPDATE_FLAGS = (
     "--at",
     "--event",
     "--webhook",
+    "--on-startup",
+    "--task",
+    "--same-session",
+    "--notification-policy",
     "--email",
     "--email-from",
     "--clear-email-from",
@@ -54,21 +58,21 @@ _WEBHOOK_REACH = {
 
 
 def cron_create(instance: ServerInstance, fields: Mapping[str, Any]) -> CommandResult:
-    """Create a cron job via `cron.create` RPC."""
+    """Create an automation via `automation.create` RPC."""
 
-    payload = _rpc_call(instance, "cron.create", dict(fields))
+    payload = _rpc_call(instance, "automation.create", dict(fields))
     if not payload.ok:
         return payload.to_command_result()
     message = _format_job_operation("created", payload.data)
-    if fields.get("schedule_type") == "webhook":
+    if fields.get("schedule_type") in {"webhook", "task"}:
         message += "\n" + _new_webhook_secret(instance, payload.data)
     return CommandResult(ok=True, message=message, instance=instance)
 
 
 def cron_list(instance: ServerInstance) -> CommandResult:
-    """Return formatted cron job list output from `cron.list` RPC."""
+    """Return formatted automation list output from `automation.list` RPC."""
 
-    payload = _rpc_call(instance, "cron.list", {})
+    payload = _rpc_call(instance, "automation.list", {})
     if not payload.ok:
         return payload.to_command_result()
     jobs = payload.data.get("jobs")
@@ -79,7 +83,7 @@ def cron_list(instance: ServerInstance) -> CommandResult:
 
 def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
     """Read the complete saved job, including its prompt and execution state."""
-    payload = _rpc_call(instance, "cron.list", {})
+    payload = _rpc_call(instance, "automation.list", {})
     if not payload.ok:
         return payload.to_command_result()
     jobs = payload.data.get("jobs")
@@ -89,7 +93,7 @@ def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
     if job is None:
         return CommandResult(
             ok=False,
-            message=f"cron job not found: {job_id}; use vbot cron list with the same target",
+            message=f"automation not found: {job_id}; use vbot automation list",
             instance=instance,
         )
     return CommandResult(
@@ -102,12 +106,12 @@ def cron_update(
     job_id: str,
     changes: Mapping[str, Any],
 ) -> CommandResult:
-    """Update a cron job via `cron.update` RPC."""
+    """Update an automation via `automation.update` RPC."""
 
     if not changes:
         return CommandResult(
             ok=False,
-            message=f"no cron fields provided; use one of: {', '.join(CRON_UPDATE_FLAGS)}",
+            message=f"no automation fields provided; use one of: {', '.join(CRON_UPDATE_FLAGS)}",
             instance=instance,
             refused=True,
         )
@@ -122,7 +126,7 @@ def cron_update(
             if stored is None:
                 return CommandResult(
                     ok=False,
-                    message=f"--watch-runs needs a watch, and cron job {job_id} has none; add "
+                    message=f"--watch-runs needs a watch, and automation {job_id} has none; add "
                     "--watch <command-or-url>. Nothing was changed.",
                     instance=instance,
                     refused=True,
@@ -139,17 +143,17 @@ def cron_update(
         if stored_email is None and "channel_id" not in email:
             return CommandResult(
                 ok=False,
-                message=f"--email-from and --email-subject narrow an email job, and cron job "
+                message=f"--email-from and --email-subject narrow an email job, and automation "
                 f"{job_id} runs on no mail; add --email <channel-id>. Nothing was changed.",
                 instance=instance,
                 refused=True,
             )
         changes["email"] = {**(stored_email or {}), **email}
-    payload = _rpc_call(instance, "cron.update", {"id": job_id, **changes})
+    payload = _rpc_call(instance, "automation.update", {"id": job_id, **changes})
     if not payload.ok:
         return payload.to_command_result()
     message = _format_job_operation("updated", payload.data, fallback_id=job_id)
-    if changes.get("schedule_type") == "webhook":
+    if changes.get("schedule_type") in {"webhook", "task"}:
         message += "\n" + _new_webhook_secret(instance, {"id": job_id, **payload.data})
     return CommandResult(ok=True, message=message, instance=instance)
 
@@ -171,19 +175,19 @@ def _stored_field(
 
 
 def cron_delete(instance: ServerInstance, job_id: str) -> CommandResult:
-    """Delete a cron job via `cron.delete` RPC."""
+    """Delete an automation via `automation.delete` RPC."""
 
-    payload = _rpc_call(instance, "cron.delete", {"id": job_id})
+    payload = _rpc_call(instance, "automation.delete", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(ok=True, message=f"deleted cron job {job_id}", instance=instance)
+    return CommandResult(ok=True, message=f"deleted automation {job_id}", instance=instance)
 
 
 def cron_retry_delivery(
     instance: ServerInstance, job_id: str, fields: Mapping[str, Any], *, as_json: bool = False
 ) -> CommandResult:
     """Retry the original snapshots or explicitly repair only their blocked platform bindings."""
-    payload = _rpc_call(instance, "cron.retry_delivery", {"id": job_id, **fields})
+    payload = _rpc_call(instance, "automation.retry_delivery", {"id": job_id, **fields})
     if not payload.ok:
         result = payload.to_command_result()
         if as_json:
@@ -198,11 +202,11 @@ def cron_retry_delivery(
         if "delivery" in fields:
             message = (
                 f"reselected destination for {payload.data.get('rebound_notifications', 0)} "
-                f"blocked notifications of cron job {inline_text(job_id)}\n"
+                f"blocked notifications of automation {inline_text(job_id)}\n"
                 "Note: Other messages and the job's future destination were unchanged."
             )
         else:
-            message = f"requested delivery retry for cron job {inline_text(job_id)}"
+            message = f"requested delivery retry for automation {inline_text(job_id)}"
         progress = payload.data.get("delivery_progress", {})
         message += "\n" + record_fields(
             [
@@ -214,9 +218,9 @@ def cron_retry_delivery(
 
 
 def cron_enable(instance: ServerInstance, job_id: str) -> CommandResult:
-    """Enable a cron job via `cron.enable` RPC."""
+    """Enable an automation via `automation.enable` RPC."""
 
-    payload = _rpc_call(instance, "cron.enable", {"id": job_id})
+    payload = _rpc_call(instance, "automation.enable", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
@@ -227,9 +231,9 @@ def cron_enable(instance: ServerInstance, job_id: str) -> CommandResult:
 
 
 def cron_disable(instance: ServerInstance, job_id: str) -> CommandResult:
-    """Disable a cron job via `cron.disable` RPC."""
+    """Disable an automation via `automation.disable` RPC."""
 
-    payload = _rpc_call(instance, "cron.disable", {"id": job_id})
+    payload = _rpc_call(instance, "automation.disable", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
@@ -240,20 +244,20 @@ def cron_disable(instance: ServerInstance, job_id: str) -> CommandResult:
 
 
 def cron_secret(instance: ServerInstance, job_id: str, *, rotate: bool) -> CommandResult:
-    """Show or replace a webhook job's secret via `cron.webhook_secret` or
-    `cron.rotate_webhook_secret` RPC."""
+    """Show or replace a webhook job's secret via `automation.secret` or
+    `automation.rotate_secret` RPC."""
 
-    method = "cron.rotate_webhook_secret" if rotate else "cron.webhook_secret"
+    method = "automation.rotate_secret" if rotate else "automation.secret"
     payload = _rpc_call(instance, method, {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
     if rotate:
         first = (
-            f"replaced the secret of cron job {job_id}; requests that send the old secret "
+            f"replaced the secret of automation {job_id}; requests that send the old secret "
             "are refused from now on"
         )
     else:
-        first = f"secret of cron job {job_id}"
+        first = f"secret of automation {job_id}"
     return CommandResult(
         ok=True,
         message=f"{first}\n{_format_webhook_secret(job_id, payload.data)}",
@@ -264,11 +268,11 @@ def cron_secret(instance: ServerInstance, job_id: str, *, rotate: bool) -> Comma
 def _new_webhook_secret(instance: ServerInstance, job: Mapping[str, Any]) -> str:
     """The secret lines of a job that just became a webhook job."""
     job_id = _string_or_default(job.get("id"), "?")
-    payload = _rpc_call(instance, "cron.webhook_secret", {"id": job_id})
+    payload = _rpc_call(instance, "automation.secret", {"id": job_id})
     if not payload.ok:
         return (
             f"Note: the job's secret could not be read ({payload.message.rstrip('. ')}); "
-            f"vbot cron secret {job_id} shows it."
+            f"vbot automation secret {job_id} shows it."
         )
     return _format_webhook_secret(job_id, payload.data)
 
@@ -286,10 +290,16 @@ def _format_webhook_secret(job_id: str, data: Mapping[str, Any]) -> str:
         path = _string_or_default(webhook.get("path"), f"/api/hooks/{job_id}")
         lines.append(f"url: {path} on vBot's server address")
     lines.append(f"secret: {secret}")
-    lines.append(
-        f'Send each request as POST to url with the header "Authorization: Bearer {secret}", '
-        "or enter secret as the secret of a GitHub webhook (X-Hub-Signature-256)."
-    )
+    if str(webhook.get("path", "")).startswith("/api/inputs/"):
+        lines.append(
+            'POST JSON containing "prompt" with Authorization: Bearer <secret>. '
+            "GET status_url with the same secret for the result."
+        )
+    else:
+        lines.append(
+            f'Send each request as POST to url with the header "Authorization: Bearer {secret}", '
+            "or enter secret as the secret of a GitHub webhook (X-Hub-Signature-256)."
+        )
     if webhook.get("reach") in {"network", "computer"}:
         lines.append(
             "Note: services on the internet, such as GitHub, cannot reach this URL until the "
@@ -300,9 +310,9 @@ def _format_webhook_secret(job_id: str, data: Mapping[str, Any]) -> str:
 
 def _format_job_rows(jobs: Sequence[object]) -> str:
     if not jobs:
-        return "no cron jobs configured"
+        return "no automations configured"
 
-    lines = ["cron jobs:"]
+    lines = ["automations:"]
     for job in jobs:
         lines.append(_format_job_row(job))
     return "\n".join(lines)
@@ -310,7 +320,7 @@ def _format_job_rows(jobs: Sequence[object]) -> str:
 
 def _format_job_row(job: object) -> str:
     if not isinstance(job, dict):
-        return "- invalid cron job entry"
+        return "- invalid automation entry"
 
     job_id = _string_or_default(job.get("id"), "?")
     name = _string_or_default(job.get("name"), _prompt_preview(job.get("prompt")))
@@ -321,7 +331,9 @@ def _format_job_row(job: object) -> str:
     status = _string_or_default(job.get("status"), "?")
     schedule = _format_schedule(job)
     raw_remaining_runs = job.get("remaining_runs")
-    if isinstance(raw_remaining_runs, int):
+    if job.get("schedule_type") == "startup" and job.get("startup_mode") == "once":
+        remaining_runs = "0" if status == "completed" else "1"
+    elif isinstance(raw_remaining_runs, int):
         remaining_runs = str(raw_remaining_runs)
     else:
         remaining_runs = "1" if job.get("schedule_type") == "once" else "unlimited"
@@ -337,7 +349,7 @@ def _format_job_row(job: object) -> str:
             f" schedule={schedule}",
             f" remaining_runs={remaining_runs}",
             f" next_fire_at={next_fire_at}",
-            f" session={job.get('session_id') or 'new'}",
+            f" session={job.get('session_id') or job.get('session_rule') or 'new'}",
             *_format_execution(job),
             f" delivery={_format_delivery(job.get('delivery'))}",
             f" watch={_format_watch(job.get('watch'))}",
@@ -372,9 +384,9 @@ def _format_execution(job: Mapping[str, Any]) -> list[str]:
 def _format_job_operation(action: str, job: Mapping[str, Any], *, fallback_id: str = "?") -> str:
     job_id = _string_or_default(job.get("id"), fallback_id)
     if set(job) <= {"id", "ok"}:
-        return f"{action} cron job {job_id}"
+        return f"{action} automation {job_id}"
     name = _string_or_default(job.get("name"), _prompt_preview(job.get("prompt")))
-    return f"{action} cron job {name} ({job_id})\n{_format_job_row(job)}"
+    return f"{action} automation {name} ({job_id})\n{_format_job_row(job)}"
 
 
 def _format_schedule(job: Mapping[str, Any]) -> str:
@@ -388,6 +400,10 @@ def _format_schedule(job: Mapping[str, Any]) -> str:
     if schedule_type == "event":
         event_id = _string_or_default(job.get("event_id"), "?")
         return f"event[{event_id} {_string_or_default(job.get('schedule'), '?')}]"
+    if schedule_type == "task":
+        return "task from a program"
+    if schedule_type == "startup":
+        return f"on server start ({job.get('startup_mode')})"
     if schedule_type == "webhook":
         webhook = job.get("webhook")
         address = (webhook.get("url") or webhook.get("path")) if isinstance(webhook, dict) else None

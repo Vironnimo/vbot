@@ -376,7 +376,7 @@ def test_jobs_json_is_created_on_demand(tmp_path: Path) -> None:
     # Assert
     assert jobs == []
     assert jobs_path.exists()
-    assert json.loads(jobs_path.read_text(encoding="utf-8")) == {"format_version": 1, "jobs": []}
+    assert json.loads(jobs_path.read_text(encoding="utf-8")) == {"format_version": 2, "jobs": []}
 
 
 @pytest.mark.asyncio
@@ -426,7 +426,7 @@ async def test_active_job_limit_prevents_unbounded_scheduler_tasks(
 ) -> None:
     service, _trigger_service = make_service(tmp_path)
     monkeypatch.setattr(cron_module, "MAX_ACTIVE_CRON_JOBS", 1)
-    await service.create_job(
+    first = await service.create_job(
         agent_id="agent-one",
         prompt="First",
         schedule_type="cron",
@@ -440,6 +440,19 @@ async def test_active_job_limit_prevents_unbounded_scheduler_tasks(
             schedule_type="cron",
             cron_expression="0 10 * * *",
         )
+
+    monkeypatch.setattr(cron_module, "MAX_STORED_CRON_JOBS", 1)
+    await service.create_job(
+        agent_id="agent-one",
+        name="Continue update",
+        prompt="Continue",
+        schedule_type="startup",
+        startup_mode="once",
+        system_owned=True,
+    )
+    # A converted catalog may already be larger than the shared capacity.
+    monkeypatch.setattr(cron_module, "MAX_ACTIVE_CRON_JOBS", 0)
+    assert (await service.update_job(first.id, name="Changed")).name == "Changed"
 
 
 @pytest.mark.asyncio
@@ -483,7 +496,7 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
     jobs_path.write_text(
         json.dumps(
             {
-                "format_version": 1,
+                "format_version": 2,
                 "jobs": [valid_job, *invalid_jobs, unnamed_job, *invalid_progress, duplicate],
             }
         ),
@@ -525,14 +538,14 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
     [
         pytest.param("{", "Invalid JSON", False, id="malformed"),
         pytest.param(
-            json.dumps({"format_version": 2, "jobs": []}),
+            json.dumps({"format_version": 3, "jobs": []}),
             "written by a newer vBot",
             False,
             id="newer-format",
         ),
         # A file that cannot be checked is not missing: it is never seeded over.
         pytest.param(
-            json.dumps({"format_version": 1, "jobs": []}),
+            json.dumps({"format_version": 2, "jobs": []}),
             "Cannot initialize cron storage",
             True,
             id="access-denied",
@@ -611,7 +624,7 @@ async def test_unknown_fields_are_kept_when_jobs_are_saved(
     jobs_path.write_text(
         json.dumps(
             {
-                "format_version": 1,
+                "format_version": 2,
                 "future_setting": {"kept": True},
                 "jobs": [
                     {
@@ -641,7 +654,7 @@ async def test_unknown_fields_are_kept_when_jobs_are_saved(
     assert [job.id for job in loaded] == ["job-one"]
     assert not hasattr(loaded[0], "timezone")
     persisted = json.loads(jobs_path.read_text(encoding="utf-8"))
-    assert persisted["format_version"] == 1
+    assert persisted["format_version"] == 2
     assert persisted["future_setting"] == {"kept": True}
     assert persisted["jobs"][0]["prompt"] == "Changed schedule"
     assert persisted["jobs"][0]["run_overrides"] == {

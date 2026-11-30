@@ -33,21 +33,48 @@ from server.rpc.validation import (
 )
 
 JsonObject = dict[str, Any]
-CRON_SCHEDULE_TYPES = frozenset(("cron", "interval", "once", "event", "webhook", "email"))
+CRON_SCHEDULE_TYPES = frozenset(
+    ("cron", "interval", "once", "event", "webhook", "email", "task", "startup")
+)
 CRON_JOB_STATUSES = frozenset(("active", "paused"))
-BOOTSTRAP_MODES = frozenset(("once", "always"))
+_OPERATOR_TRIGGERS = {"task", "startup"}
+
+
+def _mutation_actor() -> str:
+    # CronService grants operator approval only to changes attributed to "rpc".
+    if is_extension_service_call():
+        return "extension"
+    principal = current_principal()
+    if principal is None:
+        return "internal_rpc"
+    return "agent_cli" if principal.agent_cli else "rpc"
+
+
+def _require_trigger_authority(schedule_type: str) -> None:
+    if schedule_type in _OPERATOR_TRIGGERS and not is_ssh_operator():
+        raise RpcError(
+            ACCESS_DENIED, "Only the user can configure a program or startup automation."
+        )
+
+
+def _check_existing_job(service: Any, job_id: str) -> None:
+    if not is_ssh_operator():
+        _require_trigger_authority(service.get_job(job_id).schedule_type)
 
 
 async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.create"), "cron.create")
+    _reject_unsupported(params, rpc_request_fields("automation.create"), "automation.create")
 
     # The target rides the outside ``agent@projekt`` address form, parsed once at
     # the edge into a bare ``agent_id`` plus the optional ``project_id`` stored on
     # the job — never an ``@`` string kept in ``agent_id``.
     agent_id, project_id = _required_agent_address(params, "agent_id")
     name = _optional_string(params, "name")
-    prompt = _required_string(params, "prompt")
     schedule_type = _required_string(params, "schedule_type")
+    _require_trigger_authority(schedule_type)
+    if schedule_type == "task" and "prompt" in params:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "The program supplies the prompt.")
+    prompt = "" if schedule_type == "task" else _required_string(params, "prompt")
     if schedule_type not in CRON_SCHEDULE_TYPES:
         options = ", ".join(sorted(CRON_SCHEDULE_TYPES))
         raise RpcError(
@@ -96,7 +123,7 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
             )
         cron_expression = None
         run_at = None
-    elif schedule_type in {"webhook", "email"}:
+    elif schedule_type in {"webhook", "email", "task", "startup"}:
         # Requests to the job's URL, or mails to its email Channel, start its Runs;
         # it keeps no time.
         if schedule_type == "email" and email is None:
@@ -138,7 +165,7 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
                 notification_policy=params.get("notification_policy", "all"),
                 watch=watch,
                 email=email,
-                actor="rpc",
+                actor=_mutation_actor(),
                 allowed_ssh_directory="operator" if is_ssh_operator() else None,
                 **_execution_fields(params, creating=True),
                 **_job_permissions(params),
@@ -150,7 +177,7 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
 
 
 def _cron_list(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.list"), "cron.list")
+    _reject_unsupported(params, rpc_request_fields("automation.list"), "automation.list")
 
     try:
         jobs = state.runtime.cron_service.list_jobs()
@@ -164,7 +191,7 @@ def _cron_list(state: Any, params: JsonObject) -> JsonObject:
 
 
 async def _cron_activity(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.activity"), "cron.activity")
+    _reject_unsupported(params, rpc_request_fields("automation.activity"), "automation.activity")
     try:
         sessions = state.runtime.chat_sessions
         from server.rpc.event_bridge import session_activity_service
@@ -185,7 +212,7 @@ async def _cron_activity(state: Any, params: JsonObject) -> JsonObject:
 
 
 async def _cron_runs(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.runs"), "cron.runs")
+    _reject_unsupported(params, rpc_request_fields("automation.runs"), "automation.runs")
     job_id = _required_string(params, "id")
     before = _optional_positive_integer(params, "before")
     limit = _optional_positive_integer(params, "limit") or 5
@@ -213,31 +240,33 @@ async def _cron_runs(state: Any, params: JsonObject) -> JsonObject:
 
 
 async def _cron_mark_read(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.mark_read"), "cron.mark_read")
+    _reject_unsupported(params, rpc_request_fields("automation.mark_read"), "automation.mark_read")
     job_id = _required_string(params, "id")
     through = _optional_positive_integer(params, "through")
     alert_at = _optional_string(params, "alert_at")
     if through is None and alert_at is None:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "through or alert_at is required")
     try:
-        state.runtime.cron_service.get_job(job_id)
-        sessions = state.runtime.chat_sessions
-        count = (
-            await sessions.run_async(sessions.notifications.mark_schedule_read, job_id, through)
-            if through is not None
-            else 0
-        )
-        if alert_at is not None:
-            await state.runtime.cron_service.acknowledge_alert(
-                job_id, actor="rpc", expected_at=alert_at
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            state.runtime.cron_service.get_job(job_id)
+            sessions = state.runtime.chat_sessions
+            count = (
+                await sessions.run_async(sessions.notifications.mark_schedule_read, job_id, through)
+                if through is not None
+                else 0
             )
-        return {"marked_read": count}
+            if alert_at is not None:
+                await state.runtime.cron_service.acknowledge_alert(
+                    job_id, actor=_mutation_actor(), expected_at=alert_at
+                )
+            return {"marked_read": count}
     except Exception as error:
         raise _map_expected_error(error) from error
 
 
 async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.update"), "cron.update")
+    _reject_unsupported(params, rpc_request_fields("automation.update"), "automation.update")
 
     job_id = _required_string(params, "id")
     updates: JsonObject = {}
@@ -262,6 +291,7 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
                 RPC_ERROR_INVALID_REQUEST,
                 f"params.schedule_type must be one of: {options}",
             )
+        _require_trigger_authority(schedule_type)
         updates["schedule_type"] = schedule_type
     if "cron_expression" in params:
         updates["cron_expression"] = _required_string(params, "cron_expression")
@@ -309,9 +339,10 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
     try:
         # Any update may select another Agent, Project or Session.
         async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
             job = await state.runtime.cron_service.update_job(
                 job_id,
-                actor="rpc",
+                actor=_mutation_actor(),
                 allowed_ssh_directory="operator" if is_ssh_operator() else None,
                 **updates,
             )
@@ -322,13 +353,15 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
 
 async def _cron_webhook_secret(state: Any, params: JsonObject) -> JsonObject:
     """The secret a webhook job's requests prove, with the job's ``webhook``."""
-    _reject_unsupported(params, {"id"}, "cron.webhook_secret")
+    _reject_unsupported(params, {"id"}, "automation.secret")
 
     job_id = _required_string(params, "id")
     cron_service = state.runtime.cron_service
     try:
-        secret = await cron_service.webhook_secret(job_id)
-        job = cron_service.get_job(job_id)
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            secret = await cron_service.webhook_secret(job_id)
+            job = cron_service.get_job(job_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {"secret": secret, "webhook": _webhook_response(cron_service, job)}
@@ -336,81 +369,99 @@ async def _cron_webhook_secret(state: Any, params: JsonObject) -> JsonObject:
 
 async def _cron_rotate_webhook_secret(state: Any, params: JsonObject) -> JsonObject:
     """Replace a webhook job's secret; the old one stops working at once."""
-    _reject_unsupported(params, {"id"}, "cron.rotate_webhook_secret")
+    _reject_unsupported(params, {"id"}, "automation.rotate_secret")
 
     job_id = _required_string(params, "id")
     cron_service = state.runtime.cron_service
     try:
-        secret = await cron_service.rotate_webhook_secret(job_id, actor="rpc")
-        job = cron_service.get_job(job_id)
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            secret = await cron_service.rotate_webhook_secret(job_id, actor=_mutation_actor())
+            job = cron_service.get_job(job_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {"secret": secret, "webhook": _webhook_response(cron_service, job)}
 
 
 async def _cron_delete(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.delete"), "cron.delete")
+    _reject_unsupported(params, rpc_request_fields("automation.delete"), "automation.delete")
 
     job_id = _required_string(params, "id")
     try:
-        await state.runtime.cron_service.delete_job(job_id, actor="rpc")
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            await state.runtime.cron_service.delete_job(job_id, actor=_mutation_actor())
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {"ok": True}
 
 
 async def _cron_enable(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.enable"), "cron.enable")
+    _reject_unsupported(params, rpc_request_fields("automation.enable"), "automation.enable")
 
     job_id = _required_string(params, "id")
     try:
-        job = await state.runtime.cron_service.enable_job(
-            job_id, actor="rpc", allowed_ssh_directory="operator" if is_ssh_operator() else None
-        )
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            job = await state.runtime.cron_service.enable_job(
+                job_id,
+                actor=_mutation_actor(),
+                allowed_ssh_directory="operator" if is_ssh_operator() else None,
+            )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return _cron_job_response(state.runtime.cron_service, job)
 
 
 async def _cron_retry_delivery(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.retry_delivery"), "cron.retry_delivery")
+    _reject_unsupported(
+        params, rpc_request_fields("automation.retry_delivery"), "automation.retry_delivery"
+    )
     job_id = _required_string(params, "id")
     try:
-        service = state.runtime.cron_service
-        delivery = _optional_delivery(params) if "delivery" in params else None
-        if "delivery" in params and (delivery is None or delivery.kind != "chat"):
-            raise RpcError(
-                RPC_ERROR_INVALID_REQUEST, "Select a chat destination for the blocked messages"
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            service = state.runtime.cron_service
+            delivery = _optional_delivery(params) if "delivery" in params else None
+            if "delivery" in params and (delivery is None or delivery.kind != "chat"):
+                raise RpcError(
+                    RPC_ERROR_INVALID_REQUEST, "Select a chat destination for the blocked messages"
+                )
+            rebound = await service.retry_delivery(
+                job_id, **({"delivery": delivery} if delivery else {})
             )
-        rebound = await service.retry_delivery(
-            job_id, **({"delivery": delivery} if delivery else {})
-        )
-        response = _cron_job_response(service, service.get_job(job_id))
-        if delivery is not None:
-            response["rebound_notifications"] = rebound
-        return response
+            response = _cron_job_response(service, service.get_job(job_id))
+            if delivery is not None:
+                response["rebound_notifications"] = rebound
+            return response
     except Exception as error:
         raise _map_expected_error(error) from error
 
 
 async def _cron_acknowledge_alert(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
-        params, rpc_request_fields("cron.acknowledge_alert"), "cron.acknowledge_alert"
+        params, rpc_request_fields("automation.acknowledge_alert"), "automation.acknowledge_alert"
     )
     job_id = _required_string(params, "id")
     try:
-        job = await state.runtime.cron_service.acknowledge_alert(job_id, actor="rpc")
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            job = await state.runtime.cron_service.acknowledge_alert(
+                job_id, actor=_mutation_actor()
+            )
     except Exception as error:
         raise _map_expected_error(error) from error
     return _cron_job_response(state.runtime.cron_service, job)
 
 
 async def _cron_disable(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("cron.disable"), "cron.disable")
+    _reject_unsupported(params, rpc_request_fields("automation.disable"), "automation.disable")
 
     job_id = _required_string(params, "id")
     try:
-        job = await state.runtime.cron_service.disable_job(job_id, actor="rpc")
+        async with _agent_reference_lock(state):
+            _check_existing_job(state.runtime.cron_service, job_id)
+            job = await state.runtime.cron_service.disable_job(job_id, actor=_mutation_actor())
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return _cron_job_response(state.runtime.cron_service, job)
@@ -498,6 +549,8 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
         "event_title": None if event is None else event.title,
         "remaining_runs": job.remaining_runs,
         "session_id": job.session_id,
+        "session_rule": job.session_rule,
+        "startup_mode": job.startup_mode,
         **(
             {"working_project_id": job.working_project_id}
             if job.working_project_id is not AGENT_DEFAULT_PROJECT
@@ -543,6 +596,9 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
 def _execution_fields(params: JsonObject, *, creating: bool) -> JsonObject:
     """Parse execution choices; updates retain a leaf patch for owner-side merging."""
     fields: JsonObject = {}
+    for key in ("session_rule", "startup_mode"):
+        if key in params:
+            fields[key] = _required_string(params, key)
     if "working_project_id" in params:
         fields["working_project_id"] = _optional_working_project(params, None)
     if "run_overrides" in params:
@@ -572,7 +628,7 @@ def _webhook_response(cron_service: Any, job: Any) -> JsonObject | None:
     """``url`` is null while the server address is unknown; ``reach`` names who can call it
     (internet, network or computer); ``waiting`` requests wait for the next Run and
     ``dropped`` ones were dropped unseen since the last Run started."""
-    if job.schedule_type != "webhook":
+    if job.schedule_type not in {"webhook", "task"}:
         return None
     status = cron_service.webhook_status(job)
     if status is None:
@@ -606,155 +662,21 @@ def _email_response(cron_service: Any, job: Any) -> JsonObject | None:
     }
 
 
-async def _bootstrap_create(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(
-        params,
-        rpc_request_fields("bootstrap.create"),
-        "bootstrap.create",
-    )
-    agent_id, project_id = _required_agent_address(params, "agent_id")
-    name = _optional_string(params, "name")
-    prompt = _required_string(params, "prompt")
-    mode = _bootstrap_mode(params)
-    session_id = _optional_string(params, "session_id")
-    try:
-        async with _agent_reference_lock(state):
-            job = state.runtime.bootstrap_service.create_job(
-                agent_id=agent_id,
-                project_id=project_id,
-                name=name,
-                prompt=prompt,
-                mode=mode,
-                session_id=session_id,
-                actor="rpc",
-            )
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
-    return _bootstrap_job_response(job)
-
-
-def _bootstrap_list(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("bootstrap.list"), "bootstrap.list")
-    try:
-        jobs = state.runtime.bootstrap_service.list_jobs()
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
-    return {"jobs": [_bootstrap_job_response(job) for job in jobs]}
-
-
-async def _bootstrap_update(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(
-        params,
-        rpc_request_fields("bootstrap.update"),
-        "bootstrap.update",
-    )
-    job_id = _required_string(params, "id")
-    updates: JsonObject = {}
-    if "agent_id" in params:
-        agent_id, project_id = _required_agent_address(params, "agent_id")
-        updates["agent_id"] = agent_id
-        updates["project_id"] = project_id
-    if "name" in params:
-        updates["name"] = _required_string(params, "name")
-    if "prompt" in params:
-        updates["prompt"] = _required_string(params, "prompt")
-    if "mode" in params:
-        updates["mode"] = _bootstrap_mode(params)
-    if "session_id" in params:
-        updates["session_id"] = _optional_string(params, "session_id")
-    try:
-        # Any update may select another Agent, Project or Session.
-        async with _agent_reference_lock(state):
-            job = state.runtime.bootstrap_service.update_job(job_id, actor="rpc", **updates)
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
-    return _bootstrap_job_response(job)
-
-
-def _bootstrap_delete(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("bootstrap.delete"), "bootstrap.delete")
-    job_id = _required_string(params, "id")
-    try:
-        state.runtime.bootstrap_service.delete_job(job_id, actor="rpc")
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
-    return {"ok": True, "id": job_id}
-
-
-def _bootstrap_enable(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("bootstrap.enable"), "bootstrap.enable")
-    try:
-        return _bootstrap_job_response(
-            state.runtime.bootstrap_service.enable_job(_required_string(params, "id"), actor="rpc")
-        )
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
-
-
-def _bootstrap_disable(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("bootstrap.disable"), "bootstrap.disable")
-    try:
-        return _bootstrap_job_response(
-            state.runtime.bootstrap_service.disable_job(_required_string(params, "id"), actor="rpc")
-        )
-    except Exception as exc:
-        raise _map_expected_error(exc) from exc
-
-
-def _bootstrap_mode(params: JsonObject) -> str:
-    mode = _required_string(params, "mode")
-    if mode not in BOOTSTRAP_MODES:
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            f"params.mode must be one of: {', '.join(sorted(BOOTSTRAP_MODES))}",
-        )
-    return mode
-
-
-def _bootstrap_job_response(job: Any) -> JsonObject:
-    return {
-        "id": job.id,
-        "agent_id": job.agent_id,
-        "project_id": job.project_id,
-        "target": format_agent_address(job.agent_id, job.project_id),
-        "name": job.name,
-        "prompt": job.prompt,
-        "mode": job.mode,
-        "session_id": job.session_id,
-        "status": job.status,
-        "created_at": job.created_at,
-        "armed_after_startup_id": job.armed_after_startup_id,
-        "last_started_startup_id": job.last_started_startup_id,
-        "last_started_at": job.last_started_at,
-        "last_completed_at": job.last_completed_at,
-        "last_run_id": job.last_run_id,
-        "last_session_id": job.last_session_id,
-        "last_outcome": job.last_outcome,
-        "last_error": job.last_error,
-    }
-
-
 def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return automation RPC handlers."""
 
     return {
-        "bootstrap.create": _bootstrap_create,
-        "bootstrap.list": _bootstrap_list,
-        "bootstrap.update": _bootstrap_update,
-        "bootstrap.delete": _bootstrap_delete,
-        "bootstrap.enable": _bootstrap_enable,
-        "bootstrap.disable": _bootstrap_disable,
-        "cron.create": _cron_create,
-        "cron.list": _cron_list,
-        "cron.activity": _cron_activity,
-        "cron.runs": _cron_runs,
-        "cron.mark_read": _cron_mark_read,
-        "cron.update": _cron_update,
-        "cron.delete": _cron_delete,
-        "cron.webhook_secret": _cron_webhook_secret,
-        "cron.rotate_webhook_secret": _cron_rotate_webhook_secret,
-        "cron.enable": _cron_enable,
-        "cron.disable": _cron_disable,
-        "cron.retry_delivery": _cron_retry_delivery,
-        "cron.acknowledge_alert": _cron_acknowledge_alert,
+        "automation.create": _cron_create,
+        "automation.list": _cron_list,
+        "automation.activity": _cron_activity,
+        "automation.runs": _cron_runs,
+        "automation.mark_read": _cron_mark_read,
+        "automation.update": _cron_update,
+        "automation.delete": _cron_delete,
+        "automation.secret": _cron_webhook_secret,
+        "automation.rotate_secret": _cron_rotate_webhook_secret,
+        "automation.enable": _cron_enable,
+        "automation.disable": _cron_disable,
+        "automation.retry_delivery": _cron_retry_delivery,
+        "automation.acknowledge_alert": _cron_acknowledge_alert,
     }

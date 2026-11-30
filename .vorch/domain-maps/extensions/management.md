@@ -22,6 +22,8 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v45: the application Services for scheduling use `automation.*`. Extension callers of `cron.*`, `input.*` or `bootstrap.*` must switch to this group. Program and startup Automations may only be configured by operators.
+
 - v44: Tool batches have independent capacity. Extension code that constructs SDK `Tool` objects must omit the removed `execution_slot_required` argument and pass later optional fields by keyword.
 - v43: Extensions can declare Tools that require a local working directory (`extensions/capabilities.md`).
 - v42: the Tool access and Skills Agents inherit from the shared defaults in the host catalog (`extensions/host.md`).

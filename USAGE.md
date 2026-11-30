@@ -16,7 +16,7 @@ A new installation takes three steps:
 | Connect a Provider and start chatting | [First-run setup](#first-run-setup) |
 | Understand Agents, Projects, and Sessions | [Agents, Projects, and Sessions](#agents-projects-and-sessions) |
 | Reach an Agent through a messaging Channel | [Channels](#channels) |
-| Schedule work | [Cron](#cron) and [Bootstrap](#bootstrap) |
+| Schedule work | [Automations](#automations) |
 | Diagnose or automate vBot | [CLI reference](#cli-reference), [Server API](#server-api), and [Operational notes](#operational-notes) |
 | Develop vBot itself | [Development and verification](#development-and-verification) |
 
@@ -35,8 +35,7 @@ A new installation takes three steps:
 - [Skills, Tools, and Sub-Agents](#skills-tools-and-sub-agents)
 - [Settings and specialized Models](#settings-and-specialized-models)
 - [Channels](#channels)
-- [Cron](#cron)
-- [Bootstrap](#bootstrap)
+- [Automations](#automations)
 - [Extensions and Home Assistant](#extensions-and-home-assistant)
 - [CLI reference](#cli-reference)
 - [Server API](#server-api)
@@ -277,7 +276,7 @@ The restore first saves and protects the current data. If the target fails verif
 
 The application version and its data snapshot remain retained together until another activated version change replaces that recovery point. Ordinary snapshot cleanup cannot remove the retained snapshot; insufficient space fails the new snapshot instead. Historical releases before version-switch support remain installable through the existing Installer version option when their packages are available, but are not eligible targets of this supported return path.
 
-When called through Bash in a vBot Run, the command saves its operation before returning and automatically arranges a continuation in the same Session. The updater waits for the whole Tool batch to enter Session history, registers that continuation, and then stops the server, which cancels the originating Run together with every other active Run. The continuation checks the saved result; acceptance alone is not update success. Do not create an additional Bootstrap for this update path.
+When called through Bash in a vBot Run, the command saves its operation before returning and automatically arranges a continuation in the same Session. The updater waits for the whole Tool batch to enter Session history, registers that continuation, and then stops the server, which cancels the originating Run together with every other active Run. The continuation checks the saved result; acceptance alone is not update success. The update continuation is managed by vBot.
 
 ### Uninstalling
 
@@ -489,7 +488,6 @@ Setup, Runtime, direct `core/storage/layout.py` use, and managed Worktree creati
 ├── statistics/
 ├── agents/
 ├── archive/
-├── bootstrap/
 ├── calendar/
 ├── channels/
 ├── cron/
@@ -507,7 +505,7 @@ Setup, Runtime, direct `core/storage/layout.py` use, and managed Worktree creati
 
 `artifacts/attachments/`, `artifacts/speech/`, `artifacts/models/`, `artifacts/debug/`, and `artifacts/performance/` contain durable domain-owned artifacts; the performance folder keeps the newest 20 Recordings. The `artifacts/temp/` children remain separate: atomic replacement staging, 72-hour retained Bash output, Terminal output and Web Fetch snapshots, and 24-hour retained Sub-Agent activity. `statistics/` holds only the disposable local Statistics index, which is derived from Sessions; the automatic Provider usage history is the canonical `provider-usage.db` at the data root (see Data-store maintenance below). The tracked system Model DB remains `resources/models/`; only the complete instance runtime Model DB moves under `artifacts/models/`.
 
-Independent roots keep their established ownership: `agents/` contains Identity Agent configs, default Workspaces, and private Skills; `projects/` contains Project metadata; `skills/` contains global user Skills; `bootstrap/`, `calendar/`, `channels/`, `cron/`, `extensions/`, `prompts/`, `recall/`, `terminals/`, `logs/`, and `archive/` retain their existing records. Sessions of every Agent and Project live in `sessions.db`. Custom absolute Workspaces remain outside the data directory. `processes/` is reserved for future persistent process records and is not the Bash-output location.
+Independent roots keep their established ownership: `agents/` contains Identity Agent configs, default Workspaces, and private Skills; `projects/` contains Project metadata; `skills/` contains global user Skills; `calendar/`, `channels/`, `cron/`, `extensions/`, `prompts/`, `recall/`, `terminals/`, `logs/`, and `archive/` retain their existing records. Sessions of every Agent and Project live in `sessions.db`. Custom absolute Workspaces remain outside the data directory. `processes/` is reserved for future persistent process records and is not the Bash-output location.
 
 Other entries appear at the data root when first needed:
 
@@ -585,7 +583,7 @@ vbot data-store config-backup restore <backup-id> --file settings.json --yes
 vbot data-store config-backup restore <backup-id> --all --yes
 ```
 
-`status` reports safe operational metadata per database, including the Session search index state, registered data snapshots, and every unacknowledged recovery incident without returning Session content; for a stopped local server it reads the data directory directly. Ordinary status uses the Session search lifecycle markers and includes the latest coverage check from the current server process, when available, with its time. `vbot data-store status --verify-search` checks index coverage against stored entries now; it can take longer on large histories and also works read-only when the local server is stopped. Snapshot creation is an explicit backup, through the running server, of every canonical database and of the JSON configuration documents (settings, Agents, Projects, Channels, prompt layouts, Cron and Bootstrap jobs, Calendar events, the Skill policy, Terminal state, MCP connections and the encrypted Secret Store with credentials, OAuth tokens and webhook secrets; attachment and speech metadata stay out, like the files they describe). A recovery incident remains visible until the exact incident is acknowledged; acknowledgement does not delete snapshots or quarantine evidence.
+`status` reports safe operational metadata per database, including the Session search index state, registered data snapshots, and every unacknowledged recovery incident without returning Session content; for a stopped local server it reads the data directory directly. Ordinary status uses the Session search lifecycle markers and includes the latest coverage check from the current server process, when available, with its time. `vbot data-store status --verify-search` checks index coverage against stored entries now; it can take longer on large histories and also works read-only when the local server is stopped. Snapshot creation is an explicit backup, through the running server, of every canonical database and of the JSON configuration documents (settings, Agents, Projects, Channels, prompt layouts, Automations, Calendar events, the Skill policy, Terminal state, MCP connections and the encrypted Secret Store with credentials, OAuth tokens and webhook secrets; attachment and speech metadata stay out, like the files they describe). A recovery incident remains visible until the exact incident is acknowledged; acknowledgement does not delete snapshots or quarantine evidence.
 
 Restore is offline maintenance: it requires `--yes`, checks the snapshot first, stops the exact target server when it runs and starts it again afterwards, and must be rehearsed on a copied data directory first. Without a selector it restores every database in the snapshot; `--database` restores only the named ones; `--documents` restores the JSON documents as one set, alone or together with `--database`; `--all` restores the complete snapshot, moves databases registered after the snapshot to quarantine, and takes no other selector. Restored documents become exactly the snapshot's: documents created after it are removed, and every replaced or removed document is kept under `quarantine/json-documents/`. The Secret Store `secrets.json` is the exception: it stays as it is, so credentials saved since the snapshot are kept (see Credentials and the Secret Store). An interrupted restore keeps the server from starting until a restore is repeated and completes. If the guard file `data-maintenance.json` itself is damaged, vBot cannot tell which restore it guarded and says so: delete that file by hand, and if in doubt, restore a data snapshot or configuration backup afterwards.
 
@@ -658,7 +656,7 @@ The expected body is exactly `{"status":"ok"}`.
 
 ## WebUI and Desktop
 
-The WebUI at `http://127.0.0.1:22332/` provides Chat, Agent and Project management, Cron, System Prompt editing, Settings, Logs, Statistics, and Debug views. It connects to the server-owned runtime, so closing the browser does not stop a Run.
+The WebUI at `http://127.0.0.1:22332/` provides Chat, Agent and Project management, Automations, System Prompt editing, Settings, Logs, Statistics, and Debug views. It connects to the server-owned runtime, so closing the browser does not stop a Run.
 
 Launch the optional Desktop accessor with:
 
@@ -709,7 +707,7 @@ vbot agent rename coder researcher
 
 Agent create/update also expose delegation policy through `--subagent-allow <agent> ...` and Agent Policy through `--compaction-policy <json-object>` / `--clear-compaction-policy`. `--clear-model` and `--clear-fallback-models` restore global-default inheritance. Create/update output includes the saved id, Workspace, default Project, effective Model, effective Policy, and provenance; Workspace moves also report copied and backed-up files. Creating an Agent without an Agent or global-default Model is allowed for onboarding, but the result explicitly warns that it cannot run and points to `vbot model list --task chat` followed by `agent update --model`.
 
-`agent rename <current-id> <new-id>` moves the complete Identity Agent tree, including Sessions, the internal Workspace, Memory, prompts, and private Skills. Live Channel targets, non-terminal Cron jobs, bare Identity Agent delegation entries, and functional Sub-Agent parent links are retargeted; historical provenance remains unchanged. The operation refuses collisions and runs while either id is busy, and rolls back server-owned changes if a reference cannot be updated.
+`agent rename <current-id> <new-id>` moves the complete Identity Agent tree, including Sessions, the internal Workspace, Memory, prompts, and private Skills. Live Channel targets, non-terminal Automations, bare Identity Agent delegation entries, and functional Sub-Agent parent links are retargeted; historical provenance remains unchanged. The operation refuses collisions and runs while either id is busy, and rolls back server-owned changes if a reference cannot be updated.
 
 ### SSH working directories
 
@@ -726,7 +724,7 @@ vbot project add --ssh devbox /srv/shop --name Shop
 
 Set the SSH-backed Project as an Agent's default Project to use that repository for its new Sessions.
 
-After updating from a version that did not record SSH approvals, save each existing SSH Task input again and give its new secret to the caller. Update or enable each existing SSH Bootstrap job to approve its destination. Restore older SSH Project archives with the current vBot version so it can convert the saved directory.
+After updating from a version that did not record SSH approvals, save each existing program-triggered Automation for an SSH Project again and give its new secret to the caller. Update or enable each existing startup Automation for an SSH Project to approve its destination. Restore older SSH Project archives with the current vBot version so it can convert the saved directory.
 
 ### Projects and Project Agents
 
@@ -1130,7 +1128,7 @@ The selected service receives requested URLs and may charge for extraction. Free
 An installed vBot on Windows shows Windows notifications from its `vBot.exe` tray. Under **Settings → General → Desktop notifications**, switch each kind on or off; all are on by default:
 
 - **Run completed** and **Run failed**: an Agent Run in a Session finished or ended with an error.
-- **Automation failed**: a Cron job failed.
+- **Automation failed**: an Automation failed.
 - **Update result**: an application update finished or failed.
 - **New version available**: the update channel publishes a newer vBot version, once per version and at most once a day.
 - **Server stopped**: the local vBot server stopped unexpectedly.
@@ -1260,65 +1258,52 @@ WhatsApp, Slack and Mattermost support incoming text/media, outgoing text/files,
 
 Connection handshakes, routing, file APIs, access rejection, WhatsApp self-chat/echo filtering, credential handling and QR setup are covered by local automated tests. Pairing and end-to-end delivery with real accounts still need a live smoke test.
 
-## Cron
+## Automations
 
-Cron schedules one-time or recurring Agent Runs, a Run at every occurrence of a calendar event, a Run whenever a request reaches the job's webhook URL, or a Run whenever an email Channel receives a mail. Names default from the prompt when omitted and need not be unique; the generated job id is the identity. A job may target an Identity Agent or `agent@project`, use an existing Session, or create a fresh Session each time it fires.
+Open **Automations** to see all triggers in one list. Each Automation has one trigger, an Agent and a Session rule. A time, Calendar, webhook, email or server-start trigger runs the prompt you save. With **Task from a program**, the calling program sends the prompt and gets a result for each request. To run the same task on a schedule and on a webhook, create two Automations.
 
-The WebUI groups them under **Automations**, with visible **Schedules** and **Webhooks** entries. Both share the Agent, Project, Session, prompt, delivery and notification settings. For a new Identity-Agent Session, choose a fixed Project or the Agent's Workspace; a pinned Session and a Project Agent show their own Project. Advanced settings optionally select a Model and Reasoning level for this automation's Runs without changing the Agent or Session settings.
+Choose **New Session** to start each Run with a fresh conversation, **Always the same** to let the Agent refer to earlier Runs, or pin an existing Session. **Always the same** creates the Automation's Session on its first Run and creates another if you delete it. For an Identity Agent, choose the Project or Workspace for new Sessions. A pinned Session or Project Agent uses its own Project. Choose a delivery destination and notification policy. Advanced settings include Model, Reasoning, permissions and, for recurring time triggers, a change check.
 
 ```bash
-vbot cron create assistant --name "Morning priorities" --prompt "Summarize today's priorities" --cron "0 9 * * *"
-vbot cron create reviewer@my-project --name "Repository review" --prompt "Review the repository status" --every 60 --repeat 3
-vbot cron create assistant --name "Standup prep" --prompt "Prepare my notes for the standup" --event EVENT_ID --event-time "start - 30m"
-vbot cron create assistant --name "Price watch" --prompt "Report the new price" --every 60 --watch https://example.com/product --deliver app
-vbot cron create assistant --name "GitHub pushes" --prompt "Summarize the pushed commits" --webhook --deliver chat --channel CHANNEL_ID --chat CHAT_ID
-vbot cron create assistant --name "Repository events" --prompt "Review the received changes" --webhook --working-project PROJECT_ID --model PROVIDER/MODEL --thinking-effort low --deliver app
-vbot cron create assistant --name "Invoices" --prompt "File the invoice and tell me the amount" --email CHANNEL_ID --email-from @supplier.example --email-subject invoice --deliver app
-vbot cron create assistant --name "Workspace check" --prompt "Review the workspace" --every 60 --no-project --deliver app
-vbot cron secret JOB_ID --rotate
-vbot cron list
-vbot cron show JOB_ID
-vbot cron update JOB_ID --status paused
-vbot cron update JOB_ID --clear-model --clear-thinking-effort
-vbot cron enable JOB_ID
-vbot cron disable JOB_ID
-vbot cron delete JOB_ID
+vbot automation create assistant --name "Morning priorities" --prompt "Summarize today's priorities" --cron "0 9 * * *"
+vbot automation create reviewer@my-project --name "Repository review" --prompt "Review the repository status" --every 60 --repeat 3
+vbot automation create assistant --name "Standup prep" --prompt "Prepare my notes for the standup" --event EVENT_ID --event-time "start - 30m"
+vbot automation create assistant --name "Price watch" --prompt "Report the new price" --every 60 --watch https://example.com/product --deliver app
+vbot automation create assistant --name "GitHub pushes" --prompt "Summarize the pushed commits" --webhook --deliver chat --channel CHANNEL_ID --chat CHAT_ID
+vbot automation create assistant --name "Repository events" --prompt "Review the received changes" --webhook --working-project PROJECT_ID --model PROVIDER/MODEL --thinking-effort low --deliver app
+vbot automation create assistant --name "Invoices" --prompt "File the invoice and tell me the amount" --email CHANNEL_ID --email-from @supplier.example --email-subject invoice --deliver app
+vbot automation create assistant --name "Workspace check" --prompt "Review the workspace" --every 60 --no-project --deliver app
+vbot automation create assistant --name "Support requests" --task --same-session
+vbot automation create assistant --name "Startup health" --prompt "Check server status and logs" --on-startup always
+vbot automation secret JOB_ID --rotate
+vbot automation list
+vbot automation show JOB_ID
+vbot automation update JOB_ID --status paused
+vbot automation update JOB_ID --clear-model --clear-thinking-effort
+vbot automation enable JOB_ID
+vbot automation disable JOB_ID
+vbot automation delete JOB_ID
 ```
 
-Recurring expressions contain exactly five fields and have a minimum cadence of one minute. On create, omitting `--session` gives each fire a fresh Session. On update, omission preserves the target; `--clear-session` restores fresh Sessions. Use `show` to read the full prompt before replacing it. `--every` takes whole minutes; `--repeat` limits future fires. A fire missed while vBot was not running (server off, computer asleep) starts once when vBot runs again, for the most recent missed time; earlier missed times do not run separately, and the Run is told when it was due. `--event` binds the job to a calendar event: it runs once at every occurrence, at `--event-time` (`start` or `end`, optionally `+` or `-` up to 31 days such as `30m`, `2h` or `1d`; default `start`), follows moved occurrences and skips removed ones, and is deleted with its event. The Run receives the event's title, time, location and description with the prompt. An occurrence missed while vBot was not running still starts late while it is relevant: until the event starts when the job was due before it, until it ends when due during it, and otherwise until the next occurrence starts. Invalid individual job records are skipped and preserved for repair; a malformed Cron store disables scheduling and blocks mutations rather than overwriting the source.
+Recurring expressions contain exactly five fields and have a minimum cadence of one minute. On create, omitting both `--session` and `--same-session` gives each fire a fresh Session. On update, omission preserves the target; `--clear-session` restores fresh Sessions. Use `show` to read the full prompt before replacing it. `--every` takes whole minutes; `--repeat` limits future fires. A fire missed while vBot was not running (server off, computer asleep) starts once when vBot runs again, for the most recent missed time; earlier missed times do not run separately, and the Run is told when it was due. `--event` binds the job to a calendar event: it runs once at every occurrence, at `--event-time` (`start` or `end`, optionally `+` or `-` up to 31 days such as `30m`, `2h` or `1d`; default `start`), follows moved occurrences and skips removed ones, and is deleted with its event. The Run receives the event's title, time, location and description with the prompt. An occurrence missed while vBot was not running still starts late while it is relevant: until the event starts when the job was due before it, until it ends when due during it, and otherwise until the next occurrence starts. Invalid individual job records are skipped and preserved for repair; a malformed Automation store disables scheduling and blocks mutations rather than overwriting the source.
 
 Use `--working-project <project-id>` or `--no-project` to fix where new Sessions of an Identity Agent work; omitting both on create fixes its current Default Project once, and omitting them on update keeps the saved choice. A pinned Session or Project Agent keeps its own Project. `--model` and `--thinking-effort` apply only to this job's Runs; `--thinking-effort default` selects the Model's default. Updates preserve omitted override fields; `--clear-model` and `--clear-thinking-effort` restore the Session or Agent settings individually.
 
-Each job says where a Run's final answer goes: to vBot with a notification, to a chat of the target Agent's Channel, or nowhere. Choose it in the WebUI under Automations, where a new job delivers to vBot, let an Agent choose it with the `cron` Tool, which delivers to the chat or vBot conversation the job was created from, or set it with `--deliver app|chat|none` (a chat with `--channel`, `--chat` and optionally `--thread`); jobs created with the CLI without `--deliver` deliver nowhere, and `vbot cron show` reports `delivery`. A Run with nothing worth reporting answers `[SILENT]`: nothing is delivered and no notification appears. Each Run sees the job's previous answer, so a job can report only what changed. When a job fails twice in a row, or a failure stops it, a job that delivers to a chat sends a short alert there, and one that delivers to vBot shows its failed Run with a notification; a failure without a Run, such as a failed check or a missing target Agent, shows the alert as a desktop notification instead.
+Each job says where a Run's final answer goes: to vBot with a notification, to a chat of the target Agent's Channel, or nowhere. Choose it in the WebUI under Automations, where the default is delivery to vBot for a configured prompt or only to the caller for a program task, let an Agent choose it with the `cron` Tool, which delivers to the chat or vBot conversation the job was created from, or set it with `--deliver app|chat|none` (a chat with `--channel`, `--chat` and optionally `--thread`); jobs created with the CLI without `--deliver` deliver nowhere, and `vbot automation show` reports `delivery`. A Run with nothing worth reporting answers `[SILENT]`: nothing is delivered and no notification appears. Each Run sees the job's previous answer, so a job can report only what changed. When a job fails twice in a row, or a failure stops it, a job that delivers to a chat sends a short alert there, and one that delivers to vBot shows its failed Run with a notification; a failure without a Run, such as a failed check or a missing target Agent, shows the alert as a desktop notification instead.
 
-A recurring job can watch a command or a web page: before each Run, vBot runs the command or fetches the URL, without a Model, and starts the Run only when the output changed since the last check. The Run receives the changes and the current output. The first check only records the output. A command runs in the shell Agents use (PowerShell on Windows, bash elsewhere), in the job's Working Project directory or Workspace, including a pinned Session's context; a non-zero exit code or more than 60 seconds is a failed check. A page is compared by its readable text; an error status or no answer within 30 seconds is a failed check. Failed checks count like failed Runs: five failures in a row stop the job, and the alerts reach the user like those of failed Runs. To have the job run at every due time anyway, with the current output and any change, set Start a Run to At every due time (`--watch-runs always`). Set the check in the WebUI under Automations (Change check), let an Agent set it with the `cron` Tool, or use `--watch <command-or-url>` (an `http://` or `https://` address is a page) and `vbot cron update JOB_ID --clear-watch`; `vbot cron show` reports `watch`, `last_checked_at`, `last_changed_at` and `last_check_error`.
+A recurring job can watch a command or a web page: before each Run, vBot runs the command or fetches the URL, without a Model, and starts the Run only when the output changed since the last check. The Run receives the changes and the current output. The first check only records the output. A command runs in the shell Agents use (PowerShell on Windows, bash elsewhere), in the job's Working Project directory or Workspace, including a pinned Session's context; a non-zero exit code or more than 60 seconds is a failed check. A page is compared by its readable text; an error status or no answer within 30 seconds is a failed check. Failed checks count like failed Runs: five failures in a row stop the job, and the alerts reach the user like those of failed Runs. To have the job run at every due time anyway, with the current output and any change, set Start a Run to At every due time (`--watch-runs always`). Set the check in the WebUI under Automations in Advanced settings, let an Agent set it with the `cron` Tool, or use `--watch <command-or-url>` (an `http://` or `https://` address is a page) and `vbot automation update JOB_ID --clear-watch`; `vbot automation show` reports `watch`, `last_checked_at`, `last_changed_at` and `last_check_error`.
 
-A webhook job (`--webhook`, WebUI Automations > Webhooks, or `schedule: "webhook"` in the `cron` Tool) runs whenever a POST request reaches its URL, `/api/hooks/JOB_ID` on vBot's server address, and proves the job's secret: with the header `Authorization: Bearer <secret>`, or as a GitHub webhook whose secret is the job's secret (`X-Hub-Signature-256`). vBot makes the secret and keeps it in the encrypted Secret Store, never in the job file; creating the job shows it, `vbot cron secret JOB_ID` or Show under Automations > Webhooks shows it again, and `--rotate` or Replace replaces it, after which requests with the old secret are refused. Services on the internet, such as GitHub, reach the URL only while vBot is open to the internet with a public URL ([Server access](#server-access)); in `lan` mode the URL works from the home network, and in `local` mode only from this computer. The Run receives each request's arrival time, selected headers (such as `X-GitHub-Event`) and its body as data, at most 16,000 characters of each body; a body over 256 KB is refused. Requests that arrive during a Run wait and start one more Run together, at most 10 requests and 16,000 characters, the oldest dropped first; requests wait across a restart, and a paused job keeps its waiting requests until it is enabled. A paused, deleted or non-webhook job, and a request without the right secret, all get the same 404 answer; too many requests from one address get 429. vBot answers 202 as soon as a request is stored, before its Run starts.
+A webhook job (`--webhook`, WebUI trigger **Webhook event**, or `schedule: "webhook"` in the `cron` Tool) runs whenever a POST request reaches its URL, `/api/hooks/JOB_ID` on vBot's server address, and proves the job's secret: with the header `Authorization: Bearer <secret>`, or as a GitHub webhook whose secret is the job's secret (`X-Hub-Signature-256`). vBot makes the secret and keeps it in the encrypted Secret Store, never in the job file; creating the job shows it, `vbot automation secret JOB_ID` or Show in the Automation’s Connection section shows it again, and `--rotate` or Replace replaces it, after which requests with the old secret are refused. Services on the internet, such as GitHub, reach the URL only while vBot is open to the internet with a public URL ([Server access](#server-access)); in `lan` mode the URL works from the home network, and in `local` mode only from this computer. The Run receives each request's arrival time, selected headers (such as `X-GitHub-Event`) and its body as data, at most 16,000 characters of each body; a body over 256 KB is refused. Requests that arrive during a Run wait and start one more Run together, at most 10 requests and 16,000 characters, the oldest dropped first; requests wait across a restart, and a paused job keeps its waiting requests until it is enabled. A paused, deleted or non-webhook job, and a request without the right secret, all get the same 404 answer; too many requests from one address get 429. vBot answers 202 as soon as a request is stored, before its Run starts.
 
 For signed webhook requests, vBot keeps a fingerprint of each accepted body for as long as it accepts the signing secret, including across restarts. A repeat of the same signed body gets 202 without queuing another Run. GitHub's setup ping also gets 202 without queuing a Run. Bearer requests can submit identical bodies separately.
 
-An email job (`--email CHANNEL_ID`, WebUI Automations > Schedules with Repeats On each new email, or `schedule: "email"` in the `cron` Tool) runs on matching mail that no Channel conversation takes. `--email-from` matches a From header address or a domain such as `@example.com` and can be repeated. If the Channel has trusted authentication servers, a From filter also requires those servers to verify the From domain. Without them, the From header alone is used and can be forged. The individual mailbox remains unverified. `--email-subject` matches part of the subject, ignoring case. On update, omitted filters stay, and `--clear-email-from` and `--clear-email-subject` remove them. A job without filters takes any mail handed to it.
+An email job (`--email CHANNEL_ID`, WebUI trigger **On each new email**, or `schedule: "email"` in the `cron` Tool) runs on matching mail that no Channel conversation takes. `--email-from` matches a From header address or a domain such as `@example.com` and can be repeated. If the Channel has trusted authentication servers, a From filter also requires those servers to verify the From domain. Without them, the From header alone is used and can be forged. The individual mailbox remains unverified. `--email-subject` matches part of the subject, ignoring case. On update, omitted filters stay, and `--clear-email-from` and `--clear-email-subject` remove them. A job without filters takes any mail handed to it.
 
-The Run receives sender, recipients, subject, times, text (at most 16,000 characters), attachment names and the From-domain verification result. These are labeled as mail data. The Run can list attachments. The job remembers recent Message-IDs across restarts. Mails that arrive during a Run wait and start one more Run together, at most 10 mails and 16,000 characters, the oldest dropped first. A paused job takes no mails. Jobs of Project Agents cannot run on mail, because Channels belong to Identity Agents. `vbot cron show` reports `email` with the last mail's time and the mails waiting.
+The Run receives sender, recipients, subject, times, text (at most 16,000 characters), attachment names and the From-domain verification result. These are labeled as mail data. The Run can list attachments. The job remembers recent Message-IDs across restarts. Mails that arrive during a Run wait and start one more Run together, at most 10 mails and 16,000 characters, the oldest dropped first. A paused job takes no mails. Jobs of Project Agents cannot run on mail, because Channels belong to Identity Agents. `vbot automation show` reports `email` with the last mail's time and the mails waiting.
 
-## Bootstrap
+**Task from a program** (`--task`) accepts JSON requests at `/api/inputs/JOB_ID`. Use the URL and secret from the Connection section or `vbot automation secret JOB_ID`. Send a POST with `Authorization: Bearer <secret>`, a JSON `prompt`, and an `Idempotency-Key` that you reuse when retrying the same task. Each distinct accepted task has its own Run and receipt. GET the returned `status_url` with the same secret for its status and result. To wait in the POST, include `"wait": true`. To continue a conversation, include a `session_id` previously returned by this Automation. The caller always gets the result and you can configure additional delivery in vBot or a Channel chat.
 
-Bootstrap schedules an Agent Run after the server has fully reached its ready point. It is CLI-only and supports a one-shot next-startup check or one Run after every startup. Multiple jobs may run in the same startup; jobs targeting the same Session stay ordered while independent Sessions can run concurrently.
-
-```bash
-vbot bootstrap create assistant --name "Startup health" --prompt "Check server status and logs" --mode always
-vbot bootstrap create --current-session --name "Verify vBot update" --prompt "Check server status and the latest logs, then report whether the update succeeded. Do not repeat the update." --mode once
-vbot bootstrap list
-vbot bootstrap show JOB_ID
-vbot bootstrap update JOB_ID --prompt "Check status, logs, and Provider health"
-vbot bootstrap disable JOB_ID
-vbot bootstrap enable JOB_ID
-vbot bootstrap delete JOB_ID
-```
-
-Creation requires `--mode once|always`. A job created, updated, or enabled is armed for a future startup and cannot fire immediately in the current process. `--current-session` is available only from Bash inside a vBot Run and uses that Run's exact Agent/Project/Session context; otherwise pass an Agent address and optional `--session` explicitly. A completed one-shot is immutable history. Failed one-shots may be rearmed with `enable`.
-
-Updates called from a vBot Run automatically arrange their own once-Bootstrap in the same Session; do not add another. Human and tray updates do not create a Bootstrap or Agent. For a server restart from a Run in a development checkout, for example after updating it with Git, create a one-shot Bootstrap with `--current-session` before a restart, verify its full prompt and target with `vbot bootstrap show JOB_ID`, and give it a prompt that runs `vbot server status`, `vbot log list`, and `vbot log read` on the latest log before reporting the result. `vbot update --no-restart` does not need a Bootstrap unless a later startup check is wanted.
+**On server start** (`--on-startup once|always`) runs after the server is ready, on the next start or on every start. Creating or enabling one arms it for a future start. Update continuations are managed by vBot and stay out of the Automation list. Program and server-start triggers are configured by the operator.
 
 ## Extensions and Home Assistant
 
@@ -1397,8 +1382,7 @@ Installed commands use `vbot`. From a development checkout, `python cli/main.py`
 | Providers | `provider list`, `provider status`, `provider usage`, `provider history list`, `provider history clear`, `provider custom list`, `provider custom save`, `provider custom delete`, `provider key set`, `provider key unset`, `provider enable`, `provider disable`, `provider connect`, `provider disconnect`, `provider connection status` |
 | Models | `model list`, `model show`, `model refresh`, `model forget-wire-facts`, `task-model list`, `task-model target list`, `task-model option list`, `task-model set`, `task-model option set`, `task-model option unset`, `task-model clear` |
 | Extensions | `extensions list`, `extensions reload`, `extensions enable`, `extensions disable`, `extensions show <name>`, `extensions set <name>`, `extensions operations <name>`, `extensions run <name> <operation>` |
-| Cron | `cron list`, `cron show`, `cron create`, `cron update`, `cron delete`, `cron enable`, `cron disable`, `cron secret` |
-| Bootstrap | `bootstrap list`, `bootstrap show`, `bootstrap create`, `bootstrap update`, `bootstrap delete`, `bootstrap enable`, `bootstrap disable` |
+| Automations | `automation list`, `automation show`, `automation create`, `automation update`, `automation delete`, `automation enable`, `automation disable`, `automation secret` |
 | Statistics | `statistics overview`, `statistics usage`, `statistics runs`, `statistics compactions`, `statistics errors`, `statistics tools`, `statistics skills` |
 | Configuration | `config list`, `config describe`, `config effective`, `config raw`, `config get`, `config set`, `config unset`, `config patch`, `doctor settings`, `doctor config` |
 | Diagnostics | `log list`, `log read`, `debug status`, `debug traces`, `debug trace`, `debug clear`, `debug probe`, `performance status`, `performance record start`, `performance record stop`, `performance recordings` (alias `perf`) |
@@ -1420,7 +1404,7 @@ vbot performance record stop
 
 `performance status` shows the slowest operations since server start, key process and Event Loop gauges, and recent Event Loop stalls with their top stack frames. A Recording captures a timeline of RPC calls, Runs, Tool calls, database transactions and worker pools until `record stop` or its `--max-seconds` limit (default 300, at most 3600); stop prints the trace file path to open at https://ui.perfetto.dev. Only one Recording runs at a time. Traces hold timings, ids and code locations, never message content.
 
-Run `vbot <area> --help` and `vbot <area> <command> --help` for every flag and positional argument. Primary Agent, Project, Session, Channel, Provider, task type, Cron job, and Extension identifiers shown in the examples are positional unless the leaf help explicitly names an option.
+Run `vbot <area> --help` and `vbot <area> <command> --help` for every flag and positional argument. Primary Agent, Project, Session, Channel, Provider, task type, Automation, and Extension identifiers shown in the examples are positional unless the leaf help explicitly names an option.
 
 ## Server API
 

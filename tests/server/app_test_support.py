@@ -19,7 +19,7 @@ class ServerStubRuntime(StubRuntime):
 
     def __init__(self, data_dir: Path, **services: Any) -> None:
         super().__init__(data_dir, StubAdapter())
-        self.direct_inputs = SimpleNamespace(authenticate=AsyncMock(return_value=False))
+        self.cron_service.tasks = SimpleNamespace(authenticate=AsyncMock(return_value=False))
         self.bootstrap_activated = False
         self.stopped = False
         for name, service in services.items():

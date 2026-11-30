@@ -10,6 +10,7 @@ from datetime import UTC, datetime, tzinfo
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
+from core.automation._cron_jobs import OperatorAutomationError
 from core.automation.cron import (
     MAX_CONSECUTIVE_CRON_FAILURES,
     CronDelivery,
@@ -422,7 +423,7 @@ async def _run_cron_action(
         )
     except CronCallRefusedError as error:
         return tool_failure("invalid_arguments", str(error))
-    except _PinRefusedError as error:
+    except (_PinRefusedError, OperatorAutomationError) as error:
         return tool_failure("permission_denied", str(error), retryable=False)
     except (CronTargetError, InvalidAgentAddressError) as error:
         # Checked before ValueError: missing-target errors are also resolver
@@ -1234,11 +1235,13 @@ def _job_fields(cron_service: CronService, job: CronJob, zone: tzinfo) -> JsonOb
         if job.email.subject is not None:
             data["email_subject"] = job.email.subject
     # A one-time schedule is its own next run; webhook and email jobs have none.
-    if job.schedule_type not in {"once", "webhook", "email"}:
+    if job.schedule_type not in {"once", "webhook", "email", "task", "startup"}:
         data["next_run"] = _local_time(cron_service.next_fire_at(job), zone)
     if job.schedule_type == "event" and job.status == "active" and data["next_run"] is None:
         data["next_run"] = "none; no occurrence of the event lies ahead"
     data["target"] = format_agent_address(job.agent_id, job.project_id)
+    if job.session_rule == "same":
+        data["session"] = "same"
     if job.session_id:
         data["session"] = job.session_id
     data.update(execution_fields(job))
@@ -1290,6 +1293,10 @@ def _job_block(cron_service: CronService, job: CronJob, zone: tzinfo, *, full_pr
     if fields.get("notification_policy") == "all":
         del fields["notification_policy"]
     lines = [f"{key}: {value}" for key, value in fields.items()]
+    if job.schedule_type in {"task", "startup"}:
+        lines.append("Only the user can change this automation.")
+        if job.schedule_type == "task":
+            return "\n".join(lines)
     prompt_lines = job.prompt.splitlines() or [""]
     truncated = not full_prompt and (len(prompt_lines) > 1 or len(prompt_lines[0]) > 200)
     if not full_prompt:
@@ -1299,7 +1306,7 @@ def _job_block(cron_service: CronService, job: CronJob, zone: tzinfo, *, full_pr
         lines.append(
             f'note: prompt shortened; {{"action":"list","id":"{job.id}"}} shows it in full.'
         )
-    if job.status == "failed":
+    if job.status == "failed" and job.schedule_type != "startup":
         lines.append(
             f"note: stopped after {'failed checks or runs' if job.watch else 'failed runs'}; "
             f'{{"action":"enable","id":"{job.id}"}} restarts it.'

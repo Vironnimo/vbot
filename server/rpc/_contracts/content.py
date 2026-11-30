@@ -136,7 +136,11 @@ _CRON_FIELDS = {
     "agent_id": _AGENT,
     "name": nullable(_text("Display name; omission derives it from the prompt on creation.")),
     "prompt": _text("Instruction used by the scheduled nonhuman Run."),
-    "schedule_type": enum("cron", "interval", "once", "event", "webhook", "email"),
+    "schedule_type": enum(
+        "cron", "interval", "once", "event", "webhook", "email", "task", "startup"
+    ),
+    "startup_mode": enum("once", "always"),
+    "session_rule": enum("new", "same", "pinned"),
     "cron_expression": nullable(_text("Cron expression in the application timezone.")),
     "interval_seconds": nullable(integer(1)),
     "run_at": nullable(
@@ -153,7 +157,7 @@ _CRON_FIELDS = {
     "watch": nullable(_WATCH),
     "email": nullable(_CRON_EMAIL),
 }
-_CRON_CREATE = params(_CRON_FIELDS, ("agent_id", "prompt", "schedule_type"))
+_CRON_CREATE = params(_CRON_FIELDS, ("agent_id", "schedule_type"))
 _CRON_CREATE["allOf"] = [
     {
         "if": {"properties": {"schedule_type": {"const": schedule}}},
@@ -167,6 +171,13 @@ _CRON_CREATE["allOf"] = [
         ("email", "email", _CRON_EMAIL),
     )
 ]
+_CRON_CREATE["allOf"].append(
+    {
+        "if": {"properties": {"schedule_type": {"const": "task"}}},
+        "then": {"not": {"required": ["prompt"]}},
+        "else": {"required": ["prompt"]},
+    }
+)
 _CRON_CREATE["allOf"].append(
     {
         "if": {"properties": {"schedule_type": {"const": "once"}}},
@@ -205,22 +216,6 @@ _CRON_READ["anyOf"] = [
     {"required": ["through"], "properties": {"through": integer(1)}},
     {"required": ["alert_at"], "properties": {"alert_at": _text()}},
 ]
-_BOOTSTRAP_FIELDS = {
-    "agent_id": _AGENT,
-    "name": nullable(_text()),
-    "prompt": _text("Instruction executed as a nonhuman startup Run."),
-    "mode": enum("once", "always"),
-    "session_id": nullable(_ID),
-}
-_INPUT_FIELDS = {
-    "id": _ID,
-    "name": _text("Task input display name."),
-    "agent_id": _AGENT,
-    "working_project_id": _WORKING_PROJECT,
-    "enabled": boolean(),
-    "run_overrides": _RUN_OVERRIDES,
-}
-
 _EVENT_FIELDS = {
     "title": {**_text(), "maxLength": 200},
     "start": _text("ISO date for all-day events, or ISO local/offset date-time for timed events."),
@@ -413,21 +408,21 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "Undo selected Memory revisions with canonical conflict checks.",
     ),
     service(
-        "cron.list",
+        "automation.list",
         "query",
         params(),
         ("cron",),
-        "List user-managed Cron jobs and application timezone.",
+        "List user-managed Automations and application timezone.",
     ),
     service(
-        "cron.activity",
+        "automation.activity",
         "query",
         params(),
         ("cron", "sessions"),
-        "Read Cron Run activity and attention state.",
+        "Read Automation Run activity and attention state.",
     ),
     service(
-        "cron.runs",
+        "automation.runs",
         "query",
         params(
             {"id": _ID, "before": nullable(integer(1)), "limit": nullable(integer(1, 50))}, ("id",)
@@ -436,38 +431,38 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "Page a job's Run history using the returned sequence cursor.",
     ),
     service(
-        "cron.create",
+        "automation.create",
         "execute",
         _CRON_CREATE,
         ("cron",),
-        "Create a scheduled, event, webhook or email job through normal target validation.",
+        "Create an Automation. Program and startup triggers require operator access.",
     ),
     service(
-        "cron.update",
+        "automation.update",
         "execute",
         _CRON_UPDATE,
         ("cron",),
         "Patch a job while retaining canonical schedule and target checks.",
     ),
-    service("cron.delete", "execute", _ID_PARAMS, ("cron",), "Delete a user-managed Cron job."),
-    service("cron.enable", "execute", _ID_PARAMS, ("cron",), "Enable a user-managed Cron job."),
-    service("cron.disable", "execute", _ID_PARAMS, ("cron",), "Pause a user-managed Cron job."),
+    service("automation.delete", "execute", _ID_PARAMS, ("cron",), "Delete an Automation."),
+    service("automation.enable", "execute", _ID_PARAMS, ("cron",), "Enable an Automation."),
+    service("automation.disable", "execute", _ID_PARAMS, ("cron",), "Pause an Automation."),
     service(
-        "cron.mark_read",
+        "automation.mark_read",
         "execute",
         _CRON_READ,
         ("cron", "sessions"),
         "Mark Runs through a sequence as read and/or acknowledge the exact current alert.",
     ),
     service(
-        "cron.acknowledge_alert",
+        "automation.acknowledge_alert",
         "execute",
         _ID_PARAMS,
         ("cron",),
         "Acknowledge a Cron job's current failure alert.",
     ),
     service(
-        "cron.retry_delivery",
+        "automation.retry_delivery",
         "execute",
         params(
             {
@@ -481,58 +476,6 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         ),
         ("cron",),
         "Retry blocked messages, optionally rebinding them to a chat destination.",
-    ),
-    service(
-        "bootstrap.list",
-        "query",
-        params(),
-        ("bootstrap",),
-        "List startup jobs and their latest Run outcomes.",
-    ),
-    service(
-        "bootstrap.create",
-        "execute",
-        params(_BOOTSTRAP_FIELDS, ("agent_id", "prompt", "mode")),
-        ("bootstrap",),
-        "Create a startup job using normal Agent/Session reference checks.",
-    ),
-    service(
-        "bootstrap.update",
-        "execute",
-        params({**_BOOTSTRAP_FIELDS, "id": _ID, "name": _text()}, ("id",)),
-        ("bootstrap",),
-        "Patch an existing startup job.",
-    ),
-    service("bootstrap.delete", "execute", _ID_PARAMS, ("bootstrap",), "Delete a startup job."),
-    service("bootstrap.enable", "execute", _ID_PARAMS, ("bootstrap",), "Enable a startup job."),
-    service("bootstrap.disable", "execute", _ID_PARAMS, ("bootstrap",), "Disable a startup job."),
-    service(
-        "input.list",
-        "query",
-        params(),
-        ("inputs",),
-        "List Task inputs without revealing their bearer secrets.",
-    ),
-    service(
-        "input.create",
-        "execute",
-        params(_INPUT_FIELDS, ("name", "agent_id")),
-        ("inputs",),
-        "Create a Task input with a generated id and nonhuman Run semantics.",
-    ),
-    service(
-        "input.update",
-        "execute",
-        params(_INPUT_FIELDS, ("id",)),
-        ("inputs",),
-        "Patch a Task input's target and execution settings.",
-    ),
-    service(
-        "input.delete",
-        "execute",
-        _ID_PARAMS,
-        ("inputs",),
-        "Delete a Task input and its associated secret.",
     ),
     service(
         "calendar.window",
@@ -776,8 +719,8 @@ _JOB_PERMISSIONS = {
     "permission_rules": "A Cron job's Permission Rules are the user's configuration.",
 }
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
-    "cron.create": _JOB_PERMISSIONS,
-    "cron.update": _JOB_PERMISSIONS,
+    "automation.create": _JOB_PERMISSIONS,
+    "automation.update": _JOB_PERMISSIONS,
     "archive.purge": {
         "confirmation_token": "Confirms the matching set shown in the operator's archive dialog.",
     },
@@ -785,15 +728,11 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
 
 SERVICE_EXCLUSIONS = {
     "archive.purge_preview": "Issues a one-use confirmation for the operator's archive dialog.",
-    "cron.webhook_secret": (
+    "automation.secret": (
         "Reveals a bearer credential; Extensions use owned triggers or application services."
     ),
-    "cron.rotate_webhook_secret": (
+    "automation.rotate_secret": (
         "Returns the replacement bearer credential; no redacted rotation contract exists."
-    ),
-    "input.secret": "Reveals a Task input bearer credential rather than a product data projection.",
-    "input.rotate_secret": (
-        "Returns the replacement Task input bearer credential; no redacted result exists."
     ),
     "channel.admin.grant": (
         "Operator-owned trust assignment; this handler has no Extension authority contract."

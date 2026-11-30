@@ -541,6 +541,14 @@ class ChatSessionManager:
             self._store.execution.lookup_accessor_input, input_id, request_hash=request_hash
         )
 
+    async def program_task_progress_async(
+        self, automation_id: str
+    ) -> tuple[bool, str | None, str | None]:
+        """Return open work and the latest terminal Run id and status of a program Automation."""
+        return await self._store.run_async(
+            self._store.execution.program_task_progress, automation_id
+        )
+
     def queued_accessor_inputs(self) -> tuple[AccessorInputRecord, ...]:
         """Read unclaimed inputs of live generations in acceptance order for restart."""
         return self._store.execution.queued_accessor_inputs()

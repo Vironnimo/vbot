@@ -20,12 +20,6 @@
   overflow: hidden;
 }
 
-.cron-view .cron-categories {
-  flex-shrink: 0;
-  margin: 0;
-  padding-inline: var(--space-5, 20px);
-}
-
 /* ── Secondary list ─────────────────────────────────────────────────────── */
 
 .cron-view .pane-header-actions {
@@ -120,6 +114,7 @@
   white-space: nowrap;
 }
 
+.cron-view .cron-item-meta,
 .cron-view .cron-item-detail {
   overflow: hidden;
   padding-left: 15px;

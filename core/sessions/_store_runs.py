@@ -169,7 +169,7 @@ def admit_run(
         ),
     )
     run_key = int(cursor.lastrowid or 0)
-    if _is_bootstrap_work(admission.work_id) and admission.run_kind == "system":
+    if _is_bootstrap_work(admission.run_kind, admission.work_id):
         connection.execute(
             "INSERT INTO bootstrap_run_receipts "
             "(work_id, run_id, generation_id, session_id, status) VALUES (?, ?, ?, ?, 'running')",
@@ -260,7 +260,7 @@ def finish_run(
     summary = _store_codec.storable(summary)
     timing, timing_extra, _present = _store_codec._timing_fields(summary.timing)
     completed_at = _store_values._timestamp(str(timing["completed_at"]), "Run completion")
-    if _is_bootstrap_work(run["work_id"]) and run["run_kind"] == "system":
+    if _is_bootstrap_work(run["run_kind"], run["work_id"]):
         connection.execute(
             "UPDATE bootstrap_run_receipts SET status = ?, completed_at = ? "
             "WHERE work_id = ? AND run_id = ? AND generation_id = ?",
@@ -683,8 +683,14 @@ def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> 
     )
 
 
-def _is_bootstrap_work(work_id: str | None) -> bool:
-    return work_id is not None and work_id.startswith(f"{BOOTSTRAP_WORK_ID_PREFIX}_")
+def _is_bootstrap_work(run_kind: str, work_id: str | None) -> bool:
+    # The private startup claim identifies the work. Visible Automations run as
+    # Cron, while the system-owned update continuation retains its internal identity.
+    return (
+        run_kind in {"cron", "system"}
+        and work_id is not None
+        and work_id.startswith(f"{BOOTSTRAP_WORK_ID_PREFIX}_")
+    )
 
 
 def bootstrap_run_receipt(

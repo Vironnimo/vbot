@@ -41,7 +41,6 @@ from server._app_lifecycle import (
     _start_speech_preload,
     _start_statistics_warmup,
     _unregister_archive_change_bridge,
-    _unregister_bootstrap_change_bridge,
     _unregister_calendar_change_bridge,
     _unregister_command_status_bridge,
     _unregister_computer_change_bridge,
@@ -364,7 +363,6 @@ def create_app(
                             _unregister_session_title_bridge,
                             _unregister_session_completion_read_bridge,
                             _unregister_cron_change_bridge,
-                            _unregister_bootstrap_change_bridge,
                             _unregister_calendar_change_bridge,
                             _unregister_archive_change_bridge,
                             _unregister_skill_change_bridge,
@@ -837,9 +835,6 @@ def _bind_webhook_url(runtime: Any, access: AccessConfig, server_bind: ServerBin
     except AttributeError, RuntimeError:
         return
     cron_service.bind_webhook_url(*webhook_base_url(access, server_bind))
-    inputs = getattr(runtime, "_direct_inputs", None)
-    if inputs is not None:
-        inputs.bind_url(*webhook_base_url(access, server_bind))
 
 
 def _publish_secret_changes(app: Any, app_runtime: Any) -> None:

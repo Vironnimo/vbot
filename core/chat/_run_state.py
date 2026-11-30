@@ -366,6 +366,8 @@ class _RunRequest:
     context_note: str | ChatMessage | None = None
     # The user's view at submission, including when this input steers another Run.
     app_view: ChatMessage | None = None
+    # The program Automation that owns this durable input and its result.
+    automation_id: str | None = None
     # A Cron fire attests the original task before masking its visible text.
     cron_approval_scope: str | None = None
     # Resolve this operator input's immutable Extension profile again as it leaves the Queue.

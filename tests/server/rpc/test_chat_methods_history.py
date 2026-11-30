@@ -16,7 +16,7 @@ import pytest
 
 from core.automation import LearningChanges
 from core.automation.cron import CronJobNotFoundError
-from core.automation.inputs import DirectInputNotFoundError
+from core.automation.inputs import ProgramTasks
 from core.chat import ChatMessage, ChatSessionManager, ToolCall
 from core.chat.messages import GoalEvent, ModelFallback, SubAgentMessage, WidgetState
 from core.database import write_bootstrap_marker
@@ -75,16 +75,12 @@ class _Automations:
 
     def __init__(self, names: dict[str, str]) -> None:
         self.names = names
+        self.tasks = ProgramTasks(cast(Any, self))
 
     def get_job(self, job_id: str) -> SimpleNamespace:
         if job_id not in self.names:
             raise CronJobNotFoundError(job_id)
-        return SimpleNamespace(name=self.names[job_id])
-
-    def get(self, identity: str) -> dict[str, str]:
-        if identity not in self.names:
-            raise DirectInputNotFoundError(identity)
-        return {"name": self.names[identity]}
+        return SimpleNamespace(id=job_id, name=self.names[job_id], credential_owner="task")
 
 
 class _Commands:
@@ -151,8 +147,7 @@ def history(tmp_path: Path) -> Iterator[_History]:
             ),
             chat_sessions=sessions,
             command_manager=_Commands(),
-            cron_service=_Automations({"schedule-a": "Daily report"}),
-            direct_inputs=_Automations({"feed": "Feed"}),
+            cron_service=_Automations({"schedule-a": "Daily report", "feed": "Feed"}),
             memory=memory,
             learning_changes=LearningChanges(
                 memory=memory,
@@ -1606,7 +1601,9 @@ async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
 async def test_an_automation_prompt_names_the_automation_that_started_its_run(
     history: _History, method: str
 ):
-    session = history.session(metadata={"input_source_id": "feed"})
+    # Older SSH inputs include the binding fingerprint in Session provenance.
+    source_id = "feed_" + "9" * 64
+    session = history.session(metadata={"input_source_id": source_id})
     sources = {
         "scheduled": Run(run_id="scheduled", agent_id="coder", session_id=session.id),
         "deleted": Run(run_id="deleted", agent_id="coder", session_id=session.id),
@@ -1615,9 +1612,9 @@ async def test_an_automation_prompt_names_the_automation_that_started_its_run(
     }
     sources["scheduled"].schedule_id = "schedule-a"
     sources["deleted"].schedule_id = "schedule-gone"
-    sources["input"].accessor_input_id = "feed:request"
+    sources["input"].accessor_input_id = f"{source_id}:request"
     await history.sessions.accept_accessor_input_async(
-        session.address, "feed:request", request_hash="hash", payload={}, queue_id="queue"
+        session.address, f"{source_id}:request", request_hash="hash", payload={}, queue_id="queue"
     )
     for run_id, run in sources.items():
         await history.sessions.start_run(run)

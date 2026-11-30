@@ -1,20 +1,40 @@
 export default Object.freeze({
-  'inputs.title': 'Task inputs',
-  'inputs.create': 'Create task input',
-  'inputs.empty': 'Let a program give an Agent a task',
-  'inputs.description':
-    'Each authenticated request supplies its own prompt. New tasks start new Sessions; send a returned session_id to continue that conversation.',
-  'inputs.name': 'Name',
-  'inputs.enabled': 'Accept tasks',
-  'inputs.overrides':
-    'Execution settings inherit from the Agent. Request overrides take precedence over this input’s defaults and apply to that Run only.',
-  'inputs.required':
-    'Enter a name, choose an Agent and select its Working Project or Workspace.',
-  'inputs.deleteTitle': 'Delete task input “{name}”?',
-  'inputs.deleteBody':
-    'Its URL and secret stop accepting requests. Accepted tasks and their Sessions are kept.',
-  'inputs.replaceDraftTitle': 'Replace the unfinished Automation?',
-  'inputs.replaceDraftBody': 'The unfinished form will be discarded.',
+  'automation.sameSession': 'Always the same',
+  'automation.sameSessionHelp':
+    'Each Run continues the same conversation, so the Agent can refer to earlier Runs.',
+  'automation.onceHelp': 'Choose a date and time for one Run.',
+  'automation.intervalHelp': 'Set a fixed time between Runs.',
+  'automation.scheduleHelp':
+    'Choose recurring times, weekdays, or a cron expression.',
+  'automation.calendarHelp': 'Run before, during, or after a Calendar event.',
+  'automation.emailHelp': 'Run when an email Channel receives matching mail.',
+  'automation.startupHelp':
+    'Run when vBot is ready after its next or every start.',
+  'automation.recurringSchedule': 'Recurring schedule',
+  'automation.recurrence': 'Repeats',
+  'automation.startOnce': 'On server start (once)',
+  'automation.time': 'Time',
+  'automation.events': 'Events',
+  'automation.programGroup': 'Programs',
+  'automation.server': 'vBot',
+  'automation.calendar': 'Calendar event',
+  'automation.chooseEvent': 'Select a Calendar event',
+  'automation.webhook': 'Webhook event',
+  'automation.webhookHelp':
+    'A service reports an event. Your prompt tells the Agent what to do.',
+  'automation.program': 'Task from a program',
+  'automation.programHelp':
+    'A program sends its own task and retrieves the result.',
+  'automation.programPrompt': 'The program sends the prompt with each request.',
+  'automation.callerOnly': 'Calling program only',
+  'automation.programResult':
+    'The program receives the result. You can also send a copy to vBot or a Channel chat.',
+  'automation.eventData': 'The Agent receives the event data with your prompt.',
+  'automation.startup': 'On server start',
+  'automation.startupMode': 'Run on',
+  'automation.nextStart': 'Next server start',
+  'automation.everyStart': 'Every server start',
+  'automation.connection': 'Connection',
   'inputs.request': 'Send a task',
   'inputs.requestHelp':
     'POST JSON with prompt. The response contains request_id, session_id, status_url and, once started, run_id. Use a unique Idempotency-Key for each task and reuse it when retrying that task.',
@@ -23,7 +43,7 @@ export default Object.freeze({
     'GET the returned status_url with the same secret. Terminal responses include status and content. Add wait: true to a submission to wait up to 30 seconds (wait_timeout_seconds accepts up to 60); a timeout returns the same accepted task with HTTP 202.',
   'inputs.followup': 'Continue a Session with request overrides',
   'inputs.followupHelp':
-    'Use a session_id returned by this input. run_overrides accepts model, thinking_effort or thinking_effort_default: true. These choices do not change the Agent or Session defaults.',
+    'Use a session_id returned by this Automation. run_overrides accepts model, thinking_effort or thinking_effort_default: true. These choices do not change the Agent or Session defaults.',
   'inputs.samplePrompt': 'Check this task and report the result.',
   'inputs.sampleFollowup': 'Check it again with these additional details.',
 
@@ -329,14 +349,12 @@ export default Object.freeze({
   'terminals.renameGroupAction': 'Rename group…',
   'terminals.deleteGroupAction': 'Delete group…',
   'cron.title': 'Automations',
-  'cron.categories.schedules': 'Schedules',
-  'cron.categories.webhooks': 'Event webhooks',
   'cron.execution.title': 'Execution',
   'cron.execution.description':
     'Choose who runs this Automation and where its work belongs.',
   'cron.execution.sessionMode': 'Session',
   'cron.execution.newSession': 'New Session for each Run',
-  'cron.execution.existingSession': 'Use a fixed Session',
+  'cron.execution.existingSession': 'Select an existing Session',
   'cron.execution.session': 'Fixed Session',
   'cron.execution.sessionHelp':
     'Each Run continues this conversation. It waits in the Queue while the Session is busy.',
@@ -371,18 +389,13 @@ export default Object.freeze({
     'What this Automation’s Runs may do. Nobody answers approval requests in an Automation, so anything these rules do not allow is refused at once. Without own rules the Runs use the Agent’s.',
   'cron.noAgents': 'Create an Agent before adding Automations.',
   'cron.loading': 'Loading Automations…',
-  'cron.emptyTitle': 'No scheduled runs yet',
-  'cron.webhooks.emptyTitle': 'No webhooks yet',
-  'cron.webhooks.emptyDetailTitle': 'Connect another app',
-  'cron.webhooks.emptySubtitle':
-    'Give another app a webhook URL to start an Agent with the data it sends.',
-  'cron.emptyDetailTitle': 'Schedule a Run',
+  'cron.emptyTitle': 'No automations yet',
+  'cron.emptyDetailTitle': 'Create an automation',
   'cron.selectTitle': 'Select an Automation',
   'cron.emptySubtitle':
-    'Create a recurring or one-time Run. Each Run starts in a new Session unless you choose an existing one.',
+    'Choose when an Agent should run and what it should do.',
   'cron.list.ariaLabel': 'Automations',
   'cron.list.next': 'Next {time}',
-  'cron.list.statusDetail': '{status} · {detail}',
   'cron.time.today': 'Today {time}',
   'cron.time.tomorrow': 'Tomorrow {time}',
   'cron.time.yesterday': 'Yesterday {time}',
@@ -412,7 +425,7 @@ export default Object.freeze({
   'cron.actions.disableJob': 'Disable job {id}',
   'cron.actions.deleteJob': 'Delete job {id}',
   'cron.actions.enabled': 'Enabled',
-  'cron.detail.createTitle': 'Create schedule',
+  'cron.detail.createTitle': 'Create automation',
   'cron.detail.createWebhookTitle': 'Create webhook',
   'cron.detail.editTitle': 'Edit Automation',
   'cron.detail.createSubtitle':
@@ -472,11 +485,7 @@ export default Object.freeze({
   'cron.sections.task': 'Task',
   'cron.sections.taskSubtitle':
     'What the Agent should do when this Automation starts a Run.',
-  'cron.sections.timing': 'Timing',
-  'cron.sections.timingSubtitle':
-    'When the schedule fires. Custom accepts any cron expression.',
-  'cron.sections.timingEventSubtitle':
-    'When the job runs, relative to each occurrence of its Calendar event.',
+  'cron.sections.timing': 'When should this run?',
   'cron.sections.delivery': 'Delivery',
   'cron.sections.deliverySubtitle':
     "Where each Run's final answer goes. A Run with nothing worth reporting stays silent and delivers nothing.",
@@ -487,11 +496,10 @@ export default Object.freeze({
   'cron.deliveryKind.app': 'vBot',
   'cron.deliveryKind.chat': 'A Channel chat',
   'cron.deliveryKind.none': 'Nowhere',
-  'cron.sections.webhook': 'Webhook',
   'cron.sections.webhookSubtitle':
     "Each POST request to this URL that proves the secret starts a Run, which gets the request's headers and body. Requests that arrive during a Run wait for the next one.",
   'cron.webhook.unsaved':
-    'The URL and the secret appear once the webhook is saved.',
+    'The URL and the secret appear after you save the automation.',
   'cron.webhook.url': 'URL',
   'cron.webhook.urlPath': "{path} on this server's address",
   'cron.webhook.reach.internet': 'Reachable from the internet.',
@@ -567,7 +575,7 @@ export default Object.freeze({
   'cron.form.agentGroup.project': 'Project agents',
   'cron.form.prompt': 'Prompt',
   'cron.form.promptPlaceholder': 'Describe what the Agent should do…',
-  'cron.form.frequency': 'Repeats',
+  'cron.form.frequency': 'Trigger',
   'cron.frequency.once': 'Once',
   'cron.frequency.interval': 'At a fixed interval',
   'cron.frequency.hourly': 'Hourly',

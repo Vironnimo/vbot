@@ -34,8 +34,7 @@ For finding past conversations by content, use `session_search` first. Read `ref
 | Add or replace UI controls, build an Extension page, use product services, add a Provider or Channel platform, or add a local Desktop capability | `references/extension-platform.md`; for page lifecycle or owned Sessions, then `references/extension-pages.md` |
 | Use or configure an installed Extension, its CLI operations and setup | `references/extension-index.md`, then the guide for the requested task |
 | Channels, including Extension platforms: first setup, platform settings, tokens, allowed chats, group access | `references/channels.md` |
-| Automations: scheduled Runs, change checks and Webhooks | `references/cron.md` |
-| Runs after startup, including restart continuation | `references/bootstrap.md` |
+| Automations: schedules, events, program tasks, server startup, and delivery | `references/cron.md` |
 | Install a Skill from a link, archive or folder; inspect, author, share, disable or pin Skills; review their history; restore deleted Skills; Librarian passes over an Agent's own Skills | `references/skills.md` |
 | Pinned Memory for an Identity Agent, its change history, restoring earlier entries | `references/memory.md` |
 | Logs, Provider traces, instance-wide usage statistics and server performance | `references/diagnostics.md` |

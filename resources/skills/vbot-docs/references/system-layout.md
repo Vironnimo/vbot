@@ -36,9 +36,8 @@ Some directories are created only when their owning feature first writes data.
 | `skills/` | User-global Skills shared across Identity Agents, subject to their policy | `vbot skill ... --scope global` |
 | `prompts/` | Default-scope System Prompt layout and overrides | `vbot prompt ... --scope default` |
 | `channels/<channel-id>/` | Channel configuration `channel.json`; a WhatsApp Channel also keeps its bridge installation and pairing files here. Routing and delivery state live in `channels.db` | `vbot channel list/status/update`; credentials remain outside Channel JSON |
-| `cron/` | Cron jobs and their fire records | `vbot cron list/create/update/delete` |
+| `cron/` | Automations and their fire records | `vbot automation list/create/update/delete` |
 | `calendar/` | Calendar events | the `calendar` Tool |
-| `bootstrap/` | Startup-triggered Agent Run jobs | `vbot bootstrap list/create/update/delete` |
 | `artifacts/attachments/` | Durable uploaded/downloaded blobs with JSON sidecars | Resolve through Session/attachment behavior; do not infer content from filename extensions alone |
 | `artifacts/speech/` | Durable generated speech artifacts | Use the returned artifact reference; generated images default to the caller’s Workspace or Project cwd under `image-gen/` |
 | `artifacts/models/` | Complete runtime Model DB published by Model refresh | `vbot model list/refresh`; do not hand-edit generated catalogs |

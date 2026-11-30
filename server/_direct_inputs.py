@@ -39,7 +39,7 @@ def register_input_routes(app: FastAPIType, access: AccessService) -> None:
             response = _error(429, "rate_limited", "Too many requests")
             response.headers["Retry-After"] = str(max(1, round(retry)))
             return response
-        inputs = request.app.state.runtime.direct_inputs
+        inputs = request.app.state.runtime.cron_service.tasks
         values = request.headers.getlist("authorization")
         submitting = request_id is None
         try:

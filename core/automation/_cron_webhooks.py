@@ -108,6 +108,12 @@ class CronWebhooks(CronInbox[WebhookRequest]):
 
     # -- secrets --------------------------------------------------------------------------
 
+    def _secret_entry(self, job_id: str, *, task_credential: bool = False) -> str:
+        job = self._owner._jobs.get(job_id)
+        if task_credential or (job is not None and job.credential_owner == "task"):
+            return _entry_name(f"hook_{job_id}")
+        return _entry_name(job_id)
+
     def check_available(self) -> None:
         if self._store is None:
             raise CronJobValidationError(
@@ -121,7 +127,7 @@ class CronWebhooks(CronInbox[WebhookRequest]):
         """
         store = self._require_store()
         secret = _events.new_secret()
-        name = _entry_name(job_id)
+        name = self._secret_entry(job_id)
         try:
             await _WEBHOOK_WORKERS.run(store.set_entry, WEBHOOK_SECRETS, name, secret)
         except SecretStoreError as error:
@@ -155,7 +161,9 @@ class CronWebhooks(CronInbox[WebhookRequest]):
             return cached
         store = self._require_store()
         try:
-            secret = await _WEBHOOK_WORKERS.run(store.entry, WEBHOOK_SECRETS, _entry_name(job_id))
+            secret = await _WEBHOOK_WORKERS.run(
+                store.entry, WEBHOOK_SECRETS, self._secret_entry(job_id)
+            )
         except SecretStoreError as error:
             raise CronStorageError(f"The webhook secret could not be read: {error}") from error
         if secret is not None:
@@ -165,13 +173,15 @@ class CronWebhooks(CronInbox[WebhookRequest]):
         return secret
 
     @override
-    async def discard(self, job_id: str, *, require_removal: bool = False) -> None:
+    async def discard(
+        self, job_id: str, *, require_removal: bool = False, task_credential: bool = False
+    ) -> None:
         """Retire the job's webhook activation, including its secret and receipts.
 
         Failures are logged; a secret left behind belongs to no job and opens nothing.
         """
         await super().discard(job_id, require_removal=require_removal)
-        await self.discard_secret(job_id)
+        await self.discard_secret(job_id, task_credential=task_credential)
         await self._discard_receipts(job_id)
 
     async def _discard_receipts(self, job_id: str) -> None:
@@ -187,13 +197,17 @@ class CronWebhooks(CronInbox[WebhookRequest]):
         await super().discard(job_id, require_removal=True)
         await self.issue_secret(job_id)
 
-    async def discard_secret(self, job_id: str) -> None:
+    async def discard_secret(self, job_id: str, *, task_credential: bool = False) -> None:
         self._secrets.pop(job_id, None)
         store = self._store
         if store is None:
             return
         try:
-            await _WEBHOOK_WORKERS.run(store.remove_entry, WEBHOOK_SECRETS, _entry_name(job_id))
+            await _WEBHOOK_WORKERS.run(
+                store.remove_entry,
+                WEBHOOK_SECRETS,
+                self._secret_entry(job_id, task_credential=task_credential),
+            )
         except SecretStoreError as error:
             _LOGGER.warning("Cron webhook secret not removed (job=%s): %s", job_id, error)
 

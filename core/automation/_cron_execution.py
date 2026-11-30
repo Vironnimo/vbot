@@ -28,9 +28,16 @@ from core.projects import (
     ResolutionProjectNotFoundError,
     format_agent_address,
 )
-from core.runs import RunAdmissionBlockedError, RunCancelledError, RunKind, WaitingWorkLimitError
+from core.runs import (
+    RunAdmissionBlockedError,
+    RunCancelledError,
+    RunKind,
+    RunStatus,
+    WaitingWorkLimitError,
+)
 from core.sessions import AGENT_DEFAULT_PROJECT, SessionNotFoundError
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -244,28 +251,44 @@ class CronExecution:
                     # Cron Runs never show as the Agent's running work; a job that
                     # delivers to vBot reports the finished Run there, decided by
                     # its answer and notification policy.
-                    run = await self._owner._trigger_service.trigger_run(
-                        latest.agent_id,
-                        latest.prompt,
-                        latest.session_id,
-                        project_id=latest.project_id,
-                        run_kind=RunKind.CRON,
-                        schedule_id=latest.id,
-                        notification_policy=lambda: (
-                            self._owner.get_job(job.id).notification_policy
-                            if job.id in self._owner._jobs
-                            else "muted"
-                        ),
-                        contributes_to_agent_activity=False,
-                        context_note=context,
-                        completion_activity=_delivery.completion_activity(
-                            partial(self._owner._jobs.get, job.id)
-                        ),
-                        **_ceiling_kwargs(latest),
-                        **_execution_kwargs(latest),
-                        **start_options,
-                    )
+                    target_session = await self._owner.session_for_run(latest)
+                    if (
+                        target_session
+                        and latest.session_rule == "same"
+                        and latest.same_session_generation
+                    ):
+                        start_options["expected_session_generation_id"] = (
+                            latest.same_session_generation
+                        )
+                    with ssh_work_scope(latest.ssh_target or False):
+                        await self._owner.verify_run_directory(latest, target_session)
+                        run = await self._owner._trigger_service.trigger_run(
+                            latest.agent_id,
+                            latest.prompt,
+                            target_session,
+                            project_id=latest.project_id,
+                            run_kind=RunKind.CRON,
+                            schedule_id=latest.id,
+                            notification_policy=lambda: (
+                                self._owner.get_job(job.id).notification_policy
+                                if job.id in self._owner._jobs
+                                else "muted"
+                            ),
+                            contributes_to_agent_activity=False,
+                            context_note=context,
+                            completion_activity=_delivery.completion_activity(
+                                partial(self._owner._jobs.get, job.id)
+                            ),
+                            **_ceiling_kwargs(latest),
+                            **_execution_kwargs(latest),
+                            **start_options,
+                        )
                     admitted = True
+                    await self._owner.remember_run_session(
+                        latest,
+                        getattr(run, "session_id", None),
+                        getattr(run, "expected_session_generation_id", None),
+                    )
                     if queue is not None and batch is not None:
                         await settle_before_cancelling(queue.consume(job.id, batch))
                     if firing_once_at is not None:
@@ -371,35 +394,8 @@ class CronExecution:
                 latest = self._owner._jobs.get(job.id)
                 if latest is None:
                     return CronRunOutcome(succeeded=False, admitted=admitted)
-                completed_at = _timing._utc_now_iso()
-                answer = _delivery.final_answer_text(result)
-                silent = _delivery.is_silent(answer)
-                answer = self._owner._secret_masker().mask(answer)
-                latest.last_completed_at = completed_at
-                latest.last_outcome = "success"
-                latest.last_error = None
-                latest.consecutive_failures = 0
-                end_failure_alert(latest)
-                latest.last_run_silent = silent
-                if not silent:
-                    run_id = getattr(run, "id", None)
-                    latest.last_result = CronResult.excerpt(
-                        answer, at=completed_at, run_id=run_id if isinstance(run_id, str) else None
-                    )
-                if not silent:
-                    session_id = getattr(run, "session_id", None)
-                    self._owner._notifications.stage(
-                        latest,
-                        answer,
-                        session_id=session_id if isinstance(session_id, str) else None,
-                    )
-                self._owner._jobs[latest.id] = latest
-                saved = await self._save_jobs_after_fire(latest.id)
-                await self._finalize_exhausted_job(latest.id)
-                if not silent:
-                    self._owner._notifications.wake()
-                return CronRunOutcome(
-                    succeeded=saved or not latest.notifications, admitted=admitted
+                return await self.record_success(
+                    latest, result, getattr(run, "id", None), getattr(run, "session_id", None)
                 )
         finally:
             try:
@@ -408,6 +404,49 @@ class CronExecution:
             finally:
                 self._admitted_once_runs.pop(job.id, None)
                 self._owner._executing_jobs.discard(job.id)
+
+    async def record_success(
+        self, latest: CronJob, result: object, run_id: str | None, session_id: str | None
+    ) -> CronRunOutcome:
+        """Commit a Run's outcome and its outbound notification in the same save."""
+        completed_at = _timing._utc_now_iso()
+        answer = _delivery.final_answer_text(result)
+        silent = _delivery.is_silent(answer)
+        answer = self._owner._secret_masker().mask(answer)
+        latest.last_completed_at = completed_at
+        latest.last_outcome = "success"
+        latest.last_error = None
+        latest.consecutive_failures = 0
+        end_failure_alert(latest)
+        latest.last_run_silent = silent
+        if not silent:
+            latest.last_result = CronResult.excerpt(answer, at=completed_at, run_id=run_id)
+            self._owner._notifications.stage(
+                latest,
+                answer,
+                session_id=session_id,
+            )
+        saved = await self._save_terminal(latest)
+        await self._finalize_exhausted_job(latest.id)
+        if not silent:
+            self._owner._notifications.wake()
+        return CronRunOutcome(succeeded=saved or not latest.notifications, admitted=True)
+
+    async def _save_terminal(self, job: CronJob) -> bool:
+        saved = await self._save_jobs_after_fire(job.id)
+        if not saved and job.schedule_type == "startup":
+            # Startup Runs cannot re-fire to retry their terminal checkpoint.
+            return await self._save_jobs_after_fire(job.id)
+        return saved
+
+    async def record_failure(self, job: CronJob, status: RunStatus, error: BaseException) -> None:
+        baseline = self._failure_baseline(job.id)
+        if self._note_run_failure(job.id, error):
+            if status == RunStatus.CANCELLED:
+                job.last_outcome = "cancelled"
+            await self._save_terminal(job)
+            await self._finalize_exhausted_job(job.id)
+            await self._alert_failure(job.id, baseline, run_reports=True)
 
     async def _fire_owned(
         self,
@@ -567,7 +606,14 @@ class CronExecution:
 
     async def _finalize_exhausted_job(self, job_id: str) -> None:
         job = self._owner._jobs.get(job_id)
-        if job is None or job.status != "active" or job.remaining_runs != 0:
+        if job is None or job.remaining_runs != 0:
+            return
+        if job.schedule_type == "task":
+            # Concurrent observers may reach us after all the Runs already ended.
+            # Chat's last committed finish wins even if an earlier observer was late.
+            if job.status == "paused" or not await self._owner.tasks.budget_settled(job):
+                return
+        elif job.status != "active":
             return
         job.status = "completed" if job.last_outcome == "success" else "failed"
         self._owner._jobs[job_id] = job

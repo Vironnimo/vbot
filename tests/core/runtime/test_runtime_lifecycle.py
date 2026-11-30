@@ -153,7 +153,7 @@ async def test_startup_policy_keeps_catalog_loading_separate_from_producers(
                 for block in runtime.system_prompts.list_blocks()
             )
             runtime.activate_bootstrap()
-            assert runtime.bootstrap_service._activation_task is None
+            assert runtime.cron_service.startup._activation_task is None
         # The passive performance monitor still observes the Event Loop.
         performance = runtime.performance
         assert performance.monitoring
@@ -661,8 +661,6 @@ async def test_loop_started_runtime_survives_corrupt_agent_and_automation_state(
     (data_dir / "settings.json").write_text(
         json.dumps({"format_version": 1, "compaction": {"enabled": "yes"}}), encoding="utf-8"
     )
-    (data_dir / "bootstrap").mkdir()
-    (data_dir / "bootstrap" / "jobs.json").write_text("{", encoding="utf-8")
     runtime = Runtime(config)
 
     runtime.start()
@@ -673,7 +671,6 @@ async def test_loop_started_runtime_survives_corrupt_agent_and_automation_state(
         # Only the once job with the unreadable claim is held; Cron stays available.
         await runtime.cron_service.start()
         assert [job.id for job in runtime.cron_service.list_jobs()] == [once.id]
-        assert runtime.bootstrap_service.list_jobs() == []
     finally:
         await runtime.aclose()
 
@@ -881,7 +878,6 @@ _ASYNC_SHUTDOWN = (
     "session_activity.aclose",
     "channels.aclose",
     "cron.aclose",
-    "bootstrap.aclose",
     "archive_retention.aclose",
     "commands.shutdown",
     "video_collection.aclose",
@@ -922,7 +918,6 @@ _SYNC_SHUTDOWN = (
     "provider_usage.stop",
     "channels.stop",
     "cron.stop",
-    "bootstrap.stop",
     "archive_retention.stop",
     "librarian.stop",
     "speech.close",
@@ -1027,7 +1022,6 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
         ("_session_activity", "session_activity"),
         ("_channel_service", "channels"),
         ("_cron_service", "cron"),
-        ("_bootstrap_service", "bootstrap"),
         ("_archive", "archive_retention"),
         ("_trigger_service", "triggers"),
         ("_reflection_service", "reflection"),

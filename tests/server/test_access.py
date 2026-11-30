@@ -1322,7 +1322,9 @@ def test_task_input_secrets_are_not_counted_as_device_credentials(served, caplog
         submit=AsyncMock(return_value=receipt),
         result=AsyncMock(return_value=receipt),
     )
-    _app, client = served(_authenticated(), direct_inputs=inputs)
+    cron = _WebhookCron()
+    cron.tasks = inputs
+    _app, client = served(_authenticated(), cron_service=cron)
     for _ in range(24):
         response = client.request(
             method,

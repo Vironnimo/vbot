@@ -11,19 +11,44 @@
   let { editor, systemTimezone } = $props();
 
   let webhook = $derived(
-    editor.isCreating ? null : (editor.selectedJob?.webhook ?? null),
+    editor.isCreating ||
+      editor.selectedJob?.schedule_type !== editor.formValues.schedule_type
+      ? null
+      : (editor.selectedJob?.webhook ?? null),
   );
   let secret = $derived(editor.webhookSecret);
+  let requestExample = $derived(
+    webhook
+      ? `curl --request POST '${webhook.url ?? webhook.path}' --header 'Authorization: Bearer ${secret || '<secret>'}' --header 'Content-Type: application/json' --header 'Idempotency-Key: task-001' --data '${JSON.stringify({ prompt: t('inputs.samplePrompt') })}'`
+      : '',
+  );
+  let resultExample = $derived(
+    `curl '<status_url>' --header 'Authorization: Bearer ${secret || '<secret>'}'`,
+  );
+  let followupExample = $derived(
+    JSON.stringify(
+      {
+        prompt: t('inputs.sampleFollowup'),
+        session_id: '<session_id>',
+        run_overrides: { model: '<provider/model>', thinking_effort: 'high' },
+        wait: true,
+      },
+      null,
+      2,
+    ),
+  );
 </script>
 
 <section class="s-section" aria-labelledby="cron-section-webhook">
   <header class="s-section__head">
     <h3 class="s-section__title" id="cron-section-webhook">
-      {t('cron.sections.webhook')}
+      {t('automation.connection')}
     </h3>
   </header>
   <p class="s-section__desc">
-    {t('cron.sections.webhookSubtitle')}
+    {editor.isTaskSchedule
+      ? t('inputs.requestHelp')
+      : t('cron.sections.webhookSubtitle')}
   </p>
   <div class="s-section__body">
     <div class="s-group">
@@ -63,7 +88,9 @@
           <div class="s-row-info">
             <span class="s-row-label cron-label-with-hint">
               {t('cron.webhook.secret')}
-              <InfoHint text={t('cron.webhook.secretHelp')} />
+              {#if !editor.isTaskSchedule}<InfoHint
+                  text={t('cron.webhook.secretHelp')}
+                />{/if}
             </span>
           </div>
           <div class="s-row-control cron-webhook-control">
@@ -92,18 +119,38 @@
           </div>
         </div>
 
-        <div class="s-row">
-          <div class="s-row-info">
-            <span class="s-row-label">{t('cron.webhook.lastRequest')}</span>
+        {#if editor.isTaskSchedule}
+          <section class="s-section">
+            <h3>{t('inputs.request')}</h3>
+            <pre>{requestExample}</pre>
+            <CopyButton text={requestExample} label={t('common.copy')} />
+          </section>
+          <section class="s-section">
+            <h3>{t('inputs.result')}</h3>
+            <p>{t('inputs.resultHelp')}</p>
+            <pre>{resultExample}</pre>
+            <CopyButton text={resultExample} label={t('common.copy')} />
+          </section>
+          <section class="s-section">
+            <h3>{t('inputs.followup')}</h3>
+            <p>{t('inputs.followupHelp')}</p>
+            <pre>{followupExample}</pre>
+            <CopyButton text={followupExample} label={t('common.copy')} />
+          </section>
+        {:else}
+          <div class="s-row">
+            <div class="s-row-info">
+              <span class="s-row-label">{t('cron.webhook.lastRequest')}</span>
+            </div>
+            <div class="s-row-control">
+              <span
+                class="cron-webhook-requests"
+                data-testid="cron-webhook-requests"
+                >{webhookRequestsText(editor.selectedJob, systemTimezone)}</span
+              >
+            </div>
           </div>
-          <div class="s-row-control">
-            <span
-              class="cron-webhook-requests"
-              data-testid="cron-webhook-requests"
-              >{webhookRequestsText(editor.selectedJob, systemTimezone)}</span
-            >
-          </div>
-        </div>
+        {/if}
       {/if}
     </div>
   </div>

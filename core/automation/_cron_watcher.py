@@ -32,6 +32,7 @@ from core.automation._cron_watch import (
 )
 from core.permissions import PermissionRulesError
 from core.utils.logging import get_logger
+from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import BoundedWorkerPool, cancel_and_wait
 
 if TYPE_CHECKING:
@@ -305,14 +306,16 @@ class CronWatcher:
             ) from error
         try:
             if watch.kind == "command":
-                return await checks.run_command(
-                    watch.target,
-                    agent_id=job.agent_id,
-                    project_id=job.project_id,
-                    session_id=job.session_id,
-                    working_project_id=job.working_project_id,
-                    ceiling=ceiling,
-                )
+                with ssh_work_scope(job.ssh_target or False):
+                    await self._owner.verify_run_directory(job, job.session_id)
+                    return await checks.run_command(
+                        watch.target,
+                        agent_id=job.agent_id,
+                        project_id=job.project_id,
+                        session_id=job.session_id,
+                        working_project_id=job.working_project_id,
+                        ceiling=ceiling,
+                    )
             return await checks.fetch_url(watch.target, ceiling=ceiling)
         except WatchCheckError:
             raise

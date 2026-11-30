@@ -30,6 +30,13 @@ HANDOFF_ENV = "VBOT_UPDATE_HANDOFF"
 HANDOFF_SCHEMA = 1
 HANDOFF_DIRECTORY = Path("runtime") / "update-handoffs"
 CONTINUATION_DIRECTORY = Path("runtime") / "update-continuations"
+UPDATE_CONTINUATION_PROMPT = (
+    "vBot restarted after an update this Session requested. Read its saved result with "
+    "`vbot update status {operation_id}`; this command does not wait, so when the result is "
+    "still pending, tell the user and end your turn. Tell the user the verified outcome, then "
+    "continue the task the update interrupted, if one remains. Do not repeat the update or "
+    "replay earlier Tool actions."
+)
 HANDOFF_FILE_MODE = 0o600
 # The updater waits at most 300 seconds for acknowledgement; a week leaves every
 # plausible operation, recovery and inspection window intact.
@@ -436,6 +443,7 @@ def _encode(ticket: UpdateHandoffTicket) -> bytes:
 
 __all__ = [
     "CONTINUATION_DIRECTORY",
+    "UPDATE_CONTINUATION_PROMPT",
     "HANDOFF_DIRECTORY",
     "HANDOFF_ENV",
     "UPDATE_HANDOFF_FILE_RETENTION",

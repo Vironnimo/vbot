@@ -17,10 +17,10 @@ class BootstrapStub:
     def __init__(self) -> None:
         self.jobs: list[SimpleNamespace] = []
 
-    def list_jobs(self):
+    def reference_jobs(self):
         return list(self.jobs)
 
-    def create_job(self, **fields):
+    async def create_job(self, **fields):
         job = SimpleNamespace(id="boot-one", **fields)
         self.jobs.append(job)
         return job
@@ -45,7 +45,7 @@ def make_server(tmp_path: Path):
     runtime = SimpleNamespace(
         storage=SimpleNamespace(data_dir=tmp_path),
         chat_sessions=SimpleNamespace(tool_result_persisted_async=tool_result_persisted_async),
-        bootstrap_service=bootstrap,
+        cron_service=bootstrap,
         update_handoffs=handoffs,
     )
     state = SimpleNamespace(
@@ -158,7 +158,8 @@ def test_claimed_update_handoff_arms_the_continuation_after_acknowledgement(
     assert worker.wait_for_handoff(install, operation) == ticket_id
     assert server("update_continuation", handoff_ticket_id=ticket_id)["created"] is True
     [job] = bootstrap.jobs
-    assert (job.agent_id, job.project_id, job.session_id, job.mode) == (
+    assert job.system_owned
+    assert (job.agent_id, job.project_id, job.session_id, job.startup_mode) == (
         "main",
         None,
         "session-one",

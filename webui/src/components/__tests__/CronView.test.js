@@ -94,124 +94,45 @@ describe('CronView', () => {
     return mountedComponent;
   }
 
-  it('keeps direct task drafts across tabs, creates without a fixed prompt and autosaves defaults', async () => {
-    const fallback = createAgentListRpcMock();
-    let inputRows = [];
-    rpcMock.mockImplementation(async (method, params) => {
-      if (method === 'input.list') return { inputs: inputRows };
-      if (method === 'project.list') return { projects: [] };
-      if (method === 'model.list') return { models: [] };
-      if (method === 'connection.list') return { connections: [] };
-      if (method === 'input.create' || method === 'input.update') {
-        const row = {
+  it('creates a program automation with its own conversation and displays the connection', async () => {
+    let jobs = [];
+    listCronJobsMock.mockImplementation(async () => ({ jobs }));
+    createCronJobMock.mockImplementation(async (params) => {
+      jobs = [
+        cronJob({
           ...params,
           id: 'input-one',
-          path: '/api/inputs/input-one',
-          url: 'https://vbot.example/api/inputs/input-one',
-          reach: 'internet',
-        };
-        inputRows = [row];
-        return { input: row };
-      }
-      return fallback(method, params);
+          webhook: { path: '/api/inputs/input-one', reach: 'computer' },
+        }),
+      ];
+      return jobs[0];
     });
-    const navigation = createStandaloneNavigation(['inputs', 'new']);
-    let keptDraft = null;
-    mountedComponent = mount(CronView, {
-      target: document.body,
-      props: {
-        navigation,
-        get newJobDraft() {
-          return keptDraft;
-        },
-        set newJobDraft(value) {
-          keptDraft = value;
-        },
-      },
-    });
-    flushSync();
-    await waitForCondition(() => document.getElementById('task-input-name'));
-    inputById('task-input-name').value = 'Discarded name';
-    inputById('task-input-name').dispatchEvent(
-      new Event('input', { bubbles: true }),
-    );
-    flushSync();
-    expect(keptDraft?.name).toBe('Discarded name');
-    inputById('task-input-name').value = '';
-    inputById('task-input-name').dispatchEvent(
-      new Event('input', { bubbles: true }),
-    );
-    flushSync();
-    expect(keptDraft).toBeNull();
-    buttonByText(t('common.cancel')).click();
-    flushSync();
-    expect(navigation.place).toEqual(['inputs']);
-    expect(keptDraft).toBeNull();
-    buttonByText(t('common.create')).click();
-    flushSync();
-    await waitForCondition(() => document.getElementById('task-input-name'));
-    expect(inputById('task-input-name').value).toBe('');
-    inputById('task-input-name').value = 'Program tasks';
-    inputById('task-input-name').dispatchEvent(
-      new Event('input', { bubbles: true }),
-    );
-    flushSync();
-    chooseOption('cron-form-agent', 'Agent Alpha');
-    expect(document.getElementById('cron-session-mode')).toBeNull();
+    mountView({ navigation: createStandaloneNavigation(['new']) });
+    await waitForCondition(() => document.getElementById('cron-job-frequency'));
+    chooseOption('cron-job-frequency', t('automation.program'));
+    chooseOption('cron-working-project', t('cron.execution.workspace'));
+    chooseOption('cron-session-mode', t('automation.sameSession'));
     expect(document.getElementById('cron-job-prompt')).toBeNull();
-    navigation.navigate(['schedules']);
-    flushSync();
-    expect(keptDraft).toMatchObject({
-      name: 'Program tasks',
-      schedule_type: 'input',
-    });
-    navigation.navigate(['inputs', 'new']);
-    flushSync();
-    await waitForCondition(
-      () =>
-        document.getElementById('task-input-name')?.value === 'Program tasks',
-    );
-    const advanced = document.querySelector('.cron-advanced');
-    advanced.open = true;
-    advanced.dispatchEvent(new Event('toggle'));
-    flushSync();
-    await waitForCondition(() => document.getElementById('cron-run-effort'));
-    chooseOption('cron-run-effort', t('chat.sessionSettings.providerDefault'));
-    document
-      .querySelector('form')
-      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    flushSync();
-    await waitForCondition(() =>
-      rpcMock.mock.calls.some(([method]) => method === 'input.create'),
-    );
-    const submitted = rpcMock.mock.calls.find(
-      ([method]) => method === 'input.create',
-    )[1];
-    expect(submitted).toMatchObject({
-      name: 'Program tasks',
-      agent_id: 'agent-alpha',
-      working_project_id: null,
-      run_overrides: { thinking_effort_default: true },
-    });
-    expect(submitted).not.toHaveProperty('prompt');
-    await waitForCondition(() => navigation.place[1] === 'input-one');
-    expect(keptDraft).toBeNull();
-    expect(document.body.textContent).toContain('/api/inputs/input-one');
-    inputById('task-input-name').value = 'Renamed input';
-    inputById('task-input-name').dispatchEvent(
+    inputById('cron-job-name').value = 'Program tasks';
+    inputById('cron-job-name').dispatchEvent(
       new Event('input', { bubbles: true }),
     );
     flushSync();
-    document
-      .querySelector('form')
-      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    flushSync();
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => createCronJobMock.mock.calls.length === 1);
+    const payload = createCronJobMock.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      name: 'Program tasks',
+      schedule_type: 'task',
+      session_rule: 'same',
+      working_project_id: null,
+      delivery: { kind: 'none' },
+    });
+    expect(payload).not.toHaveProperty('prompt');
     await waitForCondition(() =>
-      rpcMock.mock.calls.some(([method]) => method === 'input.update'),
+      document.body.textContent.includes('/api/inputs/input-one'),
     );
-    expect(
-      rpcMock.mock.calls.find(([method]) => method === 'input.update')[1],
-    ).toMatchObject({ id: 'input-one', name: 'Renamed input' });
+    expect(document.body.textContent).toContain('status_url');
   });
 
   it('requires an explicit Project for new Sessions and pins a chosen Session with its own Model settings', async () => {
@@ -282,6 +203,7 @@ describe('CronView', () => {
     await waitForCondition(() =>
       document.getElementById('cron-working-project'),
     );
+    chooseOption('cron-job-frequency', t('automation.webhook'));
     inputById('cron-job-prompt').value = 'Handle this event';
     inputById('cron-job-prompt').dispatchEvent(
       new Event('input', { bubbles: true }),
@@ -469,12 +391,12 @@ describe('CronView', () => {
     }));
     const fallback = createAgentListRpcMock();
     rpcMock.mockImplementation((method, params) => {
-      if (method === 'cron.runs')
+      if (method === 'automation.runs')
         return Promise.resolve({
           runs: runs.slice(0, params.limit),
           next_before: params.limit < runs.length ? 3 : null,
         });
-      if (method === 'cron.mark_read') {
+      if (method === 'automation.mark_read') {
         runs.forEach((run) => {
           run.unread = false;
         });
@@ -490,16 +412,16 @@ describe('CronView', () => {
       scheduleActivity: { 'job-history': { unread_count: 7, read_through: 7 } },
     });
     await waitForCondition(() => document.querySelector('.cron-expand'));
-    expect(rpcMock.mock.calls.some(([method]) => method === 'cron.runs')).toBe(
-      false,
-    );
+    expect(
+      rpcMock.mock.calls.some(([method]) => method === 'automation.runs'),
+    ).toBe(false);
     document.querySelector('.cron-expand').click();
     flushSync();
     await waitForCondition(
       () => document.querySelectorAll('.cron-run').length === 5,
     );
     expect(
-      rpcMock.mock.calls.some(([method]) => method === 'cron.mark_read'),
+      rpcMock.mock.calls.some(([method]) => method === 'automation.mark_read'),
     ).toBe(false);
     const more = [...document.querySelectorAll('.cron-runs button')].find(
       (button) => button.textContent.includes(t('cron.runs.more')),
@@ -515,7 +437,7 @@ describe('CronView', () => {
     );
     read.click();
     await waitForCondition(() => onRefreshActivity.mock.calls.length === 1);
-    expect(rpcMock).toHaveBeenCalledWith('cron.mark_read', {
+    expect(rpcMock).toHaveBeenCalledWith('automation.mark_read', {
       id: 'job-history',
       through: 7,
     });
@@ -607,16 +529,26 @@ describe('CronView', () => {
     expect(rowDot('job-failed').classList).toContain('cron-status-dot--error');
     expect(rowDot('job-failed').getAttribute('aria-label')).toBe('Failed');
     expect(rowDot('job-missed').classList).toContain('cron-status-dot--warn');
-    expect(rowDetail('job-active')).toBe('Next Today 10:30');
-    expect(rowDetail('job-paused')).toBe('Paused · Weekdays at 09:00');
-    expect(rowDetail('job-failed')).toBe('Failed · Every 30 minutes');
-    expect(rowDetail('job-completed')).toBe('Completed · Today 10:05');
-    expect(rowDetail('job-missed')).toBe('Missed');
+    expect(rowDetail('job-active')).toContain('Next Today 10:30');
+    expect(rowDetail('job-paused')).toBe('Paused · Succeeded');
+    expect(
+      document.querySelector(
+        '[data-testid="cron-item-job-paused"] .cron-item-meta',
+      ).textContent,
+    ).toContain('Weekdays at 09:00');
+    expect(rowDetail('job-failed')).toContain('Failed');
+    expect(
+      document.querySelector(
+        '[data-testid="cron-item-job-failed"] .cron-item-meta',
+      ).textContent,
+    ).toContain('Every 30 minutes');
+    expect(rowDetail('job-completed')).toContain('Completed · Today 10:05');
+    expect(rowDetail('job-missed')).toContain('Missed');
     const activeRow = document.querySelector(
       '[data-testid="cron-item-job-active"]',
     );
     expect(activeRow.textContent).not.toContain('Prompt content must stay out');
-    expect(activeRow.textContent).not.toContain('Agent Alpha');
+    expect(activeRow.textContent).toContain('Agent Alpha');
     expect(activeRow.textContent).not.toContain('*/30 * * * *');
     expect(activeRow.querySelector('.cron-item-prompt')).toBeNull();
     expect(activeRow.querySelector('.cron-item-schedule')).toBeNull();
@@ -709,39 +641,23 @@ describe('CronView', () => {
 
     buttonByTestId('cron-item-job-one').click();
     flushSync();
-    expect(navigation.place).toEqual(['schedules', 'job-one']);
+    expect(navigation.place).toEqual(['job-one']);
     expect(inputById('cron-job-prompt').value).toBe('Default cron prompt');
 
-    buttonByAriaLabel('Create schedule').click();
+    buttonByAriaLabel('Create automation').click();
     flushSync();
-    expect(navigation.place).toEqual(['schedules', 'new']);
+    expect(navigation.place).toEqual(['new']);
     expect(inputById('cron-job-prompt').value).toBe('');
 
     // Cancel goes up to the job the new job's form was opened from.
     buttonByText(t('common.cancel')).click();
     flushSync();
-    expect(navigation.place).toEqual(['schedules', 'job-one']);
+    expect(navigation.place).toEqual(['job-one']);
 
-    // The empty place (the view's start page) names the first job.
+    // The empty place opens the first job of the combined sorted list.
     navigation.navigate([]);
     flushSync();
-    expect(navigation.place).toEqual(['schedules', 'job-one']);
-
-    // Categories are page-level destinations, and each Create uses its trigger.
-    document.getElementById('automation-categories-tab-webhooks').click();
-    flushSync();
-    expect(navigation.place).toEqual(['webhooks', 'job-hook']);
-    expect(
-      document.querySelector('[data-testid="cron-item-job-one"]'),
-    ).toBeNull();
-    expect(
-      document.querySelector('[data-testid="cron-item-job-hook"]'),
-    ).toBeTruthy();
-    buttonByAriaLabel(t('cron.detail.createWebhookTitle')).click();
-    flushSync();
-    expect(navigation.place).toEqual(['webhooks', 'new']);
-    expect(document.getElementById('cron-job-frequency')).toBeNull();
-    expect(document.getElementById('cron-section-webhook')).toBeTruthy();
+    expect(navigation.place).toEqual(['job-hook']);
 
     navigation.navigate(['schedules', 'job-two']);
     flushSync();
@@ -779,7 +695,7 @@ describe('CronView', () => {
     // Choosing a job leaves the form without asking.
     buttonByTestId('cron-item-job-one').click();
     flushSync();
-    expect(navigation.place).toEqual(['schedules', 'job-one']);
+    expect(navigation.place).toEqual(['job-one']);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     // The view closes (another main view) and reopens on the new job's form.
@@ -794,7 +710,7 @@ describe('CronView', () => {
     confirmDialog(t('common.discard'));
     flushSync();
     expect(keptDraft).toBeNull();
-    buttonByAriaLabel('Create schedule').click();
+    buttonByAriaLabel('Create automation').click();
     flushSync();
     await waitForCondition(() => prompt()?.value === '');
   });
@@ -902,10 +818,10 @@ describe('CronView', () => {
     mountView({ navigation });
 
     await waitForCondition(() => {
-      const button = findButtonByAriaLabel('Create schedule');
+      const button = findButtonByAriaLabel('Create automation');
       return Boolean(button && !button.disabled);
     });
-    buttonByAriaLabel('Create schedule').click();
+    buttonByAriaLabel('Create automation').click();
     flushSync();
 
     await waitForCondition(() => document.getElementById('cron-job-prompt'));
@@ -913,7 +829,7 @@ describe('CronView', () => {
     buttonByText(t('common.cancel')).click();
     await waitForCondition(() => !document.getElementById('cron-job-prompt'));
     expect(window.history.state.index).toBe(previousIndex + 1);
-    buttonByAriaLabel('Create schedule').click();
+    buttonByAriaLabel('Create automation').click();
     await waitForCondition(() => document.getElementById('cron-job-prompt'));
     inputById('cron-job-name').value = 'Morning digest';
     inputById('cron-job-name').dispatchEvent(
@@ -950,13 +866,13 @@ describe('CronView', () => {
       document.querySelector('[data-testid="cron-delete-job-created"]'),
     );
     // Creation consumes the empty seed; Back leaves the saved job in one step.
-    expect(navigation.place).toEqual(['schedules', 'job-created']);
+    expect(navigation.place).toEqual(['job-created']);
     expect(window.history.state.index).toBe(previousIndex + 1);
     window.history.back();
     await waitForCondition(() => navigator.location.view === 'chat');
     window.history.forward();
     await waitForCondition(() => navigator.location.view === 'cron');
-    expect(navigation.place).toEqual(['schedules', 'job-created']);
+    expect(navigation.place).toEqual(['job-created']);
     navigator.destroy();
 
     inputById('cron-job-prompt').value = 'Prepare updated digest';
@@ -998,17 +914,17 @@ describe('CronView', () => {
     flushSync();
 
     await waitForCondition(() => {
-      const button = findButtonByAriaLabel('Create schedule');
+      const button = findButtonByAriaLabel('Create automation');
       return Boolean(button && !button.disabled);
     });
-    buttonByAriaLabel('Create schedule').click();
+    buttonByAriaLabel('Create automation').click();
     flushSync();
 
     await waitForCondition(() => document.getElementById('cron-job-frequency'));
 
     // Pick Weekly, keep Monday and Wednesday of the default weekdays, and set
     // the time; the readable preview shows the generated expression.
-    document.getElementById('cron-job-frequency').click();
+    document.getElementById('cron-job-recurrence').click();
     flushSync();
     const weeklyOption = Array.from(
       document.querySelectorAll('.dropdown-option'),
@@ -1132,18 +1048,16 @@ describe('CronView', () => {
 
     mountView();
 
-    await waitForCondition(() =>
-      document.querySelector('[data-testid="cron-event-title"]'),
-    );
+    await waitForCondition(() => document.getElementById('cron-job-event'));
     const row = document.querySelector('[data-testid="cron-item-job-event"]');
     expect(row.textContent).toContain(
       'Event: Team review — 30 minutes before start',
     );
-    expect(
-      document.querySelector('[data-testid="cron-event-title"]').textContent,
-    ).toBe('Team review');
+    expect(document.getElementById('cron-job-event').textContent).toContain(
+      'Team review',
+    );
     // The event's occurrences repeat the job: no frequency and no repeat limit.
-    expect(document.getElementById('cron-job-frequency')).toBeNull();
+    expect(document.getElementById('cron-job-frequency')).toBeTruthy();
     expect(document.getElementById('cron-job-repeat')).toBeNull();
 
     inputById('cron-job-event-amount').value = '45';
@@ -1655,11 +1569,11 @@ describe('CronView', () => {
     });
     const secrets = ['vbw_first', 'vbw_second'];
     rpcMock.mockImplementation(async (method, params) => {
-      if (method === 'cron.webhook_secret') {
+      if (method === 'automation.secret') {
         expect(params).toEqual({ id: 'job-hook' });
         return { secret: secrets[0], webhook: hookJob.webhook };
       }
-      if (method === 'cron.rotate_webhook_secret') {
+      if (method === 'automation.rotate_secret') {
         secrets.shift();
         return { secret: secrets[0], webhook: hookJob.webhook };
       }
@@ -1672,8 +1586,8 @@ describe('CronView', () => {
     );
 
     // A webhook job keeps no time and checks nothing; its request starts it.
-    expect(navigation.place).toEqual(['webhooks', 'job-hook']);
-    expect(document.getElementById('cron-job-frequency')).toBeNull();
+    expect(navigation.place).toEqual(['job-hook']);
+    expect(document.getElementById('cron-job-frequency')).toBeTruthy();
     expect(document.getElementById('cron-job-watch')).toBeNull();
     expect(document.querySelector('.cron-summary').textContent).toContain(
       t('cron.detail.nextRequest'),
@@ -1700,7 +1614,7 @@ describe('CronView', () => {
     flushSync();
     confirmDialog(t('cron.webhook.rotateConfirmLabel'));
     await waitForCondition(() => secretText() === 'vbw_second');
-    expect(rpcMock).toHaveBeenCalledWith('cron.rotate_webhook_secret', {
+    expect(rpcMock).toHaveBeenCalledWith('automation.rotate_secret', {
       id: 'job-hook',
     });
     expect(toastMock).toHaveBeenCalledWith(
@@ -1753,7 +1667,7 @@ describe('CronView', () => {
     expect(updateCronJobMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'job-one', prompt: 'Unsaved draft' }),
     );
-    expect(navigation.place).toEqual(['schedules', 'job-two']);
+    expect(navigation.place).toEqual(['job-two']);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 

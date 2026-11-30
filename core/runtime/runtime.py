@@ -420,7 +420,7 @@ class Runtime(RuntimeServiceGraph):
     def activate_bootstrap(self) -> None:
         """Start eligible Bootstrap Runs after the serving lifespan is ready."""
         if self.safe_startup_mode is None and self._operational_producers == "enabled":
-            self.bootstrap_service.activate()
+            self.cron_service.startup.activate()
             if self._video is not None and self._video.recovery is not None:
                 self._video.recovery.start()
 
@@ -954,27 +954,18 @@ class Runtime(RuntimeServiceGraph):
         sessions = self._chat_sessions
         channels = self._channel_service
         cron = self._cron_service
-        bootstrap_jobs = self._bootstrap_service
-        if (
-            agents is None
-            or sessions is None
-            or channels is None
-            or cron is None
-            or bootstrap_jobs is None
-        ):
+        if agents is None or sessions is None or channels is None or cron is None:
             raise RuntimeError("Agent rename services are not available")
         return AgentRenameServices(
             agents=agents,
             sessions=sessions,
             channels=channels,
             cron=cron,
-            bootstrap=bootstrap_jobs,
             snapshot_barrier=self._snapshot_barrier,
             terminals=self._terminal_manager,
             commands=self._command_manager,
             portals=self._portals,
             secrets=self._agent_secrets,
-            inputs=self._direct_inputs,
             skill_policy=self._skill_policy,
         )
 

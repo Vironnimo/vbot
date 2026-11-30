@@ -141,7 +141,7 @@ describe('App Desktop restart', () => {
       createAppRpcMock({
         agents: [{ id: 'alpha', name: 'Alpha' }],
         methods: {
-          'cron.list': () => ({ jobs: [] }),
+          'automation.list': () => ({ jobs: [] }),
           'project.list': () => ({ projects: [] }),
         },
       }),

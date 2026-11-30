@@ -1,6 +1,6 @@
 """Which automations start Runs of an Agent, Project or Session, and the lock that keeps it true.
 
-A Bootstrap job and a Cron job each target one Agent, either an Identity Agent
+An automation targets one Agent, either an Identity Agent
 or an Agent of a Project, and can select one existing Session of it: every Run
 it starts goes there. Deleting an Agent, removing a Project or deleting or
 moving such a Session would make each later start fail, so whoever does that
@@ -20,21 +20,16 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
-from core.automation.bootstrap import TERMINAL_BOOTSTRAP_STATUSES
-from core.skills import rename_skill_triggers, triggered_skill_names
+from core.skills import triggered_skill_names
 
 if TYPE_CHECKING:
-    from core.automation.bootstrap import BootstrapService
     from core.automation.cron import CronService
-    from core.automation.inputs import DirectInputService
     from core.sessions import SessionAddress
 
-AutomationKind = Literal["bootstrap", "cron", "input"]
+AutomationKind = Literal["automation"]
 
 # Whether a target (Agent id, Project id or None, selected Session id or None) counts.
 _Selector = Callable[[str, str | None, str | None], bool]
-# Who changes an automation's texts when a Skill merge moves its triggers.
-_MERGE_ACTOR = "tool"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,16 +81,8 @@ class AutomationReferences:
     check through the change it guards; never while waiting for a Run.
     """
 
-    def __init__(
-        self,
-        *,
-        bootstrap: BootstrapService,
-        cron: CronService,
-        inputs: DirectInputService | None = None,
-    ) -> None:
-        self._bootstrap = bootstrap
+    def __init__(self, *, cron: CronService) -> None:
         self._cron = cron
-        self._inputs = inputs
         self.lock = asyncio.Lock()
 
     def agent_references(self, agent_id: str) -> tuple[AutomationReference, ...]:
@@ -112,21 +99,10 @@ class AutomationReferences:
         Pinned Session bindings are read synchronously; call on the Session pool.
         """
         references = [
-            AutomationReference("bootstrap", job.id, job.name)
-            for job in self._bootstrap.list_jobs()
-            if job.project_id == project_id and job.status not in TERMINAL_BOOTSTRAP_STATUSES
-        ]
-        references.extend(
-            AutomationReference("cron", job.id, job.name)
-            for job in self._cron.list_jobs()
+            AutomationReference("automation", job.id, job.name)
+            for job in self._cron.reference_jobs()
             if self._cron.can_fire(job) and self._cron.references_project(job, project_id)
-        )
-        if self._inputs is not None:
-            references.extend(
-                AutomationReference("input", row["id"], row["name"])
-                for row in self._inputs.list_inputs()
-                if project_id in (row.get("project_id"), row.get("working_project_id"))
-            )
+        ]
         return tuple(sorted(references, key=lambda reference: reference.label))
 
     def session_references(
@@ -172,12 +148,6 @@ class AutomationReferences:
         Bootstrap job keeps its status and arming. Raises the error of the
         automation's owner when it cannot change.
         """
-        if reference.kind == "bootstrap":
-            job = self._bootstrap.get_job(reference.id)
-            self._bootstrap.rename_prompt_skill(
-                job.id, rename_skill_triggers(job.prompt, name, new_name), actor=_MERGE_ACTOR
-            )
-            return
         await self._cron.rename_prompt_skill(reference.id, agent_id, name, new_name)
 
     def _live(self, selects: _Selector) -> tuple[AutomationReference, ...]:
@@ -187,26 +157,13 @@ class AutomationReferences:
 
     def _live_automations(self, selects: _Selector) -> list[_LiveAutomation]:
         """Return the live automations whose target ``selects`` accepts."""
-        automations = [
+        return [
             _LiveAutomation(
-                AutomationReference("bootstrap", job.id, job.name), partial(_job_texts, job)
+                AutomationReference("automation", job.id, job.name), partial(_job_texts, job)
             )
-            for job in self._bootstrap.list_jobs()
-            if selects(job.agent_id, job.project_id, job.session_id)
-            and job.status not in TERMINAL_BOOTSTRAP_STATUSES
-        ]
-        automations.extend(
-            _LiveAutomation(AutomationReference("cron", job.id, job.name), partial(_job_texts, job))
-            for job in self._cron.list_jobs()
+            for job in self._cron.reference_jobs()
             if selects(job.agent_id, job.project_id, job.session_id) and self._cron.can_fire(job)
-        )
-        if self._inputs is not None:
-            automations.extend(
-                _LiveAutomation(AutomationReference("input", row["id"], row["name"]), lambda: ())
-                for row in self._inputs.list_inputs()
-                if selects(row["agent_id"], row.get("project_id"), None)
-            )
-        return automations
+        ]
 
 
 def _identity_agent(agent_id: str) -> _Selector:

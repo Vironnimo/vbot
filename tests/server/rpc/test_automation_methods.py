@@ -59,7 +59,7 @@ _CREATE_DEFAULTS: JsonObject = {
     "delivery": None,
     "watch": None,
     "email": None,
-    "actor": "rpc",
+    "actor": "internal_rpc",
 }
 _CHAT: JsonObject = {"kind": "chat", "channel_id": "tg-main", "platform_target": "chat-42"}
 
@@ -120,6 +120,7 @@ def _cron_job(**changes: Any) -> CronJob:
         "event_offset_minutes": None,
         "remaining_runs": None,
         "session_id": "session-1",
+        "session_rule": "pinned",
         "status": "active",
         "last_fired_at": None,
         "last_attempt_at": None,
@@ -139,94 +140,6 @@ def _cron_job(**changes: Any) -> CronJob:
     }
     fields.update(changes)
     return CronJob(**fields)
-
-
-def _bootstrap_job(**changes: Any) -> SimpleNamespace:
-    fields: JsonObject = {
-        "id": "bootstrap-123",
-        "agent_id": "main",
-        "project_id": None,
-        "name": "Verify update",
-        "prompt": "Check status and logs",
-        "mode": "once",
-        "session_id": "session-one",
-        "status": "active",
-        "created_at": "2026-08-02T12:00:00+00:00",
-        "armed_after_startup_id": "startup-one",
-        "last_started_startup_id": None,
-        "last_started_at": None,
-        "last_completed_at": None,
-        "last_run_id": None,
-        "last_session_id": None,
-        "last_outcome": None,
-        "last_error": None,
-    }
-    fields.update(changes)
-    return SimpleNamespace(**fields)
-
-
-# ---------------------------------------------------------------------------
-# bootstrap.*
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_bootstrap_create_and_update_pass_the_parsed_target_and_session() -> None:
-    service = Mock()
-    service.create_job.return_value = _bootstrap_job(agent_id="builder", project_id="vbot")
-    service.update_job.return_value = _bootstrap_job(session_id=None)
-    state = SimpleNamespace(
-        runtime=SimpleNamespace(bootstrap_service=service),
-        event_bus=ServerEventBus(),
-        agent_delete_lock=asyncio.Lock(),
-    )
-
-    created = await rpc_result(
-        state,
-        "bootstrap.create",
-        agent_id="builder@vbot",
-        name="Verify update",
-        prompt="Check status and logs",
-        mode="once",
-        session_id="session-one",
-    )
-    # A null session clears the pinned Session.
-    updated = await rpc_result(state, "bootstrap.update", id="bootstrap-123", session_id=None)
-
-    assert created["target"] == "builder@vbot"
-    service.create_job.assert_called_once_with(
-        agent_id="builder",
-        project_id="vbot",
-        name="Verify update",
-        prompt="Check status and logs",
-        mode="once",
-        session_id="session-one",
-        actor="rpc",
-    )
-    assert updated["session_id"] is None
-    service.update_job.assert_called_once_with("bootstrap-123", actor="rpc", session_id=None)
-
-
-@pytest.mark.asyncio
-async def test_bootstrap_list_projects_each_job() -> None:
-    service = Mock()
-    service.list_jobs.return_value = [_bootstrap_job(agent_id="builder", project_id="vbot")]
-    state = SimpleNamespace(
-        runtime=SimpleNamespace(bootstrap_service=service),
-        event_bus=ServerEventBus(),
-        agent_delete_lock=asyncio.Lock(),
-    )
-
-    result = await rpc_result(state, "bootstrap.list")
-
-    assert [(job["id"], job["target"], job["mode"]) for job in result["jobs"]] == [
-        ("bootstrap-123", "builder@vbot", "once")
-    ]
-
-
-# ---------------------------------------------------------------------------
-# cron.*
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -477,7 +390,7 @@ async def test_cron_create_passes_the_normalized_job_to_the_service(
     cron_service = state.runtime.cron_service
     cron_service.create_job.return_value = job
 
-    created = await rpc_result(state, "cron.create", **params)
+    created = await rpc_result(state, "automation.create", **params)
 
     assert created.items() >= result.items()
     cron_service.create_job.assert_called_once_with(
@@ -515,7 +428,7 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
     cron_service.next_fire_at.return_value = "2026-05-14T10:05:00+00:00"
     cron_service.format_schedule.side_effect = CronService.format_schedule
 
-    result = await rpc_result(_cron_state(cron_service), "cron.list")
+    result = await rpc_result(_cron_state(cron_service), "automation.list")
 
     assert result == {
         "jobs": [
@@ -538,6 +451,8 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
                 "event_title": None,
                 "remaining_runs": None,
                 "session_id": "session-1",
+                "session_rule": "pinned",
+                "startup_mode": None,
                 "run_overrides": None,
                 "permission_rules": None,
                 "delivery": {"kind": "app"},
@@ -651,12 +566,12 @@ async def test_cron_update_passes_only_the_given_fields(
     cron_service = state.runtime.cron_service
     cron_service.update_job.return_value = _cron_job(status=updates.get("status", "active"))
 
-    result = await rpc_result(state, "cron.update", id="job-1", **params)
+    result = await rpc_result(state, "automation.update", id="job-1", **params)
 
     assert (result["id"], result["target"]) == ("job-123", "main")
     assert result["status"] == updates.get("status", "active")
     cron_service.update_job.assert_called_once_with(
-        "job-1", actor="rpc", allowed_ssh_directory=None, **updates
+        "job-1", actor="internal_rpc", allowed_ssh_directory=None, **updates
     )
 
 
@@ -670,15 +585,17 @@ async def test_only_the_user_sets_a_jobs_permission_rules() -> None:
     create = {**_CRON_PARAMS, "permission_rules": rules}
 
     # Agents, through the CLI or an Extension, cannot widen what a job may do.
-    assert (await rpc_error(state, "cron.create", **create))["code"] == "access_denied"
+    assert (await rpc_error(state, "automation.create", **create))["code"] == "access_denied"
     with bound_principal(HOST, agent_cli=True):
-        assert (await rpc_error(state, "cron.create", **create))["code"] == "access_denied"
-    assert "permission_rules" not in service_request_fields("cron.update")
+        assert (await rpc_error(state, "automation.create", **create))["code"] == "access_denied"
+        await rpc_result(state, "automation.create", **_CRON_PARAMS)
+        assert cron_service.create_job.call_args.kwargs["actor"] == "agent_cli"
+    assert "permission_rules" not in service_request_fields("automation.update")
     with bound_principal(HOST):
-        created = await rpc_result(state, "cron.create", **create)
-        await rpc_result(state, "cron.update", id="job-1", permission_rules=None)
+        created = await rpc_result(state, "automation.create", **create)
+        await rpc_result(state, "automation.update", id="job-1", permission_rules=None)
         invalid = await rpc_error(
-            state, "cron.update", id="job-1", permission_rules={"write": "everywhere"}
+            state, "automation.update", id="job-1", permission_rules={"write": "everywhere"}
         )
 
     assert created["permission_rules"] == rules
@@ -693,9 +610,9 @@ async def test_only_the_user_sets_a_jobs_permission_rules() -> None:
 @pytest.mark.parametrize(
     ("method", "service_method", "job", "result"),
     [
-        ("cron.delete", "delete_job", None, {"ok": True}),
-        ("cron.enable", "enable_job", _cron_job(status="active"), {"status": "active"}),
-        ("cron.disable", "disable_job", _cron_job(status="paused"), {"status": "paused"}),
+        ("automation.delete", "delete_job", None, {"ok": True}),
+        ("automation.enable", "enable_job", _cron_job(status="active"), {"status": "active"}),
+        ("automation.disable", "disable_job", _cron_job(status="paused"), {"status": "paused"}),
     ],
 )
 async def test_cron_job_actions_address_one_job(
@@ -708,7 +625,9 @@ async def test_cron_job_actions_address_one_job(
 
     assert response.items() >= result.items()
     getattr(state.runtime.cron_service, service_method).assert_called_once_with(
-        "job-1", actor="rpc", **({"allowed_ssh_directory": None} if method == "cron.enable" else {})
+        "job-1",
+        actor="internal_rpc",
+        **({"allowed_ssh_directory": None} if method == "automation.enable" else {}),
     )
 
 
@@ -720,7 +639,7 @@ async def test_retry_delivery_only_retries_notifications(reselect) -> None:
     delivery = {**_CHAT, "platform": "discord"}
     state.runtime.cron_service.retry_delivery.return_value = 2
     params = {"delivery": delivery} if reselect else {}
-    result = await rpc_result(state, "cron.retry_delivery", id="job-1", **params)
+    result = await rpc_result(state, "automation.retry_delivery", id="job-1", **params)
     assert result["status"] == "completed"
     state.runtime.cron_service.retry_delivery.assert_awaited_once_with(
         "job-1", **({"delivery": CronDelivery.from_dict(delivery)} if reselect else {})
@@ -735,28 +654,36 @@ async def test_a_jobs_unread_alert_is_returned_until_acknowledged() -> None:
     state = _cron_state()
     alert = CronAlert(message="Job failed twice.", at="2026-10-22T08:00:00.000000Z")
     state.runtime.cron_service.list_jobs.return_value = [_cron_job(unread_alert=alert)]
-    listed = await rpc_result(state, "cron.list")
+    listed = await rpc_result(state, "automation.list")
     assert listed["jobs"][0]["unread_alert"] == {
         "message": "Job failed twice.",
         "at": "2026-10-22T08:00:00.000000Z",
         "kind": "failure",
     }
     state.runtime.cron_service.acknowledge_alert.return_value = _cron_job()
-    result = await rpc_result(state, "cron.acknowledge_alert", id="job-1")
+    result = await rpc_result(state, "automation.acknowledge_alert", id="job-1")
     assert result["unread_alert"] is None
-    state.runtime.cron_service.acknowledge_alert.assert_awaited_once_with("job-1", actor="rpc")
+    state.runtime.cron_service.acknowledge_alert.assert_awaited_once_with(
+        "job-1", actor="internal_rpc"
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "params"),
     [
-        ("cron.create", {key: value for key, value in _CRON_PARAMS.items() if key != "agent_id"}),
-        ("cron.create", {**_CRON_PARAMS, "timezone": "Europe/Berlin"}),
-        ("cron.create", {key: value for key, value in _CRON_PARAMS.items() if key != "prompt"}),
+        (
+            "automation.create",
+            {key: value for key, value in _CRON_PARAMS.items() if key != "agent_id"},
+        ),
+        ("automation.create", {**_CRON_PARAMS, "timezone": "Europe/Berlin"}),
+        (
+            "automation.create",
+            {key: value for key, value in _CRON_PARAMS.items() if key != "prompt"},
+        ),
         # A one-shot job cannot repeat, so an explicit null repeat is refused.
         (
-            "cron.create",
+            "automation.create",
             {
                 "agent_id": "main",
                 "prompt": "Run once",
@@ -766,7 +693,7 @@ async def test_a_jobs_unread_alert_is_returned_until_acknowledged() -> None:
             },
         ),
         (
-            "cron.update",
+            "automation.update",
             {
                 "id": "job-1",
                 "schedule_type": "once",
@@ -775,11 +702,11 @@ async def test_a_jobs_unread_alert_is_returned_until_acknowledged() -> None:
             },
         ),
         (
-            "cron.create",
+            "automation.create",
             {"agent_id": "main", "prompt": "Prepare", "schedule_type": "event"},
         ),
         (
-            "cron.create",
+            "automation.create",
             {
                 "agent_id": "main",
                 "prompt": "Prepare",
@@ -788,70 +715,71 @@ async def test_a_jobs_unread_alert_is_returned_until_acknowledged() -> None:
                 "event_time": "noon",
             },
         ),
-        ("cron.update", {"id": "job-1", "event_time": "start - 32d"}),
-        ("cron.create", {**_CRON_PARAMS, "delivery": "app"}),
-        ("cron.create", {**_CRON_PARAMS, "delivery": {"kind": "chat", "channel_id": "tg-main"}}),
-        ("cron.update", {"id": "job-1", "delivery": {"kind": "app", "channel_id": "tg-main"}}),
-        ("cron.update", {"id": "job-1", "delivery": {"kind": "app", "sound": True}}),
-        ("cron.create", {**_CRON_PARAMS, "watch": "https://status.example/"}),
-        ("cron.update", {"id": "job-1", "watch": {"command": "ls", "url": "https://a.example"}}),
-        ("cron.update", {"id": "job-1", "watch": {"url": "ftp://files.example/status"}}),
-        ("cron.update", {"id": "job-1", "watch": {"command": "ls", "always": "yes"}}),
-        ("cron.create", {**_CRON_PARAMS, "schedule_type": "email"}),
-        ("cron.update", {"id": "job-1", "email": {"channel_id": "mail-main", "folder": "INBOX"}}),
-        ("cron.update", {"id": "job-1", "email": {"channel_id": "mail-main", "senders": ["ann"]}}),
-        ("cron.create", {**_CRON_PARAMS, "working_project_id": "../invalid"}),
-        ("cron.update", {"id": "job-1", "run_overrides": {"temperature": 0.2}}),
-        ("cron.update", {"id": "job-1", "run_overrides": {"model": ""}}),
+        ("automation.update", {"id": "job-1", "event_time": "start - 32d"}),
+        ("automation.create", {**_CRON_PARAMS, "delivery": "app"}),
         (
-            "cron.update",
+            "automation.create",
+            {**_CRON_PARAMS, "delivery": {"kind": "chat", "channel_id": "tg-main"}},
+        ),
+        (
+            "automation.update",
+            {"id": "job-1", "delivery": {"kind": "app", "channel_id": "tg-main"}},
+        ),
+        ("automation.update", {"id": "job-1", "delivery": {"kind": "app", "sound": True}}),
+        ("automation.create", {**_CRON_PARAMS, "watch": "https://status.example/"}),
+        (
+            "automation.update",
+            {"id": "job-1", "watch": {"command": "ls", "url": "https://a.example"}},
+        ),
+        ("automation.update", {"id": "job-1", "watch": {"url": "ftp://files.example/status"}}),
+        ("automation.update", {"id": "job-1", "watch": {"command": "ls", "always": "yes"}}),
+        ("automation.create", {**_CRON_PARAMS, "schedule_type": "email"}),
+        (
+            "automation.update",
+            {"id": "job-1", "email": {"channel_id": "mail-main", "folder": "INBOX"}},
+        ),
+        (
+            "automation.update",
+            {"id": "job-1", "email": {"channel_id": "mail-main", "senders": ["ann"]}},
+        ),
+        ("automation.create", {**_CRON_PARAMS, "working_project_id": "../invalid"}),
+        ("automation.update", {"id": "job-1", "run_overrides": {"temperature": 0.2}}),
+        ("automation.update", {"id": "job-1", "run_overrides": {"model": ""}}),
+        (
+            "automation.update",
             {
                 "id": "job-1",
                 "run_overrides": {"thinking_effort": "high", "thinking_effort_default": True},
             },
         ),
-        ("cron.update", {"id": "job-1", "run_overrides": {"thinking_effort_default": "yes"}}),
-        ("cron.list", {"extra": True}),
-        ("bootstrap.list", {"extra": True}),
-        ("cron.update", {"prompt": "missing id"}),
-        ("cron.delete", {}),
-        ("cron.enable", {}),
-        ("cron.disable", {}),
-        ("cron.webhook_secret", {}),
-        ("cron.rotate_webhook_secret", {"id": "job-1", "secret": "vbw_chosen"}),
-        ("bootstrap.create", {"agent_id": "main", "prompt": "Check", "mode": "sometimes"}),
+        ("automation.update", {"id": "job-1", "run_overrides": {"thinking_effort_default": "yes"}}),
+        ("automation.list", {"extra": True}),
+        ("automation.update", {"prompt": "missing id"}),
+        ("automation.delete", {}),
+        ("automation.enable", {}),
+        ("automation.disable", {}),
+        ("automation.secret", {}),
+        ("automation.rotate_secret", {"id": "job-1", "secret": "vbw_chosen"}),
     ],
 )
 async def test_automation_rpcs_reject_invalid_params_before_the_service(
     method: str, params: JsonObject
 ) -> None:
     state = _cron_state()
-    state.runtime.bootstrap_service = Mock()
 
     error = await rpc_error(state, method, **params)
 
     assert error["code"] == "invalid_request"
     assert state.runtime.cron_service.mock_calls == []
-    assert state.runtime.bootstrap_service.mock_calls == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "params", "service_call"),
     [
-        ("cron.create", _CRON_PARAMS, ("cron_service", "create_job")),
+        ("automation.create", _CRON_PARAMS, ("cron_service", "create_job")),
         # Only a status change: every update holds the lock, whatever it changes.
-        ("cron.update", {"id": "job-1", "status": "paused"}, ("cron_service", "update_job")),
-        (
-            "bootstrap.create",
-            {"agent_id": "main", "prompt": "Check", "mode": "once", "session_id": "session-one"},
-            ("bootstrap_service", "create_job"),
-        ),
-        (
-            "bootstrap.update",
-            {"id": "bootstrap-123", "prompt": "Check again"},
-            ("bootstrap_service", "update_job"),
-        ),
+        ("automation.update", {"id": "job-1", "status": "paused"}, ("cron_service", "update_job")),
     ],
 )
 async def test_job_creates_and_updates_wait_for_the_reference_lock(
@@ -861,9 +789,6 @@ async def test_job_creates_and_updates_wait_for_the_reference_lock(
     state = _cron_state()
     state.runtime.cron_service.create_job.return_value = _cron_job()
     state.runtime.cron_service.update_job.return_value = _cron_job()
-    state.runtime.bootstrap_service = Mock()
-    state.runtime.bootstrap_service.create_job.return_value = _bootstrap_job()
-    state.runtime.bootstrap_service.update_job.return_value = _bootstrap_job()
     state.agent_delete_lock = asyncio.Lock()
     service, method_name = service_call
     change = getattr(getattr(state.runtime, service), method_name)
@@ -910,7 +835,7 @@ async def test_cron_target_resolution_failure_maps_to_precise_code(
     cron_service, _trigger_service = make_service(tmp_path, agent_resolver=resolver)
     state = _cron_state(cron_service, resolver=resolver)
 
-    error = await rpc_error(state, "cron.create", **{**_CRON_PARAMS, "agent_id": address})
+    error = await rpc_error(state, "automation.create", **{**_CRON_PARAMS, "agent_id": address})
 
     assert error["code"] == expected_code
     resolver.resolve_agent.assert_called_once()
@@ -924,15 +849,15 @@ async def test_a_webhook_secret_is_revealed_and_rotated_by_job(tmp_path: Path) -
     cron_service.bind_webhook_url("http://127.0.0.1:8765", "computer")
     state = _cron_state(cron_service)
     created = await rpc_result(
-        state, "cron.create", agent_id="main", prompt="Triage", schedule_type="webhook"
+        state, "automation.create", agent_id="main", prompt="Triage", schedule_type="webhook"
     )
-    timed = await rpc_result(state, "cron.create", **_CRON_PARAMS)
+    timed = await rpc_result(state, "automation.create", **_CRON_PARAMS)
 
-    revealed = await rpc_result(state, "cron.webhook_secret", id=created["id"])
-    rotated = await rpc_result(state, "cron.rotate_webhook_secret", id=created["id"])
-    current = await rpc_result(state, "cron.webhook_secret", id=created["id"])
-    refused = await rpc_error(state, "cron.webhook_secret", id=timed["id"])
-    missing = await rpc_error(state, "cron.rotate_webhook_secret", id="cron_missing")
+    revealed = await rpc_result(state, "automation.secret", id=created["id"])
+    rotated = await rpc_result(state, "automation.rotate_secret", id=created["id"])
+    current = await rpc_result(state, "automation.secret", id=created["id"])
+    refused = await rpc_error(state, "automation.secret", id=timed["id"])
+    missing = await rpc_error(state, "automation.rotate_secret", id="cron_missing")
 
     assert created["webhook"] == {
         "url": f"http://127.0.0.1:8765/api/hooks/{created['id']}",
@@ -982,16 +907,55 @@ async def test_schedule_policy_filters_attention_but_keeps_unread_and_bounded_ac
         return function(*args, **kwargs)
 
     state.runtime.chat_sessions = SimpleNamespace(notifications=notifications, run_async=run_async)
-    result = await rpc_result(state, "cron.activity")
+    result = await rpc_result(state, "automation.activity")
     assert result["notification_count"] == expected
     assert result["jobs"][job.id]["unread_count"] == 3
     assert result["jobs"][job.id]["alert_at"] == job.unread_alert.at
-    await rpc_result(state, "cron.runs", id=job.id)
+    await rpc_result(state, "automation.runs", id=job.id)
     notifications.schedule_runs.assert_called_once_with(job.id, before=None, limit=5)
     assert await rpc_result(
-        state, "cron.mark_read", id=job.id, through=42, alert_at=job.unread_alert.at
+        state, "automation.mark_read", id=job.id, through=42, alert_at=job.unread_alert.at
     ) == {"marked_read": 3}
     notifications.mark_schedule_read.assert_called_once_with(job.id, 42)
     state.runtime.cron_service.acknowledge_alert.assert_awaited_once_with(
-        job.id, actor="rpc", expected_at=job.unread_alert.at
+        job.id, actor="internal_rpc", expected_at=job.unread_alert.at
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["task", "startup"])
+async def test_operator_owns_program_and_startup_automations(kind: str) -> None:
+    state = _cron_state()
+    service = state.runtime.cron_service
+    job = _cron_job(
+        schedule_type=kind,
+        prompt="" if kind == "task" else "Start",
+        startup_mode="once" if kind == "startup" else None,
+        session_id=None,
+    )
+    service.create_job.return_value = job
+    service.get_job.return_value = job
+    params = {
+        "agent_id": "main",
+        "name": "Automation",
+        "schedule_type": kind,
+        "session_rule": "same",
+    }
+    if kind == "startup":
+        params.update(prompt="Start", startup_mode="once")
+    with bound_principal(HOST):
+        created = await rpc_result(state, "automation.create", **params)
+        assert created["schedule_type"] == kind
+    with bound_principal(HOST, agent_cli=True):
+        for method, args in [
+            ("create", params),
+            ("update", {"id": job.id, "name": "Other"}),
+            ("delete", {"id": job.id}),
+            ("enable", {"id": job.id}),
+            ("disable", {"id": job.id}),
+            ("secret", {"id": job.id}),
+            ("rotate_secret", {"id": job.id}),
+        ]:
+            assert (await rpc_error(state, f"automation.{method}", **args))[
+                "code"
+            ] == "access_denied"

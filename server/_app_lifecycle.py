@@ -27,7 +27,6 @@ from server.events import (
     PROVIDER_USAGE_OBSERVED_EVENT,
     RESOURCE_KIND_APPLICATION,
     RESOURCE_KIND_ARCHIVE,
-    RESOURCE_KIND_BOOTSTRAP,
     RESOURCE_KIND_CALENDAR,
     RESOURCE_KIND_COMPUTERS,
     RESOURCE_KIND_CRON,
@@ -116,7 +115,6 @@ def _initialize_app_state(
         app.state
     )
     app.state.cron_change_bridge_unsubscribe = _register_cron_change_bridge(app.state)
-    app.state.bootstrap_change_bridge_unsubscribe = _register_bootstrap_change_bridge(app.state)
     app.state.calendar_change_bridge_unsubscribe = _register_calendar_change_bridge(app.state)
     app.state.archive_change_bridge_unsubscribe = _register_archive_change_bridge(app.state)
     app.state.skill_change_bridge_unsubscribe = _register_skill_change_bridge(app.state)
@@ -341,19 +339,6 @@ def _register_calendar_change_bridge(state: Any) -> Any:
     return state.runtime.calendar_service.add_changed_callback(
         lambda: publish_resource_changed(state, RESOURCE_KIND_CALENDAR)
     )
-
-
-def _register_bootstrap_change_bridge(state: Any) -> Any:
-    return state.runtime.bootstrap_service.add_changed_callback(
-        lambda: publish_resource_changed(state, RESOURCE_KIND_BOOTSTRAP)
-    )
-
-
-def _unregister_bootstrap_change_bridge(state: Any) -> None:
-    unsubscribe = state.bootstrap_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.bootstrap_change_bridge_unsubscribe = None
 
 
 def _unregister_calendar_change_bridge(state: Any) -> None:

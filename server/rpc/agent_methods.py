@@ -48,7 +48,6 @@ from server.events import (
     RESOURCE_KIND_AGENTS,
     RESOURCE_KIND_CHANNELS,
     RESOURCE_KIND_CRON,
-    RESOURCE_KIND_INPUTS,
     RESOURCE_KIND_SESSIONS,
 )
 from server.rpc._permission_profiles import (
@@ -435,8 +434,7 @@ async def _rename_agent(state: Any, params: JsonObject) -> JsonObject:
         "old_id": agent_id,
         "new_id": new_agent_id,
         "channels_updated": list(result.channel_ids),
-        "cron_jobs_updated": list(result.cron_job_ids),
-        "bootstrap_jobs_updated": list(result.bootstrap_job_ids),
+        "automations_updated": list(result.automation_ids),
         "agent_policies_updated": list(result.policy_agent_ids),
         "session_links_updated": result.session_link_count,
     }
@@ -445,11 +443,8 @@ async def _rename_agent(state: Any, params: JsonObject) -> JsonObject:
     publish_resource_changed(state, RESOURCE_KIND_SESSIONS, scope=rename_scope)
     if result.channel_ids:
         publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
-    if result.cron_job_ids:
+    if result.automation_ids:
         publish_resource_changed(state, RESOURCE_KIND_CRON)
-    if result.input_ids:
-        response["rename"]["inputs_updated"] = list(result.input_ids)
-        publish_resource_changed(state, RESOURCE_KIND_INPUTS)
     return response
 
 

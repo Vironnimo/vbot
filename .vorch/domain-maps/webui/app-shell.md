@@ -109,7 +109,7 @@ Places per view (details with each view's map):
 | Skills | `[collection]`, `[collection, skillId]`, `['directories']` | `['all']` |
 | Settings | `[pageId]`, `[pageId, sectionId]` (a bare page or section id is corrected), `['archive', entryId]` (an Archive entry), `['debug', traceId]` (a trace) | `['general']` |
 | System Prompt (inside Agents) | `[tab, 'agent:<id>']`, `[tab, 'default', 'agent:<previewAgentId>']` | the default scope previewed with the first Agent |
-| Automations (Cron) | `[category, jobId]` or `[category, 'new']`; category `schedules` or `webhooks`, legacy `[jobId]` | the first Schedule; each category keeps its own list |
+| Automations (Cron) | `[jobId]` or `['new']`; older category-prefixed links also resolve | the first Automation in the shared list |
 | Calendar | `[mode, 'YYYY-MM-DD']` | `month` at today in the server zone |
 | Insights (`statistics`) | `[subView]`; `['logs', ...]` (the rest is the Logs tab's place) | `['overview']` |
 | Logs (the Insights tab) | `[file]` | the default log file |

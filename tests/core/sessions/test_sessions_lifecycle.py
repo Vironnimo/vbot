@@ -467,8 +467,8 @@ def test_fork_inherits_history_but_not_activity_or_a_stream_draft(manager) -> No
     # an inherited Run's id marks nothing read there.
     assert manager.list_completion_activity([(None, "reviewer")]) == {(None, "reviewer"): []}
     assert manager.mark_terminal_run_read(forked.address, "run-1")["marked_read"] is False
-    source_activity = manager.list_completion_activity([(None, "coder")])[(None, "coder")]
-    assert [row["unread_run_id"] for row in source_activity] == [None]
+    # The Ephemeral source is excluded from the attention list; its own history is readable.
+    assert manager.summary(source_address)["unread_run_id"] is None
     metadata = manager.get_metadata(forked.address)
     assert metadata[FORK_SOURCE_META_KEY] == {
         "agent_id": "coder",

@@ -1770,7 +1770,7 @@ describe('App navigation', () => {
       createAppRpcMock({
         agents: [{ id: 'alpha', name: 'Alpha' }],
         methods: {
-          'cron.list': () => ({ jobs: [] }),
+          'automation.list': () => ({ jobs: [] }),
           'project.list': () => ({ projects: [] }),
         },
       }),
@@ -1793,7 +1793,7 @@ describe('App navigation', () => {
 
     window.history.back();
     await waitForCondition(() => {
-      expect(window.location.hash).toBe('#cron/schedules/new');
+      expect(window.location.hash).toBe('#cron/new');
       expect(prompt()?.value).toBe('Unfinished prompt');
     });
   });

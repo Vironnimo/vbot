@@ -22,6 +22,7 @@ from core.automation._cron_jobs import (
     _parse_iso_datetime,
 )
 from core.calendar import CalendarStorageError
+from core.database import DatabaseError
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
@@ -69,6 +70,19 @@ class CronScheduler:
             self._owner._jobs, self._owner._invalid_job_entries = jobs, invalid
             self._owner._storage_load_error = None
             self._owner._jobs_loaded = True
+            for job in jobs.values():
+                if job.schedule_type == "task" and (
+                    job.pending_task_id or (job.status == "active" and job.remaining_runs == 0)
+                ):
+                    try:
+                        await self._owner.tasks.reconcile(job, recovering=True)
+                        await self._owner._execution._finalize_exhausted_job(job.id)
+                    except (DatabaseError, CronStorageError) as error:
+                        # The claim remains on disk. A subsequent submit or edit must
+                        # reconcile it successfully before accepting another request.
+                        _LOGGER.warning(
+                            "Deferred program task checkpoint (job=%s): %s", job.id, error
+                        )
             for queue in (self._owner._webhooks, self._owner._emails):
                 await queue.load_states(
                     [job.id for job in jobs.values() if job.schedule_type == queue.schedule_type]
@@ -123,6 +137,16 @@ class CronScheduler:
                     once_claims_to_remove.append(job.id)
                     continue
             if job.remaining_runs == 0:
+                if job.schedule_type == "task":
+                    # Chat may still own several queued or running program requests.
+                    continue
+                if (
+                    job.schedule_type == "startup"
+                    and job.startup_mode == "once"
+                    and (job.last_work_id or job.last_started_startup_id or job.last_run_id)
+                ):
+                    # Application-ready startup resolves the actual Run receipt.
+                    continue
                 job.status = "completed"
                 if job.last_outcome is None:
                     job.last_outcome = "unknown"
@@ -180,6 +204,8 @@ class CronScheduler:
         self._cancel_job_task(job.id)
 
         task: asyncio.Task[None]
+        if job.schedule_type in {"task", "startup"}:
+            return
         if job.schedule_type == "once":
             task = asyncio.create_task(self._run_once_job(job), name=f"cron-job:{job.id}:once")
         elif job.schedule_type == "event":

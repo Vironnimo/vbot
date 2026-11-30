@@ -170,19 +170,21 @@ async def test_delete_session_pinned_by_automations_is_rejected() -> None:
         status="active",
     )
     bootstrap_job = SimpleNamespace(**{**vars(job), "id": "boot-1", "name": "Warm up"})
-    state.runtime.cron_service.list_jobs = lambda: [job]
-    state.runtime.bootstrap_service.list_jobs = lambda: [bootstrap_job]
+    state.runtime.cron_service.list_jobs = lambda: [job, bootstrap_job]
 
     error = await rpc_error(state, "session.delete", agent_id="builder", session_id="s1")
 
     # Which automations count is AutomationReferences' contract
     # (tests/core/automation/test_references.py); the RPC names each of them.
     assert error["code"] == "session_in_use"
-    assert error["message"] == "cannot delete Session referenced by bootstrap:boot-1, cron:cron-1"
+    assert (
+        error["message"]
+        == "cannot delete Session referenced by automation:boot-1, automation:cron-1"
+    )
     assert error["data"] == {
         "references": [
-            {"kind": "bootstrap", "id": "boot-1", "name": "Warm up"},
-            {"kind": "cron", "id": "cron-1", "name": "Daily report"},
+            {"kind": "automation", "id": "boot-1", "name": "Warm up"},
+            {"kind": "automation", "id": "cron-1", "name": "Daily report"},
         ]
     }
     assert sessions.archived == []

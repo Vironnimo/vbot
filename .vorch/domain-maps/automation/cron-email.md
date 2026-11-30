@@ -36,7 +36,7 @@ No log line carries an address, subject or mail text. ERROR `Cron mail not store
 
 ## Surfaces
 
-RPC `cron.create`/`cron.update` take `email` `{channel_id, senders?, subject?}` (`update` replaces it whole), and every job payload carries `email` with `last_received_at`, `waiting`, `dropped` and `error?` (null for other schedules). The `cron` Tool takes `schedule: "email"` with `email_channel`, `email_from` and `email_subject` and shows `last_mail` and `mails_waiting` (`../tools/cron.md`); the CLI takes `--email <channel-id>`, repeatable `--email-from`, `--email-subject` and on update `--clear-email-from` / `--clear-email-subject` (`../cli/agent-commands.md`); the WebUI offers the frequency `On each new email` with an email Channel picker and both filters (`../webui/source-map.md`).
+RPC `automation.create`/`automation.update` take `email` `{channel_id, senders?, subject?}` (`update` replaces it whole), and every job payload carries `email` with `last_received_at`, `waiting`, `dropped` and `error?` (null for other schedules). The `cron` Tool takes `schedule: "email"` with `email_channel`, `email_from` and `email_subject` and shows `last_mail` and `mails_waiting` (`../tools/cron.md`); the CLI takes `--email <channel-id>`, repeatable `--email-from`, `--email-subject` and on update `--clear-email-from` / `--clear-email-subject` (`../cli/agent-commands.md`); the WebUI offers the frequency `On each new email` with an email Channel picker and both filters (`../webui/source-map.md`).
 
 ## Coverage
 

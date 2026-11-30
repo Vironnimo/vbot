@@ -1214,3 +1214,51 @@ async def test_job_paused_during_the_fire_save_does_not_fire(
     assert (await asyncio.wait_for(firing, timeout=5)).succeeded is False
     trigger_service.trigger_run.assert_not_awaited()
     assert service.get_job(job.id).status == "paused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_same_session_survives_restart_and_replaces_a_deleted_generation(tmp_path):
+    from core.sessions import ChatSessionManager, SessionAddress
+
+    sessions = ChatSessionManager(tmp_path)
+    service, trigger = make_service(tmp_path, sessions=sessions)
+    requested = []
+
+    async def admit(agent, prompt, target, **options):
+        requested.append(target)
+        address = SessionAddress(None, agent, target or f"created-{len(requested)}")
+        sessions.get_or_create(address)
+        session = sessions.get(address)
+        assert options.get("expected_session_generation_id") == (
+            session.generation_id if target else None
+        )
+        return SimpleNamespace(
+            id=f"run-{len(requested)}",
+            session_id=address.session_id,
+            wait=AsyncMock(return_value=SimpleNamespace(content="done")),
+        )
+
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="continue",
+        schedule_type="interval",
+        interval_seconds=60,
+        session_rule="same",
+    )
+    try:
+        trigger.trigger_run.side_effect = admit
+        assert (await service._execution._trigger_job_run(job)).succeeded
+        await service.aclose()
+        service, trigger = make_service(tmp_path, sessions=sessions)
+        trigger.trigger_run.side_effect = admit
+        assert (await service._execution._trigger_job_run(service.get_job(job.id))).succeeded
+        address = SessionAddress(None, "agent-one", "created-1")
+        sessions.delete(address)
+        sessions.get_or_create(address)
+        assert (await service._execution._trigger_job_run(service.get_job(job.id))).succeeded
+        assert requested == [None, "created-1", None]
+        assert service.get_job(job.id).same_session_id == "created-3"
+    finally:
+        await service.aclose()
+        sessions.close()
