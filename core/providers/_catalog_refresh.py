@@ -510,14 +510,19 @@ async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
                 key = f"{provider_id}:{connection.id}"
                 if key not in pending:
                     pending[key] = group.create_task(check(provider_id, connection.id))
-            checked = set()
+            completed: dict[str, bool] = {}
             if pending:
                 await asyncio.wait(pending.values(), return_when=asyncio.FIRST_COMPLETED)
-                checked = {key for key, task in pending.items() if task.done() and task.result()}
+                completed = {key: task.result() for key, task in pending.items() if task.done()}
                 pending = {key: task for key, task in pending.items() if not task.done()}
             now = _external_now()
             delay = min(
-                (_external_refresh_delay(runtime, key, now) for key in checked),
+                (
+                    _external_refresh_delay(runtime, key, now)
+                    if usable
+                    else EXTERNAL_CATALOG_RETRY_SECONDS
+                    for key, usable in completed.items()
+                ),
                 default=EXTERNAL_CATALOG_REFRESH_TTL_SECONDS,
             )
             if pending:

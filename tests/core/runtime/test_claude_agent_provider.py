@@ -207,8 +207,8 @@ async def test_busy_native_discovery_preserves_readiness_catalog_and_reachabilit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "busy_path",
-    [None, "background", "manual", "enumeration"],
-    ids=["ready", "background-busy", "manual-busy", "unavailable-registry"],
+    [None, "background", "manual", "enumeration", "unusable"],
+    ids=["ready", "background-busy", "manual-busy", "unavailable-registry", "unusable"],
 )
 async def test_native_background_checks_are_hourly_and_never_part_of_listing_sweeps(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
@@ -242,6 +242,8 @@ async def test_native_background_checks_are_hourly_and_never_part_of_listing_swe
         assert native.probes == 1
         native.result = ready
     operations = runtime._provider_operations()
+    if busy_path == "unusable":
+        runtime.storage.set_provider_connection_enabled(CONNECTION, False)
     if busy_path == "enumeration":
         with monkeypatch.context() as retry:
 
@@ -255,6 +257,11 @@ async def test_native_background_checks_are_hourly_and_never_part_of_listing_swe
         wake.put_nowait(None)
     task = runtime.start_external_catalog_refresh()
     assert task is not None
+    if busy_path == "unusable":
+        assert await sleeps.get() == _catalog_refresh.EXTERNAL_CATALOG_RETRY_SECONDS
+        assert native.probes == 0
+        runtime.storage.set_provider_connection_enabled(CONNECTION, True)
+        wake.put_nowait(None)
     if busy_path == "background":
         assert await sleeps.get() == 30
         assert native.probes == 1
