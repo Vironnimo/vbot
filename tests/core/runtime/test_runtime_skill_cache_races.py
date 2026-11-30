@@ -351,8 +351,8 @@ def test_scoped_scan_rechecks_changes_before_cache_publication(
         )
         original_build = getattr(owner, method)
 
-        def paused_build(*args: object) -> object:
-            snapshot = original_build(*args)
+        def paused_build(*args: object, **kwargs: object) -> object:
+            snapshot = original_build(*args, **kwargs)
             if not entered.is_set():
                 entered.set()
                 assert release.wait(10)
