@@ -6,6 +6,7 @@ import platform
 import socket
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,17 @@ class PromptRenderInputs:
         self._timezone_name = timezone_name
         self._loaded_extensions = frozenset(loaded_extensions)
 
+    @cached_property
+    def _server_environment(self) -> dict[str, str]:
+        """Host and installation facts for this Runtime, resolved on the prompt worker."""
+        return {
+            "{server_hostname}": self._server_hostname or socket.gethostname(),
+            "{operating_system}": self._operating_system or platform.platform(),
+            "{vbot_version}": self._vbot_version,
+            "{vbot_root}": model_path(self._vbot_root.resolve()),
+            "{data_root}": model_path(self._data_root.resolve()),
+        }
+
     def _runtime_replacements(
         self,
         agent: PromptAgent,
@@ -109,10 +121,10 @@ class PromptRenderInputs:
             )
             workspace_role = " (on the vBot server)"
         else:
-            os_name = self._operating_system or platform.platform()
+            os_name = self._server_environment["{operating_system}"]
+        timezone_name = self._timezone_name()
         return {
-            "{server_hostname}": self._server_hostname or socket.gethostname(),
-            "{vbot_version}": self._vbot_version,
+            **self._server_environment,
             "{operating_system}": os_name,
             "{ssh_working_directory}": ssh_location,
             "{identity_workspace_role}": workspace_role,
@@ -120,17 +132,12 @@ class PromptRenderInputs:
             "{agent_id}": agent.id,
             "{agent_name}": agent.name or agent.id,
             "{identity_workspace}": model_path(agent.workspace) if agent.workspace else "",
-            "{vbot_root}": model_path(self._vbot_root.resolve()),
-            "{data_root}": model_path(self._data_root.resolve()),
             "{thinking_effort}": thinking_effort,
-            "{current_local_date}": self._resolve_current_local_date(),
-            "{timezone}": self._timezone_name(),
+            "{current_local_date}": self._current_local_date()
+            if self._current_local_date is not None
+            else _current_local_date(timezone_name),
+            "{timezone}": timezone_name,
         }
-
-    def _resolve_current_local_date(self) -> str:
-        if self._current_local_date is not None:
-            return self._current_local_date()
-        return _current_local_date(self._timezone_name())
 
     def _resolve_skill_registry(
         self, skill_registry: SkillPromptRegistry | None

@@ -226,8 +226,9 @@ async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values
     blocks = ToolPromptBlockRegistry()
     register_secrets_tool(ToolRegistry(), tool.secrets, tool.requests, blocks)
     (definition,) = blocks.block_definitions()
-    tool.secrets.create(
+    original = tool.secrets.create(
         name="github",
+        description="Epoch description fixture",
         kind="login",
         values={"username": "julian", "password": PASSWORD},
         actor="user",
@@ -261,3 +262,48 @@ async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values
     assert empty == ""
     # A Sub-Agent Session of the same Agent has only the Secrets passed to it.
     assert render("main", subagent_session=True) == ""
+
+    from core.chat._prompt_block_epoch import PromptBlockPin
+    from core.chat._secret_history import mask_secret_catalog_prompt, with_secret_catalog
+
+    pin = PromptBlockPin.start({"tool:secrets": rendered})
+    stored = PromptBlockPin.from_payload(json.loads(json.dumps(pin.to_payload())))
+    assert stored is not None
+    prompt = with_secret_catalog(rendered.text, stored.blocks["tool:secrets"])
+    address = SessionAddress(None, "main", "s1")
+
+    def project(content: str) -> str:
+        masked = mask_secret_catalog_prompt(content, tool.secrets.masker_for(address))
+        assert masked is not None
+        return masked
+
+    tool.secrets.update(original.id, actor="user", description="Updated description")
+    assert project(prompt) == prompt
+    # New protected literals must be masked even in an otherwise reusable description.
+    tool.secrets.create(
+        name="elsewhere",
+        kind="text",
+        values={"value": original.description},
+        actor="user",
+        concealed={"value": True},
+    )
+    assert original.description not in project(prompt)
+    tool.secrets.update(original.id, actor="user", concealed={"username": True})
+    protected = project(prompt)
+    assert "julian" not in protected and "Updated description" in protected
+    # The same spelling in another record carries no authority over this old account.
+    tool.secrets.update(original.id, actor="user", agents=[])
+    assert not project(prompt)
+    tool.secrets.create(
+        name="github",
+        kind="login",
+        actor="user",
+        agents=["main"],
+        session_id="s1",
+        lifetime="session",
+        values={"username": "other-account", "password": PASSWORD},
+        description="Session-only description",
+    )
+    replacement = project(protected)
+    assert "Session-only description" in replacement and "other-account" in replacement
+    assert "Updated description" not in replacement and "julian" not in replacement

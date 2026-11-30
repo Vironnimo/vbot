@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
@@ -149,17 +149,19 @@ def test_a_block_shown_first_mid_epoch_is_announced_without_changing_the_pin() -
     live = {"tool:x": RenderedBlock("x1")}
     store = _PinStore()
 
-    def render(previously_pinned: Collection[str] | None) -> PromptBlockPin:
+    def render(previous: PromptBlockPin | None) -> PromptBlockPin:
         blocks = (
             live
-            if previously_pinned is None
+            if previous is None
             else {
                 key: value
                 for key, value in live.items()
-                if key == "extension:static" and key not in previously_pinned
+                if key == "extension:static" and key not in previous.blocks
             }
         )
-        return PromptBlockPin.start(blocks, order=live)
+        return PromptBlockPin.start(
+            blocks, order=live, workspace_includes={"probe.md": "file text"}
+        )
 
     first = ensure_prompt_block_pin(cast(Any, store), cast(Any, None), render)
     live.update({"tool:x": RenderedBlock("x2"), "extension:y": RenderedBlock("y1")})
@@ -177,6 +179,12 @@ def test_a_block_shown_first_mid_epoch_is_announced_without_changing_the_pin() -
     # An older partial inventory gains only the previously unpinned static
     # contributions. New rendered blocks still arrive through change notes.
     assert store.value is not None
+    store.value.pop("workspace_includes")
+    live["extension:late"] = RenderedBlock("late contribution")
+    upgraded = ensure_prompt_block_pin(cast(Any, store), cast(Any, None), render)
+    assert upgraded == first
+    del live["extension:late"]
+
     store.value.pop("order")
     live["extension:static"] = RenderedBlock("existing static guidance")
     enriched = ensure_prompt_block_pin(cast(Any, store), cast(Any, None), render)

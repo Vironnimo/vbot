@@ -8,6 +8,8 @@ random password the Agent then uses by reference.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 
 from core.projects.address import format_agent_address
@@ -227,9 +229,20 @@ def _render_prompt_block(context: Any, secrets: AgentSecrets) -> Any:
     return RenderedBlock(
         text=text,
         catalog=BlockCatalog(
-            title=SECRETS_CATALOG_TITLE, entries=entries, frame=SECRETS_PROMPT_BLOCK_HEAD
+            title=SECRETS_CATALOG_TITLE,
+            entries=entries,
+            frame=SECRETS_PROMPT_BLOCK_HEAD,
+            entry_fingerprints={s.name: secret_catalog_fingerprint(s) for s in own},
         ),
     )
+
+
+def secret_catalog_fingerprint(secret: AgentSecret) -> str:
+    """Bind a pinned description to this record and its public field and permission display."""
+    metadata = secret_line(replace(secret, description=""))
+    return hashlib.sha256(
+        (secret.id + "\0" + metadata).encode("utf-8", "surrogatepass")
+    ).hexdigest()
 
 
 def secret_line(secret: AgentSecret) -> str:

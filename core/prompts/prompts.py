@@ -32,6 +32,7 @@ from core.prompts._formatting import (
     _format_skill_catalog,
 )
 from core.prompts._render_inputs import PromptRenderInputs
+from core.prompts._templates import capture_workspace_includes
 from core.prompts._tool_policy import PromptToolPolicy, _tool_names
 from core.prompts._types import (
     AGENT_SCOPE_KEY_PREFIX,
@@ -91,6 +92,7 @@ from core.prompts.blocks import (
     RenderedBlock,
     ToolAvailability,
     assemble_system_prompt,
+    editable_block_template,
     render_dynamic_block,
     resolve_block_text,
     resolve_layout,
@@ -256,6 +258,7 @@ class SystemPromptManager:
         session_tool_grants: Sequence[str] = (),
         pinned_blocks: Mapping[str, str] | None = None,
         pinned_block_order: Sequence[str] = (),
+        workspace_includes: Mapping[str, str] | None = None,
         request_block_definitions: Sequence[BlockDefinition] = (),
         block_details: list[JsonObject] | None = None,
         thinking_effort: str | None = None,
@@ -321,6 +324,7 @@ class SystemPromptManager:
         These blocks keep their pinned membership even if their contributor is
         removed; newly contributed dynamic blocks wait for the next epoch.
         ``pinned_block_order`` keeps their position among the other blocks.
+        Passing workspace_includes reuses the epoch's file expansions in editable templates.
 
         ``thinking_effort`` is the effort the runtime block names (Chat passes its
         prompt epoch's pinned effort, ``""`` for the provider default); ``None``
@@ -348,6 +352,7 @@ class SystemPromptManager:
             effective_tool_names=effective_tool_names,
             session_tool_grants=session_tool_grants,
             read_observer=read_paths.append if read_paths is not None else None,
+            workspace_includes=workspace_includes,
         )
         producers = self._inputs._build_producers(
             agent,
@@ -417,6 +422,7 @@ class SystemPromptManager:
         thinking_effort: str | None = None,
         request_block_definitions: Sequence[BlockDefinition] = (),
         static_contributions_only: bool = False,
+        workspace_includes: dict[str, str] | None = None,
         block_order: list[str] | None = None,
         failed_blocks: set[str] | None = None,
         read_paths: list[FileRead] | None = None,
@@ -429,7 +435,9 @@ class SystemPromptManager:
         :meth:`build_system_prompt` renders it without a pinned text; an empty text
         is kept (the block collapses), a failing render is left out and named in
         ``failed_blocks``. ``block_order`` captures the full resolved layout;
-        ``read_paths`` records snapshot file reads. Chat pins this inventory and
+        ``read_paths`` records snapshot file reads. When given, workspace_includes receives
+        the file expansions of active templates outside the captured blocks.
+        Chat pins this inventory and
         compares later renders with it to announce additions, changes and removals.
         ``static_contributions_only`` captures the contributions older pins did
         not cover, without adding newly visible rendered blocks or Channels.
@@ -464,8 +472,8 @@ class SystemPromptManager:
             project_context=project_context,
         )
         layout = self._catalog.resolve_layout(scope_key)
-        # Only Channels contributes a live core text. Other core definitions
-        # supply layout metadata here, so their fragment files can stay closed.
+        # Comparing contributions needs only Channels. An epoch capture also
+        # examines active editable templates for workspace includes.
         core_text_ids = (
             (CORE_CHANNELS_BLOCK_ID,)
             if block_ids is None or CORE_CHANNELS_BLOCK_ID in block_ids
@@ -476,7 +484,7 @@ class SystemPromptManager:
             prompt_scope,
             agent_body="",
             layout=layout,
-            core_text_ids=core_text_ids,
+            core_text_ids=core_text_ids if workspace_includes is None else None,
             request_block_definitions=request_block_definitions,
         )
         dynamic_ids = {
@@ -497,6 +505,20 @@ class SystemPromptManager:
             on_demand=on_demand,
             session_tool_grants=session_tool_grants,
         )
+        overrides = self._catalog.override_resolver(prompt_scope)
+        replacements: Mapping[str, str] | None = None
+        if workspace_includes is not None:
+            for block in resolved:
+                definition = block.definition
+                if (
+                    block.enabled
+                    and definition.id not in dynamic_ids
+                    and definition.kind == "text"
+                    and definition.render is None
+                    and owner_activity.is_owner_active(definition.owner, agent)
+                ):
+                    template = editable_block_template(definition, context, overrides, producers)
+                    capture_workspace_includes(template, context, workspace_includes)
         for block in resolved:
             definition = block.definition
             if (
@@ -512,14 +534,16 @@ class SystemPromptManager:
             ):
                 continue
             if definition.render is None:
+                if replacements is None:
+                    replacements = self._inputs._runtime_replacements(
+                        agent, thinking_effort, context.ssh_directory
+                    )
                 text = resolve_block_text(
                     block,
                     context,
-                    override_resolver=self._catalog.override_resolver(prompt_scope),
+                    override_resolver=overrides,
                     producers=producers,
-                    replacements=self._inputs._runtime_replacements(
-                        agent, thinking_effort, context.ssh_directory
-                    ),
+                    replacements=replacements,
                 )
                 rendered[definition.id] = RenderedBlock(
                     text,
@@ -568,6 +592,7 @@ class SystemPromptManager:
         effective_tool_names: frozenset[str] | None,
         session_tool_grants: Sequence[str],
         read_observer: Callable[[FileRead], None] | None = None,
+        workspace_includes: Mapping[str, str] | None = None,
     ) -> BlockRenderContext:
         return BlockRenderContext(
             agent=agent,
@@ -581,6 +606,7 @@ class SystemPromptManager:
             subagent_session=subagent_session,
             scope=scope_key,
             read_observer=read_observer,
+            workspace_includes=workspace_includes,
             tool_available=self._tool_policy.tool_availability(
                 agent,
                 effective_tool_names=effective_tool_names,

@@ -111,6 +111,7 @@ class StubPrompts:
         on_demand_tools: object = None,
         session_tool_grants: object = (),
         pinned_blocks: object = None,
+        workspace_includes: object = None,
         pinned_block_order: Sequence[str] = (),
         request_block_definitions: object = (),
         thinking_effort: str | None = None,

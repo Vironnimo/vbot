@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from core.chat.messages import ChatMessage, JsonObject
@@ -40,9 +40,8 @@ _SECTION_REMOVED = 'The "{section}" section of your System Prompt no longer appl
 _SECTION_ADDED = "This section now applies in addition to your System Prompt:\n\n{text}"
 _SECTION_NAME_LIMIT = 80
 
-# None captures a fresh inventory. Existing ids capture only previously live,
-# unpinned contributions, skipping those whose text the old snapshot already owns.
-LiveBlockRenderer = Callable[[Collection[str] | None], "PromptBlockPin"]
+# An existing pin captures only the input or inventory that its stored format lacks.
+LiveBlockRenderer = Callable[["PromptBlockPin | None"], "PromptBlockPin"]
 # A block's own wording for its change (before, after); None keeps the generic one.
 ChangeDescriber = Callable[[RenderedBlock, RenderedBlock], str | None]
 
@@ -59,14 +58,24 @@ class PromptBlockPin:
     epoch: str
     blocks: Mapping[str, RenderedBlock]
     order: tuple[str, ...] = ()
+    workspace_includes: Mapping[str, str] | None = None
 
     @classmethod
     def start(
-        cls, blocks: Mapping[str, RenderedBlock], *, order: Iterable[str] = ()
+        cls,
+        blocks: Mapping[str, RenderedBlock],
+        *,
+        order: Iterable[str] = (),
+        workspace_includes: Mapping[str, str] | None = None,
     ) -> PromptBlockPin:
         """Start a new epoch that shows *blocks*."""
 
-        return cls(epoch=uuid.uuid4().hex, blocks=dict(blocks), order=tuple(order))
+        return cls(
+            epoch=uuid.uuid4().hex,
+            blocks=dict(blocks),
+            order=tuple(order),
+            workspace_includes=dict(workspace_includes or {}),
+        )
 
     def texts(self) -> dict[str, str]:
         """Return the pinned text of every block, by block id."""
@@ -76,12 +85,15 @@ class PromptBlockPin:
     def to_payload(self) -> JsonObject:
         """Return the persisted pin value."""
 
-        return {
+        payload: JsonObject = {
             "v": PROMPT_BLOCK_PIN_VERSION,
             "epoch": self.epoch,
             "blocks": _blocks_payload(self.blocks),
             "order": list(self.order),
         }
+        if self.workspace_includes is not None:
+            payload["workspace_includes"] = dict(self.workspace_includes)
+        return payload
 
     @classmethod
     def from_payload(cls, payload: object) -> PromptBlockPin | None:
@@ -96,7 +108,13 @@ class PromptBlockPin:
         order = payload.get("order", [])
         if not isinstance(order, list) or not all(isinstance(item, str) for item in order):
             return None
-        return cls(epoch=epoch, blocks=blocks, order=tuple(order))
+        includes = payload.get("workspace_includes")
+        if includes is not None and (
+            not isinstance(includes, dict)
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in includes.items())
+        ):
+            return None
+        return cls(epoch=epoch, blocks=blocks, order=tuple(order), workspace_includes=includes)
 
 
 @dataclass(frozen=True)
@@ -208,32 +226,41 @@ def ensure_prompt_block_pin(
 ) -> PromptBlockPin:
     """Return the epoch's immutable snapshot, capturing only when it has none."""
 
-    stored = PromptBlockPin.from_payload(sessions.prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT))
-    if stored is not None and stored.order:
+    original = sessions.prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT)
+    stored = PromptBlockPin.from_payload(original)
+    if stored is not None and stored.order and stored.workspace_includes is not None:
         return stored
-    captured = render(None if stored is None else stored.blocks.keys())
+    captured = render(stored)
     if stored is None:
-        pin = captured
+        payload = captured.to_payload()
 
         def accept(current: JsonObject) -> bool:
             return PromptBlockPin.from_payload(current) is not None
 
     else:
-        # A pin without layout metadata covered only rendered blocks/channels.
-        # Capture the previously live static/temporary contributions once, while
-        # preserving every existing text and the epoch's change-note identity.
-        if not captured.order:
+        # Add only the missing metadata. Existing texts, unknown fields and the
+        # epoch that owns the Session's change notes all stay with the winning pin.
+        assert original is not None
+        payload = dict(original)
+        if not stored.order and captured.order:
+            payload["order"] = list(captured.order)
+            payload["blocks"] = {**_blocks_payload(captured.blocks), **original["blocks"]}
+        if stored.workspace_includes is None:
+            payload["workspace_includes"] = dict(captured.workspace_includes or {})
+        if payload == original:
             return stored
-        pin = replace(stored, blocks={**captured.blocks, **stored.blocks}, order=captured.order)
+        epoch = stored.epoch
 
         def accept(current: JsonObject) -> bool:
             other = PromptBlockPin.from_payload(current)
-            return other is not None and (other.epoch != pin.epoch or bool(other.order))
+            return other is not None and (
+                other.epoch != epoch or (bool(other.order) and other.workspace_includes is not None)
+            )
 
-    pinned = sessions.ensure_prompt_pin(
-        address, PINNED_DYNAMIC_BLOCKS_SLOT, pin.to_payload(), accept
-    )
-    return PromptBlockPin.from_payload(pinned) or pin
+    pinned = sessions.ensure_prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT, payload, accept)
+    result = PromptBlockPin.from_payload(pinned)
+    assert result is not None
+    return result
 
 
 def _describe_change(before: RenderedBlock, after: RenderedBlock) -> str:
@@ -294,6 +321,8 @@ def _blocks_payload(blocks: Mapping[str, RenderedBlock]) -> JsonObject:
                 "frame": block.catalog.frame,
                 "entries": [[key, line] for key, line in block.catalog.entries],
             }
+            if block.catalog.entry_fingerprints:
+                value["catalog"]["entry_fingerprints"] = dict(block.catalog.entry_fingerprints)
         payload[block_id] = value
     return payload
 
@@ -332,6 +361,9 @@ def _block_from_payload(value: Any) -> RenderedBlock | None:
         ):
             return None
         pairs.append((entry[0], entry[1]))
-    return RenderedBlock(
-        value["text"], BlockCatalog(title=title, entries=tuple(pairs), frame=frame)
-    )
+    fingerprints = catalog.get("entry_fingerprints", {})
+    if not isinstance(fingerprints, dict) or not all(
+        isinstance(key, str) and isinstance(item, str) for key, item in fingerprints.items()
+    ):
+        fingerprints = {}
+    return RenderedBlock(value["text"], BlockCatalog(title, tuple(pairs), frame, fingerprints))
