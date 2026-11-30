@@ -18,6 +18,7 @@ function rawExtensions() {
     extensions: [
       {
         name: 'guard_bash',
+        display_name: '  Bash Guard ',
         status: 'loaded',
         disabled: false,
         version: '1.2.0',
@@ -77,6 +78,11 @@ describe('extension list', () => {
 
     expect(result.map((extension) => extension.name)).toEqual([
       'guard_bash',
+      'legacy',
+      'homeassistant',
+    ]);
+    expect(result.map((extension) => extension.label)).toEqual([
+      'Bash Guard',
       'legacy',
       'homeassistant',
     ]);

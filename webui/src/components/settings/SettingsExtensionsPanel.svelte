@@ -83,6 +83,7 @@
 
   function hasDetails(extension) {
     return (
+      extension.label !== extension.name ||
       Boolean(extension.version) ||
       (extension.status === 'overridden' && Boolean(extension.overriddenBy)) ||
       extensionCapabilityParts(extension.capabilities).length > 0 ||
@@ -545,8 +546,10 @@
 {:else}
   <!-- One row per Extension: its name, a one-line description, a status chip
        only when the state needs attention, its switch and a details
-       disclosure. Failures, missing setup and capability warnings stay
-       visible; version, capabilities and configuration live in the details. -->
+       disclosure. The name is the manifest's display name when it has one.
+       Failures, missing setup and capability warnings stay visible; the
+       Extension id, version, capabilities and configuration live in the
+       details. -->
   <div class="s-group s-ext-list">
     {#each extensions as extension, index (extension.rowKey)}
       {@const rowBusy =
@@ -574,7 +577,7 @@
               class="s-row-label s-ext-name"
               class:s-ext-name--off={extension.disabled}
             >
-              {extension.name}
+              {extension.label}
             </div>
             {#if extension.description}
               <div
@@ -614,7 +617,7 @@
                 checked={!extension.disabled}
                 disabled={rowBusy}
                 ariaLabel={t('settings.extensions.enableAria', {
-                  name: extension.name,
+                  name: extension.label,
                 })}
                 onChange={() => toggleExtension(extension)}
               />
@@ -626,7 +629,7 @@
                 class="s-disclosure-btn"
                 aria-controls={`${uid}-details-${index}`}
                 ariaLabel={t('settings.extensions.detailsAria', {
-                  name: extension.name,
+                  name: extension.label,
                 })}
                 aria-expanded={expanded}
                 onClick={() => toggleDetails(extension)}
@@ -650,8 +653,15 @@
             class="s-disclosure-sub s-ext-details"
             hidden={!expanded}
           >
-            {#if extension.version || capabilityParts.length > 0}
+            {#if extension.label !== extension.name || extension.version || capabilityParts.length > 0}
               <div class="s-ext-facts">
+                {#if extension.label !== extension.name}
+                  <code
+                    class="s-ext-id"
+                    title={t('settings.extensions.idTitle')}
+                    >{extension.name}</code
+                  >
+                {/if}
                 {#if extension.version}
                   <Badge variant="neutral">v{extension.version}</Badge>
                 {/if}
@@ -738,7 +748,7 @@
                             )}
                             ariaLabel={t('settings.extensions.secretAria', {
                               label: field.label,
-                              name: extension.name,
+                              name: extension.label,
                             })}
                             onInput={(next) =>
                               setSecretDraft(extension.name, field.key, next)}

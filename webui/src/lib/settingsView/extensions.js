@@ -33,6 +33,9 @@ export function applyExtensionsPanelList(result) {
     .map((extension) => ({
       rowKey: rowKey(extension),
       name: extension.name,
+      // The manifest ``name`` reads as the title; the identity stays the
+      // reference CLI, settings and docs use.
+      label: textOrFallback(extension.display_name, extension.name),
       status: textOrFallback(extension.status, 'loaded'),
       disabled: extension.disabled === true,
       version: textOrEmpty(extension.version),

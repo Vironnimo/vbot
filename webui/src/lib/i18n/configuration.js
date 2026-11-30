@@ -1417,6 +1417,8 @@ export default Object.freeze({
   'settings.extensions.startup': 'startup',
   'settings.extensions.shutdown': 'shutdown',
   'settings.extensions.detailsAria': 'Details for extension {name}',
+  'settings.extensions.idTitle':
+    'Extension id, used by the CLI and in settings.json',
   'settings.extensions.fieldAria': '{label} for extension {name}',
   'settings.extensions.numberInvalid': 'Enter a valid number.',
   'settings.extensions.secretSet': 'Set',

@@ -138,7 +138,7 @@ describe('SettingsExtensionsPanel', () => {
   it('renders extension rows with attention-only status, details, and failure detail', async () => {
     const entry = '/data/extensions/guard_bash/extension.json';
     serveExtensions([
-      guardBash({ entry }),
+      guardBash({ entry, display_name: 'Bash Guard' }),
       brokenExtension(),
       guardBash({
         entry: '/install/extensions/guard_bash/extension.json',
@@ -151,7 +151,13 @@ describe('SettingsExtensionsPanel', () => {
 
     const [card, brokenCard, overridden] =
       document.querySelectorAll('.s-ext-card');
-    expect(card.textContent).toContain('guard_bash');
+    // The manifest display name titles the row; the id moves to the details.
+    expect(card.querySelector('.s-ext-name').textContent.trim()).toBe(
+      'Bash Guard',
+    );
+    expect(overridden.querySelector('.s-ext-name').textContent.trim()).toBe(
+      'guard_bash',
+    );
     // A healthy Extension needs no chip; a failed one does.
     expect(card.querySelector('.chip')).toBeNull();
     expect(brokenCard.querySelector('.chip').textContent.trim()).toBe(
@@ -160,9 +166,11 @@ describe('SettingsExtensionsPanel', () => {
     // Version and capabilities open in the row's details.
     const details = card.querySelector('.s-disclosure-sub');
     const disclosure = card.querySelector(
-      'button[aria-label="Details for extension guard_bash"]',
+      'button[aria-label="Details for extension Bash Guard"]',
     );
     expect(details.hidden).toBe(true);
+    expect(details.querySelector('.s-ext-id').textContent).toBe('guard_bash');
+    expect(overridden.querySelector('.s-ext-id')).toBeNull();
     disclosure.click();
     flushSync();
     expect(disclosure.getAttribute('aria-expanded')).toBe('true');

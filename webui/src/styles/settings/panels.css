@@ -233,9 +233,14 @@
   color: var(--text-faint);
 }
 
-.s-ext-capabilities__value {
+.s-ext-capabilities__value,
+.s-ext-id {
   font-family: var(--font-mono);
   font-size: var(--fs-mono-sm);
+}
+
+.s-ext-id {
+  color: var(--text-med);
 }
 
 .s-ext-error-text {
