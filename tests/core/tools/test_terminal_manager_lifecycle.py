@@ -722,12 +722,16 @@ def test_synchronous_stop_closes_the_manager_owned_renderer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
 async def test_shutdown_attempts_other_terminals_and_retains_failed_tree_for_retry(
-    terminal_manager: tuple[TerminalManager, AdapterFactory],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    asynchronous: bool,
 ) -> None:
-    manager, factory = terminal_manager
+    host = TerminalRenderHost.in_process()
+    monkeypatch.setattr(terminal_module, "TerminalRenderHost", lambda: host)
+    factory = AdapterFactory()
+    manager = TerminalManager(adapter_factory=factory)
     first = await spawn(manager, tmp_path)
     second = await spawn(manager, tmp_path)
     denied = True
@@ -738,13 +742,21 @@ async def test_shutdown_attempts_other_terminals_and_retains_failed_tree_for_ret
         child.terminate()
 
     monkeypatch.setattr(terminal_backend, "kill_process_tree", kill_tree)
-    with pytest.raises(TerminalManagerError, match=first.terminal_id):
-        await manager.aclose()
-    assert factory.adapters[0].alive
-    assert not factory.adapters[1].alive
-    assert terminal_info(manager, second.terminal_id).state == "exited"
-    denied = False
-    manager.stop()
+    try:
+        with pytest.raises(TerminalManagerError, match=first.terminal_id):
+            if asynchronous:
+                await manager.aclose()
+            else:
+                manager.stop()
+        assert factory.adapters[0].alive
+        assert not factory.adapters[1].alive
+        if asynchronous:
+            assert terminal_info(manager, second.terminal_id).state == "exited"
+        with pytest.raises(RuntimeError):
+            host.open_screen(10, 10, scrollback_lines=10)
+    finally:
+        denied = False
+        manager.stop()
     assert not factory.adapters[0].alive
 
 
