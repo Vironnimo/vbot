@@ -28,7 +28,7 @@
 <FormField
   controlId={`${id}-path`}
   label={t('computers.sshDirectory')}
-  help={t('computers.sshAccessHelp')}
+  help={t('computers.sshPathHelp')}
 >
   {#snippet children({ controlId, describedBy })}
     <TextField
@@ -44,3 +44,4 @@
     />
   {/snippet}
 </FormField>
+<p class="form-field__help">{t('computers.sshAccessHelp')}</p>

@@ -1,5 +1,6 @@
 import { permanentDeleteNotice } from '../archiveView.js';
 import { t } from '../i18n.js';
+import { sshSetupError } from '../sshSetup.js';
 import {
   emptyScanSkills,
   createProjectAddForm,
@@ -146,7 +147,9 @@ export function createProjectDialogs({
       }
     } catch (error) {
       if (isActive()) {
-        state.addError = `${t('projects.add.error')} ${errorText(error)}`;
+        state.addError =
+          (state.addForm.ssh_directory && sshSetupError(error)) ||
+          `${t('projects.add.error')} ${errorText(error)}`;
       }
     } finally {
       if (isActive()) {
@@ -301,7 +304,9 @@ export function createProjectDialogs({
       }
     } catch (error) {
       if (isActive()) {
-        state.rePointError = `${t('projects.rePoint.error')} ${errorText(error)}`;
+        state.rePointError =
+          (state.rePointSshDirectory && sshSetupError(error)) ||
+          `${t('projects.rePoint.error')} ${errorText(error)}`;
       }
     } finally {
       if (isActive()) {

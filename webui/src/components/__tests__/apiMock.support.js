@@ -76,6 +76,8 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       call('data_store.incident_acknowledge', { incident_id: incidentId }),
     listBackgroundActivity: () => call('activity.list'),
     listComputers: () => call('computers.list'),
+    checkSshDirectory: (directory) =>
+      call('computers.check_ssh_directory', { ssh_directory: directory }),
     setSessionExecution: (agentId, sessionId, execution) =>
       call('session.set_execution', {
         agent_id: agentId,

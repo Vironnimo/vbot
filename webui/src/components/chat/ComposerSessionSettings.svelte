@@ -18,6 +18,8 @@
   //   takes the rate's place until a step has a measurable rate.
   // - More menu: rarely needed Session settings, so they do not crowd the
   //   row; its dot says one of them differs from the default.
+  import { onDestroy } from 'svelte';
+  import { checkSshDirectory } from '$lib/api.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
   import ContributionSurface from '../extensions/ContributionSurface.svelte';
   import {
@@ -43,10 +45,12 @@
     sshLocation,
     useComputers,
   } from '$lib/computers.svelte.js';
+  import { sshSetupError } from '$lib/sshSetup.js';
   import { tooltip } from '$lib/tooltip.js';
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Button from '../ui/Button.svelte';
+  import Banner from '../ui/Banner.svelte';
   import Modal from '../ui/Modal.svelte';
   import SshDirectoryFields from '../ui/SshDirectoryFields.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
@@ -88,16 +92,14 @@
   const sshChoice = ':ssh';
   let sshEditor = $state(null);
   let sshForm = $derived(
-    active &&
-      sshEditor &&
-      sshEditor.agent === view.agentAddress &&
-      view.kind === 'draft'
+    active && sshEditor && sshEditor.key === view.key && view.kind === 'draft'
       ? sshEditor.directory
       : null,
   );
   $effect(() => {
-    if (sshEditor && !sshForm) sshEditor = null;
+    if (sshEditor && !sshForm) closeSshEditor();
   });
+  onDestroy(closeSshEditor);
   let projectValue = $derived(view.project.value ?? null);
   let remoteDirectory = $derived(
     view.sshDirectory ??
@@ -108,19 +110,45 @@
   function chooseProject(value) {
     if (value === sshChoice) {
       sshEditor = {
-        agent: view.agentAddress,
+        key: view.key,
         directory: { ...(view.sshDirectory ?? { host: '', path: '' }) },
+        error: '',
+        checking: false,
       };
     } else {
       onSelectProject(value);
     }
   }
 
-  function useSsh(event) {
-    event.preventDefault();
-    if (!sshForm?.host.trim() || !sshForm.path.trim()) return;
-    onSelectSshDirectory(sshForm);
+  function closeSshEditor() {
     sshEditor = null;
+  }
+
+  async function useSsh(event) {
+    event.preventDefault();
+    const editor = sshEditor;
+    if (editor?.checking || !sshForm?.host.trim() || !sshForm.path.trim())
+      return;
+    const directory = { host: sshForm.host, path: sshForm.path };
+    editor.checking = true;
+    editor.error = '';
+    try {
+      await checkSshDirectory(directory);
+      if (sshEditor === editor && sshForm) {
+        onSelectSshDirectory(directory);
+        closeSshEditor();
+      }
+    } catch (error) {
+      if (sshEditor === editor && sshForm) {
+        editor.error =
+          sshSetupError(error) ||
+          t('computers.sshCheckFailed', {
+            reason: error?.message || t('common.unknown'),
+          });
+      }
+    } finally {
+      editor.checking = false;
+    }
   }
   let projectListed = $derived(
     !projectValue ||
@@ -805,27 +833,42 @@
 {#if sshForm && view.kind === 'draft'}
   <Modal
     title={t('computers.sshDirectory')}
+    description={t('computers.sshSessionCheck')}
     size="sm"
-    onClose={() => (sshEditor = null)}
+    onClose={closeSshEditor}
   >
     {#snippet body()}
-      <form onsubmit={useSsh}>
+      <form onsubmit={useSsh} aria-busy={sshEditor.checking}>
         <div class="modal-body">
           <SshDirectoryFields
             value={sshForm}
-            onChange={(next) => (sshEditor.directory = next)}
+            disabled={sshEditor.checking}
+            onChange={(next) => {
+              sshEditor.directory = next;
+              sshEditor.error = '';
+            }}
           />
+          {#if sshEditor.error}
+            <Banner variant="error" role="alert">{sshEditor.error}</Banner>
+          {/if}
         </div>
         <div class="modal-footer">
-          <Button variant="secondary" onClick={() => (sshEditor = null)}
+          <Button variant="secondary" onClick={closeSshEditor}
             >{t('common.cancel')}</Button
           >
           <Button
             variant="primary"
             type="submit"
-            disabled={!sshForm.host.trim() || !sshForm.path.trim()}
-            >{t('computers.useDirectory')}</Button
+            disabled={sshEditor.checking ||
+              !sshForm.host.trim() ||
+              !sshForm.path.trim()}
           >
+            {sshEditor.checking
+              ? t('computers.checkingSsh')
+              : sshEditor.error
+                ? t('common.retry')
+                : t('computers.useDirectory')}
+          </Button>
         </div>
       </form>
     {/snippet}

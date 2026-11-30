@@ -335,6 +335,7 @@ export {
 export { reportClientMetrics } from './api/performance.js';
 export {
   listComputers,
+  checkSshDirectory,
   removeComputer,
   setSessionExecution,
 } from './api/computers.js';

@@ -994,6 +994,7 @@ SERVICE_EXCLUSIONS = {
     "devices.approve": "Pairing approval is an authenticated operator decision.",
     "devices.deny": "Pairing denial is an authenticated operator decision.",
     "computers.remove": "Computer trust removal requires an authenticated operator principal.",
+    "computers.check_ssh_directory": "Only the operator can select an SSH destination to check.",
     "application.update_continuation": (
         "Private installation control protocol, authorized by a control token "
         "and durable handoff ticket."

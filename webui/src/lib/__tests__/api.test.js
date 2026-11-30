@@ -487,6 +487,12 @@ describe('RPC wrappers', () => {
       { project_id: 'demo', revisions: [3] },
     ],
     [
+      'computers.check_ssh_directory',
+      (o) =>
+        api.checkSshDirectory({ host: ' devbox ', path: ' /srv/shop ' }, o),
+      { ssh_directory: { host: 'devbox', path: '/srv/shop' } },
+    ],
+    [
       'project.add',
       (o) =>
         api.addProject(
@@ -1034,6 +1040,11 @@ describe('RPC wrappers', () => {
       'an SSH Project with a blank directory',
       () => api.addProject({ ssh_directory: { host: 'devbox', path: '  ' } }),
       'project.add',
+    ],
+    [
+      'an SSH setup check with a blank directory',
+      () => api.checkSshDirectory({ host: 'devbox', path: '  ' }),
+      'computers.check_ssh_directory',
     ],
     [
       'an archive purge without entries',

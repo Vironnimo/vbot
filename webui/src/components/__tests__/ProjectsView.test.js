@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { t } from '../../lib/i18n.js';
+import { ApiClientError } from '../../lib/apiErrors.js';
 
 import {
   flushSync,
@@ -288,7 +289,13 @@ describe('ProjectsView list and selection', () => {
 
       await waitForCondition(() => inputById('projects-add-cwd'));
       const sshDirectory = { host: 'devbox', path: '/srv/shop' };
+      const sshError = 'Test SSH host key diagnosis for the server account.';
       if (useSsh) {
+        addProjectMock.mockRejectedValueOnce(
+          new ApiClientError('invalid_request', sshError, {
+            details: { data: { reason: 'host_key' } },
+          }),
+        );
         document.querySelector('[role="dialog"] [role="checkbox"]').click();
         flushSync();
         const [host, path] = document.querySelectorAll(
@@ -302,13 +309,26 @@ describe('ProjectsView list and selection', () => {
       setInputValue('projects-add-display-name', 'My Repo');
       submitButtonInDialog('Add project').click();
 
-      await waitForCondition(() => addProjectMock.mock.calls.length === 1);
-      expect(addProjectMock).toHaveBeenCalledWith({
+      const payload = {
         ...(useSsh
           ? { ssh_directory: sshDirectory }
           : { cwd: 'C:/repos/demo' }),
         display_name: 'My Repo',
-      });
+      };
+      await waitForCondition(() => addProjectMock.mock.calls.length === 1);
+      expect(addProjectMock).toHaveBeenNthCalledWith(1, payload);
+
+      if (useSsh) {
+        await waitForCondition(
+          () =>
+            document.querySelector('[role="dialog"] [role="alert"]')
+              ?.textContent === sshError,
+        );
+        expect(inputById('projects-add-display-name').value).toBe('My Repo');
+        submitButtonInDialog('Retry').click();
+        await waitForCondition(() => addProjectMock.mock.calls.length === 2);
+        expect(addProjectMock).toHaveBeenNthCalledWith(2, payload);
+      }
 
       await waitForCondition(() =>
         document.body.textContent.includes('Builder'),
@@ -406,7 +426,12 @@ describe('ProjectsView list and selection', () => {
       inputById('project-skill-folder-add').closest('.path-field'),
     ).toBeNull();
 
-    setProjectMock.mockRejectedValueOnce(new Error('test-ssh-setup-error'));
+    const sshError = 'Test SFTP path exists, but the shell cannot reach it.';
+    setProjectMock.mockRejectedValueOnce(
+      new ApiClientError('invalid_request', sshError, {
+        details: { data: { reason: 'directory' } },
+      }),
+    );
     buttonByTestId('project-repoint-demo').click();
     await waitForCondition(() =>
       document.querySelector('[role="dialog"] form'),
@@ -428,11 +453,12 @@ describe('ProjectsView list and selection', () => {
     expect(host.value).toBe(remote.host);
     expect(path.value).toBe('/srv/new');
     submitButtonInDialog('Re-point').click();
-    await waitForCondition(() =>
-      document
-        .querySelector('[role="dialog"] [role="alert"]')
-        ?.textContent.includes('test-ssh-setup-error'),
+    await waitForCondition(
+      () =>
+        document.querySelector('[role="dialog"] [role="alert"]')
+          ?.textContent === sshError,
     );
+    expect(submitButtonInDialog('Retry').disabled).toBe(false);
     expect(path.value).toBe('/srv/new');
     setInputValue(path.id, '/srv/moved');
     submitButtonInDialog('Re-point').click();

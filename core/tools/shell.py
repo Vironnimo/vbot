@@ -254,23 +254,29 @@ def ssh_shell_start(
 def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
     """Check both the directory transport and the Windows command runner before binding."""
     from core.computers._ssh_process import probe_command
-    from core.computers.ssh import SshError
+    from core.computers.ssh import SshSetupError, ssh_setup_probe
 
     target = directory.checked()
     if target.platform == "windows":
-        start = ssh_shell_start(
-            target,
-            "if ((Get-Command Remove-Item).ImplementingType.Name -eq 'VBotRemoveItem') { "
-            "[Console]::Write('vbot-ssh-guards') }",
-        )
-        assert isinstance(start.request, PowerShellRequest) and start.request.ssh_prefix is not None
-        marker = start.request.ssh_prefix + b"R\r\nvbot-ssh-guards"
-        if not probe_command(start.argv, marker, request=start.request.data):
-            raise SshError(
-                "The SSH host opened the directory, but PowerShell could not load vBot's "
-                "command guards. The host must allow a FullLanguage PowerShell process "
-                "to compile its in-memory guards with Add-Type."
+        with ssh_setup_probe(target.host, step="shell"):
+            start = ssh_shell_start(
+                target,
+                "if ((Get-Command Remove-Item).ImplementingType.Name -eq 'VBotRemoveItem') { "
+                "[Console]::Write('vbot-ssh-guards') }",
             )
+            assert isinstance(start.request, PowerShellRequest)
+            assert start.request.ssh_prefix is not None
+            marker = start.request.ssh_prefix + b"R\r\nvbot-ssh-guards"
+            if not probe_command(start.argv, marker, request=start.request.data):
+                raise SshSetupError(
+                    "shell",
+                    target.host,
+                    hint=(
+                        f"vBot could not confirm the PowerShell command guards on {target.host}. "
+                        "Check that the SSH account can use FullLanguage PowerShell with Add-Type "
+                        "to compile the guards, and check for extra shell startup output."
+                    ),
+                )
     return target
 
 

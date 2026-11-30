@@ -4,6 +4,22 @@ export function listComputers(options = {}) {
   return rpc('computers.list', {}, options);
 }
 
+export function checkSshDirectory(directory, options = {}) {
+  const method = 'computers.check_ssh_directory';
+  requirePlainObject(directory, 'SSH directory must be an object', method);
+  const host = requireNonEmptyString(
+    typeof directory.host === 'string' ? directory.host.trim() : '',
+    'SSH host must be a non-empty string',
+    method,
+  );
+  const path = requireNonEmptyString(
+    typeof directory.path === 'string' ? directory.path.trim() : '',
+    'SSH directory path must be a non-empty string',
+    method,
+  );
+  return rpc(method, { ssh_directory: { host, path } }, options);
+}
+
 export function removeComputer(computerId, options = {}) {
   requireNonEmptyString(
     computerId,

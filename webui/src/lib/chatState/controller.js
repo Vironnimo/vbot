@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import { sshSetupError } from '../sshSetup.js';
 import { markWidgetStatesSent } from '../widgetStates.svelte.js';
 import { createSessionSearch } from './sessionSearch.svelte.js';
 import { createChatHistory } from './historyLoading.js';
@@ -427,7 +428,9 @@ export function createChatController({
     } catch (error) {
       return {
         kind: 'failed',
-        error: `${t('chat.sendError')} ${errorMessage(error)}`,
+        error:
+          (draft.sshDirectory && sshSetupError(error)) ||
+          `${t('chat.sendError')} ${errorMessage(error)}`,
       };
     }
   }

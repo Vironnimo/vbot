@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from core.computers import ComputerError, normalize_execution
 from core.computers.policy import working_directory_execution
-from core.computers.ssh import SshDirectory
+from core.computers.ssh import SshDirectory, SshSetupError
 from core.projects import Project, ProjectNotFoundError
 from core.projects.projects import SshProjectAccessError
 from core.runs import RunAdmissionBlockedError
@@ -123,8 +123,14 @@ async def checked_ssh_directory(directory: SshDirectory) -> SshDirectory:
         return await FILE_ACCESS_WORKERS.for_owner(("ssh", directory.host)).run(
             check_ssh_workdir, directory
         )
+    except SshSetupError as error:
+        raise ssh_setup_rpc_error(error) from error
     except (ValueError, OSError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
+
+
+def ssh_setup_rpc_error(error: SshSetupError) -> RpcError:
+    return RpcError(RPC_ERROR_INVALID_REQUEST, str(error), data={"reason": error.reason})
 
 
 def describe_session_execution(state: Any, summary: dict[str, Any]) -> dict[str, Any] | None:

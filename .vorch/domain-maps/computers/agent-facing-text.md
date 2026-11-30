@@ -45,7 +45,7 @@ reach an Agent when its selected host or SFTP connection fails during a Tool cal
 | `The SSH host uses {self.shell_name}.` | A command for a different shell needs the target's syntax. |
 | `The SSH connection timed out.` / `... ended before the operation completed.` | Identifies the transport failure. Mutation callers receive the more specific unknown-outcome message. |
 | `Verify the SSH host key in the vBot server account's known_hosts.` | Names the operator's recovery path without weakening verification or exposing keys. |
-| `The SSH host refused the vBot server account's authentication.` | Distinguishes an unavailable credential from a missing remote directory. |
+| `The SSH host refused the vBot server account's authentication.` | OpenSSH explicitly rejected the offered authentication methods. A generic permission failure uses the connection message because it can occur after sign-in. |
 | `SSH connected, but the host refused SFTP.` | A working shell alone cannot serve the file Tools. |
 | `The vBot server could not resolve the SSH host.` / `The SSH host refused the connection.` | The operator needs to correct the alias, address or availability rather than changing a path. |
 | `The SFTP operation was interrupted. Inspect the remote file before repeating it.` | A missing write, close or rename reply cannot establish the state of the destination. |
