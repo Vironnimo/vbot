@@ -31,7 +31,7 @@ from core.providers.errors import ProviderError
 from core.providers.openai_compatible import DEFAULT_MAX_OUTPUT_TOKENS
 from core.providers.reasoning_dialects import dialect_request_fields, render_reasoning
 from core.providers.tool_schema import render_tool_definitions
-from core.providers.wire_profile import RequestRules, WireProfile
+from core.providers.wire_profile import WireProfile
 from core.utils.tokens import estimate_structured_tokens
 
 TEXT_BLOCK_TYPE = "text"
@@ -127,15 +127,12 @@ def estimate_copilot_messages_input_tokens(
     messages: Sequence[Mapping[str, Any]],
     *,
     model_id: str,
-    rules: RequestRules,
     tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> int:
-    """Estimate one ``/v1/messages`` request's input as it is rendered.
+    """Count the model input, including signed thinking blocks and rendered Tools.
 
-    Counts the system text, the history with its signed thinking blocks and the
-    rendered Tool definitions exactly as :func:`build_copilot_messages_payload`
-    builds them, so readable reasoning the Messages wire never sends is not
-    counted.
+    Rolling cache markers are transport metadata. Counting before they are added
+    lets a Session count an appended turn independently of the preceding history.
     """
 
     system, conversation_messages = _split_system([dict(message) for message in messages])
@@ -143,7 +140,6 @@ def estimate_copilot_messages_input_tokens(
     if system is not None:
         payload["system"] = system
     _apply_safe_messages_tools(payload, {"tools": list(tools)} if tools else {})
-    apply_messages_prompt_caching(payload, rules)
     # Count the growing history apart from the stable System Prompt and Tools so
     # the shared per-item count cache also serves this wire.
     history_tokens = estimate_structured_tokens(payload.pop("messages"), model_id=model_id)[0]

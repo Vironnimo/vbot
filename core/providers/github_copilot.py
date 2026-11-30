@@ -379,9 +379,7 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
                 policy=profile_responses_policy(profile, self._catalog_model(model_id)),
             )
         if profile.protocol == "messages":
-            return estimate_copilot_messages_input_tokens(
-                messages, model_id=model_id, rules=self.wire_profile(model_id).request, tools=tools
-            )
+            return estimate_copilot_messages_input_tokens(messages, model_id=model_id, tools=tools)
         return super().estimate_request_input_tokens(
             messages,
             model_id=model_id,

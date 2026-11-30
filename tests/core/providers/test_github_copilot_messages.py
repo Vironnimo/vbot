@@ -19,6 +19,7 @@ from core.providers.github_copilot import CHAT_COMPLETIONS_ENDPOINT, MESSAGES_EN
 from core.providers.openai_compatible import DEFAULT_MAX_OUTPUT_TOKENS
 from core.providers.providers import RequestInput
 from core.utils.tokens import estimate_structured_tokens
+from tests.core.providers.anthropic_test_support import strip_cache_control
 from tests.core.providers.github_copilot_test_support import (
     COPILOT_CONFIG,
     NO_DEFAULTS_CONFIG,
@@ -145,12 +146,13 @@ async def test_send_translates_conversation_and_tools_and_drops_unsafe_fields() 
         "tool_choice": {"type": "tool", "name": "search"},
         "max_tokens": 512,
     }
-    rendered = exchange.payload
+    rendered = strip_cache_control(exchange.payload)
+    model_prefix = {"system": rendered["system"][0]["text"], "tools": rendered["tools"]}
     assert adapter.estimate_request_input_tokens(
         history, model_id="claude-sonnet-4.6", tools=tools
     ) == (
         estimate_structured_tokens(rendered["messages"])[0]
-        + estimate_structured_tokens({"system": rendered["system"], "tools": rendered["tools"]})[0]
+        + estimate_structured_tokens(model_prefix)[0]
     )
 
 
