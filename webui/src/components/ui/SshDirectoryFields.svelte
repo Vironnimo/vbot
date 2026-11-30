@@ -44,4 +44,3 @@
     />
   {/snippet}
 </FormField>
-<p class="form-field__help">{t('computers.sshAccessHelp')}</p>

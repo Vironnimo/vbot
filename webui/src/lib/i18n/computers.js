@@ -7,9 +7,7 @@ export default {
     'Enter an OpenSSH host or alias, optionally as user@host. Configure the vBot server account to trust the host key and sign in without a prompt.',
   'computers.sshDirectory': 'Remote working directory',
   'computers.sshPathHelp':
-    'Enter an absolute path, such as /srv/project or C:/project.',
-  'computers.sshAccessHelp':
-    'SSH Runs require Full access for the Agent or Session and no inherited permission restriction.',
+    'Enter an absolute path, such as /srv/project or C:/project. SSH Runs require Full access for the Agent or Session and no inherited permission restriction.',
   'computers.sshPathPlaceholder': '/srv/project',
   'computers.chooseSshDirectory': 'Choose SSH directory…',
   'computers.useDirectory': 'Check and use directory',
