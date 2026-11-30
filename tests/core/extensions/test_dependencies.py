@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from core.extensions import dependencies
+from core.extensions.config_validation import validate_extension_documents
 
 
 def _runtime(version: Path, packages: list[dict[str, str]]) -> Path:
@@ -33,12 +35,12 @@ def _runtime(version: Path, packages: list[dict[str, str]]) -> Path:
     return executable
 
 
-def test_activate_adds_only_matching_site_without_processing_pth(
-    tmp_path: Path, monkeypatch
-) -> None:
+@pytest.fixture
+def managed_dependencies(tmp_path: Path) -> tuple[Path, Path, Path]:
     executable = _runtime(tmp_path / "versions" / "rel_a", [{"name": "Base.Pkg", "version": "1"}])
     runtime = dependencies.runtime_dependencies(executable.parent.parent)
-    site = tmp_path / "data" / "extension-dependencies" / runtime.fingerprint / "deps_one" / "site"
+    data = tmp_path / "data"
+    site = data / "extension-dependencies" / runtime.fingerprint / "deps_one" / "site"
     site.mkdir(parents=True)
     (site / "run_me.pth").write_text(
         "import builtins; builtins.extension_pth_ran = True", encoding="utf-8"
@@ -54,15 +56,55 @@ def test_activate_adds_only_matching_site_without_processing_pth(
         ),
         encoding="utf-8",
     )
+    return executable, data, site
+
+
+def test_activate_adds_only_matching_site_without_processing_pth(
+    managed_dependencies: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable, data, site = managed_dependencies
     paths = list(sys.path)
     monkeypatch.setattr(dependencies.sys, "executable", str(executable))
     monkeypatch.setattr(dependencies.sys, "path", paths)
 
-    dependencies.activate(tmp_path / "data")
-    dependencies.activate(tmp_path / "data")
+    dependencies.activate(data)
+    dependencies.activate(data)
 
     assert paths.count(str(site)) == 1
     assert not hasattr(__import__("builtins"), "extension_pth_ran")
+
+
+def test_document_validator_imports_managed_dependencies_without_running_pth(
+    managed_dependencies: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable, data, site = managed_dependencies
+    # Model the packaged layout for dependency discovery while running the worker with
+    # the test interpreter. The managed site must not be added to the parent process.
+    monkeypatch.setattr(dependencies, "sys", SimpleNamespace(executable=str(executable)))
+    (site / "scout_managed_test_dependency.py").write_text("VERSION = 1\n", encoding="utf-8")
+    extension = data / "extensions" / "example"
+    extension.mkdir(parents=True)
+    (extension / "__init__.py").write_text("raise AssertionError('registration ran')\n")
+    (extension / "extension.json").write_text(
+        json.dumps({"config_documents": {"state.json": "validate:check"}})
+    )
+    (extension / "validate.py").write_text(
+        "import builtins\n"
+        "from core.config_validation import JsonValidationReport\n"
+        "from scout_managed_test_dependency import VERSION\n"
+        "def check(path):\n"
+        "    assert VERSION == 1 and not hasattr(builtins, 'extension_pth_ran')\n"
+        "    return JsonValidationReport(path, True)\n"
+    )
+    document = data / "extension-data" / "example" / "state.json"
+    document.parent.mkdir(parents=True)
+    document.write_text("{}")
+
+    reports = validate_extension_documents(data, [])
+
+    [report] = [item for item in reports if item.file_path == document]
+    assert report.ok
+    assert str(site) not in sys.path
 
 
 @pytest.mark.parametrize("invalid", ["incompatible", "integer", "nesting", "site_path"])

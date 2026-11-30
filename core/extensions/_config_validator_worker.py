@@ -16,7 +16,10 @@ def main() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from core.config_validation import JsonValidationReport
 
-    root, entry, document = sys.argv[1:]
+    root, entry, document, managed_site = sys.argv[1:]
+    if managed_site and managed_site not in sys.path:
+        # Match runtime precedence without executing .pth files in the managed site.
+        sys.path.append(managed_site)
     path = Path(document)
     namespace = "_vbot_config_validator"
     package = types.ModuleType(namespace)

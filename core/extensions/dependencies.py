@@ -119,7 +119,15 @@ def active_record(data_dir: Path, runtime: RuntimeDependencies) -> dict[str, Any
 
 
 def activate(data_dir: Path) -> None:
-    """Append compatible managed dependencies without processing ``.pth`` files.
+    """Append compatible managed dependencies without processing ``.pth`` files."""
+    site = managed_site(data_dir)
+    if site is not None and (location := str(site)) not in sys.path:
+        # Do not use site.addsitedir: it would execute user-controlled .pth.
+        sys.path.append(location)
+
+
+def managed_site(data_dir: Path) -> Path | None:
+    """Locate the active dependency site compatible with this interpreter.
 
     A development checkout has neither a release manifest nor the runtime inventory,
     and remains untouched. Invalid optional dependencies are logged and leave
@@ -133,18 +141,15 @@ def activate(data_dir: Path) -> None:
             not (version_root / "release.json").is_file()
             or not (runtime_root / "vbot-runtime-inventory.json").is_file()
         ):
-            return
+            return None
         runtime = runtime_dependencies(version_root)
         record = active_record(data_dir, runtime)
         if record is None:
-            return
-        site = _contained(_managed_root(data_dir, runtime.fingerprint), record["site_relative"])
-        location = str(site)
-        if location not in sys.path:
-            # Do not use site.addsitedir: it would execute user-controlled .pth.
-            sys.path.append(location)
+            return None
+        return _contained(_managed_root(data_dir, runtime.fingerprint), record["site_relative"])
     except (DependencyError, OSError, UnicodeError) as exc:
         _LOGGER.warning("Managed Extension dependencies are unavailable: %s", exc)
+        return None
 
 
 def _managed_root(data_dir: Path, fingerprint: str) -> Path:

@@ -10,6 +10,7 @@ from typing import Any
 
 from core.config_validation import JsonDiagnostic, JsonValidationReport, discover_json_documents
 from core.extensions._loading import _discover_extension_paths
+from core.extensions.dependencies import managed_site
 from core.utils.config import VBOT_ROOT
 from core.utils.file_status import exists_strict, is_dir_strict
 from core.utils.processes import subprocess_creation_flags
@@ -33,6 +34,7 @@ def validate_extension_documents(
     """
     reports: list[JsonValidationReport] = []
     seen: set[str] = set()
+    site = managed_site(data_dir.absolute())
     roots = [data_dir / "extensions", *directories, VBOT_ROOT / "resources" / "extensions"]
     for root in roots:
         try:
@@ -91,14 +93,16 @@ def validate_extension_documents(
                         reports.append(_failure(path, "Extension validator timed out earlier"))
                         continue
                     try:
-                        reports.append(_validate_document(candidate.root_path, entry, path))
+                        reports.append(_validate_document(candidate.root_path, entry, path, site))
                     except subprocess.TimeoutExpired:
                         timed_out.add(entry)
                         reports.append(_failure(path, "Extension validator timed out"))
     return tuple(reports)
 
 
-def _validate_document(root: Path, entry: str, path: Path) -> JsonValidationReport:
+def _validate_document(
+    root: Path, entry: str, path: Path, site: Path | None
+) -> JsonValidationReport:
     try:
         with tempfile.TemporaryFile() as output:
             result = subprocess.run(
@@ -110,6 +114,7 @@ def _validate_document(root: Path, entry: str, path: Path) -> JsonValidationRepo
                     str(root.absolute()),
                     entry,
                     str(path.absolute()),
+                    str(site) if site is not None else "",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=output,
