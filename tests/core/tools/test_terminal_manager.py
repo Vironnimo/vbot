@@ -20,6 +20,7 @@ from core.tools.terminal_manager import (
     TerminalRenderHost,
     TerminalStaleScreenError,
 )
+from tests.core.tools.terminal_helpers import call, make_context
 from tests.core.tools.terminal_manager_helpers import (
     TEST_ACTIVITY_QUIET_SECONDS,
     TEST_IDLE_SECONDS,
@@ -101,8 +102,6 @@ async def test_startup_waits_for_a_visible_screen_and_answers_terminal_queries_m
 async def test_agent_input_stops_when_its_attachment_changes(
     clocked_manager: Clocked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
 ) -> None:
-    from core.tools._terminal_state import TerminalInputAttachmentChangedError
-
     manager, factory, _trigger, _clock = clocked_manager
     started = await spawn(manager, tmp_path)
     writing = manager._sessions[started.terminal_id]._writing
@@ -116,13 +115,15 @@ async def test_agent_input_stops_when_its_attachment_changes(
         writing, "_before_input" if during == "probe" else "_await_text_taken", pause
     )
     sending = asyncio.create_task(
-        manager.send_input(
-            started.terminal_id,
-            owner(),
-            text="hello",
-            key="enter",
-            expected_screen_revision=None,
-            origin_run_id="old-run",
+        call(
+            manager,
+            make_context(tmp_path),
+            {
+                "action": "input",
+                "terminal_id": started.terminal_id,
+                "text": "hello",
+                "key": "enter",
+            },
         )
     )
     try:
@@ -130,8 +131,11 @@ async def test_agent_input_stops_when_its_attachment_changes(
         manager.detach(started.terminal_id, owner())
         manager.attach(started.terminal_id, owner("other"), origin_run_id="new-run")
         release.set()
-        with pytest.raises(TerminalInputAttachmentChangedError):
-            await sending
+        result = await sending
+        assert result["error"]["code"] == (
+            "terminal_not_owned" if during == "probe" else "terminal_input_unconfirmed"
+        )
+        assert result["error"]["retryable"] is False
         assert factory.adapters[0].writes == ([] if during == "probe" else ["hello"])
     finally:
         release.set()
