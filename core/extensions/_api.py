@@ -229,6 +229,7 @@ class ExtensionAPI:
 
         Use ``constraints=("local_working_directory",)`` if the handler requires a server
         working directory. SSH Sessions omit that Tool and refuse its calls.
+        A single string is treated as one constraint.
         ``family`` references an Extension-local id declared through
         :meth:`register_tool_family`. ``ready`` is an optional zero-arg readiness
         predicate (cheap, I/O-free):
@@ -258,7 +259,7 @@ class ExtensionAPI:
                 internal=internal,
                 catalog_visible=catalog_visible,
                 requires_opt_in=requires_opt_in,
-                constraints=tuple(constraints),
+                constraints=(constraints,) if isinstance(constraints, str) else tuple(constraints),
                 display=display,
                 ready=ready,
                 readiness_hint=readiness_hint,
