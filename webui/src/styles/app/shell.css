@@ -440,6 +440,12 @@
   flex: 0 0 auto;
 }
 
+/* The rail keeps Settings at the bottom, where the expanded footer has it
+   too; statuses stack above it. */
+.app-shell[data-sidebar-collapsed='true'] .sidebar-footer__destination {
+  order: 1;
+}
+
 .app-shell[data-sidebar-collapsed='true'] .sidebar-footer__status {
   width: 44px;
   min-height: 30px;
