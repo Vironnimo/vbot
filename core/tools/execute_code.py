@@ -15,7 +15,7 @@ from typing import Any
 from core.permissions import CommandChecker
 from core.sessions import SessionAddress
 from core.tools._argument_repair import load_json_value
-from core.tools._code_process import CodeExecutionResult, run_python
+from core.tools._code_process import CodeExecutionResult, new_program_path, run_python
 from core.tools._permission_preflight import authorize_command
 from core.tools._tool_display import display_notice, display_text
 from core.tools.arguments import required_string
@@ -142,11 +142,12 @@ class _ExecuteCode:
         confined = context.permissions.restricted
         scratch = await self._scratch(context)
         environment = await run_tool_worker(self._environment, context, scratch)
+        program_path = await run_tool_worker(new_program_path, scratch.tmp if scratch else None)
         await authorize_command(
             context,
             self._checker,
             arguments=arguments,
-            argv=[python_executable(), "-c", code],
+            argv=[python_executable(), str(program_path)],
             cwd=cwd,
             env=environment,
         )
@@ -164,7 +165,7 @@ class _ExecuteCode:
                 raise ToolContractError(
                     "Permission Rules changed while Python was prepared. Call it again."
                 )
-            result = await self._run(context, code, cwd, environment, output_path)
+            result = await self._run(context, code, cwd, environment, output_path, program_path)
         finally:
             if output_path is not None and not (
                 result is not None
@@ -258,6 +259,7 @@ class _ExecuteCode:
         cwd: Path,
         environment: dict[str, str],
         output_path: Path | None,
+        program_path: Path,
     ) -> CodeExecutionResult | None:
         """Run the program; ``None`` when the user stopped it before it started."""
         current = asyncio.current_task()
@@ -282,6 +284,7 @@ class _ExecuteCode:
             cwd=cwd,
             environment=environment,
             invoke=context.call_tool,
+            program_path=program_path,
             output_path=output_path,
             stop=stop,
         )

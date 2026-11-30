@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,24 +14,23 @@ import pytest
 
 import core.tools.execute_code as execute_code
 import core.tools.shell_environment as shell_environment
+from core.permissions import CommandChecker
+from core.permissions.commands.commands import CommandAnalyzer
 from core.tools import ToolContext, ToolRegistry, tool_success
 from core.tools._code_process import CodeExecutionResult
+from core.tools.scratch_areas import ScratchAreas
 from core.utils import python_process
-from tests.core.permissions.command_check_support import (
-    FakeAnalyzer,
-    fake_checker,
-    plan,
-    restricted,
-)
+from tests.core.permissions.command_check_support import restricted
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
 
-def registry(analyzer: FakeAnalyzer | None = None) -> ToolRegistry:
+def registry(scratch_areas: ScratchAreas | None = None) -> ToolRegistry:
     result = ToolRegistry()
     execute_code.register_execute_code_tool(
         result,
-        command_checker=fake_checker(analyzer or FakeAnalyzer()),
+        command_checker=CommandChecker(lambda: CommandAnalyzer(powershell_executable=None)),
         credential_names=lambda: {"TEST_SERVICE_TOKEN"},
+        scratch_areas=scratch_areas,
     )
     return result
 
@@ -175,58 +175,79 @@ async def test_refused_code_never_starts(
     assert {"type": "notice", "level": "error", "text": result["error"]["message"]} in details
 
 
-@pytest.mark.parametrize("denied", [False, True])
-@pytest.mark.parametrize("packaged", [False, True])
+@pytest.mark.parametrize(
+    "case", ["allowed", "command", "unlisted", "workdir", "script", "packaged"]
+)
 @pytest.mark.asyncio
 async def test_python_launch_uses_existing_command_rules_and_confined_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied: bool, packaged: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    interpreter = sys.executable
-    if packaged:
+    interpreter = Path(sys.executable)
+    if case == "packaged":
         runtime = tmp_path / "runtime"
         monkeypatch.setattr(
             python_process,
             "sys",
             SimpleNamespace(platform="win32", executable=str(runtime / "vBot.Server.exe")),
         )
-        interpreter = str(runtime / "python.exe")
-    analyzer = FakeAnalyzer(plan("python -c program"))
-    rules = {"deny": ["Shell(python *)"]} if denied else {}
+        interpreter = runtime / "python.exe"
+    scratch = ScratchAreas(
+        tmp_path / "scratch-data",
+        identity=lambda _address: "generation",
+        ancestors=lambda _address: (),
+        busy_sessions=lambda: (),
+    )
+    workdir = tmp_path / "working directory"
+    workdir.mkdir()
+    (workdir / "module.py").write_text("class Example: pass", encoding="utf-8")
+    command = f"Shell({interpreter.name.removesuffix('.exe')} *)"
+    rules: dict[str, Any] = {"read": "anywhere", "commands": "listed", "allow": [command]}
+    if case in {"command", "packaged"}:
+        rules["deny"] = [command]
+    elif case == "unlisted":
+        rules["allow"] = []
+    elif case == "workdir":
+        rules["deny"] = [f"Read({workdir.as_posix()})"]
+    elif case == "script":
+        rules["deny"] = [f"Read({scratch.root.as_posix()})"]
     monkeypatch.setattr(
         shell_environment,
         "_login_environment",
-        lambda: {"TEST_SERVICE_TOKEN": "withheld", "USER_VARIABLE": "available"},
+        lambda: {**os.environ, "TEST_SERVICE_TOKEN": "withheld", "USER_VARIABLE": "available"},
     )
-    launched = False
-
-    async def worker(code: str, **kwargs: Any) -> CodeExecutionResult:
-        nonlocal launched
-        launched = True
-        environment = kwargs["environment"]
-        assert "TEST_SERVICE_TOKEN" not in environment
-        assert not any(key.startswith("VBOT_RUN_") for key in environment)
-        assert environment["USER_VARIABLE"] == "available"
-        return completed()
-
-    monkeypatch.setattr(execute_code, "run_python", worker)
-    result = await dispatch_as_executor(
-        registry(analyzer),
-        make_context(
-            "execute_code",
-            workspace=tmp_path,
-            permissions=restricted(tmp_path, **rules),
-            tool_call_hook=invoke,
-        ),
-        {"code": "print(1)"},
-        ["execute_code", "bash"],
-    )
-    assert analyzer.argvs
-    assert all(call == ((interpreter, "-c", "print(1)"), tmp_path) for call in analyzer.argvs)
-    assert launched is not denied
-    if denied:
-        assert result["error"]["code"] == "permission_denied", result
+    source = """import ast, os
+from pathlib import Path
+Path("started").touch()
+assert "TEST_SERVICE_TOKEN" not in os.environ
+assert not any(key.startswith("VBOT_RUN_") for key in os.environ)
+assert os.environ["USER_VARIABLE"] == "available"
+print(ast.parse(Path("module.py").read_text()).body[0].name)
+print(__file__)
+"""
+    try:
+        result = await dispatch_as_executor(
+            registry(scratch),
+            make_context(
+                "execute_code",
+                workspace=workdir,
+                permissions=restricted(workdir, **rules),
+                tool_call_hook=invoke,
+            ),
+            {"code": source},
+            ["execute_code", "bash"],
+        )
+    finally:
+        await scratch.aclose()
+    assert (workdir / "started").exists() is (case == "allowed")
+    if case == "allowed":
+        assert result["data"]["status"] == "completed", result
+        name, path = result["data"]["output"].splitlines()
+        assert name == "Example"
+        script = Path(path)
+        assert script.is_relative_to(scratch.root)
+        assert not script.parent.exists()
     else:
-        assert result["ok"] is True, result
+        assert result["error"]["code"] == "permission_denied", result
 
 
 @pytest.mark.parametrize(

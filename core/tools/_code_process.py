@@ -207,12 +207,19 @@ def _encode(value: JsonObject) -> bytes:
     )
 
 
+def new_program_path(temporary_dir: Path | None = None) -> Path:
+    """Choose the script path for admission without creating files before approval."""
+    root = temporary_dir if temporary_dir is not None else Path(tempfile.gettempdir())
+    return root / f"vbot-code-{secrets.token_hex(16)}" / "program.py"
+
+
 async def run_python(
     code: str,
     *,
     cwd: Path,
     environment: Mapping[str, str],
     invoke: ToolInvoker,
+    program_path: Path | None = None,
     timeout_seconds: float = 300,
     output_path: Path | None = None,
     stop: asyncio.Event | None = None,
@@ -241,6 +248,14 @@ async def run_python(
     exit_code: int | None = None
     failures: list[str] = []
     server: asyncio.Server | None = None
+
+    def write_program(path: Path) -> None:
+        nonlocal program_dir
+        # Claim the approved location exclusively. Only clean up a directory we created.
+        path.parent.mkdir(mode=0o700)
+        program_dir = path.parent
+        path.write_text(code, encoding="utf-8", newline="")
+        shutil.copyfile(Path(__file__).with_name("_code_client.py"), program_dir / "vbot_tools.py")
 
     def record_failure(stage: str, error: Exception) -> None:
         message = f"{stage}: {error}"
@@ -385,15 +400,9 @@ async def run_python(
         )
         if output_path is not None:
             log = await run_tool_worker(output_path.open, "wb")
-        program_dir = Path(await run_tool_worker(tempfile.mkdtemp, prefix="vbot-code-"))
-        program_path = program_dir / "program.py"
-        # Unchanged source: no newline translation of the program's own text.
-        await run_tool_worker(program_path.write_text, code, encoding="utf-8", newline="")
-        await run_tool_worker(
-            shutil.copyfile,
-            Path(__file__).with_name("_code_client.py"),
-            program_dir / "vbot_tools.py",
-        )
+        if program_path is None:
+            program_path = await run_tool_worker(new_program_path)
+        await run_tool_worker(write_program, program_path)
         async with asyncio.timeout(timeout_seconds):
             # A cancelled launch must still publish its process/tree to cleanup.
             launch_task = asyncio.create_task(launch())
