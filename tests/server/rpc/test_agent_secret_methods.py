@@ -597,6 +597,33 @@ async def test_stalled_source_leaves_other_credentials_and_the_overview_availabl
 
 
 @pytest.mark.asyncio
+async def test_a_failing_source_status_does_not_replace_a_committed_mutation_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _state(tmp_path)
+    source = FakeSource({"password": PASSWORD})
+    state.runtime.agent_secrets.replace_sources([source])
+
+    def broken_status() -> SourceStatus:
+        raise RuntimeError(PASSWORD)
+
+    monkeypatch.setattr(source, "status", broken_status)
+    created = await rpc_result(
+        state,
+        "agent_secrets.create",
+        name="example",
+        kind="token",
+        source="vault",
+        source_reference="entry",
+        source_fields={"value": "password"},
+    )
+    assert created["secret"]["source"]["state"] == "unavailable"
+    [stored] = (await rpc_result(state, "agent_secrets.list"))["secrets"]
+    assert stored["id"] == created["secret"]["id"]
+    assert PASSWORD not in str(created)
+
+
+@pytest.mark.asyncio
 async def test_invalid_source_metadata_keeps_other_sources_in_the_json_overview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
