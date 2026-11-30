@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from core.computers import ComputerError
@@ -14,7 +13,7 @@ from core.tools._terminal_vt_types import (
     FOCUS_OUT_REPORT,
     EmulatorUpdate,
 )
-from core.tools.terminal_backend import TerminalAdapter
+from core.tools.terminal_backend import TerminalAdapter, TerminalWriteClosedError
 from core.utils.logging import get_logger
 
 from ._terminal_activity import (
@@ -27,8 +26,8 @@ from ._terminal_output import TerminalOutput
 from ._terminal_state import (
     TerminalClosedError,
     TerminalInfo,
+    TerminalInputAttachmentChangedError,
     TerminalInputUnconfirmedError,
-    TerminalManagerError,
     TerminalProgramNotRunningError,
     TerminalSessionServices,
     TerminalStaleScreenError,
@@ -58,7 +57,6 @@ class TerminalWriting:
         services: TerminalSessionServices,
         lock: asyncio.Lock,
         info: Callable[[], TerminalInfo],
-        reader: Callable[[], asyncio.Task[None] | None],
         before_input: Callable[[], Awaitable[frozenset[int] | None]],
         restart: Callable[[QuietRestart], None],
         publish: Callable[[], None],
@@ -75,7 +73,6 @@ class TerminalWriting:
         self._services = services
         self._lock = lock
         self._info = info
-        self._reader = reader
         self._before_input = before_input
         self._restart_quiet = restart
         self._publish_state = publish
@@ -89,6 +86,7 @@ class TerminalWriting:
         self.focused = False
         self.origin_run_id: str | None = None
         self.execution_owner = execution_owner
+        self.attachment_generation = 0
         self.last_output_at = services.monotonic()
 
     def observe_modes(self, update: EmulatorUpdate) -> bool:
@@ -120,8 +118,21 @@ class TerminalWriting:
         """
         write_error: BaseException | None = None
         text_sent = 0
+        generation = self.attachment_generation
+
+        def require_attachment() -> None:
+            if self.attachment_generation != generation:
+                raise TerminalInputAttachmentChangedError(text_sent)
+
+        def write_attached(chunk: str) -> None:
+            require_attachment()
+            self._adapter.write(chunk)
+
         async with self._input_lock:
-            async with self._input_state():
+            await self._wait_for_input_turn()
+            running = await self._before_input()
+            async with self._lock:
+                require_attachment()
                 self.require_live()
                 self._check_revision(expected_screen_revision)
                 bracketed_paste = (
@@ -146,16 +157,18 @@ class TerminalWriting:
                 # A wait's pattern matches what the program prints below this line.
                 self._output.input_offset = self._output.log.size
                 await self._output.mark_input()
-                running = await self._before_input()
+                require_attachment()
                 if self.focus_reporting and not self.focused:
                     # Like a user typing, the Agent has the focus until it
                     # saw the reply; programs ignore keys or drop the focused
                     # widget while the terminal has no focus.
                     self.focused = True
-                    self.queue_protocol(FOCUS_IN_REPORT)
+                    self.queue_protocol(FOCUS_IN_REPORT, write_chunk=write_attached)
                 *typed, last = chunks
                 if typed:
-                    writing = self._queue_input(typed[0], running, notify=True)
+                    writing = self._queue_input(
+                        typed[0], running, notify=True, write_chunk=write_attached
+                    )
             if typed:
                 write_error = await asyncio.shield(writing)
                 if write_error is None:
@@ -164,6 +177,7 @@ class TerminalWriting:
                 await self._await_text_taken(self._services.monotonic())
             if write_error is None:
                 async with self._lock:
+                    require_attachment()
                     if text_sent and (
                         self._activity.finished or self._info().finished_at is not None
                     ):
@@ -189,7 +203,12 @@ class TerminalWriting:
                         )
                         return last
 
-                    writing = self._queue_input(current_key if key else last, running, notify=True)
+                    writing = self._queue_input(
+                        current_key if key else last,
+                        running,
+                        notify=True,
+                        write_chunk=write_attached,
+                    )
                 write_error = await asyncio.shield(writing)
                 if write_error is None:
                     async with self._lock:
@@ -199,6 +218,8 @@ class TerminalWriting:
                             pasted=bracketed_paste,
                             superseded=superseded,
                         )
+        if isinstance(write_error, TerminalInputAttachmentChangedError):
+            raise write_error
         if isinstance(write_error, ComputerError):
             if text_sent:
                 raise ComputerError(
@@ -209,16 +230,16 @@ class TerminalWriting:
             raise write_error
         if isinstance(write_error, TerminalInputUnconfirmedError):
             raise TerminalInputUnconfirmedError(text_sent) from write_error
-        failure = await self._write_failure()
+        assert isinstance(write_error, TerminalClosedError)
         if text_sent:
             return self._input_result(
                 text_sent,
                 key,
                 pasted=bracketed_paste,
                 superseded=superseded,
-                key_unsent="ended" if isinstance(failure, TerminalClosedError) else "refused",
+                key_unsent="ended",
             )
-        raise failure from write_error
+        raise write_error
 
     async def release_focus(self) -> None:
         """Tell a program that Agent input gave the focus that its user is away
@@ -233,28 +254,20 @@ class TerminalWriting:
                 self._activity.expect_redraw(self._services.monotonic())
                 self.queue_protocol(FOCUS_OUT_REPORT)
 
-    @contextlib.asynccontextmanager
-    async def _input_state(self) -> AsyncGenerator[None]:
-        """Lock input preparation after earlier physical writes have finished.
-
-        In particular, a cancelled caller can leave its write running. Wait
-        without holding the state lock, then check revision/program guards
-        against the screen and program that the new input will reach.
-        """
-        while True:
-            await self._lock.acquire()
-            writing = self.writer_task
-            if writing is None or writing.done():
-                break
-            self._lock.release()
+    async def _wait_for_input_turn(self) -> None:
+        """A cancelled caller can leave its physical write running. Probe after it settles."""
+        writing = self.writer_task
+        if writing is not None and not writing.done():
             await asyncio.wait({writing})
-        try:
-            yield
-        finally:
-            self._lock.release()
+        self.require_live()
 
     def _queue_input(
-        self, chunk: str | Callable[[], str], running: frozenset[int] | None, *, notify: bool
+        self,
+        chunk: str | Callable[[], str],
+        running: frozenset[int] | None,
+        *,
+        notify: bool,
+        write_chunk: Callable[[str], None] | None = None,
     ) -> asyncio.Task[BaseException | None]:
         """Start an input cycle and queue its write; the state lock is held.
 
@@ -267,7 +280,7 @@ class TerminalWriting:
             delivery_pending=self._notices.pending(),
             running=running,
         )
-        writing = self.queue_protocol(chunk, input_chunk=True)
+        writing = self.queue_protocol(chunk, input_chunk=True, write_chunk=write_chunk)
         self._restart_quiet(restart)
         self._output_event.set()
         self._waits.signal_change()
@@ -276,7 +289,11 @@ class TerminalWriting:
         return writing
 
     def queue_protocol(
-        self, text: str | Callable[[], str], *, input_chunk: bool = False
+        self,
+        text: str | Callable[[], str],
+        *,
+        input_chunk: bool = False,
+        write_chunk: Callable[[str], None] | None = None,
     ) -> asyncio.Task[BaseException | None]:
         """Serialize Agent, operator and protocol writes without blocking the reader.
 
@@ -294,11 +311,13 @@ class TerminalWriting:
                     await asyncio.wait({previous})
                 async with self._lock:
                     if self._activity.finished:
-                        return EOFError("Terminal Session is no longer running")
+                        return TerminalClosedError("Terminal Session is no longer running")
                     chunk = text() if callable(text) else text
                 try:
-                    await self._workers.write(self._adapter.write, chunk)
-                except ComputerError as error:
+                    await self._workers.write(write_chunk or self._adapter.write, chunk)
+                except TerminalWriteClosedError:
+                    return TerminalClosedError("Terminal Session is no longer running")
+                except (ComputerError, TerminalInputAttachmentChangedError) as error:
                     return error
                 except EOFError, OSError:
                     # A PTY write can fail after accepting a prefix. A later
@@ -358,18 +377,21 @@ class TerminalWriting:
         """Write exact operator bytes; *expected_program* must run in the process tree."""
         write_error: BaseException | None = None
         async with self._input_lock:
-            async with self._input_state():
+            await self._wait_for_input_turn()
+            protocol = data in (FOCUS_IN_REPORT, FOCUS_OUT_REPORT) or is_pointer_motion(data)
+            running = None if protocol else await self._before_input()
+            if expected_program is not None and not await self._workers.query(
+                self._services.program_probe, self._adapter.pid, expected_program
+            ):
+                raise TerminalProgramNotRunningError(
+                    f"{expected_program} is not running in this Terminal; the input was not written"
+                )
+            async with self._lock:
                 self.require_live()
-                # Check the screen and program before enqueuing the input.
-                if expected_program is not None and not await self._workers.query(
-                    self._services.program_probe, self._adapter.pid, expected_program
-                ):
-                    raise TerminalProgramNotRunningError(
-                        f"{expected_program} is not running in this Terminal; "
-                        "the input was not written"
-                    )
                 self._check_revision(expected_screen_revision)
-                if is_pointer_motion(data):
+                if protocol:
+                    if data in (FOCUS_IN_REPORT, FOCUS_OUT_REPORT):
+                        self.focused = data == FOCUS_IN_REPORT
                     # A pointer passing over the terminal is no work: like a
                     # focus change, a quiet program's redraw for it shows
                     # nothing new.
@@ -377,40 +399,13 @@ class TerminalWriting:
                     writing = self.queue_protocol(data)
                 else:
                     self._output.revision += 1
-                    running = await self._before_input()
                     writing = self._queue_input(
                         data, running, notify=self._info().attachment is not None
                     )
             write_error = await asyncio.shield(writing)
             if write_error is None:
                 return
-        if isinstance(write_error, ComputerError):
-            raise write_error
-        if isinstance(write_error, TerminalInputUnconfirmedError):
-            raise write_error
-        raise await self._write_failure() from write_error
-
-    async def _write_failure(self) -> TerminalManagerError:
-        """The error for input the PTY refused, by whether the program still runs.
-
-        Even after the program ended, its last output may still be in flight.
-        The reader owns the natural end and closes the log after draining it;
-        cancelling this input must not cancel that reader.
-        """
-        try:
-            alive = await self._workers.query(self._adapter.is_alive)
-        except Exception:
-            alive = True
-        if alive:
-            return TerminalManagerError(
-                f"The input could not be written to terminal {self.terminal_id}"
-            )
-        reader = self._reader()
-        if reader is not None and not reader.done():
-            # Waiting observes completion without propagating cancellation
-            # either way: a kill may cancel the reader, not this input/Run.
-            await asyncio.wait({reader})
-        return TerminalClosedError("Terminal Session is no longer running")
+        raise write_error
 
     def require_live(self) -> None:
         if self._activity.finished or self._info().finished_at is not None:

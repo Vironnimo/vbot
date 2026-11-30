@@ -42,9 +42,8 @@ _MAX_CSI_VALUE = 9999
 _OSC_PAYLOAD_MAX_CHARS = 4096
 # What the signal scanner looks for between control strings: a whole CSI
 # (read in one step), a bell, or the start of another escape sequence.
-_SCAN_GROUND = re.compile(r"\x1b\[([0-?]*)[ -/]*([@-~])|\x07|\x1b")
+_SCAN_GROUND = re.compile(r"\x1b\[([0-?]*[ -/]*)([@-~])|\x07|\x1b")
 _SCAN_CSI_END = re.compile(r"[@-~\x1b\x18\x1a]")
-_SCAN_CSI_PARAMETERS = re.compile(r"[0-?]*")
 # A CSI split across chunks is kept up to this many characters; longer ones
 # set no mode the scanner reads.
 _CSI_PREFIX_CHARS = 32
@@ -72,17 +71,12 @@ _SCREEN_STATE_FIELDS = (
     "buffer",
     "dirty",
     "margins",
-    "mode",
-    "title",
-    "icon_name",
     "charset",
     "g0_charset",
     "g1_charset",
     "tabstops",
     "cursor",
     "saved_columns",
-    "_private_modes",
-    "bracketed_paste_enabled",
     "_last_graphic",
 )
 _ANSI_COLOR_CODES = {

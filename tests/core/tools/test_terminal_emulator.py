@@ -320,7 +320,7 @@ def test_update_reports_bracketed_paste_and_cursor_key_modes() -> None:
     assert emulator.feed("\x1b[?1l").application_cursor is False
     # A soft reset (DECSTR) and a full reset (RIS) turn both off.
     for reset in ("\x1b[!p", "\x1bc"):
-        emulator.feed("\x1b[?1;2004h")
+        assert emulator.feed("\x1b[?1;2004h").signals == ("prompt",)
         update = emulator.feed(reset)
         assert (update.bracketed_paste, update.application_cursor) == (False, False)
 
@@ -333,11 +333,18 @@ def test_alternate_screen_is_rendered_and_primary_screen_restores_after_resize()
     assert emulator.feed("\x1b[?1049l").view_change == "returned"
     assert emulator.feed("").view_change == "same"
 
+    emulator.feed("\x1b[?2004;1004h\x1b]2;primary-title\x07")
     entered = emulator.feed("\x1b[?1049h\x1b[2J\x1b[Hgame\x1b[2;1Hscore: 7")
     assert (entered.alternate_screen, entered.alternate_exited) == (True, False)
     assert emulator.screen_text() == "game\nscore: 7"
+    viewer = TerminalEmulator(12, 3, scrollback_lines=20)
+    viewer.feed(emulator.ansi_snapshot())
+    assert viewer.screen_text() == emulator.screen_text()
+    assert history(viewer) == "old"
     assert "game" in emulator.ansi_snapshot()
     assert "primary" not in emulator.ansi_snapshot()
+    assert entered.title == "primary-title"
+    emulator.feed("\x1b[?2004;1004l\x1b]2;new-title\x07")
 
     emulator.resize(16, 4)
     emulator.feed("\x1b[3;1Hresized")
@@ -345,6 +352,7 @@ def test_alternate_screen_is_rendered_and_primary_screen_restores_after_resize()
 
     left = emulator.feed("\x1b[?1049l")
     assert (left.alternate_screen, left.alternate_exited) == (False, True)
+    assert (left.title, left.bracketed_paste, left.focus_reporting) == ("new-title", False, False)
     assert (emulator.columns, emulator.rows) == (16, 4)
     assert emulator.screen_text() == "old\nolder\nprimary"
     assert history(emulator) == ""
@@ -566,6 +574,14 @@ async def test_history_beyond_the_largest_screen_stays_readable_after_resizing(r
             for height in (10, 80):
                 await resize(height)
 
+        # Discard rows below the cursor, then grow above a bottom-row cursor.
+        # Repeating this can exhaust the styled rows while text history remains.
+        for _ in range(3):
+            await screen.feed("\x1b[H")
+            await screen.resize(40, 10)
+            await screen.feed("\x1b[10;1H")
+            await screen.resize(40, 80)
+        assert (await screen.page(start_line=0, limit=1))["text"]
         before = await screen.observe()
         with pytest.raises(ValueError):
             await screen.resize(40, 81)
@@ -706,8 +722,9 @@ def test_ansi_snapshot_reemits_alternate_screen_and_terminal_modes() -> None:
     emulator.feed("\x1b[?1049l")
     assert emulator.screen_text() == "primary"
     snapshot = emulator.ansi_snapshot()
-    for mode in ("\x1b[?1049h", "\x1b[?1h", "\x1b[?1000h", "\x1b[?2004h"):
-        assert mode not in snapshot
+    assert "\x1b[?1049h" not in snapshot
+    for mode in ("\x1b[?1h", "\x1b[?1000h", "\x1b[?2004h"):
+        assert mode in snapshot
 
     # The character set in use carries over to the output a viewer draws next.
     source = TerminalEmulator(12, 3, scrollback_lines=20)

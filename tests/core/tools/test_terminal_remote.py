@@ -245,6 +245,30 @@ async def test_remote_terminal_replays_disconnected_output_and_never_restarts_un
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status_first", [False, True])
+async def test_missing_unconfirmed_launch_reports_failure_in_either_reply_order(
+    remote: tuple[TerminalManager, Link, AdapterFactory], status_first: bool
+) -> None:
+    from core.tools._terminal_remote import RemoteTerminalAdapter
+
+    _, link, _ = remote
+    adapter = RemoteTerminalAdapter(
+        link.registry,
+        link.connection.info.id,
+        link.connection.info.instance_id,
+        {"process_id": "missing", "pid": 0, "launch_pending": True},
+    )
+    try:
+        if status_first:
+            assert not await asyncio.to_thread(adapter.is_alive)
+        with pytest.raises(RuntimeError, match="unconfirmed launch"):
+            await asyncio.to_thread(adapter.read, 4096)
+        assert adapter.ended and not adapter.launch_pending
+    finally:
+        await asyncio.to_thread(adapter.close)
+
+
+@pytest.mark.asyncio
 async def test_remote_terminal_drains_output_after_process_exit(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     tmp_path: Path,

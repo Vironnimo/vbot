@@ -19,7 +19,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal
 
 from core.event_stream import ReplayEventStream, retained_event_size
@@ -155,6 +155,20 @@ class TerminalNotOwnedError(TerminalManagerError):
     """
 
 
+class TerminalInputAttachmentChangedError(TerminalNotOwnedError):
+    """The binding that authorized this input expired before its next write."""
+
+    def __init__(self, characters_sent: int) -> None:
+        outcome = (
+            f"The preceding {characters_sent} characters were sent. The following key was not sent."
+            if characters_sent
+            else "No input was sent."
+        )
+        super().__init__(
+            f"{outcome} The terminal attachment changed. Check its status before continuing."
+        )
+
+
 class TerminalClosedError(TerminalManagerError):
     """Raised when input or resize targets a closed Terminal Session."""
 
@@ -253,7 +267,7 @@ class TerminalInfo:
     # A short first name, unique among retained Terminals, that the user calls it by.
     call_name: str
     group_id: str | None
-    cwd: Path
+    cwd: PurePath
     pid: int
     started_at: datetime
     finished_at: datetime | None
@@ -383,7 +397,7 @@ class TerminalLaunch:
 
     command: str
     arguments: tuple[str, ...]
-    cwd: Path
+    cwd: PurePath
     # A manual start that runs a program inside the interactive shell.
     launch_command: str | None = None
     launch_arguments: tuple[str, ...] = ()

@@ -122,7 +122,10 @@ def test_cmd_runs_an_exact_command_line_with_escaped_metacharacters() -> None:
     assert launch.argv == ["cmd.exe"]
     # An argument cmd could act on is quoted even without whitespace, since a
     # batch program hands it to cmd once more; a percent sign stands between quotes.
-    assert launch.command_line == r'''/d /s /k "codex "a ""b"" c" "100"%"" "x&y|z" "it's""'''
+    assert (
+        launch.command_line
+        == r'''/d /e:on /v:off /s /k "codex "a ""b"" c" "100"%"" "x&y|z" "it's""'''
+    )
     # The shell integration is the prompt: its folder and mark, then the default prompt.
     assert (launch.environment, launch.scratch) == (
         {"PROMPT": r"$e]9;9;$P$e\$e]133;A$e\$P$G"},
@@ -146,7 +149,7 @@ def test_bash_rcfile_loads_the_users_bashrc_then_runs_the_command() -> None:
         # bash and adds its marks to the user's prompt.
         assert shlex.split(removal) == ["command", "rm", "-rf", "--", str(scratch)]
         assert user_rc == 'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi'
-        assert any(row.startswith("PROMPT_COMMAND=") for row in integration)
+        assert any(row.strip().startswith("PROMPT_COMMAND=") for row in integration)
         line = "codex --profile 'work space'"
         assert shlex.split(history) == ["history", "-s", "--", line]
         assert run == line
@@ -158,7 +161,7 @@ def test_bash_rcfile_loads_the_users_bashrc_then_runs_the_command() -> None:
 @pytest.mark.usefixtures("posix_host")
 @pytest.mark.parametrize(
     ("user_dotdir", "restore"),
-    [(None, 'ZDOTDIR="$HOME"'), ("/home/user/.config/zsh", "ZDOTDIR=/home/user/.config/zsh")],
+    [(None, "unset ZDOTDIR"), ("/home/user/.config/zsh", "ZDOTDIR=/home/user/.config/zsh")],
     ids=["home", "user-zdotdir"],
 )
 def test_zsh_dotdir_loads_the_users_files_then_runs_the_command(
@@ -175,11 +178,13 @@ def test_zsh_dotdir_loads_the_users_files_then_runs_the_command(
         assert (launch.command_line, launch.environment) == (None, {"ZDOTDIR": str(scratch)})
         zshenv = (scratch / ".zshenv").read_text(encoding="utf-8").splitlines()
         assert restore in zshenv
-        assert '[[ -f "$ZDOTDIR/.zshenv" ]] && source "$ZDOTDIR/.zshenv"' in zshenv
+        assert '[[ -f "${ZDOTDIR-$HOME}/.zshenv" ]] && source "${ZDOTDIR-$HOME}/.zshenv"' in zshenv
         *setup, history, run = (scratch / ".zshrc").read_text(encoding="utf-8").splitlines()
         assert 'command rm -rf -- "$_vbot_launch_dotdir"' in setup
         # The prompt marks are hooked in after the user's files.
-        user_rc = setup.index('[[ -f "$ZDOTDIR/.zshrc" ]] && source "$ZDOTDIR/.zshrc"')
+        user_rc = setup.index(
+            '[[ -f "${ZDOTDIR-$HOME}/.zshrc" ]] && source "${ZDOTDIR-$HOME}/.zshrc"'
+        )
         assert setup.index("add-zsh-hook precmd __vbot_prompt_mark") > user_rc
         line = "codex --profile 'work space'"
         assert shlex.split(history) == ["print", "-s", "-r", "--", line]

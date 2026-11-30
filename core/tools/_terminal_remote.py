@@ -50,7 +50,10 @@ class RemoteTerminalAdapter:
         self.launch_pending = result.get("launch_pending") is True
         self._offset = 0
         self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
-        self._alive = True
+        self._missing_launch = False
+        self._ended = threading.Event()
+        self._lock = threading.Lock()
+        self._loop = asyncio.get_running_loop()
         self._exit_code: int | None = None
         self._eof = False
         self._read_error: str | None = None
@@ -66,7 +69,7 @@ class RemoteTerminalAdapter:
     @property
     def ended(self) -> bool:
         """Whether the Desktop confirmed that no process of this terminal runs."""
-        return not self._alive
+        return self._ended.is_set()
 
     @property
     def online(self) -> bool:
@@ -94,8 +97,10 @@ class RemoteTerminalAdapter:
 
     def read(self, size: int) -> str:
         """Return empty text while replay is pending, even after the program exits."""
+        if self._missing_launch:
+            raise RuntimeError("The Desktop has no process for this unconfirmed launch")
         if self._closed.is_set() or not self._same_instance():
-            self._alive = False
+            self._ended.set()
             raise EOFError
         if self._eof:
             if self._read_error:
@@ -110,7 +115,7 @@ class RemoteTerminalAdapter:
             result = self._call("read", offset=self._offset, size=min(size, 64 * 1024))
         except ComputerError as error:
             if error.code in _ENDED_ERRORS:
-                self._alive = False
+                self._ended.set()
                 raise EOFError from None
             # Reads have no effect and resume at their last received byte offset.
             # Never use this recovery path for a start, write, resize or kill.
@@ -119,10 +124,7 @@ class RemoteTerminalAdapter:
                 return ""
             raise
         offset = result.get("offset")
-        if isinstance(result.get("process"), dict):
-            self.metadata.update(result["process"])
-            self._pid = int(self.metadata.get("pid", self._pid))
-            self.launch_pending = False
+        self._observe_process(result)
         next_offset = result.get("next_offset")
         if offset != self._offset or not isinstance(next_offset, int):
             raise RuntimeError("The Desktop returned an invalid terminal output offset")
@@ -132,10 +134,8 @@ class RemoteTerminalAdapter:
         self._offset = next_offset
         self._eof = result.get("eof") is True
         self._read_error = str(result["error"]) if result.get("error") else None
-        if result.get("missing") is True and self.launch_pending:
-            self.launch_pending = False
-            self._alive = False
-            self._read_error = "The Desktop has no process for this unconfirmed launch"
+        if self._missing_launch:
+            raise RuntimeError("The Desktop has no process for this unconfirmed launch")
         text = self._decoder.decode(data, final=self._eof)
         if text:
             return text
@@ -147,6 +147,24 @@ class RemoteTerminalAdapter:
             raise EOFError
         return ""
 
+    def _observe_process(self, result: dict[str, Any]) -> None:
+        process = result.get("process")
+        with self._lock:
+            if result.get("missing") is True and self.launch_pending:
+                self._missing_launch = True
+                self.launch_pending = False
+                self._ended.set()
+            elif isinstance(process, dict):
+                self.metadata = {**self.metadata, **process}
+                self._pid = int(self.metadata.get("pid", self._pid))
+                self.launch_pending = False
+
+    def _record_end(self, result: dict[str, Any]) -> None:
+        code = result.get("exit_code")
+        if type(code) is int:
+            self._exit_code = code
+        self._ended.set()
+
     def write(self, text: str) -> None:
         self._call("write", data=text)
 
@@ -155,28 +173,22 @@ class RemoteTerminalAdapter:
 
     def status(self) -> dict[str, Any]:
         if not self._same_instance():
-            self._alive = False
+            self._ended.set()
             return {"alive": False, "exit_code": self._exit_code}
         if self._closed.is_set() or not self.online:
-            return {"alive": self._alive, "exit_code": self._exit_code}
+            return {"alive": not self.ended, "exit_code": self._exit_code}
         try:
             result = self._call("status")
         except ComputerError as error:
             if error.code in _ENDED_ERRORS:
-                self._alive = False
+                self._ended.set()
             if error.code in _RECONNECT_ERRORS | _ENDED_ERRORS:
-                return {"alive": self._alive, "exit_code": self._exit_code}
+                return {"alive": not self.ended, "exit_code": self._exit_code}
             raise
-        if isinstance(result.get("process"), dict):
-            self.metadata.update(result["process"])
-            self._pid = int(self.metadata.get("pid", self._pid))
-            self.launch_pending = False
-        self._alive = result.get("alive") is True
-        if result.get("missing") is True:
-            self.launch_pending = False
-        code = result.get("exit_code")
-        self._exit_code = code if isinstance(code, int) and not isinstance(code, bool) else None
-        return result
+        self._observe_process(result)
+        if result.get("alive") is not True:
+            self._record_end(result)
+        return {**result, "alive": not self.ended, "exit_code": self._exit_code}
 
     def is_alive(self) -> bool:
         return self.status().get("alive") is True
@@ -187,7 +199,7 @@ class RemoteTerminalAdapter:
 
     def terminate(self) -> None:
         if not self._same_instance():
-            self._alive = False
+            self._ended.set()
             return
         if not self.online:
             raise RemoteStopError(
@@ -198,7 +210,7 @@ class RemoteTerminalAdapter:
             result = self._call("kill")
         except ComputerError as error:
             if error.code in _ENDED_ERRORS:
-                self._alive = False
+                self._ended.set()
                 return
             raise RemoteStopError(
                 "its computer did not confirm the stop, so its programs can still be running "
@@ -208,30 +220,34 @@ class RemoteTerminalAdapter:
             raise OSError("The Desktop did not confirm that its terminal stopped") from error
         if result.get("alive") is not False:
             raise OSError("The Desktop terminal is still running")
-        self._alive = False
-        code = result.get("exit_code")
-        self._exit_code = code if isinstance(code, int) and not isinstance(code, bool) else None
+        self._record_end(result)
 
     def close(self) -> None:
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        if not self._alive and self.online:
+        with self._lock:
+            if self._closed.is_set():
+                return
+            self._closed.set()
+        if self.ended and self.online:
             try:
                 self._call("release")
-            except ComputerError:
+            except ComputerError as error:
+                if error.code in _ENDED_ERRORS:
+                    self._loop.call_soon_threadsafe(self._unsubscribe)
                 # The process is already dead. A lost cleanup reply must not
                 # prevent the server from recording its completed outcome.
                 pass
             else:
-                self._unsubscribe()
-        elif not self._same_instance():
-            self._unsubscribe()
+                self._loop.call_soon_threadsafe(self._unsubscribe)
+        elif not self._same_instance() or not self.ended:
+            self._loop.call_soon_threadsafe(self._unsubscribe)
 
     def _connection_changed(self, computer_id: str, event: str, _data: dict[str, Any]) -> None:
         """Retry only cleanup of an ended process, pinned to its native instance."""
         if computer_id != self.computer_id:
             return
+        self._loop.call_soon_threadsafe(self._on_connection_event, event)
+
+    def _on_connection_event(self, event: str) -> None:
         if event == "removed":
             # No registration remains that can receive deferred cleanup.
             self._unsubscribe()
@@ -241,7 +257,7 @@ class RemoteTerminalAdapter:
         if not self._same_instance():
             self._unsubscribe()
             return
-        if self._closed.is_set() and not self._alive:
+        if self._closed.is_set() and self.ended:
             if self._release_task is None:
                 self._release_task = asyncio.create_task(self._release_after_reconnect())
             else:
@@ -260,7 +276,10 @@ class RemoteTerminalAdapter:
                         {"process_id": self._process_id},
                         instance_id=self.instance_id,
                     )
-                except ComputerError:
+                except ComputerError as error:
+                    if error.code in _ENDED_ERRORS:
+                        self._unsubscribe()
+                        return
                     if not self._release_retry:
                         return
                 else:

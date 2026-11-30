@@ -21,7 +21,6 @@ from ._terminal_vt_types import (
     _OSC_PREFIX_CHARS,
     _PLAIN_TEXT_RUN,
     _SCAN_CSI_END,
-    _SCAN_CSI_PARAMETERS,
     _SCAN_GROUND,
     _SCAN_OSC_END,
     _SCAN_STRING_END,
@@ -96,6 +95,8 @@ class SignalScanner:
                 elif " " <= character <= "/":
                     self._state = "escape_intermediate"
                 elif character != "\x1b":
+                    if character == "c":
+                        self._bracketed_paste = False
                     self._state = "ground"
             elif state == "escape_intermediate":
                 character = text[index]
@@ -120,8 +121,7 @@ class SignalScanner:
                     continue
                 self._state = "ground"
                 if final not in "\x18\x1a" and self._csi_chars < _CSI_PREFIX_CHARS:
-                    parameters = _SCAN_CSI_PARAMETERS.match("".join(self._csi))
-                    self._dispatch_csi(parameters.group() if parameters else "", final, signals)
+                    self._dispatch_csi("".join(self._csi), final, signals)
             elif state == "osc":
                 match = _SCAN_OSC_END.search(text, index)
                 end = length if match is None else match.start()
@@ -170,6 +170,8 @@ class SignalScanner:
             signals.append(signal)
 
     def _dispatch_csi(self, parameters: str, final: str, signals: list[str]) -> None:
+        if parameters == "!" and final == "p":
+            self._bracketed_paste = False
         if final not in "hl" or not parameters.startswith("?"):
             return
         if str(_BRACKETED_PASTE_MODE) not in parameters[1:].split(";"):

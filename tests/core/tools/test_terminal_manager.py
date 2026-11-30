@@ -96,6 +96,49 @@ async def test_startup_waits_for_a_visible_screen_and_answers_terminal_queries_m
     assert adapter.writes == ["\x1b[1;1R"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["probe", "after_text"])
+async def test_agent_input_stops_when_its_attachment_changes(
+    clocked_manager: Clocked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    from core.tools._terminal_state import TerminalInputAttachmentChangedError
+
+    manager, factory, _trigger, _clock = clocked_manager
+    started = await spawn(manager, tmp_path)
+    writing = manager._sessions[started.terminal_id]._writing
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def pause(*_args: object) -> None:
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(
+        writing, "_before_input" if during == "probe" else "_await_text_taken", pause
+    )
+    sending = asyncio.create_task(
+        manager.send_input(
+            started.terminal_id,
+            owner(),
+            text="hello",
+            key="enter",
+            expected_screen_revision=None,
+            origin_run_id="old-run",
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        manager.detach(started.terminal_id, owner())
+        manager.attach(started.terminal_id, owner("other"), origin_run_id="new-run")
+        release.set()
+        with pytest.raises(TerminalInputAttachmentChangedError):
+            await sending
+        assert factory.adapters[0].writes == ([] if during == "probe" else ["hello"])
+    finally:
+        release.set()
+        sending.cancel()
+        await asyncio.gather(sending, return_exceptions=True)
+
+
 @pytest.mark.parametrize(
     ("key", "before", "during", "expected"),
     [

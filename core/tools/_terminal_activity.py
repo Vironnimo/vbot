@@ -14,14 +14,14 @@ output opens the start-up cycle again. A cycle ends at its idle boundary,
 which the evidence decides, by the first reason that holds:
 
 - ``declared``: the program declared the end of its work (a bell or
-  notification, a cleared progress indicator, a shell prompt) and then
-  printed nothing for the quiet period;
+  notification, a cleared progress indicator, a shell prompt) and the
+  quiet period elapsed without a new command or progress signal;
 - ``quiet``: in a cycle input or start-up began, the program showed work
   without a pause (output, CPU time, a process the cycle started), then
   printed nothing for the quiet period, and now runs no process the cycle
   started, uses no CPU and shows no progress;
 - ``fallback``: the program printed nothing for the idle period, with neither
-  CPU time nor a new process in it.
+  CPU time, a new process nor declared progress in it.
 
 A spontaneous cycle ends only as declared or by the fallback: a program that
 resumed on its own can pause again without being done. Output after a ``quiet``
@@ -124,7 +124,7 @@ class _Cycle:
     last_evidence_at: float
     # No pause in the evidence of work longer than the continuity gap so far.
     continuous: bool = True
-    declared_end: bool = False
+    declared_at: float | None = None
     # A shell runs a command line this cycle started.
     command_running: bool = False
     # Processes running when the cycle started; None until sampled.
@@ -221,7 +221,7 @@ class TerminalActivity:
             self._view_changed_at = now
         if not signals and (view == "same" or toggled):
             # It can still show another screen than the one last seen.
-            return OutputEffect(True, None, False)
+            return OutputEffect(view != "same", None, False)
         if not signals and self._repaint_deadline is not None and now < self._repaint_deadline:
             self._phase = "repainting"
             return OutputEffect(False, self._restart(notify=False, supersede=False), False)
@@ -391,39 +391,48 @@ class TerminalActivity:
             cycle.continuous = False
         cycle.last_evidence_at = max(cycle.last_evidence_at, now)
 
-    def _apply_signals(self, cycle: _Cycle | None, signals: tuple[str, ...]) -> None:
+    def _apply_signals(self, cycle: _Cycle, signals: tuple[str, ...]) -> None:
         for signal in signals:
+            ended = signal in {"attention", "prompt"} or (
+                signal == "progress_end" and self._progress
+            )
             if signal == "progress":
                 self._progress = True
-            elif signal == "progress_end":
-                if self._progress and cycle is not None:
-                    cycle.declared_end = True
+            elif signal in {"progress_end", "prompt"}:
                 self._progress = False
-            elif cycle is None:
-                continue
-            elif signal == "attention":
-                cycle.declared_end = True
-            elif signal == "prompt":
-                cycle.declared_end = True
+            if signal == "prompt":
                 cycle.command_running = False
             elif signal == "command":
-                # A shell runs the next command line: an earlier prompt is stale.
-                cycle.declared_end = False
                 cycle.command_running = True
+            if ended and cycle.declared_at is None:
+                cycle.declared_at = cycle.last_output_at
+            elif signal in {"progress", "command"}:
+                cycle.declared_at = None
+
+    def settle_delay(self, now: float) -> float:
+        """Allow a declared end to settle even while the program redraws."""
+        cycle = self._cycle
+        if cycle is None or cycle.declared_at is None or self._progress:
+            return self._quiet_seconds
+        return max(0.0, cycle.declared_at + self._quiet_seconds - now)
 
     def _idle_reason(self, cycle: _Cycle, now: float) -> IdleReason | None:
         quiet_for = now - cycle.last_output_at
+        if self._progress:
+            return None
+        if (
+            cycle.declared_at is not None
+            and now - cycle.declared_at >= self._quiet_seconds - _EPSILON
+        ):
+            return "declared"
         if quiet_for < self._quiet_seconds - _EPSILON:
             return None
-        if cycle.declared_end and not self._progress:
-            return "declared"
         if (
             cycle.origin != "output"
             and cycle.continuous
             and (not cycle.resumed or cycle.work_observed)
             and not cycle.child_running
             and not cycle.command_running
-            and not self._progress
             and not self._cpu_busy()
         ):
             return "quiet"

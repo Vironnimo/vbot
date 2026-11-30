@@ -19,7 +19,7 @@ from collections.abc import (
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from core.computers import normalize_execution
@@ -54,7 +54,7 @@ from ._terminal_catalog import (
     resolve_root_view,
     session_group_id,
 )
-from ._terminal_launch import shell_launch
+from ._terminal_launch import integrated_shell_kind, shell_launch
 from ._terminal_notices import screen_behind_note, unseen_lines_note
 from ._terminal_render_host import TerminalRenderHost
 from ._terminal_scopes import TerminalScopes
@@ -103,6 +103,7 @@ from ._terminal_state import (
     TerminalState,
     TerminalStreamEvent,
     WaitEnded,
+    _log_task_failure,
     _utc_now,
     _validate_owner,
 )
@@ -331,11 +332,14 @@ class TerminalManager:
 
     def stop(self) -> None:
         """Synchronously stop every child and close the manager's renderer."""
-        try:
-            self._stop_sessions()
-        finally:
-            if self._owns_render_host:
-                self._render_host.close()
+        self._stop_sessions()
+        if self._pending_spawns:
+            # A synchronous stop on the owning loop cannot wait on a native launch.
+            # Finish shutdown when those admitted launches return to that loop.
+            task = next(iter(self._pending_spawns)).get_loop().create_task(self.aclose())
+            task.add_done_callback(lambda done: _log_task_failure(done, "Terminal shutdown failed"))
+        elif self._owns_render_host:
+            self._render_host.close()
 
     def _begin_shutdown(self) -> None:
         self._closed = True
@@ -359,6 +363,10 @@ class TerminalManager:
         """Stop all children, await their tasks, then release the renderer."""
         sweeper = self._sweeper_task
         self._begin_shutdown()
+        if self._pending_spawns:
+            await settle_before_cancelling(
+                asyncio.gather(*self._pending_spawns, return_exceptions=True)
+            )
         sessions = tuple(self._sessions.values())
         results = await settle_before_cancelling(
             asyncio.gather(*(session.shutdown() for session in sessions), return_exceptions=True)
@@ -368,19 +376,19 @@ class TerminalManager:
             for session, result in zip(sessions, results, strict=True)
             if isinstance(result, BaseException)
         ]
-        tasks: list[asyncio.Task[Any]] = list(self._pending_spawns)
+        tasks: list[asyncio.Task[Any]] = []
         if sweeper is not None and not sweeper.done():
             tasks.append(sweeper)
         for session in self._sessions.values():
             tasks.extend(session.pending_tasks())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        if self._owns_render_host:
-            await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
         if failures:
             raise TerminalManagerError(
                 "Could not terminate terminal process trees: " + ", ".join(failures)
             )
+        if self._owns_render_host:
+            await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
 
     # Starting terminals
 
@@ -458,7 +466,9 @@ class TerminalManager:
             launch=TerminalLaunch(
                 command=command,
                 arguments=tuple(arguments),
-                cwd=Path(workdir),
+                cwd=PureWindowsPath(workdir)
+                if target.platform == "windows"
+                else PurePosixPath(workdir),
                 computer_id=target.computer_id,
                 computer_name=target.host,
             ),
@@ -531,11 +541,14 @@ class TerminalManager:
                 integrate_shell=True,
             )
         else:
-            start = shell_launch(shell_argv, command, arguments, environment=environment)
+            start = shell_launch(
+                shell_argv, command, arguments, environment=environment, cwd=workdir
+            )
             launch = TerminalLaunch(
                 command=shell_argv[0],
                 arguments=tuple(shell_argv[1:]),
                 cwd=workdir,
+                shell=integrated_shell_kind(shell_argv),
                 launch_command=command,
                 launch_arguments=tuple(arguments),
             )
@@ -618,7 +631,9 @@ class TerminalManager:
             launch=TerminalLaunch(
                 command=command or "default shell",
                 arguments=tuple(arguments),
-                cwd=Path(workdir or "~"),
+                cwd=(PureWindowsPath if computer.platform == "win32" else PurePosixPath)(
+                    workdir or "~"
+                ),
                 launch_command=command if operator else None,
                 launch_arguments=tuple(arguments) if operator else (),
                 computer_id=computer.id,
@@ -895,6 +910,16 @@ class TerminalManager:
         if start_line is not None and start_line < 0:
             raise ValueError("start_line must be a non-negative integer")
         return await self._get(terminal_id).snapshot(lines=lines, start_line=start_line)
+
+    def follow_from(
+        self,
+        terminal_id: str,
+        owner: TerminalOwner,
+        run_id: str,
+        execution_owner: RunExecutionOwner | None,
+    ) -> None:
+        """Address future notices from an attached terminal to the Run now following it."""
+        self._attached(terminal_id, owner).follow_from(run_id, execution_owner)
 
     async def wait(
         self,

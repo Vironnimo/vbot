@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
+from core.tools.terminal_backend import TerminalWriteClosedError
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
 # Starting a PTY is admitted by its manager. Neither a blocked input nor a
@@ -45,6 +46,8 @@ class TerminalWorkers:
         self, lane: BoundedWorkerPool, function: Callable[..., T], args: tuple[Any, ...]
     ) -> T:
         if self._closed or (lane is self._input and self._input_closed):
+            if lane is self._input:
+                raise TerminalWriteClosedError("Terminal is closed")
             raise EOFError("Terminal is closed")
 
         async def execute() -> T:

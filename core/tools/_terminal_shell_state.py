@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import socket
 import sys
+from collections.abc import Mapping
 from typing import Final
 from urllib.parse import unquote, urlsplit
 
@@ -33,7 +34,15 @@ class ShellState:
     started in), or None when it reported one vBot cannot read.
     """
 
-    def __init__(self, cwd: str | None = None) -> None:
+    def __init__(
+        self, cwd: str | None = None, environment: Mapping[str, str] | None = None
+    ) -> None:
+        # Other variables might have changed at an earlier prompt.
+        self.environment = {
+            name: environment[name]
+            for name in ("PATH", "PATHEXT")
+            if environment and name in environment
+        }
         self.at_prompt = True
         self.prompt_count = 0
         self.cwd = cwd

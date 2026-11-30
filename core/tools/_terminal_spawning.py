@@ -104,7 +104,7 @@ class TerminalSessionFactory:
         """
         workers = launch_workers.for_owner(object())
         _validate_dimensions(columns, rows)
-        cwd = launch.cwd
+        cwd = Path(launch.cwd) if remote is None and not ssh else Path(".")
         if remote is None and not ssh and not await workers.run(cwd.is_dir):
             raise ValueError(f"Terminal workdir is not a directory: {model_path(cwd)}")
         self._validate_pin(group_id)
@@ -116,6 +116,7 @@ class TerminalSessionFactory:
         adapter: TerminalAdapter | None = None
         observer: ProcessTree | None = None
         integration: ShellLaunch | None = None
+        process_env: dict[str, str] = {}
         try:
             screen = await self.open_screen(columns, rows)
             log_path, log_handle, log_lease = await workers.run(
@@ -167,14 +168,33 @@ class TerminalSessionFactory:
                     argv, cwd, process_env, rows, columns, command_line, workers
                 )
                 observer = await self._observe(adapter.pid, workers)
-        except Exception as error:
+            terminal_id = allocate_id()
+            return TerminalSession(
+                terminal_id,
+                owner=owner,
+                adapter=adapter,
+                screen=screen,
+                launch=launch,
+                call_name=allocate_call_name(),
+                group_id=group_id,
+                origin_run_id=origin_run_id,
+                execution_owner=execution_owner,
+                log_path=log_path,
+                log_handle=log_handle,
+                log_lease=log_lease,
+                cleanup=cleanup,
+                services=services,
+                observer=observer,
+                shell_environment=process_env,
+            )
+        except BaseException as error:
             if adapter is not None:
-                with contextlib.suppress(OSError, ProcessLookupError):
+                with contextlib.suppress(Exception):
                     if isinstance(adapter, RemoteTerminalAdapter):
                         await workers.run(adapter.terminate)
                     else:
                         await workers.run(terminal_backend.terminate_process_tree, adapter)
-                with contextlib.suppress(OSError):
+                with contextlib.suppress(Exception):
                     await workers.run(adapter.close)
             if observer is not None:
                 with contextlib.suppress(Exception):
@@ -187,29 +207,11 @@ class TerminalSessionFactory:
                 log_handle.close()
             if log_lease is not None:
                 log_lease.finish()
-            if isinstance(error, (TerminalClosedError, ComputerError)):
+            if not isinstance(error, Exception) or isinstance(
+                error, (TerminalClosedError, ComputerError)
+            ):
                 raise
             raise TerminalLaunchError(f"Terminal process could not be started: {error}") from error
-
-        terminal_id = allocate_id()
-        session = TerminalSession(
-            terminal_id,
-            owner=owner,
-            adapter=adapter,
-            screen=screen,
-            launch=launch,
-            call_name=allocate_call_name(),
-            group_id=group_id,
-            origin_run_id=origin_run_id,
-            execution_owner=execution_owner,
-            log_path=log_path,
-            log_handle=log_handle,
-            log_lease=log_lease,
-            cleanup=cleanup,
-            services=services,
-            observer=observer,
-        )
-        return session
 
     async def _start_remote(
         self, launch: TerminalLaunch, request: dict[str, Any], rows: int, columns: int
@@ -247,7 +249,7 @@ class TerminalSessionFactory:
             launch,
             command=str(result.get("command", launch.command)),
             arguments=tuple(result.get("args", launch.arguments)),
-            cwd=Path(str(result.get("workdir", launch.cwd))),
+            cwd=launch.cwd.with_segments(str(result.get("workdir", launch.cwd))),
             shell=cast("ShellKind", shell) if shell in {"powershell", "bash", "cmd"} else None,
         )
         return adapter, launch

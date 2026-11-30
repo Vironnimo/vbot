@@ -122,7 +122,8 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     assert kwargs["origin_run_id"] == "run-b"
     terminal_id = started.terminal_id
     body = kwargs["body"]
-    assert body.startswith(f"Terminal {terminal_id} (Anna, fake-tui) went idle")
+    assert body.startswith(f"Terminal {terminal_id} (Anna, fake-tui)")
+    assert "can still be working" in body
     assert "\n```text\nworking...\nREADY>\n```\n" in body
     assert f'terminal_id "{terminal_id}"' in body
     attention = terminal_info(manager, started.terminal_id).attention
@@ -140,6 +141,14 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     assert delivered is not None
     assert not delivered.delivered
     assert len(trigger.cancellations) == 1
+
+    # A later Run takes over future notices when it inspects its attached terminal.
+    context = make_context(tmp_path)
+    status = await call(manager, context, {"action": "status", "terminal_id": terminal_id})
+    assert status["ok"]
+    factory.adapters[0].finish(0)
+    await eventually(lambda: len(trigger.submissions) == 2)
+    assert trigger.submissions[1][1]["origin_run_id"] == context.run_id
 
 
 @pytest.mark.asyncio
@@ -474,8 +483,11 @@ async def _unchanged(clocked: Clocked, terminal_id: str, output: str) -> None:
     """Emit output that draws the screen as it was: it is no work and wakes nobody."""
     manager, factory, _trigger, _clock = clocked
     revision = terminal_info(manager, terminal_id).screen_revision
-    factory.adapters[0].emit(output)
-    await eventually(lambda: terminal_info(manager, terminal_id).screen_revision > revision)
+    adapter = factory.adapters[0]
+    replies = adapter.writes.count("\x1b[0n")
+    adapter.emit(output + "\x1b[5n")
+    await eventually(lambda: adapter.writes.count("\x1b[0n") > replies)
+    assert terminal_info(manager, terminal_id).screen_revision == revision
     await _turns()
     assert terminal_info(manager, terminal_id).state == "ready"
 
@@ -542,8 +554,9 @@ async def test_a_pointer_passing_over_the_terminal_is_no_work(
     terminal_id = delivered.terminal_id
     motion = "\x1b[<35;4;1M\x1b[<35;5;1M"
 
-    await manager.send_operator_input(terminal_id, motion)
-    await eventually(lambda: motion in factory.adapters[0].writes)
+    for report in (motion, "\x1b[I", "\x1b[O"):
+        await manager.send_operator_input(terminal_id, report)
+        assert factory.adapters[0].writes[-1] == report
     assert terminal_info(manager, terminal_id).screen_revision == delivered.screen_revision
     factory.adapters[0].emit("\x1b[2J\x1b[H\x1b[7mMENU>\x1b[0m ")
     await eventually(lambda: clock.sleeping)
@@ -596,8 +609,18 @@ async def test_work_the_program_resumed_on_its_own_wakes_at_a_declared_end_or_th
         assert len(trigger.submissions) == 4
         assert terminal_info(manager, terminal_id).state == "working"
 
-    await emit("\r\ndone\x07" if end == "declared" else "\r\ndone")
-    await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
+    if end == "declared":
+        await emit("\r\nprogress\x1b]9;4;1;10\x07")
+        await clock.advance(TEST_IDLE_SECONDS)
+        await _turns()
+        assert len(trigger.submissions) == 4
+        await emit("\r\ndone\x1b]133;A\x07")
+        await clock.advance(TEST_ACTIVITY_QUIET_SECONDS / 2)
+        await emit("\r\nclock 1")
+        await clock.advance(TEST_ACTIVITY_QUIET_SECONDS / 2)
+    else:
+        await emit("\r\ndone")
+        await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
     await _turns()
     if end == "fallback":
         assert len(trigger.submissions) == 4
@@ -607,8 +630,18 @@ async def test_work_the_program_resumed_on_its_own_wakes_at_a_declared_end_or_th
     assert attention is not None
     assert attention.details["reason"] == end
     body = trigger.submissions[4][1]["body"]
-    assert "step 2\ndone" in body
+    assert "step 2" in body and "done" in body
     assert (f"printed nothing for {TEST_IDLE_SECONDS:g} seconds" in body) == (end == "fallback")
+    if end == "declared":
+        before_tick = list(trigger.cancellations)
+        await emit("\rclock 2")
+        assert trigger.cancellations == before_tick
+        trigger.release.set()
+        await eventually(
+            lambda: bool(
+                (notice := terminal_info(manager, terminal_id).attention) and notice.delivered
+            )
+        )
 
 
 @pytest.mark.asyncio

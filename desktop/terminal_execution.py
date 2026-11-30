@@ -159,7 +159,7 @@ class _Process:
             self.ended.set()
         result: dict[str, Any] = {
             "alive": alive,
-            "exit_code": self.adapter.exit_code(),
+            "exit_code": None if alive else self.adapter.exit_code(),
         }
         if self.observer is not None:
             try:
@@ -180,7 +180,7 @@ class _Process:
             alive = self.adapter.is_alive()
             if not alive:
                 self.ended.set()
-            return {"alive": alive, "exit_code": self.adapter.exit_code()}
+            return {"alive": alive, "exit_code": None if alive else self.adapter.exit_code()}
 
     def close(self) -> None:
         with self._lifecycle:
@@ -403,7 +403,9 @@ class TerminalCapability:
         observer: ProcessTree | None = None
         try:
             if operator and command:
-                integration = shell_launch(shell_argv, command, args, environment=environment)
+                integration = shell_launch(
+                    shell_argv, command, args, environment=environment, cwd=cwd
+                )
                 shown_argv = shell_argv
             else:
                 shown_argv = argv

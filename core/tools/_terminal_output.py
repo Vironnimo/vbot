@@ -63,6 +63,8 @@ class TerminalOutput:
         self.screen = screen
         self.log = log
         self._lock = lock
+        # Order incoming frames with the native resize that determines their geometry.
+        self.geometry_lock = asyncio.Lock()
         self._services = services
         self._finished = finished
         self._background = background
@@ -130,12 +132,12 @@ class TerminalOutput:
                         return
                     continue
                 if text:
-                    async with self._lock:
+                    async with self.geometry_lock, self._lock:
                         # Once received, the chunk owns its append, publication
                         # and rendering together. Shutdown drains that unit
                         # before it releases the Session lock.
                         await settle_before_cancelling(consume(text))
-        except EOFError, OSError:
+        except EOFError:
             # Output ended (POSIX: every holder of the terminal closed it).
             return
         except Exception as error:

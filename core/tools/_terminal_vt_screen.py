@@ -392,11 +392,13 @@ class _EmulatorScreen(pyte.Screen):
             if 1049 in alternate:
                 self.save_cursor()
             self._primary_state = self._capture_state()
-            super().reset()
-            self.cursor.attrs = self.default_char
-            # A terminal keeps its character sets on the alternate screen.
-            for field_name in ("charset", "g0_charset", "g1_charset"):
-                setattr(self, field_name, self._primary_state[field_name])
+            self.buffer.clear()
+            self.dirty.update(range(self.lines))
+            self.cursor = Cursor(0, 0, self.default_char)
+            self.cursor.hidden = screen_modes.DECTCEM not in self.mode
+            self.savepoints = []
+            self.margins = None
+            self._last_graphic = ""
         if private:
             self._private_modes.update(modes)
             if _BRACKETED_PASTE_MODE in modes:
@@ -432,9 +434,8 @@ class _EmulatorScreen(pyte.Screen):
             self._primary_state = None
             self._restore_state(primary_state)
             self.alternate_exit_revision += 1
-            remaining = tuple(mode for mode in modes if mode not in alternate)
-            if remaining:
-                super().reset_mode(*remaining, **kwargs)
+            super().reset_mode(*modes, **kwargs)
+            self.cursor.hidden = screen_modes.DECTCEM not in self.mode
             return
         super().reset_mode(*modes, **kwargs)
 
