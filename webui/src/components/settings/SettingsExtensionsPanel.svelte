@@ -658,7 +658,7 @@
                 {#if extension.label !== extension.name}
                   <code
                     class="s-ext-id"
-                    title={t('settings.extensions.idTitle')}
+                    use:tooltip={t('settings.extensions.idTitle')}
                     >{extension.name}</code
                   >
                 {/if}
