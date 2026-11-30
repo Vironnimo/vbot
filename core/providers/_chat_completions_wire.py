@@ -461,9 +461,7 @@ def _extract_openai_usage(response: dict[str, Any]) -> dict[str, Any] | None:
 
     Maps ``prompt_tokens`` → ``input_tokens`` and
     ``completion_tokens`` → ``output_tokens``, and reads llama.cpp's sibling
-    ``timings`` decode measurements even when ``usage`` is absent. Returns
-    ``None`` when the response carries neither usable counters/cost nor a
-    valid decode speed.
+    ``timings`` prompt and decode measurements even when ``usage`` is absent.
     """
     raw_usage = response.get("usage")
     usage = raw_usage if isinstance(raw_usage, dict) else None
@@ -478,9 +476,19 @@ def _extract_openai_usage(response: dict[str, Any]) -> dict[str, Any] | None:
         ):
             if count is not None:
                 normalized[field] = count
-    # llama.cpp's server measures its decode speed beside the Usage.
     timings = response.get("timings")
     if isinstance(timings, dict):
+        # llama.cpp times only newly processed prompt tokens. The cache adds
+        # to that count, whereas usage.prompt_tokens already includes it.
+        cached = request_token_count(timings.get("cache_n"))
+        processed = request_token_count(timings.get("prompt_n"))
+        if cached is not None:
+            normalized.setdefault("cache_read_tokens", cached)
+            if (
+                processed is not None
+                and (total := request_token_count(cached + processed)) is not None
+            ):
+                normalized.setdefault("input_tokens", total)
         speed = _optional_positive_finite_number(timings.get("predicted_per_second"))
         if speed is not None:
             normalized["reported_output_tokens_per_second"] = speed
@@ -506,28 +514,28 @@ def _extract_stream_usage(chunk: dict[str, Any]) -> dict[str, Any] | None:
     return {"type": "usage", **usage} if usage is not None else None
 
 
-def _openai_cached_prompt_tokens(usage: dict[str, Any]) -> int | None:
+def _openai_cached_prompt_tokens(usage: Mapping[str, Any]) -> int | None:
     """Read cache-hit tokens from common OpenAI-compatible response shapes.
 
     Cached tokens are a subset of ``prompt_tokens`` on the OpenAI wire,
     so no input-token adjustment is needed.
     """
     details = usage.get("prompt_tokens_details")
-    if isinstance(details, dict):
+    if isinstance(details, Mapping):
         cached_tokens = request_token_count(details.get("cached_tokens"))
         if cached_tokens is not None:
             return cached_tokens
-    for key in ("cache_read_input_tokens", "prompt_cache_hit_tokens"):
+    for key in ("cache_read_input_tokens", "prompt_cache_hit_tokens", "cached_tokens"):
         cached_tokens = request_token_count(usage.get(key))
         if cached_tokens is not None:
             return cached_tokens
     return None
 
 
-def _openai_cache_write_tokens(usage: dict[str, Any]) -> int | None:
+def _openai_cache_write_tokens(usage: Mapping[str, Any]) -> int | None:
     """Read cache-creation tokens from common compatible response shapes."""
     details = usage.get("prompt_tokens_details")
-    if isinstance(details, dict):
+    if isinstance(details, Mapping):
         for key in ("cache_write_tokens", "cache_creation_tokens"):
             cache_write_tokens = request_token_count(details.get(key))
             if cache_write_tokens is not None:

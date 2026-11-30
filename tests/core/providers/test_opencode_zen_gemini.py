@@ -686,6 +686,25 @@ async def test_gemini_usage_preserves_only_reported_valid_counters(
 
 
 @pytest.mark.asyncio
+async def test_gemini_stream_keeps_cache_evidence_across_partial_usage_updates() -> None:
+    deltas = await gemini_stream(
+        zen_adapter(),
+        {"usageMetadata": {"promptTokenCount": 100, "cachedContentTokenCount": 80}},
+        {"usageMetadata": {"candidatesTokenCount": 7}},
+        {"candidates": [{"finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 100}},
+        {"usageMetadata": {"cachedContentTokenCount": 0}},
+        {"usageMetadata": {}},
+    )
+    reads = [delta["cache_read_tokens"] for delta in deltas if "cache_read_tokens" in delta]
+    assert reads == [80, 80, 0]
+    assert _accumulate(deltas).usage == {
+        "input_tokens": 100,
+        "output_tokens": 7,
+        "cache_read_tokens": 0,
+    }
+
+
+@pytest.mark.asyncio
 async def test_gemini_malformed_finish_keeps_tool_attempt_and_unknown_outcome() -> None:
     adapter = zen_adapter()
     chunk = {

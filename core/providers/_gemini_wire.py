@@ -308,6 +308,7 @@ class GeminiStreamDecoder:
         self.has_tool_calls = False
         self.finished = False
         self._sent_parts = 0
+        self._cache_read_tokens = 0
 
     def normalize(self, chunk: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Return the deltas of one parsed stream chunk."""
@@ -397,8 +398,11 @@ class GeminiStreamDecoder:
                     ),
                 }
             )
-        usage = _normalize_gemini_usage(chunk.get("usageMetadata"))
+        usage = _normalize_gemini_usage(
+            chunk.get("usageMetadata"), prior_cache_read=self._cache_read_tokens
+        )
         if usage is not None:
+            self._cache_read_tokens = usage.get("cache_read_tokens", self._cache_read_tokens)
             deltas.append({"type": "usage", **usage})
         return deltas
 
@@ -414,7 +418,7 @@ class GeminiStreamDecoder:
         }
 
 
-def _normalize_gemini_usage(raw: Any) -> dict[str, Any] | None:
+def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int = 0) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
     input_tokens = _nonnegative_int(raw.get("promptTokenCount"))
@@ -433,8 +437,9 @@ def _normalize_gemini_usage(raw: Any) -> dict[str, Any] | None:
     if cache_read is not None:
         usage["cache_read_tokens"] = cache_read
     elif "cachedContentTokenCount" not in raw and request_token_count(input_tokens) is not None:
-        # Gemini omits a zero cache count when it reports a prompt.
-        usage["cache_read_tokens"] = 0
+        # A prompt with no cache count implies a miss unless this same
+        # physical request already reported the cached share in an earlier chunk.
+        usage["cache_read_tokens"] = prior_cache_read
     return normalize_request_usage(usage) or None
 
 

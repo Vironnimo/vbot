@@ -364,7 +364,27 @@ def test_normalize_response_terminal_outcome_guards_incomplete_calls(
             id="non-int-cached-tokens-ignored",
         ),
         pytest.param({"input_tokens": 0}, {"input_tokens": 0}, id="real-zero-kept"),
-        pytest.param({"prompt_tokens": 12}, {"input_tokens": 12}, id="prompt-tokens-alias"),
+        pytest.param(
+            {"prompt_tokens": 12, "cached_tokens": 7, "cache_creation_input_tokens": 2},
+            {"input_tokens": 12, "cache_read_tokens": 7, "cache_write_tokens": 2},
+            id="chat-usage-aliases",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 20,
+                "prompt_tokens": 20,
+                "cache_read_input_tokens": 8,
+                "cache_creation_input_tokens": 2,
+                "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": None},
+            },
+            {"input_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 2},
+            id="responses-zero-wins-independent-chat-write-fallback",
+        ),
+        pytest.param(
+            {"input_tokens": 3, "cache_read_input_tokens": 9},
+            {"input_tokens": 3},
+            id="messages-counters-without-chat-total-have-different-semantics",
+        ),
         pytest.param({"completion_tokens": 7}, {"output_tokens": 7}, id="completion-tokens-alias"),
         pytest.param(
             {"input_tokens_details": {"cached_tokens": 2}},
