@@ -69,7 +69,6 @@ def _model(
                 else (
                     "max_output_tokens",
                     "parallel_tool_calls",
-                    "prompt_cache_key",
                     "reasoning_effort",
                     "response_format",
                     "service_tier",
@@ -171,8 +170,10 @@ async def test_request_carries_cache_affinity_tier_and_model_output_limit(
         xai_adapter,
         HELLO,
         model_id="grok-4.5",
-        prompt_cache_key="cache-affinity",
         service_tier="priority",
+        **xai_adapter.request_context_kwargs(
+            agent_id="agent", session_id="fork", prompt_cache_affinity_id="cache-affinity"
+        ),
     )
 
     assert body["prompt_cache_key"] == "cache-affinity"
@@ -513,14 +514,6 @@ async def test_repaired_stream_without_final_usage_keeps_last_request_unknown(
     )
     assert result["usage"] == {"input_tokens": 100, "output_tokens": 10, "last_request_usage": {}}
     assert reported == result["usage"]
-
-
-def test_request_context_uses_shared_prompt_cache_affinity(xai_adapter: XAIAdapter) -> None:
-    assert xai_adapter.request_context_kwargs(
-        agent_id="agent",
-        session_id="session",
-        prompt_cache_affinity_id="shared-prefix",
-    ) == {"prompt_cache_key": "shared-prefix"}
 
 
 def test_wire_accepts_only_jpeg_and_png_images(xai_adapter: XAIAdapter) -> None:

@@ -286,6 +286,24 @@ def _image_input(data: str) -> dict[str, str]:
             [
                 {
                     "role": "assistant",
+                    "reasoning_meta": {
+                        "response_output": [
+                            {**_SEARCH_CALL, "id": "fc_unstarted", "call_id": "call_unstarted"},
+                            _REASONING_ITEM,
+                            {**_SEARCH_CALL, "id": "fc_1"},
+                        ]
+                    },
+                    "tool_calls": [{"id": "call_1", "name": "search", "arguments": {"q": "docs"}}],
+                },
+                _SEARCH_RESULT,
+            ],
+            [_REASONING_ITEM, {**_SEARCH_CALL, "id": "fc_1"}, _SEARCH_OUTPUT],
+            id="unstarted-native-slot-before-executed-call",
+        ),
+        pytest.param(
+            [
+                {
+                    "role": "assistant",
                     "content": None,
                     "reasoning_meta": {"response_output": _REJECTED_OUTPUT},
                     "tool_calls": [

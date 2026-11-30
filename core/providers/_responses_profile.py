@@ -73,6 +73,7 @@ class ProfileResponsesPolicy:
     supports_parallel_tool_calls: bool
     supports_structured_outputs: bool
     supported_request_parameters: frozenset[str]
+    developer_prompt: bool = False
 
     def filter_request_kwargs(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
         filtered = drop_unsupported_request_kwargs(
@@ -137,6 +138,22 @@ def profile_responses_policy(profile: WireProfile, model: Model | None) -> Profi
     return ProfileResponsesPolicy(
         **support,
         supported_request_parameters=_allowed_request_parameters(profile, model),
+        developer_prompt=_uses_developer_prompt(profile),
+    )
+
+
+def _uses_developer_prompt(profile: WireProfile) -> bool:
+    rules = profile.request
+    if rules.prompt_cache != "responses_developer_message":
+        return False
+    # Explicit wire-field rules keep their original targets. For example, replacing
+    # instructions must remove the standing prompt, even from the input array.
+    fields = {"instructions", "input"}
+    return (
+        "instructions" not in rules.body_defaults
+        and fields.isdisjoint(rules.extra_body)
+        and fields.isdisjoint(rules.parameters)
+        and all(fields.isdisjoint(group) for group in rules.exclusive_parameters)
     )
 
 
@@ -176,7 +193,8 @@ def _allowed_request_parameters(profile: WireProfile, model: Model | None) -> fr
     parameter the Responses codec knows). With the request option
     ``narrow_to_catalog_parameters`` the list narrows to the parameters the
     catalog's ``supported_parameters`` names, when it names any;
-    ``max_tokens`` counts as named with ``max_output_tokens``.
+    ``max_tokens`` counts as named with ``max_output_tokens``. A wire's
+    ``prompt_cache_key`` routes requests independently of Model parameters.
     """
 
     rules = profile.request
@@ -196,6 +214,7 @@ def _allowed_request_parameters(profile: WireProfile, model: Model | None) -> fr
         parameter
         for parameter in allowed
         if parameter in advertised
+        or parameter == "prompt_cache_key"
         or (parameter == "max_tokens" and "max_output_tokens" in advertised)
     )
 

@@ -19,7 +19,7 @@
       }
     },
     "responses": {
-      "request": {"allowed_parameters": ["max_tokens", "max_output_tokens", "top_p"]},
+      "request": {"allowed_parameters": ["max_tokens", "max_output_tokens", "prompt_cache_key", "top_p"]},
       "reasoning": {"supported": true, "floor": ["low", "medium", "high", "xhigh"]},
       "media": {"types": ["image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"]}
     }
@@ -41,6 +41,39 @@
     }
   },
   "family_defaults": [
+    {
+      "when": {
+        "connections": ["api-key"],
+        "prefix": [
+          "gpt-4.1-", "gpt-4.5-", "gpt-4o-mini-2024-07", "gpt-4o-2024-08", "gpt-4o-2024-11",
+          "ft:gpt-4.1", "ft:gpt-4o-mini", "ft:gpt-4o-2024-08", "ft:gpt-4o-2024-11",
+          "o1-", "o3-", "o4-", "ft:o4-",
+          "gpt-5-", "gpt-5.1-", "gpt-5.2-", "gpt-5.3-", "gpt-5.4-", "gpt-5.5-"
+        ]
+      },
+      "set": {"request": {"options": {"route_prompt_cache_by_key": true}}},
+      "note": "Cache-capable Platform Models before GPT-5.6 use a stable key for routing across related requests. GPT-5.6 and later route automatically and use an optional key for separate accounting. See https://developers.openai.com/api/docs/guides/prompt-caching."
+    },
+    {
+      "when": {
+        "connections": ["api-key"],
+        "ids": [
+          "gpt-4.1", "gpt-4o", "gpt-4o-mini", "chatgpt-4o-latest", "o1", "o3",
+          "gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5"
+        ]
+      },
+      "set": {"request": {"options": {"route_prompt_cache_by_key": true}}}
+    },
+    {
+      "when": {"prefix": "gpt-6.2"},
+      "set": {"request": {"prompt_cache": "responses_developer_message"}},
+      "note": "GPT-6.2 Responses places top-level instructions after all cacheable input. Put standing instructions in the initial developer message on Platform and Codex (https://developers.openai.com/api/docs/guides/prompt-caching; Codex SSE and WebSocket verified 2026-11-30)."
+    },
+    {
+      "when": {"connections": ["api-key"], "prefix": "ft:gpt-6.2"},
+      "set": {"request": {"prompt_cache": "responses_developer_message"}},
+      "note": "Platform fine-tune ids identify their base Model after ft:. A GPT-6.2 fine-tune inherits the base generation's Responses prompt placement."
+    },
     {
       "when": {"connections": ["subscription"], "prefix": ["gpt-6", "gpt-5.6-"]},
       "set": {"request": {"allowed_parameters": ["service_tier"], "fast_mode": true}},

@@ -99,7 +99,8 @@ of 16 %."""
 _FRESH_SOCKET_CODES = frozenset(
     {"previous_response_not_found", "websocket_connection_limit_reached"}
 )
-_NOT_CONTINUED_FIELDS = frozenset({"input", "previous_response_id"})
+# The latest output limit travels on every response.create, including continuations.
+_PER_RESPONSE_FIELDS = frozenset({"input", "previous_response_id", "max_output_tokens"})
 _AUTH_HANDSHAKE_STATUSES = frozenset({401, 403})
 _UPGRADE_REQUIRED_STATUS = 426
 _EMPTY_UNCOMPRESSED_BLOCK = b"\x00\x00\xff\xff"
@@ -121,8 +122,9 @@ def responses_conversation_id(agent_id: str, session_id: str) -> str:
 class ResponsesRequestDigest:
     """What a continuation compares of one Responses request.
 
-    ``fields`` digests every request field but ``input`` and
-    ``previous_response_id``; ``items`` holds one digest per input item, or is
+    ``fields`` identifies the shared request settings and the standing
+    developer message, when present. The output budget applies to one response.
+    ``items`` holds one digest per input item, or is
     ``None`` when the input is not a list. Two values share a digest only when
     they are the same JSON value: any change at any depth changes it, strings,
     numbers, booleans and ``null`` keep their type, and only an object's key
@@ -140,12 +142,17 @@ def responses_request_digest(payload: Mapping[str, Any]) -> ResponsesRequestDige
     a 55 MB request with 100 screenshots takes about 27 ms.
     """
     items = payload.get("input")
-    return ResponsesRequestDigest(
-        fields=_json_digest(
-            {key: value for key, value in payload.items() if key not in _NOT_CONTINUED_FIELDS}
-        ),
-        items=tuple(_json_digest(item) for item in items) if isinstance(items, list) else None,
+    fields = _json_digest(
+        {key: value for key, value in payload.items() if key not in _PER_RESPONSE_FIELDS}
     )
+    if not isinstance(items, list):
+        return ResponsesRequestDigest(fields, None)
+    item_digests = tuple(_json_digest(item) for item in items)
+    if item_digests and isinstance(items[0], Mapping) and items[0].get("role") == "developer":
+        # Chat and auxiliary requests can have identical tools and options.
+        # Keep their sockets separate when input carries the standing prompt.
+        fields += item_digests[0]
+    return ResponsesRequestDigest(fields, item_digests)
 
 
 def _json_digest(value: Any) -> bytes:

@@ -26,9 +26,9 @@ from core.models.models import (
     Model,
 )
 from core.providers._openai_constants import (
-    _CODEX_CACHE_SCOPE_MAX_LENGTH,
     _CODEX_STABLE_VERSION_PATTERN,
     _NORMALIZED_CODEX_STREAM_RESPONSE_KEY,
+    _OPENAI_CACHE_SCOPE_MAX_LENGTH,
     _RESPONSES_TRANSPORT_AUTO,
     _RESPONSES_TRANSPORT_SSE,
     CODEX_CACHE_SCOPE_HEADERS,
@@ -226,6 +226,11 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             if connection_mode == CODEX_RESPONSES_MODE
             else RESPONSES_POLICY_ENDPOINT
         )
+        self._default_instructions = (
+            OPENAI_SUBSCRIPTION_DEFAULT_INSTRUCTIONS
+            if connection_mode == CODEX_RESPONSES_MODE
+            else None
+        )
         self._responses_socket = ResponsesWebSocket(
             base_url=str(self._client.base_url),
             endpoint_path=self._responses_endpoint,
@@ -393,8 +398,8 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         Cache-compatible forks share ``prompt_cache_affinity_id`` so their exact
         copied prefix reaches the same cache-warm route. ``conversation_id``
         remains unique per vBot Session and scopes the local WebSocket plus
-        ``previous_response_id`` continuation on both Connections; the Platform
-        ignores the affinity id.
+        ``previous_response_id`` continuation on both Connections. Older Platform
+        Models route requests using the body-level key.
         """
         del project_id, session_generation_id, request_kind
         conversation_id = responses_conversation_id(agent_id, session_id)
@@ -402,6 +407,18 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             CONVERSATION_ID_KWARG: conversation_id,
             PROMPT_CACHE_AFFINITY_ID_KWARG: (prompt_cache_affinity_id or conversation_id),
         }
+
+    def _take_cache_context(
+        self, model_id: str, kwargs: dict[str, Any]
+    ) -> tuple[str | None, str | None]:
+        conversation_id = kwargs.pop(CONVERSATION_ID_KWARG, None)
+        affinity_id = kwargs.pop(PROMPT_CACHE_AFFINITY_ID_KWARG, conversation_id)
+        if (
+            affinity_id
+            and self.wire_profile(model_id).request.options.get("route_prompt_cache_by_key") is True
+        ):
+            kwargs.setdefault("prompt_cache_key", _clamp_cache_scope(affinity_id))
+        return conversation_id, affinity_id
 
     @override
     def estimate_request_input_tokens(
@@ -420,16 +437,9 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 tools=tools,
             )
         request_messages = [dict(message) for message in messages]
-        if self._connection_mode == CODEX_RESPONSES_MODE and not any(
-            message.get("role") == "system" and str(message.get("content") or "").strip()
-            for message in request_messages
-        ):
-            request_messages.insert(
-                0,
-                {"role": "system", "content": OPENAI_SUBSCRIPTION_DEFAULT_INSTRUCTIONS},
-            )
         return estimate_responses_input_tokens(
             request_messages,
+            default_instructions=self._default_instructions,
             document_media_types=self._responses_document_types(model_id),
             model_id=model_id,
             tools=tools,
@@ -476,7 +486,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         headers.update(CODEX_EXTRA_HEADERS)
         # Pin the prompt cache to the conversation (see CODEX_CACHE_SCOPE_HEADERS).
         if cache_scope_id:
-            wire_cache_scope = _clamp_codex_cache_scope(cache_scope_id)
+            wire_cache_scope = _clamp_cache_scope(cache_scope_id)
             for header_name in CODEX_CACHE_SCOPE_HEADERS:
                 headers[header_name] = wire_cache_scope
         return headers
@@ -500,11 +510,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         Connection a Responses Model posts to the Platform ``/responses``.
         """
 
-        conversation_id = kwargs.pop(CONVERSATION_ID_KWARG, None)
-        prompt_cache_affinity_id = kwargs.pop(
-            PROMPT_CACHE_AFFINITY_ID_KWARG,
-            conversation_id,
-        )
+        conversation_id, prompt_cache_affinity_id = self._take_cache_context(model_id, kwargs)
         if not self._uses_responses(model_id):
             return await super().send(messages, model_id=model_id, **kwargs)
         if self._connection_mode == CODEX_RESPONSES_MODE:
@@ -575,11 +581,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         ``/responses``, Session-scoped over the kept-open WebSocket where it can.
         """
 
-        conversation_id = kwargs.pop(CONVERSATION_ID_KWARG, None)
-        prompt_cache_affinity_id = kwargs.pop(
-            PROMPT_CACHE_AFFINITY_ID_KWARG,
-            conversation_id,
-        )
+        conversation_id, prompt_cache_affinity_id = self._take_cache_context(model_id, kwargs)
         if not self._uses_responses(model_id):
             async with aclosing(
                 cast(
@@ -642,13 +644,12 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             model_id=model_id,
             policy=policy,
             stream=stream,
+            default_instructions=self._default_instructions,
             document_media_types=self._responses_document_types(model_id),
             reasoning_renderer=reasoning_renderer,
             output_limit=lambda kwargs: self._apply_model_output_limit(kwargs, model_id, messages),
             **request_kwargs,
         )
-        if self._connection_mode == CODEX_RESPONSES_MODE:
-            self._ensure_required_instructions(payload)
         payload["store"] = False
         rules = profile.request
         rules.apply_body(payload)
@@ -661,12 +662,6 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             provider_label=self._config.name,
         )
         return payload
-
-    def _ensure_required_instructions(self, payload: dict[str, Any]) -> None:
-        instructions = payload.get("instructions")
-        if isinstance(instructions, str) and instructions.strip():
-            return
-        payload["instructions"] = OPENAI_SUBSCRIPTION_DEFAULT_INSTRUCTIONS
 
     @override
     def effort_updates(self, model_id: str) -> bool:
@@ -1160,7 +1155,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 for name, value in headers.items()
                 if name.lower() not in {"accept", "content-type"}
             }, ""
-        wire_cache_scope = _clamp_codex_cache_scope(cache_scope_id)
+        wire_cache_scope = _clamp_cache_scope(cache_scope_id)
         headers = await self._build_codex_headers(wire_cache_scope)
         headers = {
             name: value
@@ -1173,8 +1168,8 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         return headers, headers["chatgpt-account-id"]
 
 
-def _clamp_codex_cache_scope(cache_scope_id: str) -> str:
-    return cache_scope_id[:_CODEX_CACHE_SCOPE_MAX_LENGTH]
+def _clamp_cache_scope(cache_scope_id: str) -> str:
+    return cache_scope_id[:_OPENAI_CACHE_SCOPE_MAX_LENGTH]
 
 
 def _responses_stream_state(

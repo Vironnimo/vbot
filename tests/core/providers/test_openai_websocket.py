@@ -215,6 +215,15 @@ class _Clock:
     [
         pytest.param([_REASONING_ITEM, _TOOL_CALL_ITEM], True, id="unchanged"),
         pytest.param(
+            [
+                _TOOL_CALL_ITEM,
+                _REASONING_ITEM,
+                {**_TOOL_CALL_ITEM, "id": "fc_2", "call_id": "call_2", "arguments": " { } "},
+            ],
+            True,
+            id="parallel-calls-complete-in-reverse-slot-order",
+        ),
+        pytest.param(
             [{**_TOOL_CALL_ITEM, "arguments": '{"query":"river","nested":{"z":2,"a":1}}'}],
             True,
             id="original-argument-order",
@@ -265,14 +274,11 @@ async def test_codex_websocket_continuation_requires_unmodified_server_output(
     conversation id keeps keying the local route.
     """
 
-    events = (
-        [_completed("resp_1", output)]
-        if terminal_output
-        else [
-            *(_output_item_done(index, item) for index, item in enumerate(output)),
-            _completed("resp_1", []),
-        ]
-    )
+    events = []
+    if not terminal_output or sum(item["type"] == "function_call" for item in output) > 1:
+        for index in reversed(range(len(output))):
+            events.append(_output_item_done(index, output[index]))
+    events.append(_completed("resp_1", output if terminal_output else []))
     websocket = FakeCodexWebSocket([events, _final_turn("resp_2"), _final_turn("resp_3")])
     connector = FakeCodexWebSocketConnector([websocket])
     adapter = codex_adapter(responses_websocket_connect=connector)
@@ -307,7 +313,9 @@ async def test_codex_websocket_continuation_requires_unmodified_server_output(
     assert "previous_response_id" not in first_payload
     if chains:
         assert second_payload["previous_response_id"] == "resp_1"
-        assert second_payload["input"] == [_TOOL_OUTPUT]
+        assert second_payload["input"] == [
+            {**_TOOL_OUTPUT, "call_id": call["id"]} for call in calls
+        ]
     else:
         assert "previous_response_id" not in second_payload
         assert second_payload["input"][: len(first_payload["input"])] == first_payload["input"]
@@ -455,18 +463,34 @@ async def test_codex_websocket_lost_continuation_reconnects_with_full_context(co
         ]
     )
     replacement_websocket = FakeCodexWebSocket([_final_turn("resp_2")])
-    connector = FakeCodexWebSocketConnector([first_websocket, replacement_websocket])
+    compacted_websocket = FakeCodexWebSocket([_final_turn("resp_3")])
+    connector = FakeCodexWebSocketConnector(
+        [first_websocket, replacement_websocket, compacted_websocket]
+    )
     adapter = codex_adapter(responses_websocket_connect=connector)
+    options = {"model_id": "gpt-6.2-sol", "tools": CODEX_TOOLS}
 
-    first = await _send(adapter, tools=CODEX_TOOLS)
-    second = await _send(adapter, _messages_with_tool_result(first), tools=CODEX_TOOLS)
+    first = await _send(adapter, SAMPLE_MESSAGES, **options)
+    second = await _send(adapter, _messages_with_tool_result(first), **options)
 
     assert second["content"] == "Done"
     assert len(connector.calls) == 2
     assert first_websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
     replay = replacement_websocket.sent_payloads[0]
     assert "previous_response_id" not in replay
-    assert _input_kinds(replay) == _FULL_CONTEXT_INPUT_KINDS
+    assert _input_kinds(replay) == ["developer", *_FULL_CONTEXT_INPUT_KINDS]
+    assert replay["input"][0] == first_websocket.sent_payloads[0]["input"][0]
+    assert first_websocket.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
+    # A new prompt epoch and its compacted history restart from their own developer message.
+    compacted = [
+        {"role": "system", "content": "new prompt"},
+        {"role": "user", "content": "summary"},
+    ]
+    await _send(adapter, compacted, **options)
+    rebuilt = compacted_websocket.sent_payloads[0]
+    assert "previous_response_id" not in rebuilt
+    assert _input_kinds(rebuilt) == ["developer", "user"]
+    assert rebuilt["input"][0]["content"][0]["text"] == "new prompt"
     assert first_websocket.closed is True
     await adapter.aclose()
 
@@ -1216,14 +1240,17 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
     await asyncio.sleep(0)
     assert len(connector.calls) == (1 if connection == "codex" else 0)
     assert not websocket.sent_payloads
-    turn = await _stream(first_run, _screenshot_history(), tools=CODEX_TOOLS)
+    turn = await _stream(first_run, _screenshot_history(), tools=CODEX_TOOLS, max_tokens=1200)
     await first_run.aclose()
     assert websocket.closed is False
 
     next_run = make_adapter(responses_websocket_connect=connector, responses_transports=transports)
     _start_chat(next_run)
     await _stream(
-        next_run, _messages_with_tool_result(turn, _screenshot_history()), tools=CODEX_TOOLS
+        next_run,
+        _messages_with_tool_result(turn, _screenshot_history()),
+        tools=CODEX_TOOLS,
+        max_tokens=900,
     )
     await next_run.aclose()
 
@@ -1233,6 +1260,7 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
     url, connect_kwargs = connector.calls[0]
     headers = connect_kwargs["additional_headers"]
     if connection == "platform":
+        assert [request["max_output_tokens"] for request in websocket.sent_payloads] == [1200, 900]
         assert url == "wss://api.openai.com/v1/responses"
         assert headers == {"Authorization": f"Bearer {API_KEY}"}
     else:
@@ -1240,6 +1268,28 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
         assert headers["chatgpt-account-id"] == ACCOUNT_ID
     await transports.aclose()
     assert websocket.closed is True
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_developer_prompt_preserves_the_chat_socket() -> None:
+    chat = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
+    auxiliary = FakeCodexWebSocket([_final_turn("resp_aux")])
+    connector = FakeCodexWebSocketConnector([chat, auxiliary])
+    adapter = codex_adapter(responses_websocket_connect=connector)
+    options = {"model_id": "gpt-6.2-sol", "tools": CODEX_TOOLS}
+    try:
+        turn = await _send(adapter, SAMPLE_MESSAGES, **options)
+        await _send(
+            adapter,
+            [{"role": "system", "content": "Return a title."}, *SAMPLE_MESSAGES[1:]],
+            **options,
+        )
+        await _send(adapter, _messages_with_tool_result(turn), **options)
+        assert "previous_response_id" not in auxiliary.sent_payloads[0]
+        assert chat.sent_payloads[1]["previous_response_id"] == "resp_chat"
+        assert chat.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
+    finally:
+        await adapter.aclose()
 
 
 _CHANGED_TOOLS = [{**CODEX_TOOLS[0], "description": "Look up other data"}]
