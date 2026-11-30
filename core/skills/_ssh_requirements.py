@@ -105,8 +105,8 @@ def _batch_request(checks: Sequence[RequirementCheck], *, windows: bool) -> byte
 
 def probe_requirements(
     directory: SshDirectory, requirements: Iterable[SkillRequirements]
-) -> SshRequirements:
-    """Check each name once, in bounded frames on a single timed connection."""
+) -> SshRequirements | None:
+    """Check names in one timed connection; None means the exchange did not complete."""
     from core.computers._ssh_process import open_ssh
 
     windows = directory.platform == "windows"
@@ -126,25 +126,25 @@ def probe_requirements(
                 while payload:
                     written = channel.send(payload)
                     if written <= 0:
-                        return UNCHECKED
+                        return None
                     payload = payload[written:]
                 size = len(_MARKER) + len(batch)
                 reply = bytearray()
                 while len(reply) < size:
                     reply.extend(channel.recv(size - len(reply)))
                 if not reply.startswith(_MARKER):
-                    return UNCHECKED
+                    return None
                 for check, bit in zip(batch, reply[len(_MARKER) :], strict=True):
                     if bit == ord("1"):
                         present.add(check)
                     elif bit == ord("0"):
                         absent.add(check)
                     else:
-                        return UNCHECKED
+                        return None
                 batch = next(batches, ())
             channel.close()
             if channel.read(1) or channel.process.wait() != 0:
-                return UNCHECKED
+                return None
     except OSError, ValueError:
-        return UNCHECKED
+        return None
     return SshRequirements(frozenset(present), frozenset(absent))

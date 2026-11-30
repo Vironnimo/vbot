@@ -14,6 +14,8 @@ import stat
 import tomllib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -36,6 +38,25 @@ _MAX_CACHED = 16
 _MAX_ENTRIES = 4096
 _MAX_FILE = 4 * 1024 * 1024
 _MAX_BYTES = 32 * 1024 * 1024
+
+type _SourceKey = tuple[SshDirectory, tuple[str, ...], tuple[str, ...]]
+
+_resolution_snapshots: ContextVar[dict[tuple[SshProjectSources, _SourceKey], Snapshot] | None] = (
+    ContextVar("ssh_source_resolution_snapshots", default=None)
+)
+
+
+@contextmanager
+def ssh_source_resolution() -> Iterator[None]:
+    """Share only snapshots downloaded inside one synchronous configuration read."""
+    if _resolution_snapshots.get() is not None:
+        yield
+        return
+    token = _resolution_snapshots.set({})
+    try:
+        yield
+    finally:
+        _resolution_snapshots.reset(token)
 
 
 def with_source_access[R, **P](
@@ -106,13 +127,9 @@ class SshProjectSources:
     def __init__(self, parent: Path) -> None:
         self._parent = parent.resolve()
         self._workspace: SnapshotWorkspace | None = None
-        self._latest: OrderedDict[
-            tuple[SshDirectory, tuple[str, ...], tuple[str, ...]], Snapshot
-        ] = OrderedDict()
+        self._latest: OrderedDict[_SourceKey, Snapshot] = OrderedDict()
         self._versions: WeakValueDictionary[str, Snapshot] = WeakValueDictionary()
-        self._writers: WeakValueDictionary[
-            tuple[SshDirectory, tuple[str, ...], tuple[str, ...]], Lock
-        ] = WeakValueDictionary()
+        self._writers: WeakValueDictionary[_SourceKey, Lock] = WeakValueDictionary()
         self._lock = Lock()
         self._closed = False
 
@@ -157,7 +174,7 @@ class SshProjectSources:
     @staticmethod
     def _key(
         directory: SshDirectory, additional: Sequence[str], selections: Sequence[SourceSelection]
-    ) -> tuple[SshDirectory, tuple[str, ...], tuple[str, ...]]:
+    ) -> _SourceKey:
         names = tuple(relative_input(name) for name in additional)
         folders = tuple(
             sorted(
@@ -180,9 +197,16 @@ class SshProjectSources:
         if not refresh and (current := self.cached(directory, additional, selections)) is not None:
             return current
         key = self._key(directory, additional, selections)
+        scoped = _resolution_snapshots.get()
         with self._lock:
             if self._closed:
                 raise OSError("The SSH Project store has closed.")
+            if (
+                scoped is not None
+                and (current_snapshot := scoped.get((self, key))) is not None
+                and current_snapshot is self._latest.get(key)
+            ):
+                return current_snapshot.path()
             if self._workspace is None:
                 self._workspace = SnapshotWorkspace(self._parent)
             workspace = self._workspace
@@ -222,6 +246,8 @@ class SshProjectSources:
                     self._latest.move_to_end(key)
                     if len(self._latest) > _MAX_CACHED:
                         self._latest.popitem(last=False)
+                    if scoped is not None:
+                        scoped[self, key] = snapshot
                     result = snapshot.path()
             except BaseException:
                 temporary.cleanup()

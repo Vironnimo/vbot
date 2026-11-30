@@ -826,19 +826,23 @@ def test_ssh_skill_availability_follows_each_package_host_and_manager_uses_its_l
     remote_files.files[prefix + "denied/SKILL.md"] = document("denied", "{env: PATH}")
     target = SshDirectory("work", "/repo")
     monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(remote_files))
+    now = 100.0
+    monkeypatch.setattr(skill_runtime, "monotonic", lambda: now)
     verified = SshRequirements(
         frozenset({RequirementCheck("binary", "remote-only")}),
         frozenset({RequirementCheck("env", "PATH")}),
     )
     calls = []
 
+    response: SshRequirements | None = verified
+
     def probe(
         directory: SshDirectory, requirements: Iterable[SkillRequirements]
-    ) -> SshRequirements:
+    ) -> SshRequirements | None:
         assert directory == target
         assert list(requirements)
         calls.append(directory)
-        return verified
+        return response
 
     monkeypatch.setattr(skill_runtime, "probe_requirements", probe)
     project = runtime.projects.create("p", "Remote", "/repo", ssh_directory=target)
@@ -859,10 +863,70 @@ def test_ssh_skill_availability_follows_each_package_host_and_manager_uses_its_l
     assert manager["remote"]["status"] == "available"
     assert manager["denied"]["status"] == "unavailable"
     assert calls == [target]
-    verified = SshRequirements()
+    response = None
     runtime.refresh_project_skills(runtime.projects.get("p"))
     missing = runtime.skills_for("p", "main").availability_for("denied", ["*"])
     assert missing.missing == ("could not verify environment variable 'PATH' on the SSH host",)
     assert (
         runtime.skills_for(None, "main").availability_for("local-dep", ["*"]).state == "available"
     )
+    assert calls == [target, target]
+
+    response = verified
+    now += 60
+    # Passive inventory must not dial the host when a retry becomes due.
+    runtime.skill_inventory()
+    assert calls == [target, target]
+    remote_files.reads.clear()
+    assert runtime.skills_for("p").availability_for("remote", ["*"]).state == "available"
+    assert not remote_files.reads  # The Project snapshot did not need refreshing.
+    assert runtime.skills_for("p", "main").availability_for("remote", ["*"]).state == "available"
+    assert calls == [target, target, target]
+
+
+def test_ssh_agent_resolve_shares_fresh_snapshot_with_skill_discovery(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+
+    from core.computers.ssh import SshDirectory
+    from core.projects import ConfigAgent
+    from tests.core.projects.ssh_repository_support import Files
+
+    target = SshDirectory("work", "/repo")
+    files = Files()
+    profile = ".claude/agents/builder.md"
+    settings = ".claude/settings.json"
+    files.files[profile] = b"---\nname: builder\ndescription: Builds\n---\nFirst instructions."
+    files.files[settings] = b'{"permissions":{"deny":["Bash"]}}'
+    opened: list[SshDirectory] = []
+
+    def sftp(directory: SshDirectory):
+        opened.append(directory)
+        return nullcontext(files)
+
+    monkeypatch.setattr(SshDirectory, "sftp", sftp)
+    runtime.projects.create("p", "Remote", "/repo", ssh_directory=target)
+    opened.clear()
+    agent = runtime.agent_resolver.resolve_agent("p", "builder", require_model=False)
+    assert isinstance(agent, ConfigAgent)
+    assert agent.body == "First instructions."
+    assert "bash" in agent.tool_access.denied
+    assert opened == [target]
+
+    # A later resolution reads both same-size edits and newly discovered Skills.
+    files.files[profile] = files.files[profile].replace(b"First", b"Other")
+    files.files[settings] = files.files[settings].replace(b"Bash", b"Read")
+    files.files[".agents/skills/ship/SKILL.md"] = (
+        b"---\nname: ship\ndescription: Ships\n---\nSkill instructions."
+    )
+    agent = runtime.agent_resolver.resolve_agent("p", "builder", require_model=False)
+    assert isinstance(agent, ConfigAgent)
+    assert agent.body == "Other instructions."
+    assert "read" in agent.tool_access.denied and "bash" not in agent.tool_access.denied
+    assert "ship" in (agent.allowed_skills or [])
+    assert opened == [target, target]
+
+    runtime.invalidate_project_skills("p")
+    assert runtime.skills_for("p", "main").get("ship").name == "ship"
+    assert opened == [target, target, target]

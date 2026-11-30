@@ -55,19 +55,21 @@ def test_all_remote_requirements_share_one_connection_and_only_accept_complete_p
     first = b"vbot-skill-requirements:" + b"0" * 128
     replies.extend([first[:5], first[5:], b"vbot-skill-requirements:" + b"1" * 6])
     facts = probe_requirements(target, requirements)
+    assert facts is not None
     assert facts.present == frozenset(checks[128:]) and facts.absent == frozenset(checks[:128])
     assert opened == 1 and len(commands) == 2
     with ssh_work_scope(False):
-        assert probe_requirements(target, requirements) == UNCHECKED
+        assert probe_requirements(target, requirements) is None
+    assert probe_requirements(target, []) == UNCHECKED
     assert opened == 1
     replies.extend([first, b"vbot-skill-requirements:00000x"])
-    assert probe_requirements(target, requirements) == UNCHECKED
+    assert probe_requirements(target, requirements) is None
     replies.extend([first, b"vbot-skill-requirements:000000"])
     result = 255
-    assert probe_requirements(target, requirements) == UNCHECKED
+    assert probe_requirements(target, requirements) is None
 
     def timeout(*args: Any, **kwargs: Any) -> Any:
         raise TimeoutError("offline")
 
     monkeypatch.setattr(_ssh_process, "open_ssh", timeout)
-    assert probe_requirements(target, requirements) == UNCHECKED
+    assert probe_requirements(target, requirements) is None
