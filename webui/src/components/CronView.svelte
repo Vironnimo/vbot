@@ -1,4 +1,5 @@
 <script>
+  import SecondaryPane from './ui/SecondaryPane.svelte';
   import CronRunHistory from './cron/CronRunHistory.svelte';
   import NotificationPolicySelect from './sessions/NotificationPolicySelect.svelte';
   import CronTimingSettings from './cron/CronTimingSettings.svelte';
@@ -441,8 +442,9 @@
 
 <section class="cron-view view active" aria-labelledby="cron-list-title">
   <div class="cron-layout">
-    <aside
-      class="cron-list-pane secondary-pane"
+    <SecondaryPane
+      paneKey="automations"
+      class="cron-list-pane"
       aria-labelledby="cron-list-title"
     >
       <div class="pane-header secondary-pane__header">
@@ -590,7 +592,7 @@
           </ul>
         {/if}
       </div>
-    </aside>
+    </SecondaryPane>
 
     {#if !editor.showDetailForm}
       <div class="cron-detail-pane">

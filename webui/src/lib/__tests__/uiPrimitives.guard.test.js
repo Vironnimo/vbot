@@ -284,6 +284,16 @@ const PRIMITIVE_CLASSES = [
     },
   },
   {
+    // Every Secondary pane is resizable (user requirement 2026-11-30), so a
+    // view renders it through the primitive instead of the raw class.
+    owner: 'SecondaryPane',
+    classes: { [ANY_ELEMENT]: ['secondary-pane'] },
+  },
+  {
+    owner: 'PaneResizeHandle',
+    classes: { [ANY_ELEMENT]: ['pane-resize', 'pane-resize--active'] },
+  },
+  {
     owner: 'FormField',
     classes: {
       [ANY_ELEMENT]: [

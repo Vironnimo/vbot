@@ -556,6 +556,40 @@ describe('extension page client', () => {
     await expect(raw).resolves.toEqual(call);
   });
 
+  it('reads pane widths from each init and reports valid new ones to the host', () => {
+    const target = parent();
+    client = createExtensionPageClient({ target });
+    const storage = client.paneWidthStorage;
+    const notified = vi.fn();
+    storage.subscribe(notified);
+    expect(storage.read('vbot.secondaryPane.swarm')).toBeNull();
+    initialize(target, 'nonce-a', 'epoch-a', {
+      paneWidths: {
+        'vbot.secondaryPane.swarm': 320,
+        'bad key': 300,
+        other: -1,
+      },
+    });
+    expect(notified).toHaveBeenCalledTimes(1);
+    expect(storage.read('vbot.secondaryPane.swarm')).toBe(320);
+    expect(storage.read('bad key')).toBeNull();
+    expect(storage.read('other')).toBeNull();
+
+    storage.write('vbot.secondaryPane.swarm', 360);
+    storage.write('vbot.secondaryPane.swarm', 2.5);
+    expect(storage.read('vbot.secondaryPane.swarm')).toBe(360);
+    const reports = target.postMessage.mock.calls
+      .map(([data]) => data)
+      .filter((data) => data.type === 'vbot.extension.pane.width');
+    expect(reports).toEqual([
+      expect.objectContaining({
+        nonce: 'nonce-a',
+        key: 'vbot.secondaryPane.swarm',
+        width: 360,
+      }),
+    ]);
+  });
+
   it('reports whether layers are open and closes the topmost one when the host asks', async () => {
     const target = parent();
     client = createExtensionPageClient({ target });

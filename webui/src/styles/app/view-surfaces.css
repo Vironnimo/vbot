@@ -38,6 +38,79 @@
   background: var(--secondary-surface);
 }
 
+/* On desktop the pane takes the width the user dragged it to
+   (`SecondaryPane.svelte`), never more than half its view. Narrower layouts
+   stack, hide or keep the pane at its default width without a separator. */
+@media (min-width: 961px) {
+  .secondary-pane {
+    width: var(--secondary-pane-width, var(--secondary-sidebar-width));
+    max-width: 50%;
+  }
+}
+
+@media (max-width: 960px) {
+  .secondary-pane__resize {
+    display: none;
+  }
+}
+
+.secondary-pane--resizing {
+  user-select: none;
+}
+
+/* A sidebar's resize separator (`ui/PaneResizeHandle.svelte`) follows its
+   pane. The invisible grab zone extends mainly into the content beside it,
+   because the pane's scrollbar sits flush against its border. The grip
+   appears only on hover, keyboard focus, or while dragging. */
+.pane-resize {
+  position: relative;
+  z-index: 5;
+  flex: 0 0 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.pane-resize::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -3px -6px;
+}
+
+.pane-resize:focus-visible {
+  outline: none;
+}
+
+.pane-resize span {
+  position: absolute;
+  top: calc(50% - 16px);
+  left: -2px;
+  width: 3px;
+  height: 32px;
+  border-radius: 2px;
+  background: var(--text-lo);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.pane-resize:hover span,
+.pane-resize:focus-visible span,
+.pane-resize--active span {
+  opacity: 1;
+}
+
+.pane-resize:focus-visible span,
+.pane-resize--active span {
+  background: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane-resize span {
+    transition: none;
+  }
+}
+
 /* Every Secondary pane has the same anatomy: the header (title at the start,
    an optional compact icon action, usually "+", at the end), an optional
    pinned area for what stays in place (a search field, pinned navigation rows

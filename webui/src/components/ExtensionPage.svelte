@@ -25,6 +25,7 @@
     validPageChatContext,
   } from '$lib/extensionChatContext.js';
   import { getAppChats } from '$lib/appChats.svelte.js';
+  import { readPaneWidths, writePaneWidth } from '$lib/extensionPaneWidths.js';
   import { useAutosaveContext } from '$lib/autosave.js';
   import {
     createStandaloneNavigation,
@@ -429,6 +430,7 @@
       ui: isPlainObject(uiContext) ? uiContext : {},
       api: apiCapabilities,
       forwardHistoryInput: context.forwardsHistoryInput,
+      paneWidths: readPaneWidths(captured.owner),
     });
   }
 
@@ -571,6 +573,10 @@
       typeof data.pending === 'boolean'
     ) {
       context.autosavePending = data.pending;
+      return;
+    }
+    if (context.ready && data.type === 'vbot.extension.pane.width') {
+      writePaneWidth(context.descriptor.owner, data.key, data.width);
       return;
     }
     if (

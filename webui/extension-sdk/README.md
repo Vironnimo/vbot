@@ -96,6 +96,11 @@ For a list embedded in `settings.sections`, wrap its content in
 `@vbot/extension-sdk/ui/EmbeddedSettingsPage.svelte`. The host fits the frame
 to the list as it changes. Long lists can scroll and dialogs use the full window.
 
+A page's sidebar list uses `@vbot/extension-sdk/ui/SecondaryPane.svelte`, as the
+App's views do: `<SecondaryPane paneKey="runs" storage={client.paneWidthStorage}>`.
+The user can resize it, and the host remembers its width for the page's
+Extension, since the frame has no browser storage of its own.
+
 Use the client's owner operation method for Extension state, and the declared
 host capabilities for application actions. Shared controls that access host
 services must receive the matching bridge callback: for example, give `PathField`

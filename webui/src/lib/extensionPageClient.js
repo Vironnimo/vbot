@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
 import { observeSessionSlot } from './extensionSessionSlot.js';
 import { validPageChatContext } from './extensionChatContext.js';
+import { validPaneWidth } from './extensionPaneWidths.js';
 
 const BRIDGE_VERSION = 1;
 const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -24,6 +25,10 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
   // The dialogs and menus the page shows over its content, the topmost last.
   const layers = [];
   let forwardsHistoryInput = false;
+  // The pane widths the host stored for this page, keyed like the browser
+  // storage a resizable pane uses in the App.
+  let paneWidths = new Map();
+  const paneListeners = new Set();
 
   function hostMessage(type, values = {}) {
     if (!context) return;
@@ -224,6 +229,11 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
           : { version: null, features: [] },
       };
       forwardHistoryInput(data.forwardHistoryInput === true);
+      paneWidths = new Map(
+        Object.entries(
+          isPlainObject(data.paneWidths) ? data.paneWidths : {},
+        ).filter(([key, width]) => validPaneWidth(key, width)),
+      );
       target.postMessage(
         {
           type: 'vbot.extension.ready',
@@ -235,6 +245,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
         '*',
       );
       for (const listener of contextListeners) listener(context);
+      for (const listener of paneListeners) listener();
       if (autosaveParticipant) notifyAutosave();
       if (chatContext)
         hostMessage('vbot.extension.chat.context', { value: chatContext });
@@ -540,6 +551,21 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     readModelFavorites: () => call('favorite_models.list'),
     setModelFavorite: (model, favorite) =>
       call('favorite_models.set', { model, favorite }),
+    // The storage a resizable pane (`ui/SecondaryPane.svelte`) takes in a
+    // page: the frame has no browser storage of its own, so the host keeps the
+    // widths for the page's owner and sends them with every init.
+    paneWidthStorage: {
+      read: (key) => paneWidths.get(key) ?? null,
+      write(key, width) {
+        if (!validPaneWidth(key, width)) return;
+        paneWidths.set(key, width);
+        hostMessage('vbot.extension.pane.width', { key, width });
+      },
+      subscribe(listener) {
+        paneListeners.add(listener);
+        return () => paneListeners.delete(listener);
+      },
+    },
     registerAutosave(participant) {
       if (autosaveParticipant)
         throw new Error('An autosave participant is already registered');
@@ -620,6 +646,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
       contextListeners.clear();
       runEventListeners.clear();
       searchListeners.clear();
+      paneListeners.clear();
       autosaveParticipant = null;
       layers.length = 0;
       context = null;

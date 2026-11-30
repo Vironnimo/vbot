@@ -1,4 +1,5 @@
 <script>
+  import SecondaryPane from './ui/SecondaryPane.svelte';
   import {
     settingsPages,
     panelById,
@@ -648,7 +649,12 @@
 {/snippet}
 
 <section class={SETTINGS_LAYOUT_CLASS} aria-label={t('settings.title')}>
-  <nav class="settings-nav secondary-pane" aria-label={t('settings.sections')}>
+  <SecondaryPane
+    paneKey="settings"
+    tag="nav"
+    class="settings-nav"
+    aria-label={t('settings.sections')}
+  >
     <div class="settings-nav-head secondary-pane__header">
       <span class="settings-nav-title secondary-pane__title">
         {t('settings.title')}
@@ -725,7 +731,7 @@
         onValueChange={pageNavigation.openDestination}
       />
     </div>
-  </nav>
+  </SecondaryPane>
   <!-- Keyboard interaction releases scroll restoration for this scrollable region. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
