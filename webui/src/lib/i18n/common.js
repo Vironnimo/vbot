@@ -170,6 +170,9 @@ export default Object.freeze({
   'common.remove': 'Remove',
   'common.reset': 'Reset',
   'common.retry': 'Retry',
+  'common.resizeSidebar': 'Resize sidebar',
+  'common.resizeHint':
+    'Drag to resize. Arrow keys adjust; Enter or a double-click resets.',
   'common.discard': 'Discard',
   'common.save': 'Save',
   'common.saved': 'Saved',

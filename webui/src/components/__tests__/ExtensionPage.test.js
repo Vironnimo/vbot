@@ -998,6 +998,37 @@ describe('ExtensionPage frame bridge', () => {
     },
   );
 
+  it('keeps the page owner pane widths and sends them with the next init', () => {
+    localStorage.clear();
+    localStorage.setItem(
+      'vbot.extensionPane.beta:vbot.secondaryPane.list',
+      '300',
+    );
+    const page = mountPage();
+    expect(page.init.paneWidths).toEqual({});
+    page.ready();
+    page.message({
+      ...page.init,
+      type: 'vbot.extension.pane.width',
+      key: 'vbot.secondaryPane.list',
+      width: 340,
+    });
+    page.message({
+      ...page.init,
+      type: 'vbot.extension.pane.width',
+      key: '../escape',
+      width: 360,
+    });
+    expect(
+      localStorage.getItem('vbot.extensionPane.alpha:vbot.secondaryPane.list'),
+    ).toBe('340');
+    expect(localStorage.length).toBe(2);
+    expect(loadFrame().init.paneWidths).toEqual({
+      'vbot.secondaryPane.list': 340,
+    });
+    localStorage.clear();
+  });
+
   it('reads and changes the favorite Models for the page', async () => {
     const page = openPage();
 

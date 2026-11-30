@@ -1,6 +1,7 @@
 <script>
   import { t } from '@vbot/extension-sdk/lib/i18n.js';
   import Button from '@vbot/extension-sdk/ui/Button.svelte';
+  import SecondaryPane from '@vbot/extension-sdk/ui/SecondaryPane.svelte';
   import ContextMenu from '@vbot/extension-sdk/ui/ContextMenu.svelte';
   import {
     contextMenuAnchor,
@@ -134,7 +135,12 @@
   >
 {/snippet}
 
-<aside class="secondary-pane swarm-pane" aria-labelledby="swarm-pane-title">
+<SecondaryPane
+  paneKey="swarm"
+  storage={model.client.paneWidthStorage}
+  class="swarm-pane"
+  aria-labelledby="swarm-pane-title"
+>
   <div class="secondary-pane__header swarm-pane__header">
     <span id="swarm-pane-title" class="secondary-pane__title"
       >{t('swarm.profiles')}</span
@@ -238,7 +244,7 @@
         onClick={model.loadMoreSwarms}>{t('swarm.swarms.more')}</Button
       >{/if}
   </div>
-</aside>
+</SecondaryPane>
 
 <nav class="swarm-bar" aria-label={t('swarm.profiles')}>
   <SearchableDropdown

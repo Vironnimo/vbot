@@ -1,4 +1,5 @@
 <script>
+  import SecondaryPane from './ui/SecondaryPane.svelte';
   import { t } from '$lib/i18n.js';
   import ContributionSurface from './extensions/ContributionSurface.svelte';
   import RowMenuButton from './ui/RowMenuButton.svelte';
@@ -326,8 +327,9 @@
   aria-labelledby="projects-list-title"
 >
   <div class="projects-layout">
-    <aside
-      class="project-list-pane secondary-pane"
+    <SecondaryPane
+      paneKey="projects"
+      class="project-list-pane"
       aria-labelledby="projects-list-title"
     >
       <div class="pane-header secondary-pane__header">
@@ -434,7 +436,7 @@
           </SortableList>
         {/if}
       </div>
-    </aside>
+    </SecondaryPane>
 
     {#if !selectedProject}
       <div class="project-detail-pane">

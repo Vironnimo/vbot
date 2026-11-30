@@ -1,4 +1,5 @@
 <script>
+  import SecondaryPane from '../ui/SecondaryPane.svelte';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { inspectSkill, skillInventory, skillUsage } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
@@ -620,12 +621,16 @@
   aria-labelledby={selected ? 'skill-page-title' : 'skills-title'}
   bind:this={viewElement}
 >
-  <aside class="skills-nav secondary-pane" aria-label={t('skills.collections')}>
+  <SecondaryPane
+    paneKey="skills"
+    class="skills-nav"
+    aria-label={t('skills.collections')}
+  >
     <div class="secondary-pane__header">
       <span class="secondary-pane__title">{t('skills.title')}</span>
     </div>
     <SkillCollectionNav {collections} {scope} onSelect={selectCollection} />
-  </aside>
+  </SecondaryPane>
 
   <div class="skills-main">
     <div class="skills-mobile-nav">

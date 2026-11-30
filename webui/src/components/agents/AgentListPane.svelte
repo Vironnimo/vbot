@@ -1,4 +1,5 @@
 <script>
+  import SecondaryPane from '../ui/SecondaryPane.svelte';
   import { untrack } from 'svelte';
   import {
     agentPlacement,
@@ -199,8 +200,9 @@
   }
 </script>
 
-<aside
-  class="agent-list-pane secondary-pane"
+<SecondaryPane
+  paneKey="agents"
+  class="agent-list-pane"
   aria-labelledby="agents-list-title"
 >
   <div class="pane-header secondary-pane__header">
@@ -363,7 +365,7 @@
       {/if}
     {/if}
   </div>
-</aside>
+</SecondaryPane>
 
 <ContextMenu {menu} onClose={() => (menu = null)} />
 
@@ -426,10 +428,10 @@
   .agent-list-scroll {
     padding: 6px;
   }
-  .agent-list-pane .agent-item-inner {
+  :global(.agent-list-pane) .agent-item-inner {
     padding: 4px 10px;
   }
-  .agent-list-pane .agent-item-sub {
+  :global(.agent-list-pane) .agent-item-sub {
     margin-top: 1px;
   }
   .agent-item-name {
