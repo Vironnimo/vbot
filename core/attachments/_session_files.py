@@ -1,4 +1,4 @@
-"""Readable originals for attachments delivered to one immutable Session generation."""
+"""Readable copies of attachments for restricted Sessions and full-access fork families."""
 
 from __future__ import annotations
 
@@ -23,8 +23,9 @@ _LOGGER = get_logger("attachments")
 
 
 def session_attachment_dir(data_dir: Path, generation_id: str) -> Path:
+    """Resolve a private generation id or a full-access delivery scope beneath the same root."""
     if not is_safe_id(generation_id):
-        raise ValueError("Invalid Session generation for attachment delivery")
+        raise ValueError("Invalid Session attachment delivery id")
     folder = DataDirectoryLayout(data_dir).session_attachments / generation_id
     if (
         folder.resolve()

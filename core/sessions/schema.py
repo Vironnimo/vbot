@@ -78,6 +78,7 @@ CREATE TABLE session_takeover_attachments (
 CREATE TABLE sessions (
   session_key INTEGER PRIMARY KEY,
   generation_id TEXT NOT NULL UNIQUE,
+  full_access_attachment_scope TEXT,
   project_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
   session_id TEXT NOT NULL,

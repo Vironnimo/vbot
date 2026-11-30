@@ -616,6 +616,42 @@ async def test_review_lineage_upgrade_captures_proven_sources_and_survives_moves
 
 
 @pytest.mark.asyncio
+async def test_attachment_delivery_survives_fork_migration_and_source_deletion(tmp_path: Path):
+    manager = ChatSessionManager(tmp_path)
+    source = manager.create("coder", "source")
+    child = await manager.fork(source.address)
+    grandchild = await manager.fork(child.address)
+    other = await manager.fork(source.address, target_agent_id="other")
+    manager.close()
+    with closing(sqlite3.connect(tmp_path / "sessions.db")) as connection:
+        connection.execute("ALTER TABLE sessions DROP COLUMN full_access_attachment_scope")
+        connection.execute(
+            "DELETE FROM kernel_migrations WHERE name = 'sessions.0021_attachment_delivery_scopes'"
+        )
+        connection.commit()
+    manager = ChatSessionManager(tmp_path)
+    try:
+
+        async def delivery(address: SessionAddress) -> str | None:
+            return await manager.get(address).attachment_delivery_id(full_access=True)
+
+        initial = await delivery(source.address)
+        assert initial is not None
+        assert await delivery(child.address) == await delivery(grandchild.address) == initial
+        assert await delivery(other.address) != initial
+        manager.delete(source.address)
+        assert await delivery(child.address) == initial
+        replacement = manager.create("coder", "source")
+        assert await delivery(replacement.address) != initial
+        moved = await manager.move(child.address, SessionAddress(None, "other", "moved"))
+        assert await delivery(moved.address) != initial
+        assert await delivery(grandchild.address) == initial
+        assert await delivery((await manager.fork(grandchild.address)).address) == initial
+    finally:
+        manager.close()
+
+
+@pytest.mark.asyncio
 async def test_notification_migration_preserves_only_the_known_latest_read_state(tmp_path: Path):
     from core.runs import Run
 

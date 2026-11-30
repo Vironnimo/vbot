@@ -63,7 +63,7 @@ _SESSION_STATE_COLUMNS = f"""
     s.subagent_parent_tool_call_id, s.subagent_parent_tool_call_index,
     s.list_visibility_mask, s.latest_completion_run_key, s.latest_completion_status,
     s.latest_completion_at, s.read_completion_run_key, s.prompt_cache_affinity_id,
-    s.seen_skills_initialized, s.compaction_policy_json, s.metadata_json,
+    s.seen_skills_initialized, s.compaction_policy_json, s.metadata_json, s.full_access_attachment_scope,
     s.agent_overrides_json, s.working_project_id, s.ssh_directory_json, s.subagent_parent_generation_id,
     {_CHAT_NOTIFICATION_POLICY_SQL} AS chat_notification_policy
 """

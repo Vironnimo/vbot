@@ -126,6 +126,7 @@ def session_database_spec(
             Migration("sessions.0019_ssh_working_directory", breaks_older=True),
             # Older takeover workers retry every optional task with unrestricted SSH.
             Migration("sessions.0020_takeover_ssh_authority", breaks_older=True),
+            Migration("sessions.0021_attachment_delivery_scopes", apply=_adopt_attachment_scopes),
         ),
         after_open=_store_fts._ensure_fts_schema,
         snapshot_facts=_SNAPSHOT_FACTS,
@@ -133,6 +134,22 @@ def session_database_spec(
         # Session writes, and so Runs, go on while a data snapshot is taken; the
         # snapshot stands for the instant this database is copied.
         snapshot_capture=ANCHOR_CAPTURE,
+    )
+
+
+def _adopt_attachment_scopes(connection: sqlite3.Connection) -> None:
+    """Carry the root generation through intact, same-scope legacy fork chains."""
+    connection.execute(
+        "WITH RECURSIVE roots (session_key, project_id, agent_id, scope) AS ("
+        " SELECT c.session_key, c.project_id, c.agent_id, c.generation_id FROM sessions AS c"
+        " LEFT JOIN sessions AS p ON p.session_key = c.fork_parent_key"
+        " WHERE p.session_key IS NULL OR p.project_id != c.project_id OR p.agent_id != c.agent_id"
+        " UNION ALL"
+        " SELECT c.session_key, c.project_id, c.agent_id, r.scope FROM roots AS r"
+        " JOIN sessions AS c ON c.fork_parent_key = r.session_key"
+        " AND c.project_id = r.project_id AND c.agent_id = r.agent_id"
+        ") UPDATE sessions AS s SET full_access_attachment_scope = roots.scope FROM roots"
+        " WHERE s.session_key = roots.session_key AND s.generation_id != roots.scope"
     )
 
 

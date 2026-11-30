@@ -132,6 +132,9 @@ class ContentBlockResolver:
     ) -> list[JsonObject]:
         """Return a new message list with user content blocks resolved.
 
+        ``generation_id`` is the receiving delivery folder: a restricted Session
+        generation or a shared full-access scope.
+
         ``input_modalities`` is what the *model* can consume; ``wire_media_types``
         is what the chosen *adapter*'s wire can carry. An attachment goes native
         on their intersection and otherwise degrades by per-modality policy. Every

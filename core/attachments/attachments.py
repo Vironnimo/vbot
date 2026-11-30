@@ -197,7 +197,7 @@ class AttachmentRecord:
     transcription: str | None = None
 
     def session_path(self, data_dir: Path, generation_id: str) -> Path:
-        """The stable, readable copy of this attachment delivered to one Session."""
+        """The readable copy in a private generation or a shared full-access delivery folder."""
         from core.attachments._session_files import publish
 
         return publish(data_dir, generation_id, self)
@@ -328,7 +328,7 @@ class AttachmentStore:
         return self._get_record(attachment_id, require_blob=True)
 
     def get_for_session(self, attachment_id: str, generation_id: str) -> AttachmentRecord:
-        """Return the record with a file path readable by the receiving Session."""
+        """Return the record in its receiving generation or shared full-access delivery folder."""
         record = self.get(attachment_id)
         return replace(record, file_path=str(record.session_path(self._data_dir, generation_id)))
 

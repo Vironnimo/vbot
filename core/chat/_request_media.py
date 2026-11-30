@@ -53,12 +53,17 @@ class RequestMedia:
             effective_messages,
             request_messages,
         )
+        delivery_id = None
+        if current_user_message is not None or read_media_outputs:
+            delivery_id = await session.attachment_delivery_id(
+                full_access=inputs.permissions is not None and not inputs.permissions.restricted
+            )
         # Use the most recently appended user turn as the current-turn marker.
         # If that turn is plain text, all user content blocks resolve as historical.
         if current_user_message is not None:
             request_messages = await self._attachment_resolver.resolve_messages(
                 request_messages,
-                generation_id=session.generation_id,
+                generation_id=delivery_id,
                 input_modalities=input_modalities,
                 wire_media_types=inputs.wire_media_types,
                 max_image_bytes=inputs.max_image_bytes,
@@ -71,7 +76,7 @@ class RequestMedia:
                 media,
                 input_modalities,
                 inputs.wire_media_types,
-                generation_id=session.generation_id,
+                delivery_id=delivery_id,
                 max_image_bytes=inputs.max_image_bytes,
                 server_files=inputs.ssh_directory is None,
             )
@@ -156,7 +161,7 @@ class RequestMedia:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         *,
-        generation_id: str | None,
+        delivery_id: str | None,
         max_image_bytes: int | None = None,
         server_files: bool = True,
     ) -> None:
@@ -224,7 +229,7 @@ class RequestMedia:
                         "content": content_blocks,
                     }
                 ],
-                generation_id=generation_id,
+                generation_id=delivery_id,
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,

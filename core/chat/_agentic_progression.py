@@ -237,9 +237,17 @@ class AgenticProgression:
                     continue
                 break
             awaiting_steering = False
-            rebuilt = delivered
             if delivered:
                 restrict_ssh_work(context.request.ssh_authority)
+            # A changed boundary applies both to the next Tools and to the
+            # attachment paths in this request, including inherited Tool media.
+            was_restricted = context.permissions.restricted
+            metadata = await self._dependencies.sessions.get_metadata_async(session_address)
+            permissions_rebuilt = await refresh_run_permissions(
+                self._dependencies, context, force=delivered, metadata=metadata
+            )
+            rebuilt = delivered
+            if delivered:
                 context.tool_progress.repeated_calls.reset()
                 await rebuild_after_steering(context, target, self._requests)
             else:
@@ -252,6 +260,7 @@ class AgenticProgression:
                     agent_model=target.model_reference,
                     server_files=context.ssh_directory is None,
                 )
+                rebuilt = rebuilt or was_restricted != context.permissions.restricted
                 if rebuilt:
                     context.request_state = await self._requests.rebuild_live_request_state(
                         context.agent,
@@ -269,13 +278,6 @@ class AgenticProgression:
                 tools = state.tools
                 evaluated_tool_key = None
             run.raise_if_cancelled()
-            # A rule edit since the last round applies to this round's Tool Calls;
-            # steered input may have narrowed the Session's stored ceiling. A
-            # changed boundary is told to the Model in this request's notes below.
-            metadata = await self._dependencies.sessions.get_metadata_async(session_address)
-            permissions_rebuilt = await refresh_run_permissions(
-                self._dependencies, context, force=delivered, metadata=metadata
-            )
             # Goals can be created or completed by a Tool inside this Run.
             context.goal_session = goal_is_open(metadata.get(SESSION_GOAL_META_KEY))
             # Tool changes are measured once per Run, after steering, and when
@@ -1043,15 +1045,19 @@ class AgenticProgression:
                         raise assistant_step.failure
                     if terminal_error is not None:
                         raise terminal_error
-                    await self._requests.media.attach_tool_result_content(
-                        tool_request_messages,
-                        media_outputs,
-                        target.input_modalities,
-                        target.wire_media_types,
-                        generation_id=session.generation_id,
-                        max_image_bytes=target.max_image_bytes,
-                        server_files=context.ssh_directory is None,
-                    )
+                    if media_outputs:
+                        delivery_id = await session.attachment_delivery_id(
+                            full_access=not context.permissions.restricted
+                        )
+                        await self._requests.media.attach_tool_result_content(
+                            tool_request_messages,
+                            media_outputs,
+                            target.input_modalities,
+                            target.wire_media_types,
+                            delivery_id=delivery_id,
+                            max_image_bytes=target.max_image_bytes,
+                            server_files=context.ssh_directory is None,
+                        )
                     if binding is not None:
                         if extension_registry is None:
                             raise ChatError(
