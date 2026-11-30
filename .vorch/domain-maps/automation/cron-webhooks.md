@@ -8,7 +8,7 @@ Read when changing Cron jobs of schedule type `webhook`: the route `POST /api/ho
 - `core/automation/_cron_webhook_events.py`: the secret format, `verify`, header selection, body rendering, `WEBHOOK_INBOX` and the webhook note. Pure.
 - `core/automation/_cron_inbox.py`: `CronInbox`, shared with email jobs (`cron-email.md`), owns the waiting arrivals in memory and on disk, the caps, the dedupe window, the batch each Run takes and `InboxCounts`. `_cron_scheduler._run_inbox_job` is the job task; `_cron_execution._trigger_job_run(inbox=True)` takes and consumes the batch through `CronService._inbox_of(job)`.
 - `server/_cron_webhooks.py`: the route and `webhook_base_url`. The access guard exempts the route from credentials and `AccessService` rate-limits it (`server/access/`).
-- `CronService` interface: `set_webhook_secrets(store)` (Runtime wires `storage.secrets` in `core/runtime/_bootstrap.py`), `bind_webhook_url(base_url, reach)` (the server, at lifespan start), `webhook_status(job)` (None for other schedules), `webhook_secret(id)`, `rotate_webhook_secret(id, actor=)`, `receive_webhook(id, headers, body)`.
+- `CronService` interface: `set_webhook_secrets(store)` (Runtime wires `storage.secrets` in `core/runtime/_bootstrap.py`), `bind_webhook_url(base_url, reach)` (the server, at lifespan start), `webhook_status(job)`, `webhook_secret(id)`, `rotate_webhook_secret(id, actor=)`, `receive_webhook(id, headers, body)`. The status, reveal and rotation methods also cover program tasks (`triggers.md`).
 
 ## Route and authentication
 
@@ -23,10 +23,10 @@ Read when changing Cron jobs of schedule type `webhook`: the route `POST /api/ho
 
 ## Secrets
 
-- Section `webhook_secrets` of the Secret Store (`../secrets.md` -> Data Model), entry name the job id (an id outside the entry pattern is stored as `sha256-<hex digest>`). A secret is `vbw_` plus 43 URL-safe characters (256 random bits). It never enters `jobs.json`, `automation.list`, a Run or a log; the service caches it in memory per job. A cache-miss read completing after a rotation keeps the newly cached secret, so it cannot reactivate the replaced credential.
+- Section `webhook_secrets` of the Secret Store (`../secrets.md` -> Data Model). A webhook uses its job id, or a distinct entry for a job originally created as a program task (`triggers.md` -> Tasks from a program); an entry name outside the allowed pattern is stored as `sha256-<hex digest>`. A webhook secret is `vbw_` plus 43 URL-safe characters (256 random bits). It never enters `jobs.json`, `automation.list`, a Run or a log; the service caches it in memory per job. A cache-miss read completing after a rotation keeps the newly cached secret, so it cannot reactivate the replaced credential.
 - A job gets its secret when it is created as a webhook job, or when an update gives it the webhook schedule (issued before the save; a failed save removes it again, and the job's earlier waiting requests are discarded). Leaving the webhook schedule or deleting the job removes the secret and the waiting requests after the save. `rotate_webhook_secret` replaces it, logged INFO `Cron webhook secret rotated (job=... actor=...)`; requests with the old secret are refused at once, including requests and GitHub pings still waiting for admission after their proof was checked.
 - Without a Secret Store (a process without Storage), creating a webhook job or switching to it is refused: `webhook is unavailable: this vBot process has no Secret Store`. A secret that cannot be read refuses the job's requests (WARNING once while it lasts, INFO when it reads again). A job without a stored secret, such as one whose `jobs.json` came back from a restore without its entry, refuses requests with WARNING `the job has no secret; rotate it`, and `webhook_secret` fails with `has no webhook secret stored; rotate it to create a new one`.
-- RPC `cron.webhook_secret {id}` and `cron.rotate_webhook_secret {id}` return `{secret, webhook}`; a job of another schedule or an unknown id is `domain_error`. Every job payload carries `webhook` (`url`, `path`, `reach`, `last_received_at`, `waiting`, `dropped`; null for other schedules) and never the secret.
+- `automation.secret {id}` and `automation.rotate_secret {id}` return `{secret, webhook}` for a webhook or program task. Other schedules and unknown ids are refused. Every job payload carries `webhook` (`url`, `path`, `reach`, `last_received_at`, `waiting`, `dropped` for URL triggers; otherwise null) and never the secret.
 
 ## Waiting requests
 
@@ -56,7 +56,7 @@ No log line carries a secret, a header value or a body. INFO `Cron webhook secre
 
 ## Surfaces
 
-The `cron` Tool takes `schedule: "webhook"` and shows the secret only in the result of the call that made it (`../tools/cron.md`); the CLI takes `--webhook` and has `vbot cron secret <id> [--rotate]` (`../cli/agent-commands.md`); the WebUI offers the frequency "On each webhook request" with a Webhook section (`../webui/source-map.md`).
+The `cron` Tool takes `schedule: "webhook"` and shows the secret only in the result of the call that made it (`../tools/cron.md`); the CLI takes `--webhook` and has `vbot automation secret <id> [--rotate]` (`../cli/agent-commands.md`); the WebUI offers the frequency "On each webhook request" with a Webhook section (`../webui/source-map.md`).
 
 ## Coverage
 

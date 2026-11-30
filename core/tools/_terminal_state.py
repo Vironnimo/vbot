@@ -159,6 +159,7 @@ class TerminalInputAttachmentChangedError(TerminalNotOwnedError):
     """The binding that authorized this input expired before its next write."""
 
     def __init__(self, characters_sent: int) -> None:
+        self.characters_sent = characters_sent
         outcome = (
             f"The preceding {characters_sent} characters were sent. The following key was not sent."
             if characters_sent

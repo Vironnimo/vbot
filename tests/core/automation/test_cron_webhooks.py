@@ -834,3 +834,30 @@ async def test_the_secret_lives_in_the_secret_store_and_follows_the_job(
         assert await reopened.receive_webhook(other_id, _bearer(fresh), b"x") == "accepted"
     finally:
         await reopened.aclose()
+
+
+@pytest.mark.asyncio
+async def test_switching_a_program_job_to_webhook_preserves_only_the_new_secret_after_reload(
+    tmp_path: Path,
+) -> None:
+    store = secret_store(tmp_path)
+    service, _ = make_service(tmp_path)
+    service.set_webhook_secrets(store)
+    try:
+        job = await service.create_job(agent_id="agent-one", schedule_type="task", actor="rpc")
+        task_secret = await service.webhook_secret(job.id)
+        assert store.entry(WEBHOOK_SECRETS, job.id) == task_secret
+        await service.update_job(job.id, schedule_type="webhook", prompt="Report", actor="rpc")
+        webhook_secret = await service.webhook_secret(job.id)
+        assert webhook_secret != task_secret
+        assert store.entry(WEBHOOK_SECRETS, job.id) is None
+    finally:
+        await service.aclose()
+
+    reopened, _ = make_service(tmp_path)
+    reopened.set_webhook_secrets(secret_store(tmp_path))
+    try:
+        assert reopened.get_job(job.id).schedule_type == "webhook"
+        assert await reopened.webhook_secret(job.id) == webhook_secret
+    finally:
+        await reopened.aclose()

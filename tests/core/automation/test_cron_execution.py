@@ -1218,11 +1218,15 @@ async def test_job_paused_during_the_fire_save_does_not_fire(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("current_format_data_directory")
-async def test_same_session_survives_restart_and_replaces_a_deleted_generation(tmp_path):
+async def test_same_session_survives_restart_and_replaces_a_deleted_generation(
+    tmp_path, monkeypatch
+):
     from core.sessions import ChatSessionManager, SessionAddress
 
     sessions = ChatSessionManager(tmp_path)
     service, trigger = make_service(tmp_path, sessions=sessions)
+    chats = FakeChats()
+    service.set_chat_delivery(chats)
     requested = []
 
     async def admit(agent, prompt, target, **options):
@@ -1245,10 +1249,30 @@ async def test_same_session_survives_restart_and_replaces_a_deleted_generation(t
         schedule_type="interval",
         interval_seconds=60,
         session_rule="same",
+        delivery=_CHAT,
     )
+    write_jobs = service._write_jobs
+    binding_failed = False
+
+    def fail_first_binding_save(rows):
+        nonlocal binding_failed
+        if not binding_failed and rows[0].get("same_session_id") == "created-1":
+            binding_failed = True
+            raise CronStorageError("test Session binding write failure")
+        return write_jobs(rows)
+
     try:
         trigger.trigger_run.side_effect = admit
-        assert (await service._execution._trigger_job_run(job)).succeeded
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "_write_jobs", fail_first_binding_save)
+            assert (await service._execution._trigger_job_run(job)).succeeded
+        assert binding_failed
+        updated = service.get_job(job.id)
+        assert updated.last_outcome == "success"
+        assert updated.consecutive_failures == 0
+        assert updated.last_result is not None and updated.last_result.text == "done"
+        await service._notifications.flush()
+        assert chats.sent == [("tg-main", "done", "chat-42", "7")]
         await service.aclose()
         service, trigger = make_service(tmp_path, sessions=sessions)
         trigger.trigger_run.side_effect = admit

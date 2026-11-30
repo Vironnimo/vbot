@@ -289,7 +289,8 @@ async def _handle_terminal(
             retryable=False,
         )
     except TerminalInputAttachmentChangedError as error:
-        return tool_failure("terminal_not_owned", str(error), retryable=False)
+        code = "terminal_input_unconfirmed" if error.characters_sent else "terminal_not_owned"
+        return tool_failure(code, str(error), retryable=False)
     except TerminalNotOwnedError:
         return tool_failure(
             "terminal_not_owned",
@@ -949,7 +950,7 @@ async def _handle_input(
     if scope is None and checked is None:
         # An unrestricted unfollowable key intentionally forgets the tracked line.
         prepared_prompt = prompt_identity()
-    if context.permissions.restricted and expected_revision is None:
+    if context.permissions.restricted and checked is not None and expected_revision is None:
         expected_revision = info.screen_revision
     await context.revalidate_permissions()
     await context.commit_prepared_secrets()

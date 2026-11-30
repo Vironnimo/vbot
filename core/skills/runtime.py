@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from core.agents import AgentStore, app_chat_profile
@@ -19,6 +20,7 @@ from core.projects import (
     ProjectStore,
     effective_project_allowed_skills,
 )
+from core.projects._ssh_repository import ssh_source_resolution
 from core.skills._global_scanning import (
     _AGENTS_DIRNAME,
     _SKILLS_DIRNAME,
@@ -57,6 +59,8 @@ from core.storage import StorageManager
 from core.utils.log_conditions import LoggedConditions
 from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 
+_SSH_REQUIREMENTS_RETRY_SECONDS = 15.0
+
 
 @dataclass(frozen=True)
 class _ProjectSkillBundle:
@@ -65,6 +69,7 @@ class _ProjectSkillBundle:
     # The Project record the bundle was built from, Sources included.
     project: Project
     ssh_requirements: SshRequirements = UNCHECKED
+    retry_ssh_after: float | None = None
 
     def matches_configuration(self, project: Project) -> bool:
         """Whether the current record still resolves the same Skill roots and grants.
@@ -91,6 +96,7 @@ class _ProjectSkillBundle:
         return (
             self.project == other.project
             and self.names == other.names
+            and self.retry_ssh_after == other.retry_ssh_after
             and self.registry.same_catalog(other.registry)
         )
 
@@ -534,6 +540,7 @@ class SkillRuntime:
                 protection[name] = reason
         return protection
 
+    @ssh_source_resolution()
     def skills_for(
         self, project_id: str | None, identity_agent_id: str | None = None
     ) -> SkillRegistry:
@@ -616,6 +623,7 @@ class SkillRuntime:
             registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
         return registry.list_all()
 
+    @ssh_source_resolution()
     def project_context_skills(self, project_id: str) -> list[SkillMetadata]:
         """Return the complete effective Skill set carried by Project Context.
 
@@ -1132,18 +1140,30 @@ class SkillRuntime:
     def _project_skill_bundle(self, project_id: str) -> _ProjectSkillBundle:
         while True:
             project = self._projects.get(project_id)
+            checked_project = None
             with self._cache_lock:
                 cached = self._project_skills.get(project_id)
-                if cached is not None and cached.matches_configuration(project):
-                    return cached
                 if cached is not None:
-                    self.invalidate_project_skills(project_id)
+                    if cached.matches_configuration(project):
+                        if cached.retry_ssh_after is None or monotonic() < cached.retry_ssh_after:
+                            return cached
+                        # Re-probe the matching Skill inputs, not the SSH repository.
+                        checked_project = replace(
+                            project, source_snapshot=cached.project.source_snapshot
+                        )
+                    else:
+                        self.invalidate_project_skills(project_id)
                 generation = self._cache_generation
-            bundle = self._build_project_skill_bundle(project_id)
+            bundle = self._build_project_skill_bundle(project_id, project=checked_project)
             if not bundle.matches_configuration(self._projects.get(project_id)):
                 continue
             with self._cache_lock:
                 if generation == self._cache_generation:
+                    if checked_project is not None:
+                        self._cache_generation += 1
+                        self._project_skills[project_id] = bundle
+                        self._drop_agent_skills(lambda key: key[0] == project_id)
+                        return bundle
                     return self._project_skills.setdefault(project_id, bundle)
 
     def _build_project_skill_bundle(
@@ -1175,6 +1195,7 @@ class SkillRuntime:
         # A Project's own Skills are turned off by the Project itself
         # (``skills_project_disabled``), never by the Skill Policy.
         facts = UNCHECKED
+        retry_ssh_after = None
         if project.ssh_directory is not None:
             if probe_ssh:
                 # Include same-named and disabled packages for the human manager,
@@ -1186,7 +1207,11 @@ class SkillRuntime:
                         root, scan=scan, environment=environment
                     ).list_all()
                 )
-                facts = probe_requirements(project.ssh_directory, packages)
+                result = probe_requirements(project.ssh_directory, packages)
+                if result is None:
+                    retry_ssh_after = monotonic() + _SSH_REQUIREMENTS_RETRY_SECONDS
+                else:
+                    facts = result
             else:
                 with self._cache_lock:
                     cached = self._project_skills.get(project_id)
@@ -1196,7 +1221,11 @@ class SkillRuntime:
             self._inventory.remember_catalog(project, registry)
         names = scan_project_skill_names(project.skill_roots, environment, scan=scan)
         return _ProjectSkillBundle(
-            registry=registry, names=names, project=project, ssh_requirements=facts
+            registry=registry,
+            names=names,
+            project=project,
+            ssh_requirements=facts,
+            retry_ssh_after=retry_ssh_after,
         )
 
 

@@ -106,11 +106,10 @@ async def identity_agent_references(
 ) -> tuple[str, ...]:
     """Name references outside the Agent store that would follow an id's rename.
 
-    This is the selection a rename retargets, labelled ``channel:<id>``,
-    ``cron:<id>`` and ``bootstrap:<id>`` and sorted: Channels that answer as the
-    Identity Agent and its non-terminal identity Cron and Bootstrap jobs, Secret
-    grants, Task inputs and stored Skill Policy entries. Runs on the Event Loop
-    that owns the jobs; Channel configs and Skill Policy are read off it.
+    This is the selection a rename retargets, sorted: Channels that answer as
+    the Identity Agent (``channel:<id>``), its non-terminal identity Automations
+    (``automation:<id>``), Secret grants and stored Skill Policy entries. Runs on
+    the Event Loop that owns the jobs; Channel configs and Skill Policy are read off it.
     """
     references = [
         f"channel:{channel.id}"

@@ -332,14 +332,17 @@ class TerminalManager:
 
     def stop(self) -> None:
         """Synchronously stop every child and close the manager's renderer."""
-        self._stop_sessions()
-        if self._pending_spawns:
-            # A synchronous stop on the owning loop cannot wait on a native launch.
-            # Finish shutdown when those admitted launches return to that loop.
-            task = next(iter(self._pending_spawns)).get_loop().create_task(self.aclose())
-            task.add_done_callback(lambda done: _log_task_failure(done, "Terminal shutdown failed"))
-        elif self._owns_render_host:
-            self._render_host.close()
+        try:
+            self._stop_sessions()
+        finally:
+            if self._pending_spawns:
+                # The owning loop must drain native launches before closing the renderer.
+                task = next(iter(self._pending_spawns)).get_loop().create_task(self.aclose())
+                task.add_done_callback(
+                    lambda done: _log_task_failure(done, "Terminal shutdown failed")
+                )
+            elif self._owns_render_host:
+                self._render_host.close()
 
     def _begin_shutdown(self) -> None:
         self._closed = True
@@ -361,15 +364,23 @@ class TerminalManager:
 
     async def aclose(self) -> None:
         """Stop all children, await their tasks, then release the renderer."""
+        await settle_before_cancelling(self._aclose())
+
+    async def _aclose(self) -> None:
+        try:
+            await self._shutdown_sessions()
+        finally:
+            if self._owns_render_host:
+                await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
+
+    async def _shutdown_sessions(self) -> None:
         sweeper = self._sweeper_task
         self._begin_shutdown()
         if self._pending_spawns:
-            await settle_before_cancelling(
-                asyncio.gather(*self._pending_spawns, return_exceptions=True)
-            )
+            await asyncio.gather(*self._pending_spawns, return_exceptions=True)
         sessions = tuple(self._sessions.values())
-        results = await settle_before_cancelling(
-            asyncio.gather(*(session.shutdown() for session in sessions), return_exceptions=True)
+        results = await asyncio.gather(
+            *(session.shutdown() for session in sessions), return_exceptions=True
         )
         failures = [
             session.terminal_id
@@ -387,8 +398,6 @@ class TerminalManager:
             raise TerminalManagerError(
                 "Could not terminate terminal process trees: " + ", ".join(failures)
             )
-        if self._owns_render_host:
-            await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
 
     # Starting terminals
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -94,6 +96,42 @@ def test_a_provisioned_key_file_is_adopted_or_created_where_it_is_named(
     assert not third.path.exists()
 
 
+def test_missing_home_leaves_known_key_locations_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = data_directory(tmp_path)
+    xdg = tmp_path / "xdg"
+    configured = {"XDG_CONFIG_HOME": str(xdg)}
+    original = _store(data_dir, configured)
+    original.set_entry(CREDENTIALS, "EXAMPLE", "value")
+    old_key = Path(str(original.status().key_location))
+    legacy = xdg / "vbot" / "keys"
+    legacy.mkdir(parents=True)
+    old_key.replace(legacy / old_key.name)
+    empty_dir = data_directory(tmp_path, "empty")
+
+    def missing_home() -> Path:
+        raise RuntimeError("could not determine home directory")
+
+    monkeypatch.setattr(Path, "home", staticmethod(missing_home))
+    unavailable = _store(data_dir, {})
+    status = unavailable.status()
+    assert status.state == "unavailable"
+    assert status.key_location is None and status.new_key_location is None
+    assert status.key_locations == ()
+    assert KeyFileProtection(environ={}).key_paths() == ()
+
+    restored = _store(data_dir, configured)
+    assert restored.entry(CREDENTIALS, "EXAMPLE") == "value"
+    assert restored.status().new_key_location is None
+    assert KeyFileProtection(environ=configured).key_paths() == (legacy,)
+    fresh = _store(empty_dir, configured)
+    with pytest.raises(SecretStoreError):
+        fresh.set_entry(CREDENTIALS, "EXAMPLE", "value")
+    assert not fresh.path.exists()
+    assert list(legacy.iterdir()) == [legacy / old_key.name]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows DPAPI")
 def test_dpapi_wraps_the_key_inside_the_store_for_this_account(tmp_path: Path) -> None:
     data_dir = data_directory(tmp_path)
@@ -112,3 +150,26 @@ def test_dpapi_wraps_the_key_inside_the_store_for_this_account(tmp_path: Path) -
     # The wrapped key is bound to its store: under another store id it does not open.
     with pytest.raises(KeyUnavailableError, match="could not unwrap"):
         DpapiKeyProtection().load("another-store", document["key"]["id"], document["key"])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DPAPI")
+def test_document_backed_store_caches_backend_unavailability_until_document_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = data_directory(tmp_path)
+    writer = SecretStore(data_dir)
+    writer.set_entry(CREDENTIALS, "EXAMPLE", "value")
+    old = time.time() - 60
+    os.utime(writer.path, (old, old))
+    with monkeypatch.context() as broken:
+
+        def unavailable_backend() -> None:
+            raise ImportError
+
+        broken.setattr("core.secrets.store.encryption_backend", unavailable_backend)
+        reader = SecretStore(data_dir)
+        assert reader.status().state == "unavailable"
+
+    assert reader.entries(CREDENTIALS) == {}
+    writer.set_entry(CREDENTIALS, "EXAMPLE", "new value")
+    assert reader.entry(CREDENTIALS, "EXAMPLE") == "new value"

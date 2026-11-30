@@ -402,6 +402,47 @@ async def test_an_attachment_cannot_keep_a_terminal_outside_the_sessions_current
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_guard", [False, True])
+async def test_a_non_shell_program_checks_a_screen_revision_only_when_requested(
+    manager: tuple[TerminalManager, AdapterFactory], work: Path, explicit_guard: bool
+) -> None:
+    terminal_manager, factory = manager
+    boundary = restricted(work)
+    terminal = _Terminal(manager, work, FakeAnalyzer(plan("fake-tui")), boundary)
+    started = await terminal({"action": "start", "command": "fake-tui"})
+    terminal_id = started["data"]["terminal_id"]
+    before = terminal_manager.terminal(terminal_id, _OWNER).screen_revision
+    context = make_context(work, permissions=boundary)
+    assert terminal_manager.terminal(terminal_id, _OWNER).shell is None
+    adapter = factory.adapters[0]
+    rendered = False
+
+    async def refresh(_force: bool) -> tuple[PermissionBoundary, dict[str, Any]]:
+        nonlocal rendered
+        if not rendered:
+            rendered = True
+            adapter.emit("PROGRESS")
+            await eventually(
+                lambda: terminal_manager.terminal(terminal_id, _OWNER).screen_revision > before
+            )
+        return boundary, context.execution
+
+    arguments: JsonObject = {"action": "input", "terminal_id": terminal_id, "text": "q"}
+    if explicit_guard:
+        arguments["expected_screen_revision"] = before
+    context = replace(context, approval_refresh_hook=refresh)
+    result = await call(terminal_manager, context, arguments, command_checker=terminal.checker)
+
+    assert rendered
+    if explicit_guard:
+        assert result["error"]["code"] == "stale_screen"
+        assert adapter.writes == []
+    else:
+        assert result["ok"]
+        assert adapter.writes == ["q"]
+
+
+@pytest.mark.asyncio
 async def test_a_wait_rechecks_scope_before_returning_output(
     manager: tuple[TerminalManager, AdapterFactory], work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

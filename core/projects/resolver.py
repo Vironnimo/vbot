@@ -76,7 +76,11 @@ from core.projects._session_resolution import (
     TEAM_WORKING_PROJECT_MESSAGE,
     SessionResolution,
 )
-from core.projects._ssh_repository import require_source_access, with_source_access
+from core.projects._ssh_repository import (
+    require_source_access,
+    ssh_source_resolution,
+    with_source_access,
+)
 from core.projects._team_resolution import TeamResolution, _profile_skill_allowed
 from core.projects._temporary_resolution import TemporaryResolution
 from core.projects.projects import ProjectError, ProjectNotFoundError
@@ -806,6 +810,7 @@ class AgentResolver:
             return self.permission_rules_for_profile(profile)
         return _override_permission_rules(project, agent_id)
 
+    @ssh_source_resolution()
     def _resolve_config_agent(
         self,
         project: Project,

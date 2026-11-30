@@ -734,7 +734,10 @@ class SecretStore:
             encryption_backend()
         except ImportError, OSError:
             return _View(
-                "unavailable", reason="the cryptography library cannot be loaded", document=document
+                "unavailable",
+                stamp=stamp,
+                reason="the cryptography library cannot be loaded",
+                document=document,
             )
         try:
             key = self._open_key(protection, document["store_id"], key_record)
