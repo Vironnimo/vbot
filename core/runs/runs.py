@@ -117,6 +117,15 @@ class RunPersistence(Protocol):
         """
         ...
 
+    async def record_approval_wait(
+        self, run: Run, request_id: str, wait: JsonObject | None
+    ) -> None:
+        """Note that *run* waits for approval request *request_id* (*wait* summarizes it).
+
+        ``None`` ends that wait. A restart reports the wait as unanswered.
+        """
+        ...
+
 
 @dataclass(eq=False)
 class _AdmissionPreparation:
@@ -189,7 +198,9 @@ class ChatRunManager:
             raise ValueError("waiting_work_limit must be positive")
         from core.runs._approvals import RunApprovals
 
-        self._approvals = RunApprovals()
+        self._approvals = RunApprovals(
+            persistence.record_approval_wait if persistence is not None else None
+        )
         self._lock = asyncio.Lock()
         self._active_by_session: dict[SessionAddress, Run] = {}
         self._queues: dict[SessionAddress, deque[QueuedRunItem]] = {}
@@ -224,6 +235,14 @@ class ChatRunManager:
         self, callback: Callable[[JsonObject], None]
     ) -> Callable[[], None]:
         return self._approvals.subscribe(callback)
+
+    def add_unanswered_approvals(self, requests: Sequence[JsonObject]) -> None:
+        """Report the requests a restart dropped unanswered (``recover_interrupted_runs``)."""
+        self._approvals.add_unanswered(requests)
+
+    def forget_unanswered_approval(self, run_id: str) -> None:
+        """Stop reporting the dropped request of *run_id* once the user read that Run."""
+        self._approvals.forget_unanswered(run_id)
 
     def resolve_approval(self, request_id: str, decision: str) -> bool:
         if decision not in ("allow", "reject"):

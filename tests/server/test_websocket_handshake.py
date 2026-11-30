@@ -77,7 +77,7 @@ def test_websocket_handshake_sends_connection_ready_frame_with_no_pre_connect_re
         "last_sequence": 4,
         "replay_status": "fresh",
         "active_runs": [],
-        "permissions_approvals": {"revision": 0, "requests": []},
+        "permissions_approvals": {"revision": 0, "requests": [], "unanswered": []},
         "provider_usage": [],
         "queues": [],
         "session_activity": [],

@@ -281,13 +281,16 @@ def _unregister_session_title_bridge(state: Any) -> None:
 
 def _register_session_completion_read_bridge(state: Any) -> Any:
     # The tray uses each acknowledged Run id to suppress or dismiss its toast.
-    return state.runtime.chat_sessions.add_completion_read_callback(
-        lambda address, run_id: publish_session_changed(
-            state,
-            address,
-            read_run_id=run_id,
-        )
-    )
+    # A read Run's approval request that a restart dropped has been seen, too;
+    # reads can commit on a database worker, and the Run manager lives on the loop.
+    loop = asyncio.get_running_loop()
+    runs = _app_chat_runs(state)
+
+    def read(address: Any, run_id: str) -> None:
+        publish_session_changed(state, address, read_run_id=run_id)
+        loop.call_soon_threadsafe(runs.forget_unanswered_approval, run_id)
+
+    return state.runtime.chat_sessions.add_completion_read_callback(read)
 
 
 def _unregister_session_completion_read_bridge(state: Any) -> None:

@@ -16,6 +16,34 @@ from core.utils.ids import new_id
 
 _LOGGER = logging.getLogger("vbot.runs")
 
+#: Notes durably that a Run waits for a request (its summary) or that the wait ended (None).
+WaitRecorder = Callable[[Run, str, dict[str, Any] | None], Awaitable[None]]
+_WAIT_REQUIREMENTS = 5
+_WAIT_TEXT_MAX = 300
+
+
+def _wait_summary(request: dict[str, Any]) -> dict[str, Any]:
+    """What a restart must still be able to say about a request nobody answered."""
+
+    def short(value: object) -> object:
+        return value[:_WAIT_TEXT_MAX] if isinstance(value, str) else value
+
+    requirements = [
+        {
+            key: short(item[key])
+            for key in ("kind", "access", "shown", "target", "subtree")
+            if key in item
+        }
+        for item in request.get("requirements") or ()
+        if isinstance(item, dict)
+    ][:_WAIT_REQUIREMENTS]
+    return {
+        "tool_call_id": request.get("tool_call_id"),
+        "tool_name": request.get("tool_name"),
+        "requirements": requirements,
+        "ancestors": request.get("ancestors") or [],
+    }
+
 
 def _rejection_covers(rejected: str, requested: str) -> bool:
     """Compare access identities; a declined read also excludes changes below its scope."""
@@ -87,7 +115,11 @@ class _Pending:
 class RunApprovals:
     """Own live waiters, their Run-local rejections and the accessor projection."""
 
-    def __init__(self) -> None:
+    def __init__(self, record_wait: WaitRecorder | None = None) -> None:
+        self._record_wait = record_wait
+        self._wait_ends: set[asyncio.Task[bool]] = set()
+        # Requests the previous process dropped at its restart, until their Run is read.
+        self._unanswered: dict[str, dict[str, Any]] = {}
         self._pending: dict[str, _Pending] = {}
         self._rejected: dict[str, set[str]] = {}
         self._revision = 0
@@ -98,7 +130,23 @@ class RunApprovals:
         return {
             "revision": self._revision,
             "requests": copy.deepcopy([p.request for p in self._pending.values()]),
+            "unanswered": copy.deepcopy(list(self._unanswered.values())),
         }
+
+    def add_unanswered(self, requests: Sequence[dict[str, Any]]) -> None:
+        """Report requests a restart dropped unanswered until their Run is read."""
+        for request in requests:
+            self._unanswered[str(request["id"])] = copy.deepcopy(request)
+        if requests:
+            self._changed()
+
+    def forget_unanswered(self, run_id: str) -> None:
+        """The user read the interrupted Run: its dropped request was seen."""
+        dropped = [key for key, row in self._unanswered.items() if row.get("run_id") == run_id]
+        for key in dropped:
+            del self._unanswered[key]
+        if dropped:
+            self._changed()
 
     def subscribe(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         self._callbacks.append(callback)
@@ -160,7 +208,9 @@ class RunApprovals:
         self._pending[request_id] = pending
         run.set_approval_pending(request_id, future)
         self._changed()
+        noted = False
         try:
+            noted = await self._note_wait(run, request_id, _wait_summary(request))
             answer = await future
             if (
                 _is_rejected(rejected, keys)
@@ -173,6 +223,26 @@ class RunApprovals:
             run.set_approval_pending(request_id, None)
             if self._pending.pop(request_id, None) is not None:
                 self._changed()
+            if noted:
+                # Never awaited: the call may be cancelled, and the end names its request.
+                task = asyncio.get_running_loop().create_task(
+                    self._note_wait(run, request_id, None)
+                )
+                self._wait_ends.add(task)
+                task.add_done_callback(self._wait_ends.discard)
+
+    async def _note_wait(self, run: Run, request_id: str, wait: dict[str, Any] | None) -> bool:
+        """Record the wait so a restart can report it; a failed note costs only that report."""
+        if self._record_wait is None:
+            return False
+        try:
+            await self._record_wait(run, request_id, wait)
+        except Exception:
+            _LOGGER.warning(
+                "Approval wait not recorded (request=%s run=%s)", request_id, run.id, exc_info=True
+            )
+            return wait is not None
+        return True
 
     async def _check_rules(self, pending: _Pending) -> None:
         if pending.recheck is None or pending.deciding or pending.future.done():

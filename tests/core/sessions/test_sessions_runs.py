@@ -337,6 +337,48 @@ async def test_run_admission_requires_the_expected_live_generation(manager, sess
 
 
 @pytest.mark.asyncio
+async def test_restart_reports_and_keeps_the_approval_a_run_waited_for(manager):
+    wait = {
+        "tool_call_id": "call",
+        "tool_name": "bash",
+        "requirements": [{"kind": "command", "access": "command", "shown": "git push"}],
+        "ancestors": [],
+    }
+    runs = {}
+    for run_id in ("waiting", "answered", "finished"):
+        session = manager.create("coder")
+        session.start_run(run_id)
+        runs[run_id] = (session, Run(run_id=run_id, agent_id="coder", session_id=session.id))
+        await manager.record_approval_wait(runs[run_id][1], f"approval_{run_id}", wait)
+    # An answered request ends its wait; a late end of an older request does not.
+    await manager.record_approval_wait(runs["waiting"][1], "approval_older", None)
+    await manager.record_approval_wait(runs["answered"][1], "approval_answered", None)
+    session, run = runs["finished"]
+    complete_run(session.for_run(run.id), _summary(run.id))
+
+    [unanswered] = manager.recover_interrupted_runs()
+
+    session = runs["waiting"][0]
+    assert unanswered == {
+        **wait,
+        "request_id": "approval_waiting",
+        "id": "approval_waiting",
+        "run_id": "waiting",
+        "project_id": None,
+        "agent_id": "coder",
+        "session_id": session.id,
+    }
+    summary = session.find_run_summary(run_id="waiting")
+    assert summary.completion_reason == "process_restart"
+    assert summary.unanswered_approval == {
+        "tool_name": "bash",
+        "requirements": wait["requirements"],
+    }
+    assert runs["answered"][0].find_run_summary(run_id="answered").unanswered_approval is None
+    assert runs["finished"][0].find_run_summary(run_id="finished").unanswered_approval is None
+
+
+@pytest.mark.asyncio
 async def test_restart_settles_run_streamed_output_and_unfinished_calls_once(
     manager, caplog: pytest.LogCaptureFixture
 ):

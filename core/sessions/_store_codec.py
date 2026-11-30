@@ -809,6 +809,12 @@ class EntryBatch:
             data["iteration_count"] = run["iteration_count"]
         if run["completion_reason"] and run["status"] in {"cancelled", "interrupted"}:
             data["completion_reason"] = run["completion_reason"]
+        if run["status"] == "interrupted" and (
+            wait := _store_values.approval_wait(run["approval_wait_json"])
+        ):
+            data["unanswered_approval"] = {
+                key: wait[key] for key in ("tool_name", "requirements") if key in wait
+            }
         timing = _timing_value(
             run["timing_started_at"],
             run["completed_at"],
@@ -912,7 +918,7 @@ _CHECKPOINT_COLUMNS = (
 _RUN_SUMMARY_COLUMNS = (
     "end_entry_key, run_key, run_id, work_id, status, completion_reason, iteration_count, "
     "timing_started_at, completed_at, duration_ms, timing_extra_json, changed_files, "
-    "lines_added, lines_removed, change_stats_extra_json"
+    "lines_added, lines_removed, change_stats_extra_json, approval_wait_json"
 )
 
 

@@ -381,6 +381,8 @@ class RecoveredRun:
     run_kind: str
     started_at: str
     iteration_count: int
+    #: The approval request the Run waited for when the process stopped.
+    unanswered_approval: JsonObject | None = None
 
 
 @dataclass(frozen=True)

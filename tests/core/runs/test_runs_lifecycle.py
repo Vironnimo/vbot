@@ -330,6 +330,11 @@ class _BlockingAdmission:
         self.admitted: list[str] = []
         self.finished: list[str] = []
 
+    async def record_approval_wait(
+        self, run: Run, request_id: str, wait: dict[str, Any] | None
+    ) -> None:
+        return None
+
     async def start_run(self, run: Run) -> None:
         await self.release.wait()
         if self.failure is not None:
@@ -461,6 +466,11 @@ class _RecordingCompletion:
 
     def __init__(self) -> None:
         self.completions: list[tuple[str, bool]] = []
+
+    async def record_approval_wait(
+        self, run: Run, request_id: str, wait: dict[str, Any] | None
+    ) -> None:
+        return None
 
     async def start_run(self, run: Run) -> None:
         del run

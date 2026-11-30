@@ -888,3 +888,14 @@ def subagent_reply_target(state: sqlite3.Row) -> str | None:
         return None
     metadata = _json_from_payload(str(state["metadata_json"]), "session metadata")
     return "user" if metadata.get("subagent_reply_target") == "user" else "parent"
+
+
+def approval_wait(value: object) -> JsonObject | None:
+    """Decode a stored approval wait; an unreadable one is no reason to fail a read."""
+    if value is None:
+        return None
+    try:
+        wait = json.loads(str(value))
+    except ValueError:
+        return None
+    return wait if isinstance(wait, dict) else None
