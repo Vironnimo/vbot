@@ -14,18 +14,22 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast, override
+from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
 
 import core.subagents.forwarding as forwarding_module
 import core.subagents.subagents as subagents_module
+from core.agents.agents import AgentStore
 from core.chat import ChatMessage
 from core.chat.commands import CommandDispatcher
 from core.chat.messages import ToolCall
 from core.database import DatabaseUnavailableError
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.projects import AgentResolutionError, ResolutionProjectNotFoundError
+from core.projects.resolver import AgentResolver, ModelConfigurationChecker
+from core.projects.store import ProjectStore
 from core.runs import (
     Run,
     RunAdmission,
@@ -579,6 +583,71 @@ async def test_a_restricted_parent_bounds_every_run_of_its_subagent_session(
         joined,
     )
     assert len(joined.layers) == 2
+
+
+@pytest.mark.parametrize(
+    ("profile", "target", "expected_profile"),
+    [
+        ("full_access", "parent", "full_access"),
+        ("full_access", "worker", "restricted"),
+        ("Reviewer", "parent", "Reviewer"),
+        (None, "parent", None),
+    ],
+    ids=["same-agent", "other-agent", "named-profile", "inline-rules"],
+)
+async def test_only_self_delegation_inherits_the_sessions_access_choice(
+    harness: SubAgentHarness,
+    tmp_path: Path,
+    profile: str | None,
+    target: str,
+    expected_profile: str | None,
+) -> None:
+    agents = AgentStore(tmp_path, sessions=harness.sessions)
+    for agent_id in ("parent", "worker"):
+        agents.create(agent_id, model="fixture/model", permission_profile="restricted")
+    resolver = AgentResolver(
+        agents,
+        ProjectStore(tmp_path, sessions=harness.sessions),
+        Mock(spec=ModelConfigurationChecker),
+        dict,
+        sessions=harness.sessions,
+        permission_profiles=lambda: {"Reviewer": {"write": "scratch"}},
+    )
+    harness.runtime.agents = agents
+    harness.runtime.agent_resolver = resolver
+    resolver.set_session_permission_rules(
+        harness.parent, {"write": "scratch"} if profile is None else None, profile=profile
+    )
+    resolver.change_session_permission_grants(
+        harness.parent, add=["Read(notes)"], read_folder=tmp_path.as_posix()
+    )
+    parent = await resolver.resolve_agent_async(
+        None, "parent", session_id=harness.parent.session_id
+    )
+    boundary = PermissionBoundary.build(
+        parent.permission_rules,
+        BoundaryContext(workdir=tmp_path, home=tmp_path, data_dir=tmp_path / "data"),
+    )
+    result = await harness.call(
+        {"agent_id": target, "description": "Review", "content": "review"},
+        agent_model=parent.model,
+        permissions=boundary,
+    )
+    assert result["ok"], result
+    child = harness.subagent_session(result["data"]["id"])
+    stored = await resolver.session_overrides_async(child)
+    assert stored.permission_profile == expected_profile
+    assert stored.ceiling() == boundary.ceiling(source="parent")
+    assert not stored.permission_grants and not stored.read_folders
+
+    resolved = await resolver.resolve_agent_async(None, target, session_id=child.session_id)
+    rules = resolved.permission_rules
+    if expected_profile == "full_access":
+        assert rules is None or not rules.restricts
+    else:
+        assert rules is not None and rules.restricts
+        if target == "parent":
+            assert rules.write == "scratch" and not rules.allow
 
 
 async def test_a_subagent_inherits_computers_and_later_sends_can_only_narrow_them(
