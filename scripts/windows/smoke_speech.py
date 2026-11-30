@@ -49,11 +49,11 @@ async def _diagnose_verification(setup: LocalSpeechSetup, label: str) -> None:
 
 
 async def _install(setup: LocalSpeechSetup, label: str) -> None:
-    setup.install()
     try:
-        while setup.status()["state"] == "installing":
+        status = await setup.install()
+        while status["state"] == "installing":
             await asyncio.sleep(0.25)
-        status = setup.status()
+            status = await setup.read_status()
         if status["state"] != "ready" or not setup.available():
             if status["phase"] == "verifying":
                 await _diagnose_verification(setup, label)
