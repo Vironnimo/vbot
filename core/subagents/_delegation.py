@@ -348,8 +348,8 @@ async def _validate_target_agent(
     *,
     model: str | None = None,
     temporary_parent_binding: TemporarySessionBinding | None = None,
-    caller: ToolContext | None = None,
-    overrides: dict[str, Any] | None = None,
+    caller: ToolContext,
+    overrides: dict[str, Any],
 ) -> JsonObject | None:
     """Validate that the target resolves under its addressed Project and can run.
 
@@ -358,15 +358,16 @@ async def _validate_target_agent(
     cannot run reports ``agent_unavailable`` with the resolver's reason, and a
     requested *model* that cannot run reports ``invalid_arguments``.
     """
-    allow_ssh = (
-        caller.ssh_directory or False if caller and not caller.permissions.restricted else False
-    )
+    allow_ssh = (caller.ssh_directory or False) if not caller.permissions.restricted else False
     try:
-        own_agent = (
-            caller is not None
-            and caller.agent_id == target_agent_id
-            and caller.project_id == project_id
-        )
+        own_agent = caller.agent_id == target_agent_id and caller.project_id == project_id
+        if own_agent and caller.agent_model:
+            overrides.setdefault("model", caller.agent_model)
+            if "thinking_effort" not in overrides:
+                if caller.agent_thinking_effort:
+                    overrides["thinking_effort"] = caller.agent_thinking_effort
+                else:
+                    overrides["thinking_effort_default"] = True
         if temporary_parent_binding is not None:
             target = await runtime.agent_resolver.resolve_temporary_agent_async(
                 temporary_parent_binding.address,
@@ -374,31 +375,21 @@ async def _validate_target_agent(
                 session=temporary_parent_binding.address,
             )
         elif own_agent:
-            assert caller is not None
-            if caller.agent_model:
-                inherited = AgentOverrides(
-                    model=caller.agent_model,
-                    thinking_effort=caller.agent_thinking_effort or None,
-                    thinking_effort_default=not caller.agent_thinking_effort,
-                )
-            else:
-                inherited = await runtime.agent_resolver.session_overrides_async(_caller(caller))
-            source = {**inherited.as_dict(), **(overrides or {})}
-            if overrides and "thinking_effort" in overrides:
-                source.pop("thinking_effort_default", None)
+            parent_settings = await runtime.agent_resolver.session_overrides_async(_caller(caller))
+            # Only the access choice travels. Grants belong to the Session that received them.
+            if parent_settings.permission_profile is not None:
+                overrides["permission_profile"] = parent_settings.permission_profile
+            elif parent_settings.permission_rules is not None:
+                overrides["permission_rules"] = dict(parent_settings.permission_rules)
+            fallback = {} if caller.agent_model else parent_settings.as_dict()
             target = await runtime.agent_resolver.resolve_agent_async(
                 project_id,
                 target_agent_id,
-                new_session_overrides=AgentOverrides.from_stored(source),
+                new_session_overrides=AgentOverrides.from_stored(fallback | overrides),
                 allow_ssh=allow_ssh,
             )
         else:
-            if (
-                model is None
-                and project_id is not None
-                and caller is not None
-                and overrides is not None
-            ):
+            if model is None and project_id is not None:
                 caller_model = caller.agent_model
                 if not caller_model:
                     parent_address = _caller(caller)
@@ -433,7 +424,7 @@ async def _validate_target_agent(
                 )
         if is_builtin_agent(target):
             raise ResolutionAgentNotFoundError(f"Agent not found: {target_agent_id}")
-        if caller is not None and caller.ssh_directory is not None:
+        if caller.ssh_directory is not None:
             from core.chat._run_permissions import require_ssh_prompt_access
             from core.chat.errors import ChatError
 
@@ -449,16 +440,8 @@ async def _validate_target_agent(
                 )
         if model is not None:
             await runtime.agent_resolver.require_model_configured_async(model)
-        if overrides is not None:
-            if own_agent and caller is not None and caller.agent_model:
-                overrides.setdefault("model", caller.agent_model)
-                if "thinking_effort" not in overrides:
-                    if caller.agent_thinking_effort:
-                        overrides["thinking_effort"] = caller.agent_thinking_effort
-                    else:
-                        overrides["thinking_effort_default"] = True
-            captured = AgentOverrides.from_stored(overrides).capture(target).capture_access(target)
-            overrides.update(captured.session_metadata().get("agent_overrides", {}))
+        captured = AgentOverrides.from_stored(overrides).capture(target).capture_access(target)
+        overrides.update(captured.session_metadata().get("agent_overrides", {}))
     except ResolutionProjectNotFoundError as error:
         return tool_failure("project_not_found", str(error))
     except ResolutionAgentNotFoundError as error:
