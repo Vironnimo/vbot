@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from core.providers._messages_wire import has_explicit_cache_control, mark_recent_cache_turns
 from core.providers._openrouter_constants import (
     _REASONING_TRAILING_NEWLINES_STATE_KEY,
     MAX_REASONING_PARAGRAPH_NEWLINES,
@@ -175,74 +176,43 @@ def _collapse_reasoning_delta_texts(
 
 
 def _apply_openrouter_prompt_caching(payload: dict[str, Any]) -> None:
-    """Place ``cache_control`` breakpoints on the OpenAI-wire message array.
-
-    Envelope layout (marker inside a content part): one marker on the last
-    system message (caches tools + system) and up to
-    :data:`OPENROUTER_MAX_HISTORY_CACHE_BREAKPOINTS` rolling markers on the most
-    recent non-system messages, capped at :data:`OPENROUTER_CACHE_BREAKPOINT_LIMIT`.
-    A message whose content cannot carry a marker (empty string, or a pure
-    tool-call assistant turn with ``None`` content) is skipped so a breakpoint is
-    never wasted on a part OpenRouter would ignore.
-    """
-
+    """Keep text block shape stable as the explicit history markers advance."""
     messages = payload.get("messages")
-    if not isinstance(messages, list) or not messages:
+    if not isinstance(messages, list) or has_explicit_cache_control(payload):
         return
-
-    remaining = OPENROUTER_CACHE_BREAKPOINT_LIMIT
-    last_system = _last_index(messages, role="system")
-    if last_system is not None and _mark_openrouter_message(messages[last_system]):
-        remaining -= 1
-
-    history_budget = min(remaining, OPENROUTER_MAX_HISTORY_CACHE_BREAKPOINTS)
-    marked = 0
-    for index in range(len(messages) - 1, -1, -1):
-        if marked >= history_budget:
-            break
-        message = messages[index]
-        if not isinstance(message, dict) or message.get("role") == "system":
+    last_system = None
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
             continue
-        if _mark_openrouter_message(message):
-            marked += 1
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            message = {**message, "content": [{"type": "text", "text": content}]}
+            messages[index] = message
+        if message.get("role") == "system":
+            marked = _marked_text_message(message)
+            if marked is not None:
+                last_system = index, marked
+    limit = OPENROUTER_CACHE_BREAKPOINT_LIMIT
+    if last_system is not None:
+        index, marked = last_system
+        messages[index] = marked
+        limit -= 1
+    mark_recent_cache_turns(
+        messages, min(limit, OPENROUTER_MAX_HISTORY_CACHE_BREAKPOINTS), _marked_text_message
+    )
 
 
-def _last_index(messages: list[Any], *, role: str) -> int | None:
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if isinstance(message, dict) and message.get("role") == role:
-            return index
-    return None
-
-
-def _mark_openrouter_message(message: dict[str, Any]) -> bool:
-    """Add ``cache_control`` to a message's last content part; return whether it did.
-
-    A string content is wrapped into a single ``text`` part to carry the marker;
-    a list content takes the marker on a copy of its last dict part, because the
-    wire message may still share its content list with the caller's history.
-    Empty/`None` content carries nothing (``False``), so the caller moves the
-    breakpoint to an older message.
-    """
-
+def _marked_text_message(message: dict[str, Any]) -> dict[str, Any] | None:
+    """OpenRouter places a message-level marker on its last eligible text part."""
     content = message.get("content")
-    if isinstance(content, str):
-        if not content.strip():
-            return False
-        message["content"] = [
-            {
-                "type": "text",
-                "text": content,
-                "cache_control": dict(OPENROUTER_CACHE_CONTROL_EPHEMERAL),
-            }
-        ]
-        return True
-    if isinstance(content, list):
-        for index in range(len(content) - 1, -1, -1):
-            part = content[index]
-            if isinstance(part, dict):
+    if not isinstance(content, list):
+        return None
+    for index in range(len(content) - 1, -1, -1):
+        part = content[index]
+        if isinstance(part, dict) and part.get("type") == "text":
+            text = part.get("text")
+            if isinstance(text, str) and text.strip():
                 marked = list(content)
                 marked[index] = {**part, "cache_control": dict(OPENROUTER_CACHE_CONTROL_EPHEMERAL)}
-                message["content"] = marked
-                return True
-    return False
+                return {**message, "content": marked}
+    return None

@@ -527,7 +527,7 @@ async def test_tool_result_media_renders_inside_the_tool_result() -> None:
 
 @pytest.mark.parametrize(
     "image_count,width,expected_width,metadata_bytes",
-    [(20, 2001, 2001, 0), (21, 2001, 2000, 0), (1, 8001, 8000, 300_000)],
+    [(20, 3001, 3001, 0), (21, 3000, 3000, 0), (21, 3001, 3000, 0), (1, 8001, 8000, 300_000)],
 )
 @pytest.mark.asyncio
 async def test_images_fit_dimensions_for_the_complete_request(
@@ -595,14 +595,41 @@ async def test_prompt_cache_marks_system_and_three_most_recent_messages() -> Non
 
 
 @pytest.mark.asyncio
-async def test_prompt_cache_marks_a_short_history_without_system() -> None:
-    body = json.loads((await send_request(make_adapter(), _history(2))).content)
+async def test_prompt_cache_groups_results_and_user_context_and_uses_spare_tool_slot() -> None:
+    history = [
+        *_history(2),
+        {"role": "tool", "tool_call_id": "a", "content": "one"},
+        {"role": "tool", "tool_call_id": "b", "content": "two"},
+        {"role": "user", "content": [_text("Continue"), _text(""), {"type": "opaque"}]},
+    ]
+    body = json.loads((await send_request(make_adapter(), history, tools=SAMPLE_TOOLS)).content)
 
     assert "system" not in body
-    assert [message["content"][-1].get("cache_control") for message in body["messages"]] == [
-        EPHEMERAL,
-        EPHEMERAL,
+    assert body["tools"][-1]["cache_control"] == EPHEMERAL
+    assert [
+        [block.get("cache_control") for block in turn["content"]] for turn in body["messages"]
+    ] == [
+        [EPHEMERAL],
+        [EPHEMERAL],
+        [None, None],
+        [EPHEMERAL, None, None],
     ]
+
+
+@pytest.mark.asyncio
+async def test_explicit_cache_policy_preserves_the_callers_marker_budget() -> None:
+    history = [
+        {
+            "role": "system",
+            "content": [{**_text("Pinned"), "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+        },
+        *_history(5),
+    ]
+    body = json.loads((await send_request(make_adapter(), history, tools=SAMPLE_TOOLS)).content)
+
+    assert body["system"] == history[0]["content"]
+    assert all(not _marked(turn) for turn in body["messages"])
+    assert all("cache_control" not in tool for tool in body["tools"])
 
 
 @pytest.mark.asyncio

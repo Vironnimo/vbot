@@ -10,6 +10,8 @@
     },
     "messages": {
       "request": {
+        "prompt_cache": "anthropic_breakpoints",
+        "options": {"cache_tools": true},
         "allowed_parameters": [
           "max_tokens",
           "max_output_tokens",

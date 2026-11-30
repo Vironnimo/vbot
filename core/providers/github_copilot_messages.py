@@ -15,6 +15,7 @@ from typing import Any
 
 from core.providers._chat_completions_wire import _selected_thinking_effort
 from core.providers._messages_stream import messages_terminal_outcome
+from core.providers._messages_wire import apply_messages_prompt_caching
 from core.providers._openai_constants import REASONING_PARAMETER_NAMES
 from core.providers.adapter import (
     canonical_tool_result_is_error,
@@ -30,7 +31,7 @@ from core.providers.errors import ProviderError
 from core.providers.openai_compatible import DEFAULT_MAX_OUTPUT_TOKENS
 from core.providers.reasoning_dialects import dialect_request_fields, render_reasoning
 from core.providers.tool_schema import render_tool_definitions
-from core.providers.wire_profile import WireProfile
+from core.providers.wire_profile import RequestRules, WireProfile
 from core.utils.tokens import estimate_structured_tokens
 
 TEXT_BLOCK_TYPE = "text"
@@ -118,6 +119,7 @@ def build_copilot_messages_payload(
         protected=dialect_request_fields(wire.dialect),
         provider_label=provider_label,
     )
+    apply_messages_prompt_caching(payload, rules)
     return payload
 
 
@@ -125,6 +127,7 @@ def estimate_copilot_messages_input_tokens(
     messages: Sequence[Mapping[str, Any]],
     *,
     model_id: str,
+    rules: RequestRules,
     tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> int:
     """Estimate one ``/v1/messages`` request's input as it is rendered.
@@ -136,15 +139,14 @@ def estimate_copilot_messages_input_tokens(
     """
 
     system, conversation_messages = _split_system([dict(message) for message in messages])
-    payload: dict[str, Any] = {}
+    payload: dict[str, Any] = {"messages": _to_copilot_messages(conversation_messages)}
     if system is not None:
         payload["system"] = system
     _apply_safe_messages_tools(payload, {"tools": list(tools)} if tools else {})
+    apply_messages_prompt_caching(payload, rules)
     # Count the growing history apart from the stable System Prompt and Tools so
     # the shared per-item count cache also serves this wire.
-    history_tokens = estimate_structured_tokens(
-        _to_copilot_messages(conversation_messages), model_id=model_id
-    )[0]
+    history_tokens = estimate_structured_tokens(payload.pop("messages"), model_id=model_id)[0]
     return history_tokens + estimate_structured_tokens(payload, model_id=model_id)[0]
 
 

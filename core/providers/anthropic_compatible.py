@@ -51,7 +51,6 @@ from core.providers._messages_stream import (
 )
 from core.providers._messages_wire import (
     _apply_anthropic_tools,
-    _apply_prompt_caching,
     _extract_anthropic_reasoning,
     _extract_anthropic_reasoning_meta,
     _extract_anthropic_text,
@@ -60,6 +59,7 @@ from core.providers._messages_wire import (
     _to_anthropic_messages,
     apply_anthropic_cache_usage,
     apply_anthropic_reasoning_usage,
+    apply_messages_prompt_caching,
     apply_messages_response_format,
     extract_anthropic_usage,
     messages_returned_reasoning,
@@ -457,8 +457,7 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
         payload["messages"] = prepare_message_images(
             payload["messages"], self._image_converter, profile.media
         )
-        if rules.prompt_cache == "anthropic_breakpoints":
-            _apply_prompt_caching(payload)
+        apply_messages_prompt_caching(payload, rules)
         return payload
 
     def _classify_http_status(

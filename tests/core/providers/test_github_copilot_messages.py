@@ -47,7 +47,10 @@ def _claude_metadata(family: str = "claude-sonnet-4.6", **overrides: Any) -> dic
     )
 
 
-_HELLO = [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}]
+EPHEMERAL = {"type": "ephemeral"}
+_HELLO = [
+    {"role": "user", "content": [{"type": "text", "text": "Hello", "cache_control": EPHEMERAL}]}
+]
 _BUDGET_ONLY = _claude_metadata("claude-budget", reasoning_efforts=[], adaptive_thinking=False)
 
 
@@ -101,7 +104,10 @@ async def test_send_translates_conversation_and_tools_and_drops_unsafe_fields() 
     assert exchange.payload == {
         "model": "claude-sonnet-4.6",
         "messages": [
-            {"role": "user", "content": [{"type": "text", "text": "Search."}]},
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "Search.", "cache_control": EPHEMERAL}],
+            },
             {
                 "role": "assistant",
                 "content": [
@@ -112,17 +118,23 @@ async def test_send_translates_conversation_and_tools_and_drops_unsafe_fields() 
                         "id": "toolu_1",
                         "name": "search",
                         "input": {"query": "vBot"},
+                        "cache_control": EPHEMERAL,
                     },
                 ],
             },
             {
                 "role": "user",
                 "content": [
-                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "Found result."}
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": "Found result.",
+                        "cache_control": EPHEMERAL,
+                    }
                 ],
             },
         ],
-        "system": "Be precise.",
+        "system": [{"type": "text", "text": "Be precise.", "cache_control": EPHEMERAL}],
         "tools": [
             {
                 "name": "search",
@@ -181,6 +193,7 @@ async def test_send_renders_user_and_tool_result_images_as_image_blocks() -> Non
                 {
                     "type": "tool_result",
                     "tool_use_id": "toolu_image",
+                    "cache_control": EPHEMERAL,
                     "content": [{"type": "text", "text": '{"ok":true}'}, _image_block("aW1hZ2U=")],
                 }
             ],
@@ -236,7 +249,14 @@ async def test_send_forwards_only_tool_choices_the_endpoint_understands(
     assert exchange.payload == {
         "model": "claude-sonnet-4.6",
         "messages": _HELLO,
-        "tools": [{"name": "search", "description": "Search", "input_schema": {"type": "object"}}],
+        "tools": [
+            {
+                "name": "search",
+                "description": "Search",
+                "input_schema": {"type": "object"},
+                "cache_control": EPHEMERAL,
+            }
+        ],
         **expected_choice,
         "max_tokens": 4096,
     }
