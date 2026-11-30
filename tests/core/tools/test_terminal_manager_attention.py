@@ -815,11 +815,13 @@ async def test_a_start_result_keeps_only_the_screen_it_showed_from_being_deliver
     its idle boundary came before the result was durable; the program's later
     screens are, start-up screens included."""
     manager, factory, trigger, clock = clocked_manager
-    factory.initial_output = "TUI banner"
     persisted: list[Callable[[], None]] = []
     context = make_context(tmp_path, result_persisted_hook=persisted.append)
     starting = asyncio.ensure_future(call(manager, context, {"action": "start", "command": "tui"}))
     await eventually(lambda: clock.sleeping)
+    factory.adapters[0].emit("TUI banner")
+    await eventually(lambda: manager.list_terminals()[0].screen_revision > 0)
+    await settle(clock, starting)
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
     result = await starting
     terminal_id = result["data"]["terminal_id"]
