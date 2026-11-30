@@ -124,6 +124,7 @@
     border-bottom: 0;
   }
   .agents-view .agent-list-defaults {
+    flex-direction: row;
     grid-column: 2;
     grid-row: 1;
     padding: 8px 12px 8px 0;

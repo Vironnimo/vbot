@@ -1,7 +1,5 @@
 export default Object.freeze({
   'logs.title': 'Logs',
-  'logs.subtitle':
-    'The application’s technical log, useful when diagnosing problems. Read one daily file at a time with filtering and live updates.',
   'logs.file': 'File',
   'logs.emptyOption': 'No log files',
   'logs.levelFilter': 'Level',
@@ -195,9 +193,9 @@ export default Object.freeze({
   'statistics.tools.unknownHint':
     'Recorded Tool results without an accepted or rejected outcome.',
   'statistics.tools.rejectionCodes': 'Rejection codes across Tools',
-  'statistics.title': 'Statistics',
+  'statistics.title': 'Insights',
   'statistics.subtitle':
-    'Cost, tokens, Runs and Tool activity across your Agents and Sessions.',
+    'Cost, tokens, Runs and Tool activity across your Agents and Sessions, and the application’s technical log.',
   'statistics.loading': 'Loading statistics…',
   'statistics.loadError': 'Statistics could not be loaded.',
   'statistics.empty': 'No activity recorded yet.',

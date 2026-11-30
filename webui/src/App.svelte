@@ -12,10 +12,7 @@
   const loadCalendarView = () => import('./components/CalendarView.svelte');
   const loadCronView = () => import('./components/CronView.svelte');
   const loadSkillsView = () => import('./components/skills/SkillsView.svelte');
-  const loadSystemPromptView = () =>
-    import('./components/SystemPromptView.svelte');
   const loadSettingsView = () => import('./components/SettingsView.svelte');
-  const loadLogsView = () => import('./components/LogsView.svelte');
   const loadStatisticsView = () => import('./components/StatisticsView.svelte');
   const loadDesktopConnectionSettings = () =>
     import('./components/settings/DesktopConnectionSettings.svelte');
@@ -42,11 +39,6 @@
       section: 'agents',
     },
     {
-      id: 'system-prompt',
-      label: () => t('navigation.systemPrompt'),
-      section: 'agents',
-    },
-    {
       id: 'projects',
       label: () => t('navigation.projects'),
       section: 'agents',
@@ -67,16 +59,24 @@
       section: 'system',
     },
     {
-      id: 'logs',
-      label: () => t('navigation.logs'),
-      section: 'system',
-    },
-    {
       id: 'settings',
       label: () => t('navigation.settings'),
       section: 'settings',
     },
   ]);
+
+  // Former main menu destinations whose content now lives inside another
+  // view: their links and remembered history entries open it there.
+  const RETIRED_VIEWS = Object.freeze({
+    'system-prompt': (place) => ['agents', ['~system-prompt', ...place]],
+    logs: (place) => ['statistics', ['logs', ...place]],
+  });
+
+  export function relocateRetiredView(location) {
+    if (!Object.hasOwn(RETIRED_VIEWS, location?.view)) return null;
+    const [view, place] = RETIRED_VIEWS[location.view](location.place ?? []);
+    return { view, place, extra: location.extra ?? null };
+  }
 </script>
 
 <script>
@@ -431,6 +431,7 @@
   const navigator = createNavigator({
     defaultView: navigationItems[0].id,
     isKnownView,
+    relocate: relocateRetiredView,
     gate: navigationGate,
     guardExit: desktopAccessor,
     handleInput: desktopAccessor,
@@ -615,10 +616,11 @@
     navigateToSettingsPanel('voice');
   };
 
-  // Deep-link to the System Prompt editor with a given Agent's scope; the
-  // view falls back to the default scope when that scope does not exist.
+  // Deep-link to the System Prompt editor in Agents with a given Agent's
+  // scope; it falls back to the default scope when that scope does not exist.
   const navigateToAgentPromptScope = (agentId) =>
-    navigator.navigate('system-prompt', [
+    navigator.navigate('agents', [
+      '~system-prompt',
       'edit',
       ...(agentId ? [`agent:${agentId}`] : []),
     ]);
@@ -1033,16 +1035,6 @@
             />
           {/snippet}
         </LazyContent>
-      {:else if activeViewId === 'system-prompt'}
-        <LazyContent load={loadSystemPromptView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('system-prompt')}
-              onToast={desktop.showToast}
-              agentsRefreshToken={selection.agentsRefreshToken}
-            />
-          {/snippet}
-        </LazyContent>
       {:else if activeViewId === 'settings'}
         <LazyContent load={loadSettingsView}>
           {#snippet children(Component)}
@@ -1079,12 +1071,6 @@
               onScrollPositionChange={rememberSettingsScrollPosition}
               subscribeExtensionInvalidations={extensions.subscribeInvalidations}
             />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'logs'}
-        <LazyContent load={loadLogsView}>
-          {#snippet children(Component)}
-            <Component navigation={navigator.view('logs')} />
           {/snippet}
         </LazyContent>
       {:else if activeViewId === 'statistics'}

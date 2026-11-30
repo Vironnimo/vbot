@@ -25,8 +25,9 @@
     selectedAgentId = '',
 
     sharedDefaultsOpen = false,
-
     onOpenSharedDefaults = () => {},
+    systemPromptOpen = false,
+    onOpenSystemPrompt = () => {},
 
     isLoading = false,
     isReordering = false,
@@ -225,6 +226,12 @@
       class={`secondary-list__item secondary-pane__pinned-item ${sharedDefaultsOpen ? 'active' : ''}`}
       aria-pressed={sharedDefaultsOpen}
       onClick={onOpenSharedDefaults}>{t('agents.shared.title')}</Button
+    >
+    <Button
+      variant="tertiary"
+      class={`secondary-list__item secondary-pane__pinned-item ${systemPromptOpen ? 'active' : ''}`}
+      aria-pressed={systemPromptOpen}
+      onClick={onOpenSystemPrompt}>{t('systemPrompt.title')}</Button
     >
   </div>
 

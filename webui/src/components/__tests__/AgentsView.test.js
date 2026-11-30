@@ -592,6 +592,24 @@ describe('AgentsView', () => {
     expect(navigation.place).toEqual(['alpha']);
     expect(document.querySelector('.agent-editor-host').hidden).toBe(false);
 
+    // The System Prompt row shows the System Prompt editor in place of the
+    // Agent; a list choice returns to that Agent.
+    getButton(t('systemPrompt.title')).click();
+    flushSync();
+    expect(navigation.place[0]).toBe('~system-prompt');
+    expect(document.querySelector('.agent-editor-host').hidden).toBe(true);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(
+        document.querySelector('.agent-shared-pane .sp-view'),
+      ).toBeTruthy();
+    });
+    getAgentButton('Alpha').click();
+    flushSync();
+    expect(navigation.place).toEqual(['alpha']);
+    expect(document.querySelector('.sp-view')).toBeNull();
+    expect(document.querySelector('.agent-editor-host').hidden).toBe(false);
+
     // A place naming an Agent the roster does not know yet (the App remaps
     // the place after a rename elsewhere) is read once more and shown.
     const rosterReads = () =>

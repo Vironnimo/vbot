@@ -47,12 +47,10 @@ describe('NAVIGATION_ITEMS', () => {
       ['terminals', 'main'],
       ['agents', 'agents'],
       ['skills', 'agents'],
-      ['system-prompt', 'agents'],
       ['projects', 'agents'],
       ['cron', 'planning'],
       ['calendar', 'planning'],
       ['statistics', 'system'],
-      ['logs', 'system'],
       ['settings', 'settings'],
     ]);
   });

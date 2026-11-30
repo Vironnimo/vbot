@@ -14,7 +14,18 @@ export const STATISTICS_TABS = Object.freeze([
   'limits',
   'extensions',
   'diagnostics',
+  'logs',
 ]);
+
+// Tabs that show no range report: Limits reads live provider usage, Logs
+// the application's log files.
+const REPORTLESS_TABS = Object.freeze(['limits', 'logs']);
+
+/** Whether a tab shows the range report (and so the range and period
+ *  controls). */
+export function statisticsTabShowsReport(tab) {
+  return !REPORTLESS_TABS.includes(tab);
+}
 
 // The `statistics.report` sections one tab renders, requested in one call.
 // Limits reads live provider usage instead of the report.
@@ -69,6 +80,7 @@ const TAB_LABELS = Object.freeze({
   limits: () => t('statistics.subview.limits'),
   extensions: () => t('statistics.subview.extensions'),
   diagnostics: () => t('statistics.subview.diagnostics'),
+  logs: () => t('logs.title'),
 });
 
 /** A tab's name. */

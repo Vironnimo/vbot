@@ -41,6 +41,17 @@
   margin-inline: auto;
 }
 
+/* The Logs tab fills the page and scrolls its own list, so the page itself
+   does not scroll. */
+.stats-view.stats-view--fill {
+  overflow-y: hidden;
+}
+
+.stats-view.stats-view--fill > .stats-view__panel {
+  flex: 1;
+  min-height: 0;
+}
+
 .stats-view .stats-sr-only {
   position: absolute;
   width: 1px;

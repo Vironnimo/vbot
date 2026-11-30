@@ -87,8 +87,8 @@ describe('LogsView', () => {
     expect(document.body.textContent).toContain('Ready');
     expect(simpleTriggerLabel('logs-file')).toContain('2026-05-11');
     expect(buttonByText(t('common.refresh'))).toBeNull();
-    expect(document.querySelector('.logs-view.view-frame')).toBeTruthy();
-    expect(document.querySelector('.logs-view .view-header')).toBeTruthy();
+    // A tab of the Insights page, which supplies the page header.
+    expect(document.querySelector('.logs-view .view-header')).toBeNull();
     const toolbar = document.querySelector('.logs-view .view-toolbar--stack');
     expect(toolbar).toBeTruthy();
     expect(toolbar.querySelector('.logs-view__filters')).toBeTruthy();

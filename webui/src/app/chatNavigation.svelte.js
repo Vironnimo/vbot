@@ -186,13 +186,17 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
           : location.extra,
       };
     }
+    // The System Prompt inside Agents names Agents as scopes.
+    if (location.view === 'agents' && location.place[0] === '~system-prompt') {
+      return { ...location, place: location.place.map(remapScope) };
+    }
     if (location.view === 'agents' && location.place[0]) {
       return {
         ...location,
         place: [resolve(location.place[0]), ...location.place.slice(1)],
       };
     }
-    if (location.view === 'skills' || location.view === 'system-prompt') {
+    if (location.view === 'skills') {
       return { ...location, place: location.place.map(remapScope) };
     }
     return location;

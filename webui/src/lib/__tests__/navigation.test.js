@@ -178,6 +178,27 @@ describe('createNavigator', () => {
     expect(unknown.browser.location.hash).toBe('#chat');
   });
 
+  it('opens a retired destination where its content lives now', () => {
+    const relocate = (location) =>
+      location.view === 'prompt'
+        ? { view: 'agents', place: ['~prompt', ...location.place], extra: null }
+        : null;
+    const { navigator, browser } = setup({
+      browser: createBrowser({ hash: '#prompt/edit' }),
+      relocate,
+    });
+    expect(shown(navigator)).toEqual({
+      view: 'agents',
+      place: ['~prompt', 'edit'],
+      extra: null,
+    });
+    expect(browser.location.hash).toBe('#agents/~prompt/edit');
+
+    navigator.navigate('chat');
+    navigator.open('prompt');
+    expect(shown(navigator).place).toEqual(['~prompt']);
+  });
+
   it('records each user step as one entry and corrections in place', () => {
     const { navigator, browser } = setup();
     const skills = navigator.view('skills');

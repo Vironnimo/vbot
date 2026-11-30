@@ -686,4 +686,27 @@ describe('StatisticsView', () => {
     await waitForOverview();
     expect(navigation.place).toEqual(['overview']);
   });
+
+  it('shows the Logs tab without the range report and leaves it for another tab', async () => {
+    rpcMock.mockImplementation(routedRpc());
+    const navigation = createStandaloneNavigation(['logs', '2026-05-11.log']);
+    suite.mountedComponent = mount(StatisticsView, {
+      target: document.body,
+      props: { navigation },
+    });
+    // The Logs view loads lazily, beyond a few microtasks.
+    await vi.waitFor(() => {
+      flushSync();
+      expect(panel().querySelector('.logs-view')).toBeTruthy();
+    });
+    expect(document.querySelector('.stats-toolbar')).toBeNull();
+    expect(overviewCalls()).toEqual([]);
+    // The Logs view owns the place below its tab.
+    expect(navigation.place.slice(0, 1)).toEqual(['logs']);
+
+    navigation.navigate(['overview']);
+    await waitForOverview();
+    expect(panel().querySelector('.logs-view')).toBeNull();
+    expect(navigation.place).toEqual(['overview']);
+  });
 });

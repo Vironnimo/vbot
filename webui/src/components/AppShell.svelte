@@ -201,18 +201,18 @@
     });
   });
 
-  // The sidebar groups navigation by subject: the daily places without a
-  // heading, then Agents, Planning and System. Order and membership come
-  // from each item's `section` field (set in App.svelte); a group with no
-  // visible items renders neither its label nor its gap. Settings sits in
-  // the sidebar footer beside the status icons; only the phone's More sheet
-  // lists it as a destination, after System behind a hairline (`divided`).
+  // The sidebar groups navigation by subject: the daily places, then
+  // Agents, Planning and System, each set apart by a hairline; the group
+  // names reach assistive technology only. Order and membership come from
+  // each item's `section` field (set in App.svelte); a group with no visible
+  // items does not render. Settings sits in the sidebar footer beside the
+  // status icons; only the phone's More sheet lists it as a destination.
   const NAV_SECTIONS = [
     { id: 'main' },
     { id: 'agents', label: () => t('nav.section.agents') },
     { id: 'planning', label: () => t('nav.section.planning') },
     { id: 'system', label: () => t('nav.section.system') },
-    { id: 'settings', divided: true },
+    { id: 'settings' },
   ];
   const FOOTER_SECTION = 'settings';
 
@@ -427,19 +427,11 @@
         {:else if item.id === 'cron'}
           <circle cx="8" cy="8" r="6" />
           <path d="M8 4.5V8l2.5 2.5" />
-        {:else if item.id === 'system-prompt'}
-          <rect x="2" y="2" width="12" height="12" rx="2" />
-          <path d="M5 6h6M5 9h4" />
         {:else if item.id === 'settings'}
           <path
             d="M6.88 3.13 7.02 1.47h1.96l.14 1.66a5 5 0 0 1 1.53.63l1.28-1.07 1.38 1.38-1.07 1.28a5 5 0 0 1 .63 1.53l1.66.14v1.96l-1.66.14a5 5 0 0 1-.63 1.53l1.07 1.28-1.38 1.38-1.28-1.07a5 5 0 0 1-1.53.63l-.14 1.66H7.02l-.14-1.66a5 5 0 0 1-1.53-.63l-1.28 1.07-1.38-1.38 1.07-1.28a5 5 0 0 1-.63-1.53l-1.66-.14V7.02l1.66-.14a5 5 0 0 1 .63-1.53L2.69 4.07l1.38-1.38 1.28 1.07a5 5 0 0 1 1.53-.63z"
           />
           <circle cx="8" cy="8" r="2" />
-        {:else if item.id === 'logs'}
-          <path
-            d="M3 2.5h10a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5z"
-          />
-          <path d="M5 5.5h6M5 8h6M5 10.5h4" />
         {:else if item.id === 'statistics'}
           <path d="M2.5 13.5h11" />
           <path d="M4.5 13.5V10.5M8 13.5V8M11.5 13.5V5" />
@@ -474,16 +466,10 @@
   >
     {#each navGroups as group (group.id)}
       <div
-        class:app-shell__nav-group--divided={group.divided}
         class="app-shell__nav-group"
         role={group.label ? 'group' : undefined}
         aria-label={group.label?.()}
       >
-        {#if group.label}
-          <span class="app-shell__nav-group-label" aria-hidden="true">
-            {group.label()}
-          </span>
-        {/if}
         {#each group.items as item (item.id)}
           {@render navItemButton(item)}
         {/each}

@@ -58,7 +58,7 @@ const STILL_SAVING_DIALOG =
 
 const isCurrent = (viewId) =>
   sidebarNavButton(viewId)?.getAttribute('aria-current') === 'page';
-const logsShown = () => Boolean(document.querySelector('#logs-title'));
+const insightsShown = () => Boolean(document.querySelector('#stats-title'));
 const depthInput = () =>
   document.querySelector(
     `input[aria-label="${t('settings.subagents.maxDepth')}"]`,
@@ -928,7 +928,7 @@ describe('App navigation', () => {
   it('closes an open dialog on Back and stays at the place', async () => {
     rpcMock.mockImplementation(agentsAppRpc({ agents: [baseAgent()] }));
     mountApp();
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     sidebarNavButton('agents').click();
     await waitForCondition(() => expect(agentShown('alpha')).toBe(true));
     const hash = window.location.hash;
@@ -950,8 +950,8 @@ describe('App navigation', () => {
     window.history.replaceState(null, '', '/?accessor=desktop');
     mountApp();
 
-    sidebarNavButton('logs').click();
-    await waitForCondition(() => expect(logsShown()).toBe(true));
+    sidebarNavButton('statistics').click();
+    await waitForCondition(() => expect(insightsShown()).toBe(true));
 
     window.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -1428,12 +1428,12 @@ describe('App navigation', () => {
           }),
         );
         if (choice === 'Agent') await selectPersonalAgent('Beta');
-        else sidebarNavButton('logs').click();
+        else sidebarNavButton('statistics').click();
         await waitForCondition(() =>
           expect(window.location.hash).toMatch(
             choice === 'Agent'
               ? /^#chat\/beta\/session-beta$/
-              : /^#logs(?:\/|$)/,
+              : /^#statistics(?:\/|$)/,
           ),
         );
         releaseProject();
@@ -1441,7 +1441,9 @@ describe('App navigation', () => {
         await tick();
         await tick();
         expect(window.location.hash).toMatch(
-          choice === 'Agent' ? /^#chat\/beta\/session-beta$/ : /^#logs(?:\/|$)/,
+          choice === 'Agent'
+            ? /^#chat\/beta\/session-beta$/
+            : /^#statistics(?:\/|$)/,
         );
         if (choice === 'Agent') {
           expect(selectedAgentName()).toBe('Beta');
@@ -1613,18 +1615,18 @@ describe('App navigation', () => {
   it('treats tab switches as history entries so browser back returns to the previous tab', async () => {
     mountApp();
 
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     flushSync();
     await waitForCondition(() => {
-      expect(logsShown()).toBe(true);
-      expect(window.location.hash).toMatch(/^#logs(\/|$)/);
+      expect(insightsShown()).toBe(true);
+      expect(window.location.hash).toMatch(/^#statistics(\/|$)/);
     });
 
     window.history.back();
 
     await waitForCondition(() => {
       expect(window.location.hash).toBe('#chat');
-      expect(logsShown()).toBe(false);
+      expect(insightsShown()).toBe(false);
       expect(isCurrent('chat')).toBe(true);
     });
   });
@@ -1672,7 +1674,7 @@ describe('App navigation', () => {
 
     // The first requested view is still loading when Chat becomes active
     // again. Finishing that request must not replace or remount Chat.
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     flushSync();
     expect(
       document.querySelector('.lazy-content-feedback[aria-busy]'),
@@ -1682,18 +1684,18 @@ describe('App navigation', () => {
     flushSync();
     finishImport(await loadComponent(requestedView));
     await tick();
-    expect(logsShown()).toBe(false);
+    expect(insightsShown()).toBe(false);
     expect(chatView.hidden).toBe(false);
     expect(document.querySelector('.msg-input')).toBe(composer);
     load.mockRestore();
 
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     flushSync();
     // A loaded view is available immediately when requested again.
-    expect(logsShown()).toBe(true);
+    expect(insightsShown()).toBe(true);
     expect(document.querySelector('.lazy-content-feedback')).toBeNull();
     await waitForCondition(() => {
-      expect(logsShown()).toBe(true);
+      expect(insightsShown()).toBe(true);
       expect(document.querySelector('.chat-view')).toBe(chatView);
       expect(chatView.hidden).toBe(true);
       expect(document.querySelector('.msg-input')).toBe(composer);
@@ -1750,7 +1752,9 @@ describe('App navigation', () => {
     mountApp();
 
     await waitForCondition(() => {
-      expect(logsShown()).toBe(true);
+      expect(insightsShown()).toBe(true);
+      // A link to the former Logs page opens its tab in Insights.
+      expect(window.location.hash).toMatch(/^#statistics\/logs(\/|$)/);
       expect(rpcMock).toHaveBeenCalledWith('chat.timeline', expect.anything());
     });
 
@@ -1781,8 +1785,8 @@ describe('App navigation', () => {
     await waitForCondition(() => expect(prompt()).toBeTruthy());
     typeInto(prompt(), 'Unfinished prompt');
 
-    sidebarNavButton('logs').click();
-    await waitForCondition(() => expect(logsShown()).toBe(true));
+    sidebarNavButton('statistics').click();
+    await waitForCondition(() => expect(insightsShown()).toBe(true));
     const unload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
@@ -1838,9 +1842,9 @@ describe('App navigation', () => {
     const firstScrollContainer = document.querySelector('.settings-content');
     firstScrollContainer.scrollTop = 640;
 
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     await waitForCondition(() => {
-      expect(logsShown()).toBe(true);
+      expect(insightsShown()).toBe(true);
     });
 
     sidebarNavButton('settings').click();
@@ -1868,7 +1872,7 @@ describe('App navigation', () => {
     await openSettingsTools();
     typeInto(depthInput(), '5');
 
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     await waitForCondition(() => {
       expect(rpcMock).toHaveBeenCalledWith('settings.update', {
         subagents: {
@@ -1886,7 +1890,7 @@ describe('App navigation', () => {
       });
     });
     expect(isCurrent('settings')).toBe(true);
-    expect(logsShown()).toBe(false);
+    expect(insightsShown()).toBe(false);
 
     const pendingUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(pendingUnload);
@@ -1960,7 +1964,7 @@ describe('App navigation', () => {
       mountApp();
       await openSettingsTools();
       typeInto(depthInput(), '5');
-      sidebarNavButton('logs').click();
+      sidebarNavButton('statistics').click();
 
       await waitForCondition(() => {
         expect(document.querySelector(TRANSITION_FAILURE_DIALOG)).toBeTruthy();
@@ -1973,7 +1977,7 @@ describe('App navigation', () => {
       ).click();
 
       await waitForCondition(() => {
-        expect(logsShown()).toBe(true);
+        expect(insightsShown()).toBe(true);
         expect(document.querySelector(TRANSITION_FAILURE_DIALOG)).toBeFalsy();
       });
       expect(settingsUpdates()).toHaveLength(saves);
@@ -2065,7 +2069,7 @@ describe('App navigation', () => {
     expect(depthInput().value).toBe('5');
 
     // A Retry that hangs still leaves Discard and continue available.
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     await waitForCondition(() =>
       expect(document.querySelector(TRANSITION_FAILURE_DIALOG)).toBeTruthy(),
     );
@@ -2085,7 +2089,7 @@ describe('App navigation', () => {
     expect(discard.disabled).toBe(false);
     discard.click();
     await waitForCondition(() => {
-      expect(logsShown()).toBe(true);
+      expect(insightsShown()).toBe(true);
       expect(document.querySelector(TRANSITION_FAILURE_DIALOG)).toBeNull();
     });
     expect(settingsUpdates()).toHaveLength(3);
@@ -2203,10 +2207,10 @@ describe('App navigation', () => {
 
     // Tab away and back: the Main menu returns to Chat's last place, the
     // child Session the persistent Chat owner still shows.
-    sidebarNavButton('logs').click();
+    sidebarNavButton('statistics').click();
     flushSync();
     await waitForCondition(() => {
-      expect(window.location.hash).toMatch(/^#logs(\/|$)/);
+      expect(window.location.hash).toMatch(/^#statistics(\/|$)/);
     });
     sidebarNavButton('chat').click();
     flushSync();
@@ -2217,7 +2221,7 @@ describe('App navigation', () => {
 
     window.history.back();
     await waitForCondition(() => {
-      expect(window.location.hash).toMatch(/^#logs(\/|$)/);
+      expect(window.location.hash).toMatch(/^#statistics(\/|$)/);
     });
 
     // The second back pops the earlier Chat entry with the child Session:

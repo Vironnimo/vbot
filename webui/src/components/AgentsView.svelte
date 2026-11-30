@@ -26,7 +26,10 @@
   import { createAgentTargetCatalogLoader } from '$lib/agentTargetOptions.js';
   import { t } from '$lib/i18n.js';
   import { createModelCatalogLoader } from '$lib/modelSelection.js';
-  import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
+  import {
+    createStandaloneNavigation,
+    subNavigation,
+  } from '$lib/navigation.svelte.js';
 
   import AgentCreateModal from './agents/AgentCreateModal.svelte';
   import AgentEditor from './agents/AgentEditor.svelte';
@@ -40,11 +43,15 @@
   import ConfirmDialog from './ui/ConfirmDialog.svelte';
   import ArchiveDeleteOption from './archive/ArchiveDeleteOption.svelte';
   import AgentListPane from './agents/AgentListPane.svelte';
+  import LazyContent from './ui/LazyContent.svelte';
 
   const noop = () => {};
   // The shared defaults place. Agent ids are letters, digits, hyphens and
   // underscores, so it never names an Agent.
   const DEFAULTS_PLACE = '~defaults';
+  // The System Prompt place; the System Prompt editor owns the rest of it.
+  const SYSTEM_PROMPT_PLACE = '~system-prompt';
+  const loadSystemPromptView = () => import('./SystemPromptView.svelte');
   const DEFAULTS_SECTIONS = ['tool_loading', 'permission_rules', 'compaction'];
   const autosaveContext = useAutosaveContext();
   const modelCatalogLoader = createModelCatalogLoader({
@@ -56,10 +63,11 @@
     },
   });
   let {
-    // The place is the shown Agent (`[agentId]`) or the shared defaults
+    // The place is the shown Agent (`[agentId]`), the shared defaults
     // (`['~defaults']`, or `['~defaults', <section>]` for its
-    // `compaction`, `tool_loading` or `permission_rules` section); an
-    // empty place shows the shared selected Agent.
+    // `compaction`, `tool_loading` or `permission_rules` section) or the
+    // System Prompt (`['~system-prompt', ...]`, the rest being the System
+    // Prompt editor's place); an empty place shows the shared selected Agent.
     navigation = createStandaloneNavigation(),
     // Seeds the empty place; the place decides what the view shows.
     sharedSelectedAgentId = '',
@@ -96,6 +104,13 @@
   let profileTargetError = $state('');
   let profileTargetRequest = 0;
   let sharedDefaultsOpen = $state(false);
+  let systemPromptOpen = $state(false);
+  // A pinned pane (shared defaults, System Prompt) replaces the Agent editor.
+  const pinnedPaneOpen = $derived(sharedDefaultsOpen || systemPromptOpen);
+  const systemPromptNavigation = subNavigation(
+    () => navigation,
+    SYSTEM_PROMPT_PLACE,
+  );
   let sharedSettings = $state(null);
   let sharedSettingsError = $state('');
   let sharedSettingsLoading = $state(false);
@@ -270,11 +285,13 @@
     const [target = '', panelId = ''] = navigation.place;
     untrack(() => {
       if (boundProfile) return;
+      systemPromptOpen = target === SYSTEM_PROMPT_PLACE;
       if (target === DEFAULTS_PLACE) {
         void showSharedDefaults(panelId);
         return;
       }
       sharedDefaultsOpen = false;
+      if (systemPromptOpen) return;
       if (!agentsLoaded) return;
       if (!target) {
         applyAgentSelection(
@@ -297,13 +314,13 @@
   // current entry.
   $effect(() => {
     const agentId = selectedAgentId;
-    const settled = agentsLoaded && !rosterLoading && !sharedDefaultsOpen;
+    const settled = agentsLoaded && !rosterLoading && !pinnedPaneOpen;
     if (boundProfile || !settled) return;
     untrack(() => showSelectionInPlace(agentId));
   });
 
   function showSelectionInPlace(agentId = selectedAgentId) {
-    if (sharedDefaultsOpen || (navigation.place[0] ?? '') === agentId) return;
+    if (pinnedPaneOpen || (navigation.place[0] ?? '') === agentId) return;
     navigation.replace(agentId ? [agentId] : []);
   }
 
@@ -312,7 +329,7 @@
   function resolveShownAgentId(candidates) {
     const [target = ''] = navigation.place;
     return (
-      [target === DEFAULTS_PLACE ? '' : target, ...candidates].find(
+      [target.startsWith('~') ? '' : target, ...candidates].find(
         (agentId) => agentId && agents.some((agent) => agent.id === agentId),
       ) ??
       agents[0]?.id ??
@@ -754,9 +771,11 @@
   <div class="agents-layout">
     {#if !boundProfile}<AgentListPane
         {agents}
-        selectedAgentId={sharedDefaultsOpen ? '' : selectedAgentId}
+        selectedAgentId={pinnedPaneOpen ? '' : selectedAgentId}
         {sharedDefaultsOpen}
         onOpenSharedDefaults={() => navigation.navigate([DEFAULTS_PLACE])}
+        {systemPromptOpen}
+        onOpenSystemPrompt={() => navigation.navigate([SYSTEM_PROMPT_PLACE])}
         {isLoading}
         {isReordering}
         onSelect={(agentId) => navigation.navigate([agentId])}
@@ -770,7 +789,7 @@
         onDelete={requestAgentDelete}
       />
     {/if}
-    <div class="agent-editor-host" hidden={sharedDefaultsOpen}>
+    <div class="agent-editor-host" hidden={pinnedPaneOpen}>
       {#if boundProfile && !selectedAgent}
         {#if loadError}
           <Banner variant="error" role="alert">{loadError}</Banner>
@@ -1014,6 +1033,20 @@
             </section>
           {/if}
         </div>
+      </div>
+    {/if}
+
+    {#if systemPromptOpen}
+      <div class="agent-shared-pane">
+        <LazyContent load={loadSystemPromptView}>
+          {#snippet children(Component)}
+            <Component
+              navigation={systemPromptNavigation}
+              {onToast}
+              {agentsRefreshToken}
+            />
+          {/snippet}
+        </LazyContent>
       </div>
     {/if}
   </div>
