@@ -592,3 +592,31 @@
   width: 2px;
   opacity: 1;
 }
+
+.run-approval-wait {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  width: 100%;
+  margin: 4px 0;
+  padding: 6px 10px;
+  border: 0;
+  border-left: 3px solid var(--amber);
+  background: var(--surface-1);
+  color: var(--text-hi);
+  font: inherit;
+  font-size: var(--fs-label-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.run-approval-wait__action {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.run-approval-wait:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

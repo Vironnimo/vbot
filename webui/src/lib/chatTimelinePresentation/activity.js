@@ -247,6 +247,17 @@ const PROVIDER_IDLE_NOTICE_THRESHOLD_SECONDS = 60;
 // Transient problem/liveness notice for an assistant run, rendered on its own
 // line below the footer. Returns '' when there is nothing to report.
 export const runFooterNotice = (assistantRun, nowMs = Date.now()) => {
+  // A restart dropped the approval request this Run waited for.
+  const unanswered = assistantRun.runSummaryMessage?.unanswered_approval;
+  if (assistantRun.status === 'interrupted' && unanswered) {
+    const shown = (unanswered.requirements ?? [])
+      .map((requirement) => requirement?.shown)
+      .filter((value) => typeof value === 'string' && value);
+    const tool = unanswered.tool_name || t('approvals.title');
+    return t('approvals.unansweredAtRestart', {
+      request: shown.length ? `${tool} (${shown.join(', ')})` : tool,
+    });
+  }
   const request = assistantRun.providerRequestStatus;
   if (assistantRun.status === 'running' && request) {
     const waitingMs = elapsedSinceTimestamp(request.timestamp, nowMs);

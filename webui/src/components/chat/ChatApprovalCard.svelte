@@ -7,8 +7,9 @@
   import TextArea from '../ui/TextArea.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
 
-  // A Tool call waiting for the user's approval, shown at its Tool row (or at
-  // the Sub-Agent row of the Session it waits in). It names the extra access
+  // A Tool call waiting for the user's approval, shown in the composer tray
+  // (`ChatPendingApprovals`), the one place a request is answered; Tool and
+  // Sub-Agent rows only point at it. It names the extra access
   // in plain words and answers the request (`permissions.resolve`): allow it
   // once, allow it for the rest of the Session (`remember` with the request's
   // suggested Session Grants, their exact variant or rules the user edits),
