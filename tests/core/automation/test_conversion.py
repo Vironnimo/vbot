@@ -153,7 +153,8 @@ async def test_existing_schedule_keeps_its_authorized_ssh_project(tmp_path):
 
     directory = SshDirectory("build-host", "/repo")
     ProjectStore(tmp_path).create("build", "Build", "/repo", ssh_directory=directory, sources=[])
-    _write(
+    retained = {"id": "invalid", "agent_id": "main", "working_project_id": "build"}
+    catalog = _write(
         tmp_path,
         "cron/jobs.json",
         jobs=[
@@ -167,15 +168,18 @@ async def test_existing_schedule_keeps_its_authorized_ssh_project(tmp_path):
                 "interval_seconds": 60,
                 "created_at": "2026-11-30T00:00:00+00:00",
                 "interval_anchor_at": "2026-11-30T00:00:00+00:00",
-            }
+            },
+            retained,
         ],
     )
     assert convert_automation_documents(tmp_path)
+    assert json.loads(catalog.read_text(encoding="utf8"))["jobs"][1] == retained
     trigger = AsyncMock()
     service = CronService(
         cast(Any, SimpleNamespace(trigger_run=trigger)), tmp_path, ssh_target=lambda job: None
     )
-    job = service.get_job("existing")
+    [job] = service.list_jobs()
+    assert job.id == "existing"
     assert job.ssh_target == directory
     # The registered Project now points at the local server instead of the authorized host.
     assert not (await service._execution._trigger_job_run(job)).admitted

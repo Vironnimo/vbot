@@ -60,7 +60,7 @@ def _bind_scheduled_targets(
     data_dir: Path, rows: list[Any], sessions: _SessionBindings | None
 ) -> None:
     """Freeze the directory the v1 Project/Session selection currently resolves to."""
-    from core.automation._cron_jobs import CronJob
+    from core.automation._cron_jobs import CronJob, validate_cron_jobs_data
     from core.projects import ProjectNotFoundError, ProjectStore
     from core.sessions import SessionAddress, SessionNotFoundError
     from core.settings import is_valid_agent_id, is_valid_project_id
@@ -76,6 +76,13 @@ def _bind_scheduled_targets(
             or row.get("status") in ("completed", "missed")
             or not isinstance(row.get("agent_id"), str)
             or not is_valid_agent_id(row["agent_id"])
+        ):
+            continue
+        # A legacy catalog can contain rejected rows. Keep them unchanged for
+        # diagnostics rather than trying to resolve or bind them during conversion.
+        if any(
+            item.severity == "error"
+            for item in validate_cron_jobs_data({"format_version": 2, "jobs": [row]})
         ):
             continue
         project = row.get("project_id")
