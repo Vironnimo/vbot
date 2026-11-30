@@ -863,4 +863,7 @@ async def test_bound_session_capability_delivers_once_and_ends_after_tool_batch(
         assert all(
             "continuation-fixture" not in str(message) for message in messages[: max(positions) + 1]
         )
-        assert "continuation-fixture" in str(messages[max(positions) + 1 :])
+        assert [message["content"] for message in messages[max(positions) + 1 :]] == [
+            f"<system-reminder>\n{text}\n</system-reminder>"
+            for text in ("deferred-tool-note", "continuation-fixture")
+        ]

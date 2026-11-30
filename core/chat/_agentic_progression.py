@@ -61,7 +61,6 @@ from core.chat.wire_shaping import (
     _message_to_request_dict,
     _parse_response_tool_calls,
     extend_request_with_notes,
-    note_request_messages,
 )
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
@@ -416,14 +415,11 @@ class AgenticProgression:
                 server_files=context.ssh_directory is None,
             )
             context.session_snapshot.forget_arrived_notes()
-            # Rendered as the next request replays them, grouped with the notes
-            # this request already ends with, so the history bytes stay stable.
+            # Other writers and this boundary may have appended notes in interleaved order.
             extend_request_with_notes(
                 messages,
                 [*arrived_notes, *boundary_notes],
                 context.session_snapshot.active_messages,
-                replay_policy=target.replay_policy,
-                agent_model=target.model_reference,
                 server_files=context.ssh_directory is None,
             )
             if context.owner_binding is not None and context.request.temporary_binding is None:
@@ -1114,9 +1110,8 @@ class AgenticProgression:
                                 ),
                                 continuation,
                             )
-                            continuation_messages = note_request_messages([continuation_note])
-                            messages.extend(continuation_messages)
-                            tool_request_messages.extend(continuation_messages)
+                            # The next boundary delivers the committed Note in Session
+                            # order with deferred Tool notes. A duplicate receipt adds none.
                             await context.session_snapshot.refresh(session)
                         end_after_tools = decision.end
                     elif tool_dispatch_context.turn_end_requested:

@@ -162,16 +162,18 @@ async def test_steer_keeps_same_run_and_follows_complete_tool_batch(
     for content in ["Steer one", "Steer two"]:
         index = next(i for i, message in enumerate(sent) if message["content"] == content)
         assert sent[index]["role"] == "user"
-        assert sent[index - 1]["role"] == "user"
-        assert sent[index - 1]["content"].endswith(reminder)
-        assert sent[index - 1]["content"].count("<system-reminder>") == 1 + bool(origin) + (
-            content == "Steer one"
+        assert sent[index - 1] == {"role": "user", "content": reminder}
+        count = 1 + bool(origin) + (content == "Steer one")
+        assert all(
+            message["role"] == "user" and message["content"].count("<system-reminder>") == 1
+            for message in sent[index - count : index]
         )
+        assert "<system-reminder>" not in str(sent[index - count - 1]["content"])
     assert not any(
         reminder in str(message.get("content")) for message in adapter.requests[0]["messages"]
     )
     replayed = await build_request_messages(loop, agent, session)
-    assert replayed[-5:-1] == sent[-4:]
+    assert replayed[1:-1] == sent[1:]
     assert len([m for m in history if m.role == "run_summary"]) == 1
     assert [
         e.payload.get("queue_item_id")

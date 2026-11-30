@@ -203,8 +203,16 @@ async def test_inherited_history_and_new_context_use_the_receiving_sessions_gran
 
     monkeypatch.setattr(runtime.system_prompts, "build_system_prompt", build_prompt)
 
-    def rewrite_prompt(_context: Any, *, messages: list[JsonObject]) -> list[JsonObject]:
+    async def deliver(_run: Any, session: Any) -> ChatMessage:
+        note = ChatMessage.note("Delivery " + value)
+        await session.append_async(note)
+        return note
+
+    runtime.deliver_background_completions = deliver
+
+    def rewrite_prompt(context: Any, *, messages: list[JsonObject]) -> list[JsonObject]:
         assert value not in json.dumps(messages)
+        context.add_note("Hook observed the delivery.")
         assert ("integration test." in messages[0]["content"]) is (not subagent)
         messages[0]["content"] += "\nA context hook appended this line."
         return messages
@@ -245,6 +253,15 @@ async def test_inherited_history_and_new_context_use_the_receiving_sessions_gran
     assert "A context hook appended this line." in sent
     assert ("{{secret:NAME.field}}" in sent) is (not subagent)
     assert f"At start {expected}" in sent
+    assert runtime.adapter.requests[0]["messages"][-2:] == [
+        _reminder("Delivery " + expected),
+        _reminder("Hook observed the delivery."),
+    ]
+    replay = await build_request_messages(loop, runtime.agents.get("coder"), session)
+    assert replay[-3:-1] == [
+        _reminder("Delivery " + value),
+        _reminder("Hook observed the delivery."),
+    ]
     retried = _request_text(runtime.adapter.requests[1])
     assert "PRIVATE" not in retried and value not in retried
     assert "integration test." not in retried
@@ -406,7 +423,7 @@ async def test_send_omits_empty_system_prompt(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_notes_join_one_reminder_turn_before_the_user_input(tmp_path: Path) -> None:
+async def test_pending_notes_precede_the_user_input_in_order(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path, _answers(1))
     session = runtime.chat_sessions.get(SESSION)
     session.add_note("First background event")
@@ -415,15 +432,11 @@ async def test_pending_notes_join_one_reminder_turn_before_the_user_input(tmp_pa
     await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
     request_messages = runtime.adapter.requests[0]["messages"]
-    assert [message["role"] for message in request_messages] == ["system", "user", "user"]
-    assert request_messages[1] == {
-        "role": "user",
-        "content": (
-            "<system-reminder>\nFirst background event\n</system-reminder>\n"
-            "<system-reminder>\nSecond background event\n</system-reminder>"
-        ),
-    }
-    assert request_messages[2]["content"] == "Hi"
+    assert request_messages[1:-1] == [
+        _reminder("First background event"),
+        _reminder("Second background event"),
+    ]
+    assert request_messages[-1]["content"] == "Hi"
 
 
 @pytest.mark.asyncio
@@ -457,10 +470,10 @@ async def test_input_origin_and_reply_surface_notes_precede_the_user_turn(
     assert messages[2].input_origin == origin
     assert messages[2].to_dict()["input_origin"] == origin
     request_messages = runtime.adapter.requests[0]["messages"]
-    assert [message["role"] for message in request_messages] == ["system", "user", "user"]
-    reminder_text = request_messages[1]["content"]
-    assert reminder_text.index(note) < reminder_text.index("file:<filesystem-path>")
-    assert request_messages[2]["content"] == "helo wrld"
+    assert [message["role"] for message in request_messages] == ["system", "user", "user", "user"]
+    assert note in request_messages[1]["content"]
+    assert "file:<filesystem-path>" in request_messages[2]["content"]
+    assert request_messages[3]["content"] == "helo wrld"
 
 
 @pytest.mark.asyncio
@@ -555,7 +568,7 @@ async def test_internal_run_sends_its_prompt_as_a_reminder_after_the_reply_surfa
 ) -> None:
     runtime = _runtime(tmp_path, _answers(1))
     prompt = "Sub-agent batch completed.\n\nResults:\n- worker/sub-session: Done"
-    # A note the request boundary adds joins the reminders the request already ends with.
+    # The request boundary adds a note after the internal input.
     completion = "Background job finished."
 
     async def deliver_completion(_run: Any, session: Any) -> ChatMessage:
@@ -583,12 +596,11 @@ async def test_internal_run_sends_its_prompt_as_a_reminder_after_the_reply_surfa
         "run_completed",
     ]
     request_messages = runtime.adapter.requests[0]["messages"]
-    assert [message["role"] for message in request_messages] == ["system", "user"]
-    request_content = request_messages[1]["content"]
-    assert request_content.index(TELEGRAM.reminder_text()) < request_content.index(prompt)
-    assert request_content.endswith(
-        _reminder(prompt)["content"] + "\n" + _reminder(completion)["content"]
-    )
+    assert request_messages[1:] == [
+        _reminder(TELEGRAM.reminder_text()),
+        _reminder(prompt),
+        _reminder(completion),
+    ]
     # The next request replays these history bytes, followed by the answer.
     session = runtime.chat_sessions.get(session_address("coder", "session-one"))
     replayed = await build_request_messages(loop, runtime.agents.get("coder"), session)
@@ -823,8 +835,12 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
         runtime.extensions.install_handler("probe", "context", announce)
     loop = build_chat_loop(runtime)
     reminder = _reminder(note_text)
-
-    await loop.send("coder", "Run tool", session_id="session-one")
+    # The late writer arrives when the Model already saw a trailing reminder.
+    during_answer = note_source == "other_writer_while_answering"
+    run = await loop.start_run(
+        "coder", "Run tool", session_id="session-one", internal=during_answer
+    )
+    await run.wait()
 
     same_run = runtime.adapter.requests[1]["messages"]
     # A note written while the Model answered precedes that answer.
@@ -838,13 +854,17 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     )
     assert [message["role"] for message in same_run] == expected_roles
     assert same_run[note_index] == reminder
+    if during_answer:
+        first = runtime.adapter.requests[0]["messages"]
+        assert first[1:] == [_reminder("Run tool")]
+        assert same_run[1 : len(first)] == first[1:]
     if note_source == "context_hook":
         assert runtime.adapter.requests[0]["messages"][-1] == reminder
     persisted = history(runtime)
     assert persisted_roles(persisted) == (
         ["user", "assistant", "tool", "note", "assistant"]
         if after_tools
-        else ["user", "note", "assistant", "tool", "assistant"]
+        else ["note" if during_answer else "user", "note", "assistant", "tool", "assistant"]
     )
     assert persisted[note_index - 1].content == note_text
     # Only the other writer's note belongs to no Run.

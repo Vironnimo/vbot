@@ -129,9 +129,18 @@ def test_compaction_overlay_precedes_messages_appended_after_the_checkpoint() ->
     # A public Message id can recur in imported or forked history.
     steered = replace(ChatMessage.user("Steer"), id=carrier.id)
 
-    effective = effective_compaction_messages(
-        [ChatMessage.user("Original"), carrier, result, _checkpoint(), steered]
-    )
+    history = [ChatMessage.user("Original"), carrier, result, _checkpoint(), steered]
+    effective = effective_compaction_messages(history)
+    consumed = ChatMessage.assistant(model="test", content="Done")
+    followup = ChatMessage.user("Next Run")
+    assert effective_compaction_messages([*history, consumed, followup]) == [
+        *effective,
+        consumed,
+        followup,
+    ]
+    assert carrier.id not in {
+        message.id for message in effective_compaction_messages([*history, consumed, _checkpoint()])
+    }
 
     assert [message.role for message in effective] == ["note", "assistant", "tool", "user"]
     assert [message.id for message in effective[1:]] == [carrier.id, result.id, steered.id]

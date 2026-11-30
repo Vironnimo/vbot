@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import cast
@@ -310,12 +311,9 @@ def effective_compaction_messages(
         for entry in checkpoint.projection
         if not (message := _records.ChatMessage.from_dict(entry)).programmatic
     ]
-    appended = [
-        message
-        for message in messages[checkpoint_index + 1 :]
-        if message.role != "compaction_checkpoint"
-    ]
-    return project_compaction_messages(messages, projection, appended)
+    return project_compaction_messages(
+        messages[:checkpoint_index], projection, messages[checkpoint_index + 1 :]
+    )
 
 
 def project_compaction_messages(
@@ -325,8 +323,8 @@ def project_compaction_messages(
 ) -> list[_records.ChatMessage]:
     """Keep the latest complete unconsumed Tool batch in post-Compaction Context.
 
-    The restored batch follows the checkpoint Projection and precedes every
-    message appended after it in canonical order, such as steered User input.
+    Decide which batch was unconsumed from the history at the checkpoint.
+    It stays between the Projection and all later messages for this epoch.
     The checkpoint ended every Skill activation, so a restored Skill-loading
     Result becomes the same instruction-free digest a retained one gets.
     """
@@ -346,40 +344,31 @@ def project_compaction_messages(
         return effective_messages
 
     expected_ids = [tool_call.id for tool_call in carrier.tool_calls]
-    results_by_id: dict[str, _records.ChatMessage] = {}
+    results_by_id: dict[str, deque[_records.ChatMessage]] = defaultdict(deque)
     for message in canonical_messages[latest_assistant_index + 1 :]:
-        if message.role == "assistant":
+        if message.role == "tool" and message.tool_call_id is not None:
+            results_by_id[message.tool_call_id].append(message)
+    batch = [carrier]
+    for call_id in expected_ids:
+        if not (results := results_by_id.get(call_id)):
             return effective_messages
-        if message.role == "tool" and message.tool_call_id in expected_ids:
-            results_by_id.setdefault(cast(str, message.tool_call_id), message)
-    if any(tool_call_id not in results_by_id for tool_call_id in expected_ids):
-        return effective_messages
+        batch.append(results.popleft())
 
-    batch = [carrier, *(results_by_id[tool_call_id] for tool_call_id in expected_ids)]
-    missing = {_projection_key(message) for message in batch}
+    missing = Counter(_projection_key(message) for message in batch)
     present: set[int] = set()
-    for message in reversed(effective_messages):
-        key = _projection_key(message)
+    for index in range(len(projection) - 1, -1, -1):
+        key = _projection_key(projection[index])
         if key in missing:
-            missing.remove(key)
-            present.add(id(message))
+            missing[key] -= 1
+            if not missing[key]:
+                del missing[key]
+            present.add(index)
         if not missing:
             break
     if not missing:
         return effective_messages
-    canonical_positions = {id(message): index for index, message in enumerate(canonical_messages)}
-    kept_appended = [message for message in appended if id(message) not in present]
-    later = next(
-        (
-            index
-            for index, message in enumerate(kept_appended)
-            if canonical_positions.get(id(message), latest_assistant_index) > latest_assistant_index
-        ),
-        len(kept_appended),
-    )
     return [
-        *(message for message in projection if id(message) not in present),
-        *kept_appended[:later],
+        *(message for index, message in enumerate(projection) if index not in present),
         *compaction_projection_without_active_skills(batch),
-        *kept_appended[later:],
+        *appended,
     ]

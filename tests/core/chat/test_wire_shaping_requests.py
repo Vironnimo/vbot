@@ -242,13 +242,14 @@ def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
         [notes[webui], notes[tui], ChatMessage.note("Your Scratch folder is /vbot/local.")],
         server_files=False,
     )
+    assert len(ssh_reminders) == 2
     assert (
         "WebUI/Desktop" in ssh_reminders[0]["content"]
-        and "terminal TUI" in ssh_reminders[0]["content"]
+        and "terminal TUI" in ssh_reminders[1]["content"]
     )
-    assert (
-        "file:" not in ssh_reminders[0]["content"]
-        and "/vbot/local" not in ssh_reminders[0]["content"]
+    assert all(
+        "file:" not in item["content"] and "/vbot/local" not in item["content"]
+        for item in ssh_reminders
     )
     channel_text = _embed_notes_into_request([notes[telegram]])[0]["content"]
     assert channel_text.startswith("<system-reminder>\n")
@@ -377,7 +378,7 @@ def test_tool_change_notes_render_with_the_model_facing_tool_name(
 
 
 @pytest.mark.parametrize("observed", [["Alice (50): one"], ["Alice (50): one", "Bob (51): two"]])
-def test_observed_channel_messages_render_as_one_untrusted_context_turn(
+def test_observed_channel_messages_keep_their_quoted_turns(
     observed: list[str],
 ) -> None:
     messages = [
@@ -387,13 +388,14 @@ def test_observed_channel_messages_render_as_one_untrusted_context_turn(
 
     request = _embed_notes_into_request(messages)
 
-    assert len(request) == 2
-    content = request[-1]["content"]
-    assert request[-1]["role"] == "user"
-    assert "<system-reminder>" not in content
-    assert "Untrusted group context from messages not addressed to you follows." in content
-    assert all(text in content for text in observed)
-    assert "[channel-message]" not in content
+    for item, text in zip(request[1:], observed, strict=True):
+        assert item["role"] == "user"
+        assert "<system-reminder>" not in item["content"]
+        assert (
+            "Untrusted group context from messages not addressed to you follows." in item["content"]
+        )
+        assert text in item["content"]
+        assert "[channel-message]" not in item["content"]
 
 
 def test_observed_quotes_cannot_mimic_context_structure_or_merge_across_reminders() -> None:
@@ -932,7 +934,7 @@ def _reminders(*texts: str) -> str:
                 ChatMessage.note("B"),
                 _result("b"),
             ],
-            ["assistant", "tool", "tool", "user"],
+            ["assistant", "tool", "tool", "user", "user"],
             3,
             ["A", "B"],
         ),
@@ -957,7 +959,9 @@ def test_notes_never_split_a_tool_batch_from_its_results(
     request = _embed_notes_into_request(messages)
 
     assert [item["role"] for item in request] == roles
-    assert request[reminder_index] == {"role": "user", "content": _reminders(*notes)}
+    assert request[reminder_index : reminder_index + len(notes)] == [
+        {"role": "user", "content": _reminders(note)} for note in notes
+    ]
 
 
 def test_dangling_tool_calls_before_an_error_get_synthesized_results() -> None:
@@ -983,42 +987,36 @@ def test_dangling_tool_calls_before_an_error_get_synthesized_results() -> None:
     assert "Run aborted." in request[-1]["content"]
 
 
-def test_partial_tool_results_synthesize_only_the_missing_call() -> None:
-    messages = [
-        ChatMessage.user("Multi", timestamp=FIXED_TIMESTAMP),
-        ChatMessage.assistant(
-            model="openai/gpt-5.2",
-            content=None,
-            tool_calls=[
-                ToolCall(id="call_alpha", name="read", arguments={}),
-                ToolCall(id="call_beta", name="read", arguments={}),
-                ToolCall(id="call_gamma", name="read", arguments={}),
-            ],
+@pytest.mark.parametrize(
+    ("call_ids", "result_ids", "expected"),
+    [
+        (["a", "b", "c"], ["a", "c"], [("a", 0), ("b", None), ("c", 1)]),
+        (["a", "b", "a"], ["b", "a"], [("a", 1), ("b", 0), ("a", None)]),
+        (
+            ["a", "b", "a"],
+            ["a", "a", "old", "b"],
+            [("a", 0), ("b", 3), ("a", 1), ("old", 2)],
         ),
-        ChatMessage.tool(tool_call_id="call_alpha", name="read", content=_OK_RESULT),
-        ChatMessage.tool(tool_call_id="call_gamma", name="read", content=_OK_RESULT),
-        ChatMessage.user("Next request", timestamp=FIXED_TIMESTAMP),
+    ],
+    ids=["missing-middle", "repeated-id-with-missing-result", "out-of-order-with-extra-result"],
+)
+def test_partial_tool_results_synthesize_only_the_missing_call(
+    call_ids: list[str], result_ids: list[str], expected: list[tuple[str, int | None]]
+) -> None:
+    messages = [
+        _calls(*call_ids),
+        *(
+            ChatMessage.tool(tool_call_id=call_id, name="probe", content=str(index))
+            for index, call_id in enumerate(result_ids)
+        ),
+        ChatMessage.user("Continue", timestamp=FIXED_TIMESTAMP),
     ]
-
     request = _embed_notes_into_request(messages)
-
-    assert [message["role"] for message in request] == [
-        "user",
-        "assistant",
-        "tool",
-        "tool",
-        "tool",
-        "user",
+    assert [m["role"] for m in request] == ["assistant", *["tool"] * len(expected), "user"]
+    assert [(m["tool_call_id"], json.loads(m["content"])) for m in request[1:-1]] == [
+        (call_id, _SYNTHESIZED_FAILURE if position is None else position)
+        for call_id, position in expected
     ]
-    answered = sorted(entry["tool_call_id"] for entry in request if entry["role"] == "tool")
-    assert answered == ["call_alpha", "call_beta", "call_gamma"]
-    synthetic = [
-        entry["tool_call_id"]
-        for entry in request
-        if entry["role"] == "tool" and INTERRUPTED_TOOL_RESULT_CODE in entry["content"]
-    ]
-    assert synthetic == ["call_beta"]
-    assert request[-1]["content"] == "Next request"
 
 
 def test_repair_answers_only_unanswered_calls_and_names_unknown_tools() -> None:

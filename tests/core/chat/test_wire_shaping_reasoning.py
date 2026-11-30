@@ -97,7 +97,10 @@ def test_replayed_reasoning_counts_only_the_final_physical_request(last: dict[st
         assert REPORTED_REASONING_TOKENS_FIELD not in entry
 
 
-def test_full_history_strips_interrupted_reasoning_without_touching_the_record() -> None:
+@pytest.mark.parametrize("empty_content", [None, ""])
+def test_full_history_strips_interrupted_reasoning_without_touching_the_record(
+    empty_content: str | None,
+) -> None:
     scope = "anthropic/claude-sonnet-4::api-key"
     interrupted = ChatMessage.assistant(
         model=scope,
@@ -110,7 +113,7 @@ def test_full_history_strips_interrupted_reasoning_without_touching_the_record()
     )
     reasoning_only = ChatMessage.assistant(
         model=scope,
-        content=None,
+        content=empty_content,
         reasoning="Incomplete readable thinking.",
         reasoning_meta={"signature": "incomplete-signed"},
         interrupted=True,

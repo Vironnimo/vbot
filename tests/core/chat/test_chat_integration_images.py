@@ -319,13 +319,14 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
 ) -> None:
     _isolate_from_compaction(resources_dir)
     attempted = asyncio.Event()
+    image_limit: int | None = 1
 
     class LimitedAdapter(FakeAdapter):
         first = True
 
         @override
         def request_image_limit(self, model_id: str) -> int | None:
-            return 1
+            return image_limit
 
         @override
         async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
@@ -369,6 +370,16 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
                 for part in message["content"]
             ]
             assert sum(part.get("type") == "media" for part in user_blocks) == 1
+            # The next Run must retain the retired placeholder even if the limit
+            # no longer forces it. The original image bytes are still stored.
+            image_limit = None
+            await runtime.chat_loop.send("coder", "Continue.", session_id="image-delivery")
+            assert [
+                part
+                for message in adapter.requests[-1].messages
+                if message.get("role") == "user" and isinstance(message.get("content"), list)
+                for part in message["content"]
+            ] == user_blocks
         else:
             with pytest.raises(ImageBudgetExceededError) as failure:
                 await runtime.chat_loop.send("coder", image, session_id="image-delivery")
