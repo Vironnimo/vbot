@@ -295,6 +295,22 @@ describe('runFooterNotice', () => {
     expect(runFooterParts(run)).not.toContain(working(75));
   });
 
+  it('names the approval a restart left unanswered', () => {
+    const run = {
+      status: 'interrupted',
+      runSummaryMessage: {
+        unanswered_approval: {
+          tool_name: 'bash',
+          requirements: [{ shown: 'git push' }, { shown: '' }],
+        },
+      },
+    };
+
+    expect(runFooterNotice(run)).toBe(
+      t('approvals.unansweredAtRestart', { request: 'bash (git push)' }),
+    );
+  });
+
   it('reports nothing for a running Run without heartbeat or request status', () => {
     expect(runFooterNotice({ status: 'running' })).toBe('');
   });

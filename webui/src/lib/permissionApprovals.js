@@ -27,3 +27,16 @@ export function approvalRootTarget(request) {
     sessionId: root.session_id,
   };
 }
+
+// Bring a request's card in the composer tray into view and focus its first
+// answer; Tool rows only point at it.
+export function revealApprovalCard(requestId) {
+  const card = [...document.querySelectorAll('[data-approval-id]')].find(
+    (element) => element.dataset.approvalId === requestId,
+  );
+  if (!card) return;
+  const tray = card.closest('details');
+  if (tray) tray.open = true;
+  card.scrollIntoView({ block: 'nearest' });
+  card.querySelector('button:not(:disabled)')?.focus();
+}

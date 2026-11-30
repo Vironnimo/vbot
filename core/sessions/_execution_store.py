@@ -168,6 +168,15 @@ class SessionExecutionStore:
             )
         )
 
+    def record_approval_wait(
+        self, address: SessionAddress, run_id: str, request_id: str, wait: JsonObject | None
+    ) -> None:
+        self._store._execute_write(
+            lambda connection: _store_runs.record_approval_wait(
+                connection, address, run_id, request_id, wait
+            )
+        )
+
     def start_tool_invocation(
         self, address: SessionAddress, run_id: str, *, call_id: str, name: str, started_at: str
     ) -> int:

@@ -712,13 +712,14 @@ def bootstrap(runtime: Runtime) -> None:
             agent_roster=lambda: [(agent.id, agent.name) for agent in agents.list_with_builtins()],
             skill_check=partial(skill_loadable, runtime.skills_for),
         )
-        runtime._chat_sessions.recover_interrupted_runs()
+        unanswered_approvals = runtime._chat_sessions.recover_interrupted_runs()
         runtime._chat_run_manager = ChatRunManager(
             persistence=runtime._chat_sessions,
             input_withdrawer=runtime._chat_sessions.remove_accessor_input_async,
             unadmitted_input_withdrawer=runtime._chat_sessions.withdraw_unadmitted_accessor_input,
             admission_validator=runtime._validate_temporary_admission,
         )
+        runtime._chat_run_manager.add_unanswered_approvals(unanswered_approvals)
         runtime.chat_runs = runtime._chat_run_manager
         runtime._scratch_areas = _build_scratch_areas(runtime)
         runtime._recall.observe_runs(runtime._chat_run_manager)

@@ -61,6 +61,8 @@ _BADGES = {
     "busy": (47, 124, 246, 255),
     "error": (229, 72, 77, 255),
 }
+#: The badge of ``approvals:<count>``, which carries the count of open requests.
+_APPROVAL_BADGE = (245, 158, 11, 255)
 
 
 class TrayCommands(Protocol):
@@ -564,17 +566,24 @@ def render_icon(base: Any, state: str, size: int) -> Any:
 
     ``normal`` has no badge; ``stopped``, ``busy`` and ``error`` add a
     colored dot, separated from the logo by a transparent ring.
+    ``approvals:<count>`` adds a larger dot showing the count (``9+`` above nine).
     """
 
-    from PIL import Image, ImageChops, ImageDraw
+    from PIL import Image, ImageChops, ImageDraw, ImageFont
 
     image = _icon_frame(base, size)
-    color = _BADGES.get(state)
+    kind, _, count = state.partition(":")
+    label = ""
+    if kind == "approvals" and count.isdigit():
+        color: tuple[int, int, int, int] | None = _APPROVAL_BADGE
+        label = count if int(count) <= 9 else "9+"
+    else:
+        color = _BADGES.get(state)
     if color is None:
         return image
     supersample = 4
     canvas = size * supersample
-    diameter = round(canvas * 0.52)
+    diameter = round(canvas * (0.62 if label else 0.52))
     ring = max(supersample, round(canvas * 0.08))
     start = canvas - diameter
     cutout = Image.new("L", (canvas, canvas), 0)
@@ -586,7 +595,12 @@ def render_icon(base: Any, state: str, size: int) -> Any:
     )
     image.putalpha(alpha)
     badge = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    ImageDraw.Draw(badge).ellipse((start, start, canvas - 1, canvas - 1), fill=color)
+    draw = ImageDraw.Draw(badge)
+    draw.ellipse((start, start, canvas - 1, canvas - 1), fill=color)
+    if label:
+        font = ImageFont.load_default(size=round(diameter * (0.8 if len(label) == 1 else 0.62)))
+        center = start + diameter / 2
+        draw.text((center, center), label, fill=(255, 255, 255, 255), font=font, anchor="mm")
     image.alpha_composite(badge.resize((size, size), Image.Resampling.LANCZOS))
     return image
 

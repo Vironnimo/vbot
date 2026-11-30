@@ -6,11 +6,11 @@
   import CopyButton from '../ui/CopyButton.svelte';
   import { isContextMenuKey } from '../ui/contextMenu.js';
   import { qualifyAgentAddress } from '$lib/agentAddress.js';
+  import { revealApprovalCard } from '$lib/permissionApprovals.js';
   import { t } from '$lib/i18n.js';
   import { formatAbsoluteTime, formatMoment } from '$lib/timeText.js';
   import { INTENTIONAL_HOVER_SHOW_DELAY_MS, tooltip } from '$lib/tooltip.js';
   import ChangeStats from './ChangeStats.svelte';
-  import ChatApprovalCard from './ChatApprovalCard.svelte';
   import CopyableValueCard from './CopyableValueCard.svelte';
   import ChatReasoning from './ChatReasoning.svelte';
   import CollapseRail from './CollapseRail.svelte';
@@ -358,22 +358,31 @@
       {/if}
     {/snippet}
     {#snippet approvalCards(child)}
-      <!-- A Tool row shows the approval it waits on; a Sub-Agent row the
-           approvals its Session waits on, answerable from here. -->
-      {#if viewState.readOnly}
-        <!-- The Session link opens the ordinary Chat approval surface. -->
-      {:else if isSubAgentSpawnTool(child)}
-        {#each approvalsInSubAgent(child) as request (request.id)}
-          <ChatApprovalCard
-            {request}
-            subAgent={subAgentAgentId(child)}
-            onOpenSession={(event) => handleSubAgentNavigate(event, child)}
-          />
-        {/each}
-      {:else}
-        {#each approvalsForTool(child) as request (request.id)}
-          <ChatApprovalCard {request} />
-        {/each}
+      <!-- A Tool row says it waits for approval, a Sub-Agent row that its
+           Session does; the request is answered in the composer tray only. -->
+      {#if !viewState.readOnly}
+        {@const subAgent = isSubAgentSpawnTool(child)}
+        {@const waiting = subAgent
+          ? approvalsInSubAgent(child)
+          : approvalsForTool(child)}
+        {#if waiting.length}
+          <button
+            type="button"
+            class="run-approval-wait"
+            onclick={() => revealApprovalCard(waiting[0].id)}
+          >
+            <span
+              >{subAgent
+                ? t('approvals.subAgentWaiting', {
+                    agent: subAgentAgentId(child),
+                  })
+                : t('approvals.waiting')}</span
+            >
+            <span class="run-approval-wait__action"
+              >{t('approvals.answerBelow')}</span
+            >
+          </button>
+        {/if}
       {/if}
     {/snippet}
     {#snippet runChildContent(child)}

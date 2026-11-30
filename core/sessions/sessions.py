@@ -488,7 +488,8 @@ class ChatSessionManager:
     def record_seen_skills(self, address: SessionAddress, update: SeenSkillsUpdate) -> None:
         self._store.record_seen_skills(address, update)
 
-    def recover_interrupted_runs(self) -> None:
+    def recover_interrupted_runs(self) -> list[JsonObject]:
+        """Settle Runs a stopped process left running; return their unanswered approvals."""
         return self._runs.recover_interrupted_runs()
 
     def bootstrap_run_receipt(self, work_id: str) -> BootstrapRunReceipt | None:
@@ -590,6 +591,11 @@ class ChatSessionManager:
 
     async def start_run(self, run: Run) -> None:
         return await self._runs.start_run(run)
+
+    async def record_approval_wait(
+        self, run: Run, request_id: str, wait: JsonObject | None
+    ) -> None:
+        await self._runs.record_approval_wait(run, request_id, wait)
 
     async def finish_run(
         self, run: Run, status: str, payload: JsonObject, *, completion_reason: str | None

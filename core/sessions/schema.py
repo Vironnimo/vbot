@@ -292,6 +292,9 @@ CREATE TABLE runs (
   history_edit INTEGER NOT NULL DEFAULT 0,
   history_schedule_id TEXT,
   history_task_input_id TEXT,
+  -- The approval request a running Run waits for; restart recovery keeps it as
+  -- the request nobody answered (``_store_runs.record_approval_wait``).
+  approval_wait_json TEXT,
   UNIQUE (session_key, run_id),
   CHECK ((status = 'running') = (completed_at IS NULL))
 ) STRICT;

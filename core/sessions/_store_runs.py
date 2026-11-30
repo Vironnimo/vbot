@@ -277,7 +277,10 @@ def finish_run(
     connection.execute(
         "UPDATE runs SET work_id = COALESCE(?, work_id), status = ?, completed_at = ?, "
         "duration_ms = ?, timing_started_at = ?, timing_extra_json = ?, iteration_count = ?, "
-        "completion_reason = ?, end_entry_key = ? WHERE run_key = ?",
+        "completion_reason = ?, end_entry_key = ?, "
+        # Only a restart leaves the request it waited for: nobody answered it.
+        "approval_wait_json = CASE WHEN ? = 'process_restart' THEN approval_wait_json END "
+        "WHERE run_key = ?",
         (
             completion.work_id,
             completion.status,
@@ -288,6 +291,7 @@ def finish_run(
             completion.iteration_count,
             completion.completion_reason,
             entry_key,
+            completion.completion_reason,
             run_key,
         ),
     )
@@ -477,6 +481,41 @@ def _running_run_key(
     return int(run["run_key"])
 
 
+def record_approval_wait(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    request_id: str,
+    wait: JsonObject | None,
+) -> None:
+    """Note the approval request a running Run waits for, or that request's end.
+
+    Ending names its request, so a late end never clears a newer request's
+    wait. A Session or Run that is gone has nothing left to note.
+    """
+    if wait is None:
+        connection.execute(
+            "UPDATE runs SET approval_wait_json = NULL WHERE run_id = ? AND status = 'running' "
+            "AND json_extract(approval_wait_json, '$.request_id') = ? AND session_key IN "
+            "(SELECT session_key FROM sessions WHERE project_id = ? AND agent_id = ? "
+            "AND session_id = ? AND state = 'live')",
+            (run_id, request_id, address.project_id or "", address.agent_id, address.session_id),
+        )
+        return
+    connection.execute(
+        "UPDATE runs SET approval_wait_json = ? WHERE run_id = ? AND status = 'running' "
+        "AND inherited = 0 AND session_key IN (SELECT session_key FROM sessions "
+        "WHERE project_id = ? AND agent_id = ? AND session_id = ? AND state = 'live')",
+        (
+            json.dumps({**wait, "request_id": request_id}, ensure_ascii=False),
+            run_id,
+            address.project_id or "",
+            address.agent_id,
+            address.session_id,
+        ),
+    )
+
+
 def append_stream_draft(
     connection: sqlite3.Connection,
     address: SessionAddress,
@@ -575,7 +614,8 @@ def recover_interrupted_runs(connection: sqlite3.Connection) -> tuple[RecoveredR
         "SELECT r.run_key, r.run_id, r.run_kind, r.work_id, "
         "COALESCE((SELECT n.eligible FROM run_notifications AS n WHERE n.run_key = r.run_key), "
         "r.contributes_to_activity) AS contributes_to_activity, "
-        "r.iteration_count, r.started_at, s.project_id, s.agent_id, s.session_id FROM runs AS r "
+        "r.iteration_count, r.started_at, r.approval_wait_json, "
+        "s.project_id, s.agent_id, s.session_id FROM runs AS r "
         "JOIN sessions AS s ON s.session_key = r.session_key "
         "WHERE r.status = 'running' AND r.inherited = 0 AND s.state = 'live' "
         "ORDER BY r.run_key"
@@ -639,6 +679,7 @@ def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> 
         run_kind=str(row["run_kind"]),
         started_at=str(row["started_at"]),
         iteration_count=iterations,
+        unanswered_approval=_store_values.approval_wait(row["approval_wait_json"]),
     )
 
 

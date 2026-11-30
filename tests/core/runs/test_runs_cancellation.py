@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,9 @@ async def test_completion_observer_abort_cannot_strand_committed_run(cancelled, 
     committed = []
 
     class Persistence:
+        async def record_approval_wait(self, run, request_id, wait):
+            return None
+
         async def start_run(self, run):
             pass
 
@@ -292,6 +296,11 @@ async def test_repeated_cancel_during_admission_still_persists_the_cancelled_run
     finished: list[tuple[str, str]] = []
 
     class GatedAdmission:
+        async def record_approval_wait(
+            self, run: Run, request_id: str, wait: dict[str, Any] | None
+        ) -> None:
+            return None
+
         async def start_run(self, run: Run) -> None:
             admitting.set()
             await release.wait()
@@ -335,6 +344,9 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
     cleanup_calls: list[bool] = []
 
     class Persistence:
+        async def record_approval_wait(self, run, request_id, wait):
+            return None
+
         async def start_run(self, run):
             pass
 

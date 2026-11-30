@@ -102,6 +102,9 @@ export default Object.freeze({
   'approvals.session.allowEdited': 'Allow and remember',
   'approvals.error': 'Could not submit the decision. Try again.',
   'approvals.waitingStatus': 'Waiting for approval',
+  'approvals.answerBelow': 'Answer below',
+  'approvals.unansweredAtRestart':
+    'vBot restarted while this Run waited for your approval of {request}, so the Run stopped.',
 
   'audio.label': 'Speech audio',
   'audio.background': 'Speech from {agent}',

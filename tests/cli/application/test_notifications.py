@@ -19,6 +19,10 @@ class _Sink:
     def __init__(self) -> None:
         self.shown: list[Toast] = []
         self.dismissed: list[str] = []
+        self.changes = 0
+
+    def changed(self) -> None:
+        self.changes += 1
 
     def show(self, toast: Toast) -> None:
         self.shown.append(toast)
@@ -99,6 +103,8 @@ def test_approvals_notify_once_open_the_root_and_retire_with_the_snapshot(
         pending = {"revision": 5, "requests": [request]}
         notifier.event_received({"type": "connection_ready", "permissions_approvals": pending})
         await _settle()
+        # The tray badge counts the request whether or not its toast is enabled.
+        assert notifier.open_approvals() == (("coder", "ses_1"),)
         assert len(sink.shown) == int(enabled)
         if enabled:
             [toast] = sink.shown
@@ -122,9 +128,46 @@ def test_approvals_notify_once_open_the_root_and_retire_with_the_snapshot(
             {"type": "permissions_approvals", "payload": {"revision": 7, "requests": []}}
         )
         assert "approval:approval-one" in sink.dismissed
+        assert notifier.open_approvals() == ()
         notifier.event_received({"type": "permissions_approvals", "payload": pending})
         await _settle()
         assert len(sink.shown) == int(enabled)
+
+    asyncio.run(scenario())
+
+
+def test_a_request_a_restart_dropped_notifies_once_until_its_run_is_read():
+    async def scenario() -> None:
+        sink = _Sink()
+        notifier = _notifier(sink)
+        request = {"id": "approval-one", "agent_id": "coder", "session_id": "ses_1"}
+        notifier.event_received(
+            {"type": "permissions_approvals", "payload": {"revision": 1, "requests": [request]}}
+        )
+        await _settle()
+        # The server restarts while the tray runs: the request comes back as dropped.
+        dropped = {"revision": 1, "requests": [], "unanswered": [{**request, "run_id": "r1"}]}
+        notifier.event_received({"type": "connection_ready", "permissions_approvals": dropped})
+        await _settle()
+        assert sink.dismissed == ["approval:approval-one"]
+        assert notifier.open_approvals() == ()
+        toast = sink.shown[-1]
+        assert (toast.key, toast.session) == ("unanswered:approval-one", ("coder", "ses_1"))
+        assert "not answered" in toast.title
+        assert "restarted" in toast.body
+        notifier.event_received(
+            {"type": "connection_ready", "permissions_approvals": {**dropped, "revision": 2}}
+        )
+        await _settle()
+        assert len(sink.shown) == 2
+        # Reading the Run removes it from the snapshot.
+        notifier.event_received(
+            {
+                "type": "permissions_approvals",
+                "payload": {"revision": 3, "requests": [], "unanswered": []},
+            }
+        )
+        assert sink.dismissed[-1] == "unanswered:approval-one"
 
     asyncio.run(scenario())
 

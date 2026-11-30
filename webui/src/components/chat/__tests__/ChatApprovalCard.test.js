@@ -346,7 +346,7 @@ describe('ChatApprovalCard', () => {
   });
 });
 
-describe('approval cards in the Run', () => {
+describe('approval rows in the Run', () => {
   function mountRun(items, requests, props = {}) {
     component = mount(ChatAssistantRun, {
       target: document.body,
@@ -356,14 +356,34 @@ describe('approval cards in the Run', () => {
     flushSync();
   }
 
-  it('sits at the waiting Tool row, also in a folded Working group', () => {
+  // The composer tray's card for each request, where it is answered.
+  function trayCards(requests) {
+    Element.prototype.scrollIntoView = vi.fn();
+    const tray = document.createElement('details');
+    for (const request of requests) {
+      const card = document.createElement('div');
+      card.dataset.approvalId = request.id;
+      card.innerHTML = '<button>Allow</button>';
+      tray.append(card);
+    }
+    document.body.append(tray);
+    return tray;
+  }
+
+  it('points the waiting Tool row at its tray card, also in a folded Working group', () => {
     const requests = [approval()];
     mountRun([bashChild()], requests);
-    const card = document.querySelector('.approval-card');
-    expect(card.previousElementSibling.matches('.tool-event')).toBe(true);
-    expect(card.dataset.approvalId).toBe('approval-one');
+    const tray = trayCards(requests);
+    // The Run shows no card of its own: the tray is the one place to answer.
+    expect(document.querySelectorAll('.approval-card')).toHaveLength(0);
+    const waits = document.querySelectorAll('.run-approval-wait');
     // Another Run's call with the same id waits elsewhere.
-    expect(document.querySelectorAll('[data-approval-id]').length).toBe(1);
+    expect(waits).toHaveLength(1);
+    expect(waits[0].previousElementSibling.matches('.tool-event')).toBe(true);
+    expect(waits[0].textContent).toContain(t('approvals.waiting'));
+    waits[0].click();
+    expect(tray.open).toBe(true);
+    expect(document.activeElement).toBe(tray.querySelector('button'));
     unmount(component);
     document.body.innerHTML = '';
 
@@ -372,35 +392,29 @@ describe('approval cards in the Run', () => {
     });
     const group = document.querySelector('.working-block');
     expect(group.open).toBe(false);
-    expect(group.nextElementSibling.dataset.approvalId).toBe('approval-one');
+    expect(group.nextElementSibling.matches('.run-approval-wait')).toBe(true);
   });
 
-  it('shows a Sub-Agent Session’s request at its Sub-Agent row', () => {
-    const onNavigateToSubAgent = vi.fn();
-    mountRun(
-      [subAgentChild()],
-      [
-        approval({
-          id: 'approval-child',
-          run_id: 'run-child',
-          agent_id: 'worker',
-          session_id: 'session-child',
-        }),
-        approval({ id: 'approval-other', run_id: 'run-other' }),
-      ],
-      { onNavigateToSubAgent },
-    );
-    const cards = document.querySelectorAll('[data-approval-id]');
-    expect([...cards].map((card) => card.dataset.approvalId)).toEqual([
-      'approval-child',
-    ]);
-    expect(cards[0].textContent).toContain(
+  it('points a Sub-Agent row at its Session’s request in the tray', () => {
+    const requests = [
+      approval({
+        id: 'approval-child',
+        run_id: 'run-child',
+        agent_id: 'worker',
+        session_id: 'session-child',
+      }),
+      approval({ id: 'approval-other', run_id: 'run-other' }),
+    ];
+    mountRun([subAgentChild()], requests);
+    const tray = trayCards(requests);
+    const waits = document.querySelectorAll('.run-approval-wait');
+    expect(waits).toHaveLength(1);
+    expect(waits[0].textContent).toContain(
       t('approvals.subAgentWaiting', { agent: 'worker' }),
     );
-    button(t('approvals.openSession'), cards[0]).click();
-    expect(onNavigateToSubAgent).toHaveBeenCalledWith({
-      agentId: 'worker',
-      sessionId: 'session-child',
-    });
+    waits[0].click();
+    expect(document.activeElement).toBe(
+      tray.querySelector('[data-approval-id="approval-child"] button'),
+    );
   });
 });

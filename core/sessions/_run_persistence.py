@@ -33,11 +33,13 @@ class SessionRunPersistence:
         self._store = store
         self._completion_read = completion_read
 
-    def recover_interrupted_runs(self) -> None:
+    def recover_interrupted_runs(self) -> list[JsonObject]:
         """Settle the Runs a previous process left running, each with its terminal line.
 
         These Runs never reach the Run manager, which logs every other Run's outcome.
+        Returns the approval requests those Runs waited for, which nobody answered.
         """
+        unanswered: list[JsonObject] = []
         for run in self._store.execution.recover_interrupted_runs():
             address = run.address
             project = "" if address.project_id is None else f" project={address.project_id}"
@@ -52,6 +54,29 @@ class SessionRunPersistence:
                 run.started_at,
                 run.iteration_count,
             )
+            if run.unanswered_approval is not None:
+                unanswered.append(
+                    {
+                        **run.unanswered_approval,
+                        "id": str(run.unanswered_approval.get("request_id") or run.run_id),
+                        "run_id": run.run_id,
+                        "project_id": address.project_id,
+                        "agent_id": address.agent_id,
+                        "session_id": address.session_id,
+                    }
+                )
+        return unanswered
+
+    async def record_approval_wait(
+        self, run: Run, request_id: str, wait: JsonObject | None
+    ) -> None:
+        """Note that *run* waits for approval request *request_id*, or that it ended."""
+        address = SessionAddress(
+            project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
+        )
+        await self._store.run_async(
+            self._store.execution.record_approval_wait, address, run.id, request_id, wait
+        )
 
     async def start_run(self, run: Run) -> None:
         """Admit *run* with its Run kind and execution owner in one transaction.

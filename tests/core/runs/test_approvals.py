@@ -58,6 +58,56 @@ async def test_approval_rejection_is_run_local_and_cancellation_removes_request(
     assert [snapshot["revision"] for snapshot in changes] == [1, 2, 3, 4]
 
 
+class _WaitRecorder:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    async def record_approval_wait(self, run: Run, request_id: str, wait: Any) -> None:
+        self.calls.append((run.id, request_id, wait))
+
+
+@pytest.mark.asyncio
+async def test_published_requests_are_recorded_and_unanswered_ones_stay_until_read() -> None:
+    recorder = _WaitRecorder()
+    manager = ChatRunManager(persistence=recorder)  # type: ignore[arg-type]
+    run = Run(run_id="r1", agent_id="a", session_id="s")
+    payload = {
+        "tool_call_id": "c",
+        "tool_name": "bash",
+        "requirements": [{"kind": "command", "access": "command", "shown": "x" * 400}],
+        "arguments": {"command": "secret-free but not kept"},
+        "ancestors": [],
+    }
+    request = asyncio.create_task(manager.request_approval(run, payload, ["k"], ["k"]))
+    await asyncio.sleep(0)
+    [pending] = manager.approvals_snapshot()["requests"]
+    assert recorder.calls == [
+        (
+            "r1",
+            pending["id"],
+            {
+                "tool_call_id": "c",
+                "tool_name": "bash",
+                "requirements": [{"kind": "command", "access": "command", "shown": "x" * 300}],
+                "ancestors": [],
+            },
+        )
+    ]
+    assert manager.resolve_approval(pending["id"], "allow")
+    assert await request
+    await asyncio.sleep(0)
+    assert recorder.calls[-1] == ("r1", pending["id"], None)
+
+    # Requests a restart dropped are reported until the user reads their Run.
+    manager.add_unanswered_approvals(
+        [{"id": "approval_old", "run_id": "old", "agent_id": "a", "session_id": "s"}]
+    )
+    assert [row["id"] for row in manager.approvals_snapshot()["unanswered"]] == ["approval_old"]
+    manager.forget_unanswered_approval("other")
+    manager.forget_unanswered_approval("old")
+    assert manager.approvals_snapshot()["unanswered"] == []
+
+
 @pytest.mark.asyncio
 async def test_waiting_approval_releases_execution_slots() -> None:
     manager = ChatRunManager()
