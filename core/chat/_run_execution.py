@@ -823,8 +823,6 @@ class RunExecution:
                 state.messages,
                 [note],
                 effective,
-                replay_policy=context.primary_target.replay_policy,
-                agent_model=context.primary_target.model_reference,
                 server_files=context.ssh_directory is None,
             )
             return True

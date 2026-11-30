@@ -88,6 +88,8 @@ class BlockCatalog:
     title: str
     entries: tuple[tuple[str, str], ...]
     frame: str = ""
+    # Optional owner-supplied evidence that a pinned entry can still be shown.
+    entry_fingerprints: Mapping[str, str] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
@@ -142,6 +144,7 @@ class BlockRenderContext:
     # default names no Tool.
     tool_available: ToolAvailability = no_tools_available
     ssh_directory: SshDirectory | None = None
+    workspace_includes: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)

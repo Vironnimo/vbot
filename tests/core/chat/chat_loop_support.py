@@ -501,6 +501,7 @@ class StubPrompts:
         on_demand_tools: Any = None,
         session_tool_grants: Any = (),
         pinned_blocks: Any = None,
+        workspace_includes: Any = None,
         pinned_block_order: Any = (),
         request_block_definitions: Any = (),
         thinking_effort: str | None = None,

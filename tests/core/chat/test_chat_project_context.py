@@ -374,9 +374,9 @@ async def test_tool_batch_in_a_subfolder_shows_its_folder_instructions_once(
     # The notes follow the batch's Tool Result, outermost folder first.
     after_first = adapter.requests[1]["messages"]
     tool_index = next(i for i, m in enumerate(after_first) if m.get("role") == "tool")
-    reminder = str(after_first[tool_index + 1]["content"])
-    assert reminder.index("App rules") < reminder.index("UI rules")
-    assert "Folder instructions for `app/ui/` from `app/ui/AGENTS.md`." in reminder
+    outer, inner = after_first[tool_index + 1 :]
+    assert "App rules" in outer["content"] and "UI rules" in inner["content"]
+    assert "Folder instructions for `app/ui/` from `app/ui/AGENTS.md`." in inner["content"]
     # The second batch works in a folder already covered: nothing is repeated,
     # and the System Prompt's own file never counts as folder instructions.
     final_request = str(adapter.requests[2]["messages"])

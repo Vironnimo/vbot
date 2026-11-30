@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -96,6 +97,24 @@ def _render_workspace_include(
     return rendered or ""
 
 
+def _workspace_include_key(name: str) -> str:
+    # A file name can itself contain a credential. The pin only needs an exact lookup.
+    return hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def capture_workspace_includes(
+    template: str, context: BlockRenderContext, captured: dict[str, str]
+) -> None:
+    """Snapshot only include markers in an active, author-controlled template."""
+    for match in INCLUDE_PATTERN.finditer(template):
+        name = match.group(1).strip()
+        key = _workspace_include_key(name)
+        if key not in captured:
+            captured[key] = _render_workspace_include(
+                name, context.agent.workspace, context.read_observer, context.tool_available
+            )
+
+
 def expand_block_template(
     text: str,
     context: BlockRenderContext,
@@ -132,8 +151,14 @@ def expand_block_template(
         if generated_name is not None:
             return _render_generated_marker(generated_name.strip(), producers, context)
         if include_name is not None:
+            name = include_name.strip()
+            if context.workspace_includes is not None:
+                if not workspace:
+                    return ""
+                validate_workspace_include(name)
+                return context.workspace_includes.get(_workspace_include_key(name), "")
             return _render_workspace_include(
-                include_name.strip(), workspace, context.read_observer, context.tool_available
+                name, workspace, context.read_observer, context.tool_available
             )
         return replacements[match.group(0)]
 

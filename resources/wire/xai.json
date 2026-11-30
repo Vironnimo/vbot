@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "_comment": "xAI Responses on the API-key and SuperGrok Connections. New Models infer the current Grok low/medium/high/xhigh effort ladder; exact catalog ladders and older fixed-reasoning exceptions win. Optional parameters are limited to the xAI set and, when the catalog lists supported parameters, to those it lists (max_tokens counts as listed with max_output_tokens). Effort none asks for the lowest rung because current Models cannot disable reasoning. Only JPEG and PNG images are carried. Family defaults are inferred, not live-verified.",
+  "_comment": "xAI Responses on the API-key and SuperGrok Connections. New Models infer the current Grok low/medium/high/xhigh effort ladder; exact catalog ladders and older fixed-reasoning exceptions win. The xAI wire allows its endpoint routing key independently of catalog Model controls. Other optional parameters are limited to the xAI set and, when the catalog lists supported parameters, to those it lists (max_tokens counts as listed with max_output_tokens). Effort none asks for the lowest rung because current Models cannot disable reasoning. Only JPEG and PNG images are carried. Family defaults are inferred, not live-verified.",
   "defaults": {
     "request": {
       "allowed_parameters": [

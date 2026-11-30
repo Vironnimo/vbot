@@ -18,6 +18,7 @@ from core.providers.openai import (
     OpenAIAdapter,
 )
 from core.providers.providers import RequestInput
+from core.utils.tokens import estimate_structured_tokens
 
 from .openai_test_support import (
     ACCOUNT_ID,
@@ -101,7 +102,11 @@ async def test_api_key_legacy_chat_posts_chat_completions_without_codex_routing(
         assert codex_header not in request.headers
     payload = json.loads(request.content)
     assert payload.pop("max_tokens") > 0
-    assert payload == {"model": "gpt-4.1", "messages": SAMPLE_MESSAGES}
+    assert payload == {
+        "model": "gpt-4.1",
+        "messages": SAMPLE_MESSAGES,
+        "prompt_cache_key": "shared-cache-lineage",
+    }
     assert adapter.normalize_response(response) == {
         "role": "assistant",
         "content": "Hello back",
@@ -110,6 +115,34 @@ async def test_api_key_legacy_chat_posts_chat_completions_without_codex_routing(
         "tool_calls": None,
         **outcome,
     }
+
+
+@pytest.mark.parametrize(
+    ("model_id", "explicit_key", "expected_key"),
+    [
+        ("gpt-5.2", None, "shared-lineage"),
+        ("gpt-5.5-pro", "override", "override"),
+        ("gpt-5.6", None, None),
+        ("gpt-6.2-sol", "accounting-key", "accounting-key"),
+        ("future-model", None, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_platform_responses_routes_only_earlier_models_by_affinity(
+    model_id: str, explicit_key: str | None, expected_key: str | None
+) -> None:
+    adapter = platform_adapter()
+    try:
+        context = adapter.request_context_kwargs(
+            agent_id="agent", session_id="fork", prompt_cache_affinity_id="shared-lineage"
+        )
+        if explicit_key is not None:
+            context["prompt_cache_key"] = explicit_key
+        body = await platform_payload(adapter, model_id=model_id, **context)
+        assert body.get("prompt_cache_key") == expected_key
+        assert "prompt_cache_retention" not in body and "prompt_cache_options" not in body
+    finally:
+        await adapter.aclose()
 
 
 @pytest.mark.parametrize(
@@ -369,15 +402,17 @@ async def test_codex_send_posts_responses_payload_with_account_and_beta_headers(
     }
 
 
-@pytest.mark.parametrize("top_p", [None, 0.9])
+@pytest.mark.parametrize(("top_p", "model_id"), [(None, "gpt-5.6-luna"), (0.9, "gpt-6.2-sol")])
 @pytest.mark.asyncio
-async def test_codex_payload_adds_required_fields_and_drops_rejected_parameters(top_p) -> None:
+async def test_codex_payload_adds_required_fields_and_drops_rejected_parameters(
+    top_p, model_id
+) -> None:
     """Codex needs instructions and ``store: false`` and rejects output limits and top_p."""
 
     payload = await codex_payload(
         codex_adapter(),
         [{"role": "user", "content": "Hello"}],
-        model_id="gpt-5.6-luna",
+        model_id=model_id,
         max_tokens=2048,
         max_output_tokens=1024,
         top_p=top_p,
@@ -387,6 +422,43 @@ async def test_codex_payload_adds_required_fields_and_drops_rejected_parameters(
     assert payload["store"] is False
     for rejected in ("max_tokens", "max_output_tokens", "top_p"):
         assert rejected not in payload
+
+
+@pytest.mark.parametrize(
+    ("make_adapter", "get_payload", "model_id", "required_field"),
+    [
+        (platform_adapter, platform_payload, "gpt-6.2-astra-2026-11-20", None),
+        (platform_adapter, platform_payload, "ft:gpt-6.2-sol:org:custom:abc", None),
+        (codex_adapter, codex_payload, "gpt-6.2-sol", ""),
+    ],
+)
+@pytest.mark.asyncio
+async def test_responses_sends_and_budgets_the_standing_prompt_as_the_first_developer_message(
+    make_adapter, get_payload, model_id, required_field
+) -> None:
+    adapter = make_adapter()
+    messages = [
+        {"role": "system", "content": "first block"},
+        {"role": "system", "content": "second block"},
+        {"role": "user", "content": "checkpoint summary"},
+    ]
+    payload = await get_payload(adapter, messages, model_id=model_id)
+    if required_field is None:
+        assert "instructions" not in payload
+    else:
+        assert payload["instructions"] == required_field
+    assert payload["input"] == [
+        {
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "first block\n\nsecond block"}],
+        },
+        {"role": "user", "content": [{"type": "input_text", "text": "checkpoint summary"}]},
+    ]
+    assert (
+        adapter.estimate_request_input_tokens(messages, model_id=model_id)
+        == (estimate_structured_tokens(payload["input"], model_id=model_id)[0])
+    )
+    await adapter.aclose()
 
 
 @pytest.mark.asyncio
@@ -451,6 +523,7 @@ async def test_codex_sse_cache_scope_headers_follow_the_request_context(
     body = json.loads(request.content)
     assert "conversation_id" not in body
     assert "prompt_cache_affinity_id" not in body
+    assert "prompt_cache_key" not in body
 
 
 def test_codex_discovery_headers_add_account_routing_and_beta_headers() -> None:

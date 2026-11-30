@@ -199,6 +199,7 @@ CREATE TABLE agg_cache_breaks (
     instant INTEGER NOT NULL,
     model_key TEXT NOT NULL,
     previous_input_tokens INTEGER NOT NULL,
+    cache_baseline_tokens INTEGER NOT NULL,
     cache_read_tokens INTEGER NOT NULL,
     PRIMARY KEY (session_key, seq)
 ) WITHOUT ROWID;

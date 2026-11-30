@@ -70,6 +70,15 @@ class ChatSession:
         self.assistant_message_id: str | None = None
         self._buffers = _SessionBuffers()
 
+    async def attachment_delivery_id(self, *, full_access: bool) -> str | None:
+        """Restricted Runs use their own generation. Full access shares a separate fork folder."""
+        if self.generation_id is None or not full_access:
+            return self.generation_id
+        scope = await self._store.run_async(
+            self._store.full_access_attachment_scope, self.address, self.generation_id
+        )
+        return f"full-{scope}"
+
     def start_run(self, run_id: str) -> ChatSession:
         """Admit a plain User Run now and return its explicitly bound Session writer."""
         self._store.execution.admit_run(

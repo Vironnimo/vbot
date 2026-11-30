@@ -507,11 +507,15 @@ def move(
         )
     connection.execute(
         "UPDATE sessions SET project_id = ?, agent_id = ?, session_id = ?, "
-        "working_project_id = ?, ssh_directory_json = ?, state_revision = state_revision + 1 WHERE session_key = ?",
+        "working_project_id = ?, ssh_directory_json = ?, full_access_attachment_scope = ?, "
+        "state_revision = state_revision + 1 WHERE session_key = ?",
         (
             *_store_values._scope(target),
             _carried_working_project(state, target),
             state["ssh_directory_json"] if target.project_id is None else None,
+            state["full_access_attachment_scope"]
+            if _same_scope(source, target)
+            else uuid.uuid4().hex,
             session_key,
         ),
     )
@@ -699,9 +703,9 @@ def fork(
     cursor = connection.execute(
         "INSERT INTO sessions (generation_id, project_id, agent_id, session_id, state, "
         "created_at, next_seq, last_activity_at, last_entry_id, fork_parent_key, forked_at, "
-        "fork_point_seq, working_project_id, ssh_directory_json, "
+        "fork_point_seq, working_project_id, ssh_directory_json, full_access_attachment_scope, "
         + ", ".join(_store_values._METADATA_WRITE_COLUMNS)
-        + ") VALUES (?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+        + ") VALUES (?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
         + ", ".join("?" for _ in _store_values._METADATA_WRITE_COLUMNS)
         + ")",
         (
@@ -716,6 +720,9 @@ def fork(
             point,
             _carried_working_project(state, target),
             state["ssh_directory_json"] if target.project_id is None else None,
+            (state["full_access_attachment_scope"] or state["generation_id"])
+            if _same_scope(source, target)
+            else None,
             *storage.columns,
         ),
     )

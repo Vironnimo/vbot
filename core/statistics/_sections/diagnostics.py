@@ -128,15 +128,15 @@ def _cache(context: ReportContext) -> JsonObject:
     sessions.sort(key=lambda row: (row["hit_rate"], -row["input_tokens"], row["session_id"]))
     # Largest read shortfall first, then Session id, time and position.
     breaks: list[JsonObject] = []
-    for key, instant, model, previous_input, read in context.query(
+    for key, instant, model, previous_input, baseline, read in context.query(
         f"""
         SELECT b.session_key, b.instant, b.model_key, b.previous_input_tokens,
-            b.cache_read_tokens
+            b.cache_baseline_tokens, b.cache_read_tokens
         FROM agg_cache_breaks b
         JOIN {context.sessions_table} listed ON listed.session_key = b.session_key
         JOIN stat_sessions s ON s.session_key = b.session_key
         WHERE {context.instant_condition("b.instant")}
-        ORDER BY b.cache_read_tokens - b.previous_input_tokens, s.session_id,
+        ORDER BY b.cache_read_tokens - b.cache_baseline_tokens, s.session_id,
             b.instant, b.session_key, b.seq
         LIMIT {TOP_CACHE_BREAK_INCIDENTS}
         """
@@ -150,6 +150,7 @@ def _cache(context: ReportContext) -> JsonObject:
             "timestamp": instant_timestamp(instant),
             "model": model,
             "previous_input_tokens": previous_input,
+            "cache_baseline_tokens": baseline,
             "cache_read_tokens": read,
             "session_title": session.title,
         }

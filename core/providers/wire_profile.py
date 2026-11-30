@@ -221,8 +221,12 @@ TOOL_SCHEMA_PROFILES: tuple[ToolSchemaProfile, ...] = ("explicit_non_strict", "o
 ToolCallIdProfile = Literal["none", "anthropic", "mistral", "responses"]
 TOOL_CALL_ID_PROFILES: tuple[ToolCallIdProfile, ...] = ("none", "anthropic", "mistral", "responses")
 
-PromptCacheStyle = Literal["none", "anthropic_breakpoints"]
-PROMPT_CACHE_STYLES: tuple[PromptCacheStyle, ...] = ("none", "anthropic_breakpoints")
+PromptCacheStyle = Literal["none", "anthropic_breakpoints", "responses_developer_message"]
+PROMPT_CACHE_STYLES: tuple[PromptCacheStyle, ...] = (
+    "none",
+    "anthropic_breakpoints",
+    "responses_developer_message",
+)
 
 BudgetStrategy = Literal["fraction_of_max", "absolute"]
 BUDGET_STRATEGIES: tuple[BudgetStrategy, ...] = ("fraction_of_max", "absolute")

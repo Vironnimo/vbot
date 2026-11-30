@@ -16,9 +16,10 @@ response-only — canonical Session history is never written from this module.
 from __future__ import annotations
 
 import json
+from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from core.chat._effort_epoch import EffortState, effort_change_from_note
 from core.chat._folder_instructions import (
@@ -498,9 +499,9 @@ def _is_empty_assistant_history_message(
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
     agent_model: str | None = None,
 ) -> bool:
-    if message.role != "assistant" or message.content is not None or message.tool_calls:
+    if message.role != "assistant" or message.content or message.tool_calls:
         return False
-    has_reasoning = message.reasoning is not None or message.reasoning_meta is not None
+    has_reasoning = bool(message.reasoning or message.reasoning_meta)
     return not (has_reasoning and _replays_assistant_reasoning(message, replay_policy, agent_model))
 
 
@@ -827,55 +828,24 @@ def extend_request_with_notes(
     notes: Sequence[ChatMessage],
     history: Sequence[ChatMessage],
     *,
-    replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
-    agent_model: str | None = None,
     server_files: bool = True,
 ) -> None:
-    """Add *notes* to a live request the way a later request replays them.
-
-    *history* is the Session history that already holds *notes*. Replay groups
-    every note after the history's last sent message into the same request
-    messages, so the notes this live request already ends with are rendered
-    again together with *notes*; the next request then repeats these bytes
-    exactly and keeps the Provider prompt cache. When the live request does not
-    end as replay would, *notes* are appended as their own group.
-    """
-    if not notes:
-        return
-    start = _request_tail_start(history, replay_policy=replay_policy, agent_model=agent_model)
-    if start > 0:
-        start -= 1
-    parts = list(
-        _history_request_parts(
-            history[start:], replay_policy=replay_policy, agent_model=agent_model
-        )
-    )
-    groups: list[tuple[ChatMessage, ...]] = []
-    for part in reversed(parts):
-        if not isinstance(part, tuple):
-            break
-        groups.insert(0, part)
-    new_ids = {note.id for note in notes}
-    trailing_ids = {note.id for group in groups for note in group}
-    rendered: list[JsonObject] = []
-    for group in groups:
-        rendered.extend(
-            note_request_messages(
-                [note for note in group if note.id not in new_ids], server_files=server_files
-            )
-        )
-    if rendered and request_messages[-len(rendered) :] != rendered:
-        request_messages.extend(note_request_messages(list(notes), server_files=server_files))
-        return
-    if rendered:
-        del request_messages[-len(rendered) :]
-    request_messages.extend(
-        note_request_messages(
-            [note for note in notes if note.id not in trailing_ids], server_files=server_files
-        )
-    )
-    for group in groups:
-        request_messages.extend(note_request_messages(list(group), server_files=server_files))
+    """Append newly delivered notes in Session order, keeping already sent messages intact."""
+    if len(notes) > 1:
+        # Other writers and this boundary can interleave, even around programmatic
+        # Tool entries. Order the deliveries by their persisted occurrences.
+        pending = {(note.id, note.timestamp) for note in notes}
+        positions = {}
+        for index in range(len(history) - 1, -1, -1):
+            message = history[index]
+            key = (message.id, message.timestamp)
+            if message.role == "note" and key in pending:
+                positions[key] = index
+                pending.remove(key)
+                if not pending:
+                    break
+        notes = sorted(notes, key=lambda note: positions.get((note.id, note.timestamp), -1))
+    request_messages.extend(note_request_messages(notes, server_files=server_files))
 
 
 def _request_tail_start(
@@ -1041,49 +1011,41 @@ def _repair_dangling_tool_calls(request_messages: list[JsonObject]) -> list[Json
     exist only in the request payload — they are never written to Session history.
     """
     repaired: list[JsonObject] = []
-    pending_tool_calls: list[JsonObject] = []
-    # IDs answered since the current pending turn. The tool messages that can
-    # answer a pending set are exactly the contiguous run of tool messages
-    # following its assistant turn, so this set is tracked incrementally and reset
-    # at each boundary — avoiding an O(n) rescan of the whole output per flush.
-    answered_ids: set[str] = set()
-    for message in request_messages:
-        role = message.get("role")
-        if role == "assistant" and message.get("tool_calls"):
-            _flush_pending_tool_calls(repaired, pending_tool_calls, answered_ids)
-            pending_tool_calls = list(_iter_assistant_tool_calls(message))
-            answered_ids = set()
-            repaired.append(message)
-            continue
-        if role == "tool":
-            tool_call_id = message.get("tool_call_id")
-            if isinstance(tool_call_id, str) and tool_call_id:
-                answered_ids.add(tool_call_id)
-            repaired.append(message)
-            continue
-        _flush_pending_tool_calls(repaired, pending_tool_calls, answered_ids)
-        pending_tool_calls = []
-        answered_ids = set()
+    index = 0
+    while index < len(request_messages):
+        message = request_messages[index]
         repaired.append(message)
-    _flush_pending_tool_calls(repaired, pending_tool_calls, answered_ids)
-    return repaired
-
-
-def _flush_pending_tool_calls(
-    output: list[JsonObject], pending_tool_calls: list[JsonObject], answered_ids: set[str]
-) -> None:
-    """Synthesize a tool result for every pending call not in *answered_ids*."""
-    for tool_call in pending_tool_calls:
-        if tool_call.get("id") in answered_ids:
+        index += 1
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
             continue
-        output.append(_synthesize_interrupted_tool_result(tool_call))
 
+        first_result = index
+        while index < len(request_messages) and request_messages[index].get("role") == "tool":
+            index += 1
+        results = request_messages[first_result:index]
+        calls = [call for call in message["tool_calls"] if isinstance(call, dict)]
+        call_ids = [call.get("id") for call in calls]
+        result_ids = [result.get("tool_call_id") for result in results]
+        if call_ids == result_ids:
+            repaired.extend(results)
+            continue
 
-def _iter_assistant_tool_calls(message: JsonObject) -> list[JsonObject]:
-    raw_tool_calls = message.get("tool_calls")
-    if not isinstance(raw_tool_calls, list):
-        return []
-    return [tool_call for tool_call in raw_tool_calls if isinstance(tool_call, dict)]
+        # Older history can repeat a Call id. Each real Result answers only
+        # its next occurrence. Preserve unrelated historical Results at the end.
+        occurrences: dict[str, deque[int]] = defaultdict(deque)
+        for position, call_id in enumerate(result_ids):
+            if isinstance(call_id, str):
+                occurrences[call_id].append(position)
+        used: set[int] = set()
+        for call in calls:
+            if matches := occurrences.get(call.get("id", "")):
+                position = matches.popleft()
+                used.add(position)
+                repaired.append(results[position])
+            else:
+                repaired.append(_synthesize_interrupted_tool_result(call))
+        repaired.extend(result for i, result in enumerate(results) if i not in used)
+    return repaired
 
 
 def _synthesize_interrupted_tool_result(tool_call: JsonObject) -> JsonObject:
@@ -1102,39 +1064,15 @@ def _synthesize_interrupted_tool_result(tool_call: JsonObject) -> JsonObject:
 
 
 def note_request_messages(
-    notes: list[ChatMessage], *, server_files: bool = True
+    notes: Sequence[ChatMessage], *, server_files: bool = True
 ) -> list[JsonObject]:
-    """Render a run of drained notes as request messages, in note order.
+    """Render each visible note in its own request message, in delivery order.
 
-    Ordinary notes fold into synthetic ``<system-reminder>`` user messages as
-    before; each skill-context note instead becomes its own ``<skill_content>``
-    user message at its chronological position — the trigger carrier rendered in
-    place, right where the activation happened. Passive channel observations become
-    separate, explicitly untrusted quoted-context user messages, never system
-    reminders. An effort change note becomes an effort update message at its
-    position (``core.providers.effort_updates``), which no reminder groups with.
-    A malformed skill, Tool-change, prompt-block, folder-instructions or effort change note is
-    dropped from the request (it stays in canonical Session history for debugging),
-    and so is a ``loaded`` Tool-change note: the ``load_tools`` Result before it
-    already showed the definition.
+    A later note cannot change a message the Model already received. Skill
+    content, quoted Channel observations and effort updates keep their own
+    framing; malformed and silent notes contribute no request message.
     """
     request_messages: list[JsonObject] = []
-    note_run: list[ChatMessage] = []
-    note_run_kind: Literal["reminder", "channel"] | None = None
-
-    def flush_note_run() -> None:
-        nonlocal note_run, note_run_kind
-        if not note_run:
-            return
-        if note_run_kind == "channel":
-            request_messages.append(_untrusted_channel_messages_request(note_run))
-        else:
-            request_messages.append(
-                _notes_to_synthetic_user_message(note_run, server_files=server_files)
-            )
-        note_run = []
-        note_run_kind = None
-
     for note in notes:
         if (
             not server_files
@@ -1156,47 +1094,30 @@ def note_request_messages(
         if is_effort_change_note(note):
             effort_change = effort_change_from_note(note)
             if effort_change is not None:
-                flush_note_run()
                 request_messages.append(effort_update_message(effort_change.effort))
             continue
         if is_skill_context_note(note):
             payload = skill_context_note_payload(note)
             if payload is None:
                 continue
-            flush_note_run()
             request_messages.append({"role": "user", "content": RequestContextText(payload[1])})
             continue
-        kind: Literal["reminder", "channel"] = (
-            "channel" if is_channel_message_note(note) else "reminder"
-        )
-        if note_run_kind is not None and note_run_kind != kind:
-            flush_note_run()
-        note_run.append(note)
-        note_run_kind = kind
-    flush_note_run()
+        if is_channel_message_note(note):
+            note.validate()
+            assert isinstance(note.content, str)
+            quoted = _quote_external_json(
+                {"quoted_group_message": note.content.removeprefix(CHANNEL_MESSAGE_NOTE_PREFIX)}
+            )
+            request_messages.append(
+                {
+                    "role": "user",
+                    "content": RequestContextText(f"{UNTRUSTED_CHANNEL_MESSAGES_HEADER}\n{quoted}"),
+                }
+            )
+        else:
+            body = _system_reminder_body(note, server_files=server_files)
+            request_messages.append(system_reminder_request_message(body))
     return request_messages
-
-
-def _notes_to_synthetic_user_message(notes: list[ChatMessage], *, server_files: bool) -> JsonObject:
-    return system_reminder_request_message(
-        *(_system_reminder_body(note, server_files=server_files) for note in notes)
-    )
-
-
-def _untrusted_channel_messages_request(notes: list[ChatMessage]) -> JsonObject:
-    """Render observed channel messages as one untrusted quoted-context turn.
-
-    JSON keeps every quoted message to one record even when it carries newlines or
-    quotation marks. Angle brackets are escaped too, so the quoted content cannot
-    resemble or close an instruction-like context marker.
-    """
-    lines = [UNTRUSTED_CHANNEL_MESSAGES_HEADER]
-    for note in notes:
-        note.validate()
-        content = note.content if isinstance(note.content, str) else ""
-        quoted = content.removeprefix(CHANNEL_MESSAGE_NOTE_PREFIX)
-        lines.append(_quote_external_json({"quoted_group_message": quoted}))
-    return {"role": "user", "content": RequestContextText("\n".join(lines))}
 
 
 def _quote_external_json(value: JsonObject) -> str:

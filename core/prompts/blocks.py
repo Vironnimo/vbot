@@ -177,12 +177,22 @@ def resolve_block_text(
         # Data is not editable and may be request-local, with no storage path.
         return definition.default_text or ""
 
+    template = editable_block_template(definition, context, override_resolver, producers)
+    return expand_block_template(template, context, producers=producers, replacements=replacements)
+
+
+def editable_block_template(
+    definition: BlockDefinition,
+    context: BlockRenderContext,
+    override_resolver: OverrideResolver,
+    producers: Mapping[str, BlockProducer],
+) -> str:
+    """Select the effective author-controlled template before expanding any markers."""
     required = definition.requires_generated
     if required is not None and not _render_generated_marker(required, producers, context).strip():
         return ""
     override = override_resolver(definition, context.scope)
-    text = override if override is not None else (definition.default_text or "")
-    return expand_block_template(text, context, producers=producers, replacements=replacements)
+    return override if override is not None else (definition.default_text or "")
 
 
 def render_dynamic_block(

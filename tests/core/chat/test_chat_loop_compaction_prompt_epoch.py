@@ -514,6 +514,82 @@ async def test_compaction_pins_the_effort_the_runs_requests_use_now(
 
 
 @pytest.mark.asyncio
+async def test_workspace_includes_follow_the_epoch_across_runs_forks_and_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from core.prompts.blocks import LayoutEntry
+    from core.secrets.agent_secrets import AgentSecrets
+    from tests.core.prompts.prompts_test_support import StubBlockStore, _agent, _manager
+    from tests.core.secrets.secrets_test_support import data_directory, open_store
+
+    agent = _agent(tmp_path)
+    included = tmp_path / "shared.md"
+    api_key = "ghp_" + "Ab3Cd4Ef5Gh6Ij7Kl8" * 2
+    included.write_text(f"first {{model}} {api_key}", encoding="utf-8")
+    runtime = compaction_runtime(tmp_path, agent=cast(Any, agent))
+    broker = AgentSecrets(
+        open_store(tmp_path, data_directory(tmp_path)),
+        clock=lambda: datetime(2026, 11, 30, tzinfo=UTC),
+    )
+    broker.reload()
+    # The filename itself can contain a known value, not just the body.
+    broker.create(
+        name="PRIVATE",
+        kind="token",
+        values={"value": included.name},
+        actor="user",
+        agents=[agent.id],
+    )
+    runtime.agent_secrets = broker
+    runtime.system_prompts = _manager(
+        tmp_path,
+        tools=runtime.tools,
+        block_store=StubBlockStore(
+            layouts={"default": [LayoutEntry(id="user:local", enabled=True)]},
+            overrides={
+                ("default", "core:runtime"): "{current_local_date} {include:shared.md}",
+                ("default", "user:local"): "{include:shared.md} {include:later.md}",
+            },
+        ),
+    )
+    date = "2026-11-29"
+    monkeypatch.setattr(runtime.system_prompts._inputs, "_current_local_date", lambda: date)
+    session = runtime.chat_sessions.create(agent.id, session_id="source")
+    service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+
+    async def build(target: Any, run_id: str) -> Any:
+        return await run_context(
+            loop, Run(run_id=run_id, agent_id=agent.id, session_id=target.id), target
+        )
+
+    initial = (await build(session, "first")).request_state.messages[0]["content"]
+    assert initial.count("first {model}") == 2 and date in initial
+    pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_DYNAMIC_BLOCKS_SLOT)
+    assert pin is not None
+    persisted = json.dumps(pin["workspace_includes"])
+    for output in (initial, persisted):
+        assert included.name not in output and api_key not in output
+        assert "{{secret:PRIVATE}}" in output and "[redacted API key]" in output
+    assert len(broker.all()) == 1
+    fork = await runtime.chat_sessions.fork(session.address)
+    included.write_text("second {model}", encoding="utf-8")
+    (tmp_path / "later.md").write_text("appeared", encoding="utf-8")
+    date = "2026-11-30"
+    context = await build(session, "reload")
+    expected = initial.replace("2026-11-29", date)
+    assert context.request_state.messages[0]["content"] == expected
+
+    refreshed = await compact_context(loop, context)
+    prompt = refreshed.messages[0]["content"]
+    assert prompt.count("second {model}") == 2 and "appeared" in prompt
+    assert (await build(session, "next")).request_state.messages[0]["content"] == prompt
+    assert (await build(fork, "fork")).request_state.messages[0]["content"] == expected
+
+
+@pytest.mark.asyncio
 async def test_compaction_refreshes_pinned_soul_and_memory(tmp_path: Path) -> None:
     # SOUL and pinned-memory snapshots re-render from the workspace so on-disk edits
     # reach the active Run and the persisted pins.

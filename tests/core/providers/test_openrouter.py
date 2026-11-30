@@ -323,6 +323,32 @@ def _alternating(count: int) -> list[dict[str, Any]]:
         ),
         pytest.param(
             [
+                *_alternating(4),
+                {"role": "user", "content": "call tools"},
+                {
+                    "role": "assistant",
+                    "content": "working",
+                    "tool_calls": [
+                        {"id": key, "name": "search", "arguments": {}} for key in ("a", "b", "c")
+                    ],
+                },
+                *[
+                    {"role": "tool", "tool_call_id": key, "content": "done"}
+                    for key in ("a", "b", "c")
+                ],
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "continue"},
+                        {"type": "media", "base64": "aW1n", "media_type": "image/png"},
+                    ],
+                },
+            ],
+            [False, False, False, False, True, True, False, False, False, True],
+            id="parallel-results-and-user-note-share-one-marker-on-text-before-image",
+        ),
+        pytest.param(
+            [
                 {"role": "system", "content": [{"type": "text", "text": "Sys"}]},
                 {"role": "user", "content": "Hi"},
             ],
@@ -342,7 +368,13 @@ async def test_explicit_cache_history_markers_roll_over_the_most_recent_markable
 
     await openrouter_adapter().send(history, model_id=model_id)
 
-    assert [_marked(message) for message in sent_body(route)["messages"]] == expected_marks
+    messages = sent_body(route)["messages"]
+    assert [_marked(message) for message in messages] == expected_marks
+    for message in messages:
+        content = message["content"]
+        if content is not None:
+            assert isinstance(content, list)
+            assert all(part["type"] == "text" for part in content if "cache_control" in part)
     # Chat sends its live history without copying it; markers stay on the wire.
     assert history == original
 

@@ -236,6 +236,7 @@ export default Object.freeze({
   'statistics.col.hitRate': 'Hit rate',
   'statistics.col.time': 'Time',
   'statistics.col.previousInput': 'Prev. input',
+  'statistics.col.cacheBaseline': 'Cache baseline',
   'statistics.col.skill': 'Skill',
   'statistics.col.origins': 'Origins',
   'statistics.col.offered': 'Offered',
@@ -279,7 +280,7 @@ export default Object.freeze({
   'statistics.usage.cacheBreaksSummary':
     '{suspected} suspected breaks across {evaluated} evaluated continuation turns.',
   'statistics.usage.cacheBreaksHint':
-    'A turn whose cache read fell far below the previous prompt although nothing legitimate explains a miss (new session, compaction, takeover, model switch, expired cache, or a tiny prompt are excluded). Best-effort heuristic, not authoritative.',
+    'A continuation is flagged when it reads less than half the cache baseline. The baseline is the previous turn’s cache reads plus writes, capped at its input. If either counter is missing, the previous input is used. Baselines below 2,048 tokens, gaps over five minutes, model switches, compactions and takeovers are excluded.',
   'statistics.runs.p50Hint':
     'Median — half of all runs finished within this time.',
   'statistics.runs.p90Hint': '90% of runs finished within this time.',

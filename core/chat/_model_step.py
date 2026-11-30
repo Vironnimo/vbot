@@ -157,8 +157,6 @@ class ModelStepBoundary:
                     request_view,
                     hook_notes,
                     context.session_snapshot.active_messages,
-                    replay_policy=target.replay_policy,
-                    agent_model=target.model_reference,
                     server_files=context.ssh_directory is None,
                 )
 

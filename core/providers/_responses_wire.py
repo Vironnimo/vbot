@@ -31,6 +31,7 @@ from core.providers._responses_values import (
     RESPONSES_RESPONSE_OUTPUT_META_KEY,
     ResponsesRequestPolicy,
     _function_call_arguments,
+    _function_call_id,
     _function_call_name,
     _function_description,
     _function_parameters,
@@ -85,6 +86,7 @@ def build_responses_payload(
     reasoning_renderer: Callable[[dict[str, Any]], None],
     output_limit: Callable[[dict[str, Any]], None],
     stream: bool = False,
+    default_instructions: str | None = None,
     document_media_types: frozenset[str] = frozenset(),
     **kwargs: Any,
 ) -> dict[str, Any]:
@@ -101,19 +103,17 @@ def build_responses_payload(
     the reasoning kwargs.
     """
 
-    wire_messages = normalize_tool_call_ids(messages, RESPONSES_TOOL_CALL_ID_PROFILE)
     output_limit(kwargs)
     request_kwargs = policy.filter_request_kwargs(kwargs)
     payload: dict[str, Any] = {
         "model": model_id,
-        "input": _messages_to_responses_input(
-            wire_messages,
+        **_responses_prompt(
+            messages,
             document_media_types=document_media_types,
+            developer_prompt=policy.developer_prompt,
+            default_instructions=default_instructions,
         ),
     }
-    instructions = _system_instructions(wire_messages)
-    if instructions:
-        payload["instructions"] = instructions
     if stream:
         payload["stream"] = True
 
@@ -135,6 +135,7 @@ def estimate_responses_input_tokens(
     document_media_types: frozenset[str] = frozenset(),
     tools: Sequence[Mapping[str, Any]] | None = None,
     policy: ResponsesRequestPolicy | None = None,
+    default_instructions: str | None = None,
 ) -> int:
     """Estimate one stateless ``/responses`` request's input footprint.
 
@@ -146,13 +147,14 @@ def estimate_responses_input_tokens(
     masquerade as prose tokens.
     """
 
-    wire_messages = normalize_tool_call_ids(messages, RESPONSES_TOOL_CALL_ID_PROFILE)
-    input_items = _messages_to_responses_input(
-        wire_messages,
+    prompt = _responses_prompt(
+        messages,
         document_media_types=document_media_types,
+        developer_prompt=policy is not None and policy.developer_prompt,
+        default_instructions=default_instructions,
     )
-    total_tokens, _ = estimate_structured_tokens(input_items, model_id=model_id)
-    instructions = _system_instructions(wire_messages)
+    total_tokens, _ = estimate_structured_tokens(prompt["input"], model_id=model_id)
+    instructions = prompt.get("instructions")
     if instructions:
         instruction_tokens, _ = estimate_tokens(instructions)
         total_tokens += instruction_tokens
@@ -171,10 +173,30 @@ def estimate_responses_input_tokens(
     return total_tokens
 
 
-def _system_instructions(messages: list[dict[str, Any]]) -> str | None:
-    parts = [message.get("content", "") for message in messages if message.get("role") == "system"]
-    text_parts = [part for part in parts if isinstance(part, str) and part]
-    return "\n\n".join(text_parts) or None
+def _responses_prompt(
+    messages: list[dict[str, Any]],
+    *,
+    document_media_types: frozenset[str],
+    developer_prompt: bool,
+    default_instructions: str | None,
+) -> dict[str, Any]:
+    """Render the same instructions and history for sending and budgeting."""
+    wire_messages = normalize_tool_call_ids(messages, RESPONSES_TOOL_CALL_ID_PROFILE)
+    items = _messages_to_responses_input(wire_messages, document_media_types=document_media_types)
+    parts = (message.get("content") for message in messages if message.get("role") == "system")
+    instructions = "\n\n".join(part for part in parts if isinstance(part, str) and part)
+    prompt: dict[str, Any] = {"input": items}
+    if developer_prompt and instructions.strip():
+        # GPT-6.2 caches an initial developer message, while its top-level instructions
+        # are appended after the cacheable history on every turn.
+        items.insert(0, _text_message_to_input_item("developer", instructions))
+        if default_instructions is not None:
+            prompt["instructions"] = ""  # Codex requires the field even with a developer prompt.
+    elif default_instructions is not None and not instructions.strip():
+        prompt["instructions"] = default_instructions
+    elif instructions:
+        prompt["instructions"] = instructions
+    return prompt
 
 
 def _messages_to_responses_input(
@@ -243,31 +265,33 @@ def _safe_response_output_items(
     """Replace raw function items when canonical calls cannot replay them verbatim."""
 
     tool_calls = _mapping_list(raw_tool_calls)
+    # Streamed calls can start in a different order from the native output
+    # slots. Only the call id ties an executed call to its Provider item id.
+    # The wire id allocator has already made the canonical call ids unique.
+    remaining: dict[str | int, list[Mapping[str, Any]]] = {}
+    position = 0
+    while position < len(tool_calls):
+        call = tool_calls[position]
+        group = _argument_sequence_at(tool_calls, position) or [call]
+        call_id = call.get("id")
+        remaining[call_id if isinstance(call_id, str) and call_id else position] = group
+        position += len(group)
+
     safe_items: list[dict[str, Any]] = []
-    tool_call_index = 0
     for item in response_output:
         if item.get("type") != "function_call":
             safe_items.append(_replay_item(item))
             continue
-        if tool_call_index >= len(tool_calls):
-            # A broken stream can leave an unstarted trailing Call in its
-            # native snapshot. Only canonical Calls have correlated Results.
+        matched = remaining.pop(_function_call_id(item), None)
+        if matched is None:
+            # The native snapshot can include a call that never started.
             continue
-        tool_call = tool_calls[tool_call_index]
-        argument_sequence = _argument_sequence_at(tool_calls, tool_call_index)
-        if argument_sequence:
-            safe_items.extend(_tool_call_to_function_call(call) for call in argument_sequence)
-            tool_call_index += len(argument_sequence)
-            continue
-        tool_call_index += 1
-        safe_items.append(
-            _tool_call_to_function_call(tool_call)
-            if TOOL_CALL_REJECTION_FIELD in tool_call
-            else _replay_function_item(item, tool_call)
-        )
-    safe_items.extend(
-        _tool_call_to_function_call(tool_call) for tool_call in tool_calls[tool_call_index:]
-    )
+        if len(matched) == 1 and TOOL_CALL_REJECTION_FIELD not in matched[0]:
+            safe_items.append(_replay_function_item(item, matched[0]))
+        else:
+            safe_items.extend(_tool_call_to_function_call(call) for call in matched)
+    for group in remaining.values():
+        safe_items.extend(_tool_call_to_function_call(call) for call in group)
     return safe_items
 
 

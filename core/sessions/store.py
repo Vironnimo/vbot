@@ -383,6 +383,15 @@ class SessionStore:
             )
         )
 
+    def full_access_attachment_scope(self, address: SessionAddress, generation_id: str) -> str:
+        def scope(connection: sqlite3.Connection) -> str:
+            state = _store_values._require_live(connection, address)
+            if state["generation_id"] != generation_id:
+                raise SessionNotFoundError(f"session generation changed: {address.session_id}")
+            return str(state["full_access_attachment_scope"] or generation_id)
+
+        return self._read(scope)
+
     def require_live(self, address: SessionAddress) -> str:
         """Return the live generation id, or raise ``SessionNotFoundError``."""
         return self._read(

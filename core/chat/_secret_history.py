@@ -96,7 +96,11 @@ def mask_secret_catalog_prompt(content: str, masker: SecretMasker) -> str | None
     """Mask the full prompt; only the broker's own public header retains its syntax examples."""
     if not isinstance(content, _PromptWithSecretCatalog):
         return None
-    from core.tools.secrets import SECRETS_PROMPT_BLOCK_HEAD, secret_line
+    from core.tools.secrets import (
+        SECRETS_PROMPT_BLOCK_HEAD,
+        secret_catalog_fingerprint,
+        secret_line,
+    )
 
     block = content.block
     catalog = block.catalog
@@ -104,11 +108,19 @@ def mask_secret_catalog_prompt(content: str, masker: SecretMasker) -> str | None
     if catalog is None:
         projected = REDACTED
     else:
-        entries = tuple(
-            (name, masker.mask(secret_line(record)))
-            for name, _ in catalog.entries
-            if (record := masker.catalog_record(name)) is not None
-        )
+        rows = []
+        fingerprints = {}
+        for name, pinned_line in catalog.entries:
+            record = masker.catalog_record(name)
+            if record is None:
+                continue
+            # A same-named replacement or changed field visibility needs a fresh projection.
+            # A description-only edit is already announced by the prompt-block change note.
+            fingerprint = secret_catalog_fingerprint(record)
+            fingerprints[name] = fingerprint
+            same_record = catalog.entry_fingerprints.get(name) == fingerprint
+            rows.append((name, masker.mask(pinned_line if same_record else secret_line(record))))
+        entries = tuple(rows)
         frame = catalog.frame
         frame = (
             masker.mask_documentation(frame)
@@ -118,7 +130,11 @@ def mask_secret_catalog_prompt(content: str, masker: SecretMasker) -> str | None
         projected = "\n".join([frame, *(line for _, line in entries)]) if entries else ""
         if entries:
             new_block = replace(
-                block, text=projected, catalog=replace(catalog, frame=frame, entries=entries)
+                block,
+                text=projected,
+                catalog=replace(
+                    catalog, frame=frame, entries=entries, entry_fingerprints=fingerprints
+                ),
             )
             return with_secret_catalog(projected.join(map(masker.mask, pieces)), new_block)
     return projected.join(map(masker.mask, pieces))

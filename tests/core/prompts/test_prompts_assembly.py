@@ -482,15 +482,26 @@ def test_ssh_directory_names_the_working_host_and_remote_project_instructions(
     assert model_path(snapshot) not in prompt
 
 
-def test_runtime_date_defaults_to_today_in_the_configured_time_zone(tmp_path: Path) -> None:
+def test_runtime_date_defaults_to_today_in_the_configured_time_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zone_reads = []
+
+    def timezone() -> str:
+        zone_reads.append(True)
+        return "UTC"
+
+    hostnames = iter(("first-host", "other-host"))
+    monkeypatch.setattr("core.prompts._render_inputs.socket.gethostname", lambda: next(hostnames))
+
     manager = SystemPromptManager(
-        StubStorage({"runtime.md": "{current_local_date} {timezone}"}),
+        StubStorage({"runtime.md": "{current_local_date} {timezone} {server_hostname} {model}"}),
         StubTools(),
         StubSkills([]),
         vbot_version="0.1.0",
         vbot_root=tmp_path,
         data_root=tmp_path,
-        timezone_name=lambda: "UTC",
+        timezone_name=timezone,
     )
     agent = _agent("", memory_prompt_mode=MEMORY_PROMPT_MODE_OFF)
 
@@ -498,7 +509,11 @@ def test_runtime_date_defaults_to_today_in_the_configured_time_zone(tmp_path: Pa
     prompt = manager.build_system_prompt(agent)
     after = datetime.now(UTC).date().isoformat()
 
-    assert prompt in {f"{before} UTC", f"{after} UTC"}
+    assert prompt in {f"{day} UTC first-host {agent.model}" for day in (before, after)}
+    assert manager.build_system_prompt(replace(agent, model="other/model")).endswith(
+        "UTC first-host other/model"
+    )
+    assert len(zone_reads) == 2
 
 
 def test_project_config_agent_receives_project_workspace_without_identity_runtime(

@@ -76,6 +76,15 @@ async def test_compaction_counts_hook_context_and_renders_the_changed_request(
     assert "HOOK_INPUT_2" in json.dumps(request["messages"])
     assert "HOOK_INPUT_1" not in json.dumps(request["messages"])
     assert "HOOK_NOTE_2" in json.dumps(request["messages"])
+    # The first post-checkpoint request and later history replay must agree on
+    # the message boundaries of the summary and the note the hook appended.
+    replay = await build_request_messages(loop, runtime.agents.get("coder"), session)
+    sent_context = [
+        m
+        for m in request["messages"]
+        if m.get("role") == "user" and "<system-reminder>" in m["content"]
+    ]
+    assert [m for m in replay if m.get("role") == "user"] == sent_context
 
 
 @pytest.mark.asyncio

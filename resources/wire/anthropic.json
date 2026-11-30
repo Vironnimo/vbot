@@ -4,6 +4,7 @@
   "defaults": {
     "request": {
       "prompt_cache": "anthropic_breakpoints",
+      "options": {"cache_tools": true},
       "exclusive_parameters": [["temperature", "top_p"]]
     },
     "media": {
@@ -12,7 +13,7 @@
       "request_max_images": 600,
       "image_max_dimension": 8000,
       "many_images_threshold": 20,
-      "many_images_max_dimension": 2000
+      "many_images_max_dimension": 3000
     }
   },
   "rules": [

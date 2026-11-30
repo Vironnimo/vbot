@@ -539,7 +539,7 @@ async def test_real_run_cancel_during_parallel_tools_keeps_finished_results(
         tmp_path,
         tools,
         [
-            tool_turn(("call_fast", "fast_probe"), ("call_slow", "slow_probe")),
+            tool_turn(("call_slow", "slow_probe"), ("call_fast", "fast_probe")),
             final("Recovered on the next Run."),
         ],
     )
@@ -575,7 +575,7 @@ async def test_real_run_cancel_during_parallel_tools_keeps_finished_results(
     address = session_address("coder", cancelled_run.session_id)
     invocations = runtime.chat_sessions.get(address).tool_invocations_since()
     assert len(invocations.invocations) == cancelled_run.tool_call_count == 2
-    assert [(item.name, item.status, item.result_ok) for item in invocations.invocations] == [
+    assert sorted((item.name, item.status, item.result_ok) for item in invocations.invocations) == [
         ("fast_probe", "completed", True),
         ("slow_probe", "cancelled", None),
     ]
@@ -588,9 +588,9 @@ async def test_real_run_cancel_during_parallel_tools_keeps_finished_results(
         for message in runtime.adapter.requests[1]["messages"]
         if message.get("role") == "tool"
     ]
-    assert [message["tool_call_id"] for message in next_results] == ["call_fast", "call_slow"]
-    assert json.loads(next_results[0]["content"]) == tool_success({"probe": "fast"})
-    assert json.loads(next_results[1]["content"])["error"]["code"] == "result_unavailable"
+    assert [message["tool_call_id"] for message in next_results] == ["call_slow", "call_fast"]
+    assert json.loads(next_results[0]["content"])["error"]["code"] == "result_unavailable"
+    assert json.loads(next_results[1]["content"]) == tool_success({"probe": "fast"})
     final_history = history(runtime)
     assert persisted_roles(final_history) == ["user", "assistant", "tool", "user", "assistant"]
     assert [m.status for m in final_history if m.role == "run_summary"] == [

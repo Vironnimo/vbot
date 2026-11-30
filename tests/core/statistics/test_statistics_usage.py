@@ -395,17 +395,28 @@ def test_session_cache_records_sorted_worst_hit_rate_first(
 def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
     manager: ChatSessionManager, statistics: StatisticsFactory
 ) -> None:
-    def cached_turn(at: datetime, *, model: str = CLAUDE, cache_read: int = 0) -> ChatMessage:
-        return _assistant(
-            model=model,
-            at=at,
-            usage={"input_tokens": 10000, "output_tokens": 10, "cache_read_tokens": cache_read},
-        )
+    def cached_turn(
+        at: datetime,
+        *,
+        model: str = CLAUDE,
+        cache_read: int = 0,
+        cache_write: int | None = None,
+        input_tokens: int = 10000,
+    ) -> ChatMessage:
+        usage = {"input_tokens": input_tokens, "output_tokens": 10, "cache_read_tokens": cache_read}
+        if cache_write is not None:
+            usage["cache_write_tokens"] = cache_write
+        return _assistant(model=model, at=at, usage=usage)
 
     later = BASE + timedelta(seconds=10)
-    # The cached prefix collapses between two comparable turns: suspected.
+    # Known writes add to the baseline even when much of the input was uncached.
     collapsed = _write_session(
-        manager, "main", [cached_turn(BASE, cache_read=9000), cached_turn(later, cache_read=500)]
+        manager,
+        "main",
+        [
+            cached_turn(BASE, input_tokens=30000, cache_read=5000, cache_write=3000),
+            cached_turn(later, cache_read=3000),
+        ],
     )
     # A turn without cache fields reads zero, estimated or not: suspected.
     unreported = _write_session(
@@ -428,7 +439,23 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
     )
     # A healthy continuation is evaluated, not suspected.
     _write_session(
-        manager, "main", [cached_turn(BASE, cache_read=9000), cached_turn(later, cache_read=9800)]
+        manager,
+        "main",
+        [
+            cached_turn(BASE, cache_read=7000, cache_write=4000),
+            cached_turn(later, cache_read=5000),
+        ],
+    )
+    # A cold start and a small initial read precede a healthy, partly cached continuation.
+    _write_session(
+        manager,
+        "main",
+        [
+            cached_turn(BASE, input_tokens=18000, cache_read=0, cache_write=0),
+            cached_turn(later, input_tokens=21600, cache_read=1792, cache_write=0),
+            cached_turn(later, input_tokens=22500, cache_read=5376, cache_write=0),
+            cached_turn(later, input_tokens=37700, cache_read=6144, cache_write=0),
+        ],
     )
     explained_misses = [
         # A Model switch between turns.
@@ -462,17 +489,18 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
     report = statistics(clock=_clock).report(sections=["diagnostics"])
     breaks = report["diagnostics"]["cache"]["suspected_breaks"]
 
-    assert (breaks["evaluated_turns"], breaks["suspected_turns"]) == (3, 2)
-    # Largest read shortfall first.
+    assert (breaks["evaluated_turns"], breaks["suspected_turns"]) == (4, 2)
+    # A smaller previous prompt can have the larger shortfall from its baseline.
     assert [
         (
             incident["session_id"],
             incident["model"],
             incident["previous_input_tokens"],
+            incident["cache_baseline_tokens"],
             incident["cache_read_tokens"],
         )
         for incident in breaks["incidents"]
-    ] == [(unreported, CLAUDE, 10000, 0), (collapsed, CLAUDE, 10000, 500)]
+    ] == [(unreported, CLAUDE, 10000, 10000, 0), (collapsed, CLAUDE, 30000, 8000, 3000)]
     assert breaks["incidents"][0]["agent_id"] == "main"
 
 

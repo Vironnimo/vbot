@@ -410,19 +410,29 @@ class RequestBuilder:
         captured: PromptBlockPin | None = None
         captured_reads: list[FileRead] = []
 
-        def render(previously_pinned: Collection[str] | None) -> PromptBlockPin:
+        def render(previous: PromptBlockPin | None) -> PromptBlockPin:
             nonlocal captured
             order: list[str] = []
+            existing_includes = previous.workspace_includes if previous is not None else None
+            includes = dict(existing_includes or {})
             blocks = system_prompts.render_dynamic_blocks(
                 agent,
-                skip=previously_pinned or (),
-                static_contributions_only=previously_pinned is not None,
+                block_ids=() if previous is not None and previous.order else None,
+                skip=previous.blocks.keys() if previous is not None else (),
+                static_contributions_only=previous is not None,
+                workspace_includes=includes if existing_includes is None else None,
                 block_order=order,
                 request_block_definitions=session_blocks,
                 read_paths=captured_reads,
                 **render_inputs,
             )
-            captured = PromptBlockPin.start(blocks, order=order)
+            if existing_includes is None and includes:
+                masker = self._dependencies.secret_masker_for(
+                    address, passed_only=render_inputs["subagent_session"]
+                )
+                # A file snapshot can use existing references but never grants new Secrets.
+                includes = {key: masker.mask_unbound(text) for key, text in includes.items()}
+            captured = PromptBlockPin.start(blocks, order=order, workspace_includes=includes)
             return captured
 
         if fresh:
@@ -432,8 +442,12 @@ class RequestBuilder:
         # An inventory extension keeps the old epoch id. A concurrent winning
         # pin can hold different text from what this request just captured.
         # Stamp only files whose captured content this request actually shows.
-        if captured is not None and all(
-            pin.blocks.get(block_id) == block for block_id, block in captured.blocks.items()
+        if (
+            captured is not None
+            and captured.workspace_includes == pin.workspace_includes
+            and all(
+                pin.blocks.get(block_id) == block for block_id, block in captured.blocks.items()
+            )
         ):
             read_paths.extend(captured_reads)
         return pin
@@ -617,6 +631,7 @@ class RequestBuilder:
             read_paths=prompt_read_paths,
             pinned_blocks=prompt_blocks.texts(),
             pinned_block_order=prompt_blocks.order,
+            workspace_includes=prompt_blocks.workspace_includes,
             request_block_definitions=request_block_definitions,
             **render_inputs,
         )

@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from core.providers._chat_completions_wire import (
+    _openai_cache_write_tokens,
+    _openai_cached_prompt_tokens,
+)
 from core.providers._opencode_usage import opencode_usage
 from core.providers._responses_values import (
     RESPONSES_RESPONSE_OUTPUT_META_KEY,
@@ -202,10 +206,15 @@ def _extract_responses_usage(
             normalized[field] = count
     # Read each cache counter independently. A usable Responses value wins
     # over its Chat Completions alias when a compatible gateway reports both.
-    for key in ("prompt_tokens_details", "input_tokens_details"):
-        details = usage.get(key)
-        if not isinstance(details, Mapping):
-            continue
+    if "prompt_tokens" in usage or "prompt_tokens_details" in usage or "completion_tokens" in usage:
+        for field, count in (
+            ("cache_read_tokens", _openai_cached_prompt_tokens(usage)),
+            ("cache_write_tokens", _openai_cache_write_tokens(usage)),
+        ):
+            if count is not None:
+                normalized[field] = count
+    details = usage.get("input_tokens_details")
+    if isinstance(details, Mapping):
         for source, field in (
             ("cached_tokens", "cache_read_tokens"),
             ("cache_write_tokens", "cache_write_tokens"),

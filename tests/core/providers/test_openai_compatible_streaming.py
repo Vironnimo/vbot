@@ -632,8 +632,10 @@ async def test_repeated_name_is_deduplicated_but_argument_bytes_are_kept() -> No
         pytest.param(
             {
                 "choices": [],
-                "usage": {"prompt_tokens": 9, "completion_tokens": 5},
+                "usage": {"prompt_tokens": 9, "completion_tokens": 5, "cached_tokens": 0},
                 "timings": {
+                    "cache_n": 6,
+                    "prompt_n": 4,
                     "predicted_n": 5,
                     "predicted_per_second": 40.0,
                     "predicted_ms": 100.0,
@@ -643,6 +645,7 @@ async def test_repeated_name_is_deduplicated_but_argument_bytes_are_kept() -> No
                 {
                     "type": "usage",
                     "input_tokens": 9,
+                    "cache_read_tokens": 0,
                     "output_tokens": 5,
                     "reported_output_tokens_per_second": 40.0,
                     "reported_output_duration_ms": 100.0,
@@ -654,6 +657,8 @@ async def test_repeated_name_is_deduplicated_but_argument_bytes_are_kept() -> No
             {
                 "choices": [],
                 "timings": {
+                    "cache_n": 6,
+                    "prompt_n": 4,
                     "predicted_n": 5,
                     "predicted_per_second": 40.0,
                     "predicted_ms": 100.0,
@@ -662,11 +667,18 @@ async def test_repeated_name_is_deduplicated_but_argument_bytes_are_kept() -> No
             [
                 {
                     "type": "usage",
+                    "cache_read_tokens": 6,
+                    "input_tokens": 10,
                     "reported_output_tokens_per_second": 40.0,
                     "reported_output_duration_ms": 100.0,
                 }
             ],
             id="llama-cpp-timings-without-usage",
+        ),
+        pytest.param(
+            {"choices": [], "timings": {"cache_n": 12, "prompt_n": 1_000_000_000}},
+            [{"type": "usage", "cache_read_tokens": 12}],
+            id="llama-cpp-oversized-total-keeps-cache-share",
         ),
         pytest.param(
             {

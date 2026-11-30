@@ -196,6 +196,8 @@ def strip_cache_control(payload: dict[str, Any]) -> dict[str, Any]:
     """
 
     cleaned = dict(payload)
+    if isinstance(cleaned.get("tools"), list):
+        cleaned["tools"] = [_without_cache(tool) for tool in cleaned["tools"]]
     if isinstance(cleaned.get("system"), list):
         cleaned["system"] = [_without_cache(block) for block in cleaned["system"]]
     if isinstance(cleaned.get("messages"), list):

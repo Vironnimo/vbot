@@ -319,13 +319,14 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
 ) -> None:
     _isolate_from_compaction(resources_dir)
     attempted = asyncio.Event()
+    image_limit: int | None = 1
 
     class LimitedAdapter(FakeAdapter):
         first = True
 
         @override
         def request_image_limit(self, model_id: str) -> int | None:
-            return 1
+            return image_limit
 
         @override
         async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
@@ -369,6 +370,16 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
                 for part in message["content"]
             ]
             assert sum(part.get("type") == "media" for part in user_blocks) == 1
+            # The next Run must retain the retired placeholder even if the limit
+            # no longer forces it. The original image bytes are still stored.
+            image_limit = None
+            await runtime.chat_loop.send("coder", "Continue.", session_id="image-delivery")
+            assert [
+                part
+                for message in adapter.requests[-1].messages
+                if message.get("role") == "user" and isinstance(message.get("content"), list)
+                for part in message["content"]
+            ] == user_blocks
         else:
             with pytest.raises(ImageBudgetExceededError) as failure:
                 await runtime.chat_loop.send("coder", image, session_id="image-delivery")
@@ -978,6 +989,104 @@ async def test_read_image_degrades_to_note_for_non_vision_model(
                 assert envelope["error"]["code"] == "permission_denied"
             assert len(asked) == (0 if allowed else 1)
             asked.clear()
+
+
+@pytest.mark.asyncio
+async def test_fork_replays_attachment_paths_within_its_current_permission_boundary(
+    start_runtime: StartRuntime,
+) -> None:
+    finished = {"content": "done", "tool_calls": None}
+
+    def read(path: str) -> JsonObject:
+        return {"tool_calls": [{"id": "read-image", "name": "read", "arguments": {"path": path}}]}
+
+    def delivery_paths(messages: list[JsonObject]) -> list[Path]:
+        parts = [
+            part
+            for message in messages
+            if message.get("role") == "user" and isinstance(message.get("content"), list)
+            for part in message["content"]
+        ]
+        parts.extend(_tool_result_content_parts(messages))
+        return [
+            Path(part["text"].rsplit("Path: ", 1)[1].removesuffix("]"))
+            for part in parts
+            if "Path: " in part.get("text", "")
+        ]
+
+    adapter = FakeAdapter([read("diagram.png"), finished])
+    with start_runtime(adapter) as runtime:
+        agent = runtime.agents.create(
+            "coder",
+            "Coder",
+            model="fake-provider/fake-model-v1",
+            permission_profile="full_access",
+            tool_access=ALL_TOOLS,
+        )
+        Path(agent.workspace, "diagram.png").write_bytes(_PNG_BYTES)
+        record = runtime.attachment_store.store("upload.png", _PNG_BYTES)
+        await runtime.chat_loop.send(
+            "coder",
+            [MediaBlock("media", record.id, record.filename, record.media_type)],
+            session_id="source",
+        )
+        source_paths = delivery_paths(adapter.requests[-1].messages)
+        assert len(source_paths) == 2
+        assert all(p.read_bytes() == _PNG_BYTES for p in source_paths)
+
+        # A recorded Tool argument and its result keep the literal path the Model saw.
+        adapter.response = [read(str(source_paths[0])), finished]
+        await runtime.chat_loop.send("coder", "Reopen the saved upload.", session_id="source")
+        source_prefix = adapter.requests[-1].messages
+        source_paths = delivery_paths(source_prefix)
+        fork = await runtime.chat_sessions.fork(session_address("coder", "source"))
+        adapter.response = finished
+        await runtime.chat_loop.send("coder", "Continue.", session_id=fork.id)
+        fork_messages = adapter.requests[-1].messages
+        assert delivery_paths(fork_messages) == source_paths
+        assert [m for m in fork_messages if m["role"] in {"tool", "assistant"}][:-1] == [
+            m for m in source_prefix if m["role"] in {"tool", "assistant"}
+        ]
+
+        # Narrow the running Agent between two Model requests. The next request
+        # re-publishes structured media under the fork's grant. Literal prior
+        # arguments remain auditable; a new read of the old shared path is denied.
+        def restrict(_context: Any, _arguments: JsonObject) -> JsonObject:
+            runtime.agent_resolver.set_session_permission_rules(fork.address, profile="restricted")
+            return tool_success({})
+
+        runtime.tools.register("narrow", "Narrow test permissions.", {"type": "object"}, restrict)
+        runs = runtime.chat_runs
+        assert runs is not None
+        approvals = set()
+
+        def reject(snapshot: JsonObject) -> None:
+            for request in snapshot["requests"]:
+                if request["id"] not in approvals:
+                    approvals.add(request["id"])
+                    runs.resolve_approval(request["id"], "reject")
+
+        runs.add_approvals_changed_callback(reject)
+        adapter.response = [
+            {"tool_calls": [{"id": "narrow", "name": "narrow", "arguments": {}}]},
+            read(str(source_paths[0])),
+            finished,
+        ]
+        await runtime.chat_loop.send("coder", "Change permissions.", session_id=fork.id)
+        restricted_paths = delivery_paths(adapter.requests[-1].messages)
+        assert [p.name for p in restricted_paths] == [p.name for p in source_paths]
+        assert all(p.parent.name == fork.generation_id for p in restricted_paths)
+        assert all(p.read_bytes() == _PNG_BYTES for p in restricted_paths)
+        assert len(approvals) == 1
+        last_tool = next(m for m in reversed(fork.load()) if m.role == "tool")
+        assert isinstance(last_tool.content, str)
+        assert json.loads(last_tool.content)["error"]["code"] == "permission_denied"
+        adapter.response = [read(str(restricted_paths[0])), finished]
+        await runtime.chat_loop.send("coder", "Read the local copy.", session_id=fork.id)
+        last_tool = next(m for m in reversed(fork.load()) if m.role == "tool")
+        assert isinstance(last_tool.content, str)
+        assert json.loads(last_tool.content)["ok"]
+        assert len(approvals) == 1
 
 
 @pytest.mark.asyncio

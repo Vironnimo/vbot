@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from core.providers._messages_constants import (
     CACHE_BREAKPOINT_LIMIT,
     CACHE_CONTROL_EPHEMERAL,
-    CACHE_UNMARKABLE_BLOCK_TYPES,
     MAX_HISTORY_CACHE_BREAKPOINTS,
     REASONING_META_CONTENT_BLOCKS,
     REDACTED_THINKING_BLOCK_TYPE,
@@ -28,7 +27,7 @@ from core.providers.reasoning import (
     reasoning_token_count,
 )
 from core.providers.tool_schema import render_tool_definitions
-from core.providers.wire_profile import ToolSchemaProfile
+from core.providers.wire_profile import RequestRules, ToolSchemaProfile
 from core.usage import normalize_request_usage, request_token_count
 
 
@@ -304,37 +303,82 @@ def _apply_anthropic_tools(
     ]
 
 
-def _apply_prompt_caching(payload: dict[str, Any]) -> None:
-    """Place ``cache_control`` breakpoints so Anthropic caches stable prefixes.
+def has_explicit_cache_control(payload: dict[str, Any]) -> bool:
+    """Honor a caller-supplied cache plan, including its marker limit and TTLs."""
 
-    One marker on the last system block caches tools + system together; up to
-    :data:`MAX_HISTORY_CACHE_BREAKPOINTS` markers on the most recent message
-    boundaries cache the growing conversation tail (the dominant cost at large
-    context), giving the next request several read-points within the 20-block
-    cache lookback. The total never exceeds :data:`CACHE_BREAKPOINT_LIMIT`.
-    """
+    def marked(blocks: Any) -> bool:
+        return isinstance(blocks, list) and any(
+            isinstance(block, dict) and "cache_control" in block for block in blocks
+        )
 
+    if "cache_control" in payload or marked(payload.get("tools")) or marked(payload.get("system")):
+        return True
+    messages = payload.get("messages")
+    return isinstance(messages, list) and any(
+        isinstance(message, dict) and marked(message.get("content")) for message in messages
+    )
+
+
+def mark_recent_cache_turns(
+    messages: list[Any],
+    limit: int,
+    mark: Callable[[dict[str, Any]], dict[str, Any] | None],
+) -> int:
+    """Mark at most one boundary per turn. A block of Tool Results is one user turn."""
+    marked = 0
+    previous_role = None
+    marked_turn = False
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "tool":
+            role = "user"
+        if role != previous_role:
+            previous_role, marked_turn = role, False
+        if marked_turn or role not in ("user", "assistant"):
+            continue
+        updated = mark(message)
+        if updated is not None:
+            messages[index] = updated
+            marked_turn = True
+            marked += 1
+            if marked == limit:
+                break
+    return marked
+
+
+def apply_messages_prompt_caching(payload: dict[str, Any], rules: RequestRules) -> None:
+    """Mark the system prefix and newest distinct turns; spare capacity can cache Tools alone."""
+    if (
+        rules.prompt_cache != "anthropic_breakpoints"
+        or rules.extra_body.keys() & {"messages", "tools", "system", "cache_control"}
+        or has_explicit_cache_control(payload)
+    ):
+        return
     remaining = CACHE_BREAKPOINT_LIMIT
     cached_system = _system_with_cache_control(payload.get("system"))
     if cached_system is not None:
         payload["system"] = cached_system
         remaining -= 1
-
     messages = payload.get("messages")
-    if not isinstance(messages, list):
-        return
-    history_budget = min(remaining, MAX_HISTORY_CACHE_BREAKPOINTS)
-    marked = 0
-    for index in range(len(messages) - 1, -1, -1):
-        if marked >= history_budget:
-            break
-        message = messages[index]
-        if not isinstance(message, dict):
-            continue
-        cached_message = _message_with_cache_control(message)
-        if cached_message is not None:
-            messages[index] = cached_message
-            marked += 1
+    if isinstance(messages, list):
+        remaining -= mark_recent_cache_turns(
+            messages, min(remaining, MAX_HISTORY_CACHE_BREAKPOINTS), _message_with_cache_control
+        )
+    tools = payload.get("tools")
+    if rules.options.get("cache_tools") is True and remaining and isinstance(tools, list):
+        for index in range(len(tools) - 1, -1, -1):
+            tool = tools[index]
+            if (
+                isinstance(tool, dict)
+                and isinstance(tool.get("input_schema"), dict)
+                and not tool.get("defer_loading")
+            ):
+                payload["tools"] = list(tools)
+                payload["tools"][index] = {**tool, "cache_control": dict(CACHE_CONTROL_EPHEMERAL)}
+                break
 
 
 def _system_with_cache_control(system: Any) -> list[dict[str, Any]] | None:
@@ -372,16 +416,18 @@ def _message_with_cache_control(message: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def _blocks_with_cache_control(blocks: list[Any]) -> list[dict[str, Any]] | None:
-    """Copy ``blocks`` and add ``cache_control`` to the last cacheable block.
-
-    Returns ``None`` when no block can carry the marker (every block is a
-    reasoning block, see :data:`CACHE_UNMARKABLE_BLOCK_TYPES`)."""
-
-    copied = [dict(block) if isinstance(block, dict) else block for block in blocks]
-    for index in range(len(copied) - 1, -1, -1):
-        block = copied[index]
-        if isinstance(block, dict) and block.get("type") not in CACHE_UNMARKABLE_BLOCK_TYPES:
-            block["cache_control"] = dict(CACHE_CONTROL_EPHEMERAL)
+    """Copy only the last cacheable top-level block. Empty text and thinking cannot be marked."""
+    for index in range(len(blocks) - 1, -1, -1):
+        block = blocks[index]
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        text = block.get("text")
+        if kind in ("image", "document", "tool_use", "tool_result") or (
+            kind == "text" and isinstance(text, str) and text.strip()
+        ):
+            copied = list(blocks)
+            copied[index] = {**block, "cache_control": dict(CACHE_CONTROL_EPHEMERAL)}
             return copied
     return None
 

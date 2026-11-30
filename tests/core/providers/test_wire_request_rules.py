@@ -109,7 +109,10 @@ async def _over_codex_websocket(request: Mapping[str, Any]) -> _Sent:
             _over_http(paths.GO_MESSAGES), "model", "messages", id="go-inner-messages-send"
         ),
         pytest.param(
-            _over_http(paths.PLATFORM), "model", "instructions", id="platform-responses-send"
+            _over_http(replace(paths.PLATFORM, model_id="gpt-6.2-sol")),
+            "model",
+            "instructions",
+            id="platform-responses-send",
         ),
         pytest.param(
             _over_http(paths.PLATFORM.streaming(paths.responses_sse)),
@@ -207,6 +210,8 @@ async def test_body_and_header_rules_reach_every_request_path(
     assert body[built] not in (None, "body-default")
     assert body["vbot_extra"] == {"on": True}
     assert body[replaced] == extra_value
+    if replaced == "instructions":
+        assert all(item.get("role") != "developer" for item in body["input"])
     assert headers["X-Wire-Extra"] == "on"
 
 

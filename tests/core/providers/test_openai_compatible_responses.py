@@ -447,18 +447,20 @@ _NO_USAGE = None
             {"input_tokens": 42, "output_tokens": 13, "cache_read_tokens": 30},
             id="deepseek-cache-hit",
         ),
+        pytest.param({"cached_tokens": 14}, {"cache_read_tokens": 14}, id="kimi-flat-cache-hit"),
         pytest.param(
             {
                 "prompt_tokens": 42,
                 "completion_tokens": 13,
-                "prompt_tokens_details": {"cached_tokens": 20, "cache_write_tokens": 4},
+                "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 4},
+                "cached_tokens": 12,
                 "cache_read_input_tokens": 30,
                 "cache_creation_input_tokens": 5,
             },
             {
                 "input_tokens": 42,
                 "output_tokens": 13,
-                "cache_read_tokens": 20,
+                "cache_read_tokens": 0,
                 "cache_write_tokens": 4,
             },
             id="nested-details-win",
