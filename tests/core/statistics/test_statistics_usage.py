@@ -399,27 +399,51 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
         at: datetime,
         *,
         model: str = CLAUDE,
-        cache_read: int = 0,
+        cache_read: int | None = None,
         cache_write: int | None = None,
         input_tokens: int = 10000,
     ) -> ChatMessage:
-        usage = {"input_tokens": input_tokens, "output_tokens": 10, "cache_read_tokens": cache_read}
+        usage = {"input_tokens": input_tokens, "output_tokens": 10}
+        if cache_read is not None:
+            usage["cache_read_tokens"] = cache_read
         if cache_write is not None:
             usage["cache_write_tokens"] = cache_write
         return _assistant(model=model, at=at, usage=usage)
 
     later = BASE + timedelta(seconds=10)
-    # Known writes add to the baseline even when much of the input was uncached.
+    # Only the final physical requests are comparable after transparent retries.
     collapsed = _write_session(
         manager,
         "main",
         [
-            cached_turn(BASE, input_tokens=30000, cache_read=5000, cache_write=3000),
-            cached_turn(later, cache_read=3000),
+            _assistant(
+                model=CLAUDE,
+                at=BASE,
+                usage={
+                    "input_tokens": 65000,
+                    "cache_read_tokens": 17000,
+                    "cache_write_tokens": 5500,
+                    "last_request_usage": {
+                        "input_tokens": 30000,
+                        "cache_read_tokens": 5000,
+                        "cache_write_tokens": 3000,
+                    },
+                },
+            ),
+            _assistant(
+                model=CLAUDE,
+                at=later,
+                usage={
+                    "input_tokens": 60000,
+                    "cache_read_tokens": 12000,
+                    "last_request_usage": {"input_tokens": 30000, "cache_read_tokens": 3000},
+                },
+            ),
         ],
     )
-    # A turn without cache fields reads zero, estimated or not: suspected.
-    unreported = _write_session(
+    # Missing reads do not establish a drop. Missing previous cache counters do not
+    # supply a baseline, even when the input (estimated or measured) was large.
+    _write_session(
         manager,
         "main",
         [
@@ -435,6 +459,33 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
                     "estimated": True,
                 },
             ),
+            cached_turn(later, cache_read=9000),
+            cached_turn(later),
+            cached_turn(later, cache_read=9000),
+            _assistant(
+                model=CLAUDE,
+                at=later,
+                usage={"input_tokens": 10000, "cache_read_tokens": 0, "last_request_usage": {}},
+            ),
+        ],
+    )
+    # A measured write survives a missing read and an independently estimated
+    # input. A subsequent measured zero is evidence of a drop.
+    write_only = _write_session(
+        manager,
+        "main",
+        [
+            _assistant(
+                model=CLAUDE,
+                at=BASE,
+                usage={
+                    "input_tokens": 1000,
+                    "input_tokens_estimated": True,
+                    "estimated": True,
+                    "cache_write_tokens": 7000,
+                },
+            ),
+            cached_turn(later, cache_read=0),
         ],
     )
     # A healthy continuation is evaluated, not suspected.
@@ -453,34 +504,45 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
         [
             cached_turn(BASE, input_tokens=18000, cache_read=0, cache_write=0),
             cached_turn(later, input_tokens=21600, cache_read=1792, cache_write=0),
-            cached_turn(later, input_tokens=22500, cache_read=5376, cache_write=0),
-            cached_turn(later, input_tokens=37700, cache_read=6144, cache_write=0),
+            cached_turn(later, input_tokens=22500, cache_read=5376),
+            cached_turn(later, input_tokens=37700, cache_read=6144),
         ],
     )
     explained_misses = [
+        # Imported history can lack Model identity on both turns.
+        [
+            replace(turn, model=None, external_history={"source": "codex"})
+            for turn in (cached_turn(BASE, cache_read=9000), cached_turn(later, cache_read=0))
+        ],
         # A Model switch between turns.
-        [cached_turn(BASE), cached_turn(later, model="anthropic/claude-haiku-4")],
+        [
+            cached_turn(BASE, cache_read=9000),
+            cached_turn(later, cache_read=0, model="anthropic/claude-haiku-4"),
+        ],
         # An idle gap beyond the Provider cache TTL.
-        [cached_turn(BASE), cached_turn(BASE + timedelta(seconds=301))],
+        [
+            cached_turn(BASE, cache_read=9000),
+            cached_turn(BASE + timedelta(seconds=301), cache_read=0),
+        ],
         # A Compaction checkpoint rebuilds the prefix.
         [
-            cached_turn(BASE),
+            cached_turn(BASE, cache_read=9000),
             ChatMessage.compaction_checkpoint(
                 summary="compacted",
                 projection=[ChatMessage.user("tail")],
                 compacted_token_count=100,
                 timestamp=BASE + timedelta(seconds=5),
             ),
-            cached_turn(later),
+            cached_turn(later, cache_read=0),
         ],
         # A previous prompt below the minimum cacheable size.
         [
             _assistant(
                 model=CLAUDE,
                 at=BASE,
-                usage={"input_tokens": 500, "output_tokens": 5, "cache_read_tokens": 0},
+                usage={"input_tokens": 500, "output_tokens": 5, "cache_read_tokens": 500},
             ),
-            cached_turn(later),
+            cached_turn(later, cache_read=0),
         ],
     ]
     for messages in explained_misses:
@@ -490,7 +552,7 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
     breaks = report["diagnostics"]["cache"]["suspected_breaks"]
 
     assert (breaks["evaluated_turns"], breaks["suspected_turns"]) == (4, 2)
-    # A smaller previous prompt can have the larger shortfall from its baseline.
+    # Ranking uses measured shortfall; a previous input can remain unknown.
     assert [
         (
             incident["session_id"],
@@ -500,8 +562,12 @@ def test_suspected_cache_breaks_flag_prefix_collapse_and_skip_explained_misses(
             incident["cache_read_tokens"],
         )
         for incident in breaks["incidents"]
-    ] == [(unreported, CLAUDE, 10000, 10000, 0), (collapsed, CLAUDE, 30000, 8000, 3000)]
+    ] == [(write_only, CLAUDE, None, 7000, 0), (collapsed, CLAUDE, 30000, 8000, 3000)]
     assert breaks["incidents"][0]["agent_id"] == "main"
+    # Overall hit rates still include Usage across all attempts.
+    sessions = report["diagnostics"]["cache"]["lowest_hit_rate_sessions"]
+    summed = next(row for row in sessions if row["session_id"] == collapsed)
+    assert (summed["input_tokens"], summed["cache_read_tokens"]) == (125000, 29000)
 
 
 # -- Costs --------------------------------------------------------------------

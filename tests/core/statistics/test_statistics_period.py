@@ -53,7 +53,7 @@ async def test_period_counts_exactly_from_start_without_changing_history(
         usage = {
             "input_tokens": 3000,
             "output_tokens": 10,
-            "cache_read_tokens": 2500,
+            "cache_read_tokens": 0 if i == 1 else 2500,
             "reported_cost_usd": i + 1,
             "speed": {"first_token_ms": (i + 1) * 100},
         }
@@ -87,6 +87,10 @@ async def test_period_counts_exactly_from_start_without_changing_history(
     assert report["diagnostics"]["roles"]["chat_messages_by_role"] == {"user": 2, "assistant": 2}
     cache = report["diagnostics"]["cache"]["lowest_hit_rate_sessions"]
     assert cache[0]["turns"] == 2
+    breaks = report["diagnostics"]["cache"]["suspected_breaks"]
+    assert (breaks["evaluated_turns"], breaks["suspected_turns"]) == (1, 1)
+    assert breaks["incidents"][0]["cache_baseline_tokens"] == 2500
+    assert breaks["incidents"][0]["cache_read_tokens"] == 0
     # Recreating the service and its projection must retain the operator state.
     index.discard()
     restarted = statistics(usage_recorder=ledger, index=index, clock=lambda: now)

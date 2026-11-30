@@ -26,6 +26,7 @@ from core.statistics._measurements import (
     _timing_field,
     _usage_nonnegative_int,
 )
+from core.usage import last_request_usage, request_token_count
 from core.utils.timestamps import parse_canonical_timestamp
 
 JsonObject = dict[str, Any]
@@ -184,6 +185,26 @@ def _or_invalid(value: int | None) -> int:
     return -1 if value is None else value
 
 
+def _cache_evidence(message: ChatMessage) -> tuple[int | None, int | None, int | None]:
+    """Measured input, cache read and cache footprint of the final physical Chat request."""
+    if message.role != "assistant" or not message.usage:
+        return None, None, None
+    usage = last_request_usage(message.usage)
+    measured_input = (
+        None
+        if usage_token_is_estimated(usage, "input_tokens")
+        else request_token_count(usage.get("input_tokens"))
+    )
+    read = request_token_count(usage.get("cache_read_tokens"))
+    write = request_token_count(usage.get("cache_write_tokens"))
+    if read is None and write is None:
+        return measured_input, None, None
+    baseline = (read or 0) + (write or 0)
+    if measured_input is not None:
+        baseline = min(measured_input, baseline)
+    return measured_input, read, baseline
+
+
 @dataclass
 class ProjectedRows:
     """Typed rows for one ingested batch, ready for ``executemany``."""
@@ -206,7 +227,17 @@ class ProjectedRows:
         instant = timestamp_instant(message.timestamp)
         day = instant // MICROSECONDS_PER_DAY
         self._observe_instant(instant)
-        self.records.append((key, seq, message.role, message.timestamp, instant, message.run_id))
+        self.records.append(
+            (
+                key,
+                seq,
+                message.role,
+                message.timestamp,
+                instant,
+                message.run_id,
+                *_cache_evidence(message),
+            )
+        )
         role = message.role
         if role == "assistant":
             self._add_call(

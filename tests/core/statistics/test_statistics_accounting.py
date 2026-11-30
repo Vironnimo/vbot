@@ -294,7 +294,7 @@ async def test_ledger_failure_propagates_without_discarding_index(
 @pytest.mark.asyncio
 async def test_auxiliary_requests_keep_request_windows_and_chat_cache_sequence(accounting):
     service, manager, recorder = accounting
-    first = {"input_tokens": 4000, "output_tokens": 20, "cache_read_tokens": 0}
+    first = {"input_tokens": 4000, "output_tokens": 20, "cache_write_tokens": 4000}
     second = {"input_tokens": 4200, "output_tokens": 20, "cache_read_tokens": 4000}
     # Two Chat steps around an hour boundary with a title request between them.
     identifier = _write_session(

@@ -280,7 +280,7 @@ export default Object.freeze({
   'statistics.usage.cacheBreaksSummary':
     '{suspected} suspected breaks across {evaluated} evaluated continuation turns.',
   'statistics.usage.cacheBreaksHint':
-    'A continuation is flagged when it reads less than half the cache baseline. The baseline is the previous turn’s cache reads plus writes, capped at its input. If either counter is missing, the previous input is used. Baselines below 2,048 tokens, gaps over five minutes, model switches, compactions and takeovers are excluded.',
+    'A continuation is flagged when its reported cache read falls below half the previous request’s measured cache reads and writes combined. The comparison uses whichever cache counters were reported, capped at measured input when available. A missing current read skips the comparison. Baselines below 2,048 tokens, gaps over five minutes, model switches, compactions and takeovers are excluded.',
   'statistics.runs.p50Hint':
     'Median — half of all runs finished within this time.',
   'statistics.runs.p90Hint': '90% of runs finished within this time.',

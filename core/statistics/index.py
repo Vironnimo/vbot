@@ -88,7 +88,7 @@ _GLOBAL_SCOPE = ""
 # version. Bump it when the fact or aggregate tables or the meaning of their
 # rows change; the kernel adds a new table empty, so a new aggregate needs a
 # bump to be filled.
-_PROJECTION_VERSION = 19
+_PROJECTION_VERSION = 20
 # A busy index fails the read quickly as retryable instead of queueing it,
 # both on the SQLite writer and behind another read of this index.
 _WRITE_PATIENCE_S = 1.0
@@ -133,6 +133,9 @@ CREATE TABLE stat_records (
     timestamp TEXT NOT NULL,
     instant INTEGER NOT NULL,
     run_id TEXT,
+    request_input_tokens INTEGER,
+    request_cache_read_tokens INTEGER,
+    request_cache_baseline_tokens INTEGER,
     PRIMARY KEY (session_key, seq)
 ) WITHOUT ROWID;
 CREATE INDEX stat_records_instant ON stat_records(instant);
@@ -240,7 +243,11 @@ _RUN_RECORD_COLUMNS = (
 )
 
 _INSERT_COLUMNS = {
-    "records": ("stat_records", "session_key, seq, role, timestamp, instant, run_id"),
+    "records": (
+        "stat_records",
+        "session_key, seq, role, timestamp, instant, run_id, request_input_tokens, "
+        "request_cache_read_tokens, request_cache_baseline_tokens",
+    ),
     "calls": (
         "stat_calls",
         CALL_COLUMNS,
