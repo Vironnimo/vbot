@@ -84,6 +84,8 @@ async def _validate_permission_rules(state: Any, params: JsonObject) -> JsonObje
     the folder its new Sessions work in. ``new_agent`` (without ``agent_id``) is
     the rule set of an Agent being created: it inherits the shared default and
     the preview keeps the placeholders of folders the Agent does not have yet.
+    ``cron_job`` (with ``agent_id``) is a Cron job's rule set: it inherits the
+    Agent's effective rules, as the job's Runs do.
     """
     _reject_unsupported(params, rpc_request_fields("permissions.validate"), "permissions.validate")
     if "permission_rules" not in params:
@@ -94,6 +96,9 @@ async def _validate_permission_rules(state: Any, params: JsonObject) -> JsonObje
     value = params["permission_rules"]
     address = _required_agent_address(params, "agent_id") if "agent_id" in params else None
     new_agent = _optional_bool(params, "new_agent", default=False)
+    cron_job = _optional_bool(params, "cron_job", default=False)
+    if cron_job and address is None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.cron_job needs params.agent_id")
     if new_agent and address is not None:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
@@ -109,7 +114,12 @@ async def _validate_permission_rules(state: Any, params: JsonObject) -> JsonObje
         agent_id, project_id = address
         try:
             inherited, values = await state.runtime.chat_sessions.run_async(
-                _editor_context, state, agent_id, project_id, require_inherited=value is None
+                _editor_context,
+                state,
+                agent_id,
+                project_id,
+                require_inherited=value is None,
+                cron_job=cron_job,
             )
         except Exception as exc:
             raise _map_expected_error(exc) from exc
@@ -135,7 +145,12 @@ async def _validate_permission_rules(state: Any, params: JsonObject) -> JsonObje
 
 
 def _editor_context(
-    state: Any, agent_id: str, project_id: str | None, *, require_inherited: bool
+    state: Any,
+    agent_id: str,
+    project_id: str | None,
+    *,
+    require_inherited: bool,
+    cron_job: bool = False,
 ) -> tuple[PermissionRules | None, dict[str, str | None]]:
     """Blocking: what the edited level inherits, and its new Sessions' folders."""
     runtime = state.runtime
@@ -163,6 +178,10 @@ def _editor_context(
             else None
         )
         values = _session_values(state, agent, working)
+    if cron_job:
+        # A job's rules lie over what the Agent's Sessions run with.
+        agent = resolver.resolve_agent(project_id, agent_id, require_model=False)
+        return agent.permission_rules, values
     # A clear proposes inheritance as the actual policy. Editor placeholders
     # for an unreadable default cannot serve as its approved Full Access value.
     if require_inherited:

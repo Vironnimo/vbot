@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from typing import TYPE_CHECKING
 
 from cli._pagination import decode_cursor
 from cli._parser_common import (
@@ -19,13 +18,11 @@ from cli._parser_common import (
     _add_text_file_argument,
     _json_array_argument,
     _json_object_argument,
+    permissions_argument,
 )
 from core.memory import MEMORY_PROMPT_MODES
 from core.providers.reasoning import THINKING_EFFORT_ORDER
 from core.sessions import ARCHIVE_KINDS
-
-if TYPE_CHECKING:
-    from core.permissions import PresetName
 
 # The Identity Agent a fresh installation creates first.
 DEFAULT_CHAT_AGENT = "main"
@@ -240,7 +237,7 @@ def _add_agent_change_arguments(
     )
     parser.add_argument(
         "--permissions",
-        type=_permissions_argument,
+        type=permissions_argument,
         metavar="<preset|json-object>",
         help=(
             "Set the agent's own Permission Rules. work-dir: read and change files only in the "
@@ -381,19 +378,6 @@ def _add_agent_change_arguments(
         )
     if include_session:
         parser.add_argument("--current-session-id", help="Switch the agent's current session")
-
-
-def _permissions_argument(raw: str) -> PresetName | dict[str, object]:
-    """``--permissions``: a preset name or a JSON rule set object."""
-    if raw.lstrip().startswith("{"):
-        return _json_object_argument(raw)
-    # Loaded when the option is parsed, so building the parser skips the rule stack.
-    from core.permissions import PermissionRulesError, preset_name
-
-    try:
-        return preset_name(raw)
-    except PermissionRulesError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def _add_ssh_directory(parser: argparse._ActionsContainer) -> None:

@@ -75,6 +75,7 @@ from core.automation._cron_jobs import (
     _target_validation_error,
     _validate_cron_job_data,
     cron_run_overrides,
+    job_permission_rules,
     normalize_job_fields,
     patch_run_overrides,
     validate_cron_jobs_data,
@@ -184,6 +185,7 @@ __all__ = [
     "validate_cron_jobs_file",
     "CronService",
     "cron_run_overrides",
+    "job_permission_rules",
 ]
 
 
@@ -465,6 +467,7 @@ class CronService:
         watch: CronWatch | None = None,
         email: CronEmailTrigger | None = None,
         permission_ceiling: dict[str, Any] | None = None,
+        permission_rules: dict[str, Any] | None = None,
         actor: str = _DEFAULT_ACTOR,
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
         owner: CronOwner | None = None,
@@ -483,7 +486,8 @@ class CronService:
         filters its mails must match.
         ``permission_ceiling`` is the creating Session's boundary
         (``PermissionBoundary.to_ceiling_dict(source="cron")``); every fire
-        runs under it.
+        runs under it. ``permission_rules`` are the user's rules for this job's
+        Runs, which replace the Agent's per part; only the user's surfaces set them.
 
         With ``owner`` the job belongs to an Extension (use
         :meth:`create_owned_job`): it has no Agent or prompt, and its fires
@@ -533,6 +537,7 @@ class CronService:
                 watch=watch,
                 email=email,
                 permission_ceiling=permission_ceiling,
+                permission_rules=permission_rules,
                 owner=owner,
                 owner_schedule=owner_schedule,
             )
@@ -1820,8 +1825,8 @@ class CronService:
                 kwargs: dict[str, Any] = {}
                 if job.session_id is not None:
                     kwargs["session_id"] = job.session_id
-                if job.run_overrides is not None:
-                    kwargs["run_overrides"] = job.run_overrides
+                if (settings := job.run_settings()) is not None:
+                    kwargs["run_overrides"] = settings
                 agent = self._agent_resolver.resolve_agent(job.project_id, job.agent_id, **kwargs)
                 choose_new = snapshot_new and job.session_id is None and job.project_id is None
                 if job.project_id is None and (

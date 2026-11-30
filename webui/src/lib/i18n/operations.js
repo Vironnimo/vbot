@@ -366,6 +366,9 @@ export default Object.freeze({
   'cron.execution.inheritSession': 'Inherit from Session',
   'cron.execution.inheritAgent': 'Inherit from Agent',
   'cron.execution.loadModelsError': 'Could not load Models.',
+  'cron.permissions.title': 'Permissions',
+  'cron.permissions.help':
+    'What this Automation’s Runs may do. Nobody answers approval requests in an Automation, so anything these rules do not allow is refused at once. Without own rules the Runs use the Agent’s.',
   'cron.noAgents': 'Create an Agent before adding Automations.',
   'cron.loading': 'Loading Automations…',
   'cron.emptyTitle': 'No scheduled runs yet',

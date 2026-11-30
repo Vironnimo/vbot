@@ -148,6 +148,7 @@ describe('PermissionRulesEditor', () => {
     expect(validateMock).toHaveBeenCalledWith(own, {
       agentId: 'coder',
       newAgent: false,
+      cronJob: false,
     });
     expect(triggerLabel(t('permissions.preset'))).toBe(
       t('permissions.preset.custom'),

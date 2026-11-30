@@ -772,7 +772,12 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     ),
 )
 
+_JOB_PERMISSIONS = {
+    "permission_rules": "A Cron job's Permission Rules are the user's configuration.",
+}
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
+    "cron.create": _JOB_PERMISSIONS,
+    "cron.update": _JOB_PERMISSIONS,
     "archive.purge": {
         "confirmation_token": "Confirms the matching set shown in the operator's archive dialog.",
     },

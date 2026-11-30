@@ -27,6 +27,7 @@
     createModelCatalogLoader,
   } from '$lib/modelSelection.js';
   import Dropdown from '../Dropdown.svelte';
+  import PermissionRulesEditor from '../permissions/PermissionRulesEditor.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Banner from '../ui/Banner.svelte';
 
@@ -483,6 +484,29 @@
     </div>
   </div>
 </details>
+
+{#if !taskInput && values.agent_id}
+  <section class="s-section" aria-labelledby="cron-permissions-title">
+    <header class="s-section__head">
+      <h3 class="s-section__title" id="cron-permissions-title">
+        {t('cron.permissions.title')}
+      </h3>
+    </header>
+    <p class="s-section__desc">{t('cron.permissions.help')}</p>
+    <div class="s-section__body">
+      <PermissionRulesEditor
+        value={values.permission_rules}
+        level="override"
+        agentId={values.agent_id}
+        cronJob
+        inset
+        disabled={busy}
+        idPrefix="cron-permission-rules"
+        onChange={(next) => editor.updateFormField('permission_rules', next)}
+      />
+    </div>
+  </section>
+{/if}
 
 <style>
   .cron-advanced > summary {

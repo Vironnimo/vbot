@@ -31,7 +31,10 @@ from core.projects import (
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
 )
+from server.access import bound_principal
+from server.access._principal import HOST
 from server.events import ServerEventBus
+from server.rpc.validation import service_request_fields
 from tests.core.automation.cron_test_support import make_service, secret_store
 from tests.server.rpc_test_support import rpc_error, rpc_result
 
@@ -536,6 +539,7 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
                 "remaining_runs": None,
                 "session_id": "session-1",
                 "run_overrides": None,
+                "permission_rules": None,
                 "delivery": {"kind": "app"},
                 "notification_policy": "all",
                 "status": "active",
@@ -654,6 +658,35 @@ async def test_cron_update_passes_only_the_given_fields(
     cron_service.update_job.assert_called_once_with(
         "job-1", actor="rpc", allowed_ssh_directory=None, **updates
     )
+
+
+@pytest.mark.asyncio
+async def test_only_the_user_sets_a_jobs_permission_rules() -> None:
+    state = _cron_state()
+    cron_service = state.runtime.cron_service
+    rules = {"write": "scratch"}
+    cron_service.create_job.return_value = _cron_job(permission_rules=rules)
+    cron_service.update_job.return_value = _cron_job()
+    create = {**_CRON_PARAMS, "permission_rules": rules}
+
+    # Agents, through the CLI or an Extension, cannot widen what a job may do.
+    assert (await rpc_error(state, "cron.create", **create))["code"] == "access_denied"
+    with bound_principal(HOST, agent_cli=True):
+        assert (await rpc_error(state, "cron.create", **create))["code"] == "access_denied"
+    assert "permission_rules" not in service_request_fields("cron.update")
+    with bound_principal(HOST):
+        created = await rpc_result(state, "cron.create", **create)
+        await rpc_result(state, "cron.update", id="job-1", permission_rules=None)
+        invalid = await rpc_error(
+            state, "cron.update", id="job-1", permission_rules={"write": "everywhere"}
+        )
+
+    assert created["permission_rules"] == rules
+    assert cron_service.create_job.call_args.kwargs["permission_rules"] == rules
+    cron_service.update_job.assert_called_once_with(
+        "job-1", actor="rpc", allowed_ssh_directory="operator", permission_rules=None
+    )
+    assert invalid["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio

@@ -372,6 +372,10 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 },
                 "agent_id": _ID,
                 "new_agent": boolean(),
+                "cron_job": boolean(
+                    "With agent_id: the rules of a Cron job, which apply over that Agent's "
+                    "effective rules."
+                ),
             },
             ("permission_rules",),
         ),

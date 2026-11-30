@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from core.permissions import apply_preset
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
 CREATE = ("cron", "create", "assistant", "--name", "Morning news", "--prompt", "Check the news")
@@ -427,6 +428,17 @@ def test_cron_show_prints_exactly_the_complete_saved_job(
             {"run_overrides": {"thinking_effort": "high"}},
             id="effort-patch-keeps-model",
         ),
+        pytest.param(
+            ("--permissions", '{"write": "scratch"}'),
+            {"permission_rules": {"write": "scratch"}},
+            id="job-permissions",
+        ),
+        pytest.param(
+            ("--permissions", "work-dir"),
+            {"permission_rules": apply_preset("work_dir", {})},
+            id="job-permission-preset",
+        ),
+        pytest.param(("--clear-permissions",), {"permission_rules": None}, id="agent-permissions"),
         pytest.param(
             ("--event", "evt_1", "--event-time", "end + 1h"),
             {"schedule_type": "event", "event_id": "evt_1", "event_time": "end + 1h"},

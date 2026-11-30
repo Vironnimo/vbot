@@ -64,7 +64,8 @@
   // each part the level does not set, until the server's check answers with
   // it. The server checks every edit (`permissions.validate`) and previews
   // what new Sessions can reach; `agentId` names the Agent the preview is for,
-  // `newAgent` an Agent being created (it inherits the shared default).
+  // `newAgent` an Agent being created (it inherits the shared default),
+  // `cronJob` a Cron job of `agentId` (it inherits that Agent's rules).
   // A named profile owns all six rule parts. Its editor offers the concrete
   // base choices directly, without preset or inheritance selectors.
   // `compact` shows only the preset choice, for the creation dialog.
@@ -74,6 +75,7 @@
     level = PERMISSION_LEVEL_AGENT,
     agentId = '',
     newAgent = false,
+    cronJob = false,
     compact = false,
     profile = false,
     inset = profile,
@@ -94,7 +96,7 @@
   let sequence = 0;
 
   let own = $derived(normalizePermissionRules(value));
-  let requestKey = $derived(JSON.stringify([agentId, newAgent, own]));
+  let requestKey = $derived(JSON.stringify([agentId, newAgent, cronJob, own]));
   let parent = $derived(
     result
       ? normalizePermissionRules(result.inherited)
@@ -152,13 +154,14 @@
   });
 
   async function check(key) {
-    const [id, creating, rules] = JSON.parse(key);
+    const [id, creating, job, rules] = JSON.parse(key);
     const ticket = ++sequence;
     checking = true;
     try {
       const response = await validatePermissionRules(rules, {
         agentId: id,
         newAgent: creating,
+        cronJob: job,
       });
       if (ticket !== sequence) return;
       result = response;

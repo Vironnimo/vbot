@@ -1185,20 +1185,29 @@ class AgentResolver:
 def _with_run_settings(
     base: AgentOverrides, run_overrides: AgentOverrides | None
 ) -> AgentOverrides:
-    """Overlay Run settings without replacing the Session's permission ceiling."""
+    """Overlay Run settings without replacing the Session's permission ceiling.
+
+    A Run's own Permission Rules (a Cron job's) replace the Session's rules and
+    profile for this Run; the Session's grants, read folders and ceiling stay.
+    """
     if run_overrides is None or run_overrides.is_empty:
         return base
     if (
         run_overrides.permission_ceiling is not None
+        or run_overrides.permission_grants
+        or run_overrides.read_folders
         or run_overrides.temperature is not None
         or run_overrides.top_p is not None
     ):
-        raise ValueError("Run overrides can replace only Model and thinking effort")
-    changes = run_overrides.as_dict()
+        raise ValueError("Run overrides can replace only Model, thinking effort and rules")
+    changes: dict[str, Any] = run_overrides.as_dict()
     if run_overrides.thinking_effort is not None:
         changes["thinking_effort_default"] = False
     elif run_overrides.thinking_effort_default:
         changes["thinking_effort"] = None
+    if run_overrides.permission_rules is not None or run_overrides.permission_profile is not None:
+        changes["permission_rules"] = run_overrides.permission_rules
+        changes["permission_profile"] = run_overrides.permission_profile
     return replace(base, **changes)
 
 

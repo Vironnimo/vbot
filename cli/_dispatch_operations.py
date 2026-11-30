@@ -604,6 +604,15 @@ def _add_cron_execution_fields(args: argparse.Namespace, fields: dict[str, Any])
         overrides["thinking_effort"] = None
     if overrides:
         fields["run_overrides"] = overrides
+    permissions = getattr(args, "permissions", None)
+    if isinstance(permissions, dict):
+        fields["permission_rules"] = permissions
+    elif permissions is not None:
+        from core.permissions import apply_preset
+
+        fields["permission_rules"] = apply_preset(permissions, {})
+    elif getattr(args, "clear_permissions", False):
+        fields["permission_rules"] = None
 
 
 def _automation_prompt(args: argparse.Namespace) -> str | None:

@@ -402,6 +402,8 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       model_override: '',
       thinking_effort_override: '',
       original_run_overrides: {},
+      permission_rules: null,
+      original_permission_rules: null,
       notification_policy: 'all',
       ...deliveryFormFields({ kind: CRON_DELIVERY_APP }),
       ...watchFormFields(null),
@@ -454,6 +456,8 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       ? 'default'
       : (normalized.run_overrides?.thinking_effort ?? ''),
     original_run_overrides: normalized.run_overrides ?? {},
+    permission_rules: normalized.permission_rules,
+    original_permission_rules: normalized.permission_rules,
     notification_policy: normalized.notification_policy,
     ...deliveryFormFields(normalized.delivery),
     ...watchFormFields(normalized.watch),
@@ -630,6 +634,7 @@ export function cronFormFingerprint(formValues) {
         ? (values.working_project_choice ?? '')
         : '',
     run_overrides: cronRunOverrides(values),
+    permission_rules: values.permission_rules ?? null,
     notification_policy: values.notification_policy ?? 'all',
     delivery: cronDeliveryPayload(values),
     watch: cronWatchPayload(values),
@@ -675,6 +680,15 @@ function cronExecutionPayload(values, updating = false) {
     else if (choice.startsWith('project:'))
       payload.working_project_id = choice.slice(8);
   }
+  // The job's own Permission Rules; null uses the Agent's.
+  const rules = values.permission_rules ?? null;
+  if (updating) {
+    if (
+      JSON.stringify(rules) !==
+      JSON.stringify(values.original_permission_rules ?? null)
+    )
+      payload.permission_rules = rules;
+  } else if (rules !== null) payload.permission_rules = rules;
   const overrides = cronRunOverrides(values);
   if (!updating) {
     if (Object.keys(overrides).length) payload.run_overrides = overrides;
@@ -848,6 +862,11 @@ function normalizeCronJob(job, systemTimezone = 'UTC') {
       ? { working_project_id: optionalText(job.working_project_id) }
       : {}),
     run_overrides: job?.run_overrides ?? {},
+    // The user's Permission Rules for the job's Runs, or null for the Agent's.
+    permission_rules:
+      job?.permission_rules && typeof job.permission_rules === 'object'
+        ? job.permission_rules
+        : null,
     notification_policy: job?.notification_policy ?? 'all',
     delivery: normalizeDelivery(job?.delivery),
     // What the job checks before each Run, or null.

@@ -32,6 +32,7 @@ from core.automation.cron import (
     CronTargetUnavailableError,
 )
 from core.computers.ssh import SshDirectory
+from core.permissions import normalize_permission_rules, permission_rules_to_dict
 from core.projects import (
     AgentOverrides,
     AgentResolutionError,
@@ -1036,7 +1037,11 @@ async def test_execution_choices_round_trip_and_override_edits_preserve_other_se
         **fields,
         working_project_id="vbot",
         run_overrides=AgentOverrides(model="openai/checker", thinking_effort="low"),
+        permission_rules={"write": "scratch"},
     )
+    rules = permission_rules_to_dict(normalize_permission_rules({"write": "scratch"}))
+    with pytest.raises(CronJobValidationError, match="permission_rules"):
+        await service.create_job(**fields, permission_rules={"write": "everywhere"})
     assert legacy.to_dict()["working_project_id"] is None
     # Simulate a pre-feature document: absence remains legacy after unrelated edits.
     legacy_path = tmp_path / "cron/jobs.json"
@@ -1053,15 +1058,22 @@ async def test_execution_choices_round_trip_and_override_edits_preserve_other_se
     current = reloaded.get_job(project.id)
     assert current.working_project_id == "vbot"
     assert current.run_overrides == AgentOverrides(model="openai/checker", thinking_effort="high")
+    # The job's own rules survive the reload and the Model edit, and ride with each Run.
+    assert current.permission_rules == rules
+    assert current.run_settings() == AgentOverrides(
+        model="openai/checker", thinking_effort="high", permission_rules=rules
+    )
     current = await reloaded.update_job(project.id, run_overrides={"thinking_effort_default": True})
     assert current.run_overrides == AgentOverrides(
         model="openai/checker", thinking_effort_default=True
     )
     current = await reloaded.update_job(project.id, run_overrides={"thinking_effort": None})
     assert current.run_overrides == AgentOverrides(model="openai/checker")
-    current = await reloaded.update_job(project.id, run_overrides=None)
+    current = await reloaded.update_job(project.id, run_overrides=None, permission_rules=None)
     assert current.run_overrides is None
+    assert current.run_settings() is None
     assert "run_overrides" not in current.to_dict()
+    assert "permission_rules" not in current.to_dict()
     assert "run_overrides" not in next(
         item
         for item in json.loads((tmp_path / "cron/jobs.json").read_text())["jobs"]

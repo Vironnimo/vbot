@@ -468,6 +468,8 @@ export function createCronEditor(context) {
           : submitted;
         if (savedJob) {
           formValues.original_run_overrides = savedJob.run_overrides ?? {};
+          formValues.original_permission_rules =
+            savedJob.permission_rules ?? null;
         }
       }
       return true;
