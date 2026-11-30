@@ -377,9 +377,16 @@ async def test_save_serializes_runner_access_until_replacement_is_ready(host, mo
     try:
         await asyncio.wait_for(closing.wait(), 1)
         entered = asyncio.Event()
+        connection_lock = service._connection_lock
+
+        def observed_lock(identifier):
+            if identifier == "example":
+                entered.set()
+            return connection_lock(identifier)
+
+        monkeypatch.setattr(service, "_connection_lock", observed_lock)
 
         async def concurrent_access():
-            entered.set()
             if access == "connect":
                 return await service.management.manage("connect", {"id": "example"})
             return await dispatch(registry, host, {"action": "search"})
