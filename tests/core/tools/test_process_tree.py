@@ -154,6 +154,8 @@ def _windows_job(
     )
     tree._job = 10
     tree._lock = threading.Lock()
+    tree._job_users = 0
+    tree._closed = False
     tree._exits = []
     tree._jobs_ended = 0
     return tree
@@ -391,6 +393,7 @@ def test_child_start_retains_only_its_invocation_selector_through_exit(
     tree._k = kernel32
     tree._root_pid = 1
     tree._lock = threading.Lock()
+    tree._job_users = 0
     tree._children = {}
     tree._exits = []
     tree._jobs_ended = 0

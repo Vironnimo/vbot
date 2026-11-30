@@ -92,9 +92,10 @@ _PLAIN_SHELL_OPTIONS = {
 # after this script, so its reader is wrapped at the first prompt.
 _POWERSHELL_INTEGRATION = """\
 $global:__vbot_prompt = $function:prompt
+$global:__vbot_readline = $null
 function global:prompt {
     $vbotFailed = -not $global:?
-    $vbotExitCode = $global:LASTEXITCODE
+    $vbotExitCode = $ExecutionContext.SessionState.PSVariable.GetValue('global:LASTEXITCODE')
     if (-not $global:__vbot_readline -and (Test-Path Function:\\PSConsoleHostReadLine)) {
         $global:__vbot_readline = $function:PSConsoleHostReadLine
         function global:PSConsoleHostReadLine {
@@ -120,13 +121,17 @@ __vbot_prompt_mark() {
     printf '\\033]633;P;Cwd=%s\\007\\033]133;A\\007' "$PWD"
     return "$__vbot_status"
 }
-PROMPT_COMMAND="__vbot_prompt_mark${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a "* ]]; then
+    PROMPT_COMMAND=(__vbot_prompt_mark "${PROMPT_COMMAND[@]}")
+else
+    PROMPT_COMMAND="__vbot_prompt_mark${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+fi
 PS0="${PS0}"$'\\033]133;C\\007'
 """
 _ZSH_INTEGRATION = """\
 autoload -Uz add-zsh-hook
-__vbot_prompt_mark() { print -n -- $'\\e]633;P;Cwd='"$PWD"$'\\a\\e]133;A\\a' }
-__vbot_command_mark() { print -n -- $'\\e]133;C\\a' }
+__vbot_prompt_mark() { print -rn -- $'\\e]633;P;Cwd='"$PWD"$'\\a\\e]133;A\\a' }
+__vbot_command_mark() { print -rn -- $'\\e]133;C\\a' }
 add-zsh-hook precmd __vbot_prompt_mark
 add-zsh-hook preexec __vbot_command_mark
 """
@@ -242,6 +247,7 @@ def shell_launch(
     arguments: Sequence[str],
     *,
     environment: Mapping[str, str],
+    cwd: Path | None = None,
 ) -> ShellLaunch:
     """Return the start of *shell_argv* that runs ``[command, *arguments]`` first,
     with shell integration where ``interactive_shell`` gives it."""
@@ -252,7 +258,7 @@ def shell_launch(
     if name in _POWERSHELL_SHELLS:
         line = _powershell_line(command, arguments, windows_powershell=name == "powershell")
         run = line
-        batch = _batch_program(command, environment)
+        batch = _batch_program(command, environment, cwd)
         if batch is not None and any(_BATCH_UNSAFE.search(argument) for argument in arguments):
             # PowerShell hands a batch file (such as an npm program shim)
             # quotes and cmd metacharacters unprotected, so cmd runs it with
@@ -277,7 +283,7 @@ def shell_launch(
         line = windows_command_processor_line(command, arguments)
         return ShellLaunch(
             list(shell_argv),
-            command_line=f'/d /s /k "{line}"',
+            command_line=f'{WINDOWS_COMMAND_PROCESSOR_OPTIONS} /s /k "{line}"',
             environment={"PROMPT": _cmd_prompt(environment)},
         )
     if os.name == "nt":
@@ -329,18 +335,19 @@ def _zsh_launch(
 ) -> ShellLaunch:
     program = "" if line is None else f"print -s -r -- {shlex.quote(line)}\n{line}\n"
     user_dotdir = environment.get("ZDOTDIR")
-    restore = f"ZDOTDIR={shlex.quote(user_dotdir)}" if user_dotdir else 'ZDOTDIR="$HOME"'
+    restore = f"ZDOTDIR={shlex.quote(user_dotdir)}" if user_dotdir is not None else "unset ZDOTDIR"
     (scratch / ".zshenv").write_text(
         f"_vbot_launch_dotdir=$ZDOTDIR\n{restore}\n"
-        '[[ -f "$ZDOTDIR/.zshenv" ]] && source "$ZDOTDIR/.zshenv"\n'
-        "_vbot_user_dotdir=$ZDOTDIR\nZDOTDIR=$_vbot_launch_dotdir\n",
+        '[[ -f "${ZDOTDIR-$HOME}/.zshenv" ]] && source "${ZDOTDIR-$HOME}/.zshenv"\n'
+        "_vbot_dotdir_set=${+ZDOTDIR}\n_vbot_user_dotdir=${ZDOTDIR-}\nZDOTDIR=$_vbot_launch_dotdir\n",
         encoding="utf-8",
         newline="\n",
     )
     (scratch / ".zshrc").write_text(
-        'ZDOTDIR=$_vbot_user_dotdir\ncommand rm -rf -- "$_vbot_launch_dotdir"\n'
-        "unset _vbot_launch_dotdir _vbot_user_dotdir\n"
-        '[[ -f "$ZDOTDIR/.zshrc" ]] && source "$ZDOTDIR/.zshrc"\n'
+        "if (( _vbot_dotdir_set )); then ZDOTDIR=$_vbot_user_dotdir; else unset ZDOTDIR; fi\n"
+        'command rm -rf -- "$_vbot_launch_dotdir"\n'
+        "unset _vbot_launch_dotdir _vbot_user_dotdir _vbot_dotdir_set\n"
+        '[[ -f "${ZDOTDIR-$HOME}/.zshrc" ]] && source "${ZDOTDIR-$HOME}/.zshrc"\n'
         f"{_ZSH_INTEGRATION}{program}",
         encoding="utf-8",
         newline="\n",
@@ -358,16 +365,16 @@ def _cmd_prompt(environment: Mapping[str, str]) -> str:
     return _CMD_PROMPT_MARK + (environment.get("PROMPT") or "$P$G")
 
 
-def _batch_program(command: str, environment: Mapping[str, str]) -> str | None:
+def _batch_program(command: str, environment: Mapping[str, str], cwd: Path | None) -> str | None:
     """The batch program Windows starts for *command*, else None."""
     if os.name != "nt":
         return None
-    program = windows_program(command, environment.get("PATH"))
+    program = windows_program(command, environment.get("PATH"), cwd=cwd)
     return program if is_batch_program(program) else None
 
 
 # What PowerShell passes to a batch file without the protection cmd needs.
-_BATCH_UNSAFE = re.compile(r'["()^<>&|]')
+_BATCH_UNSAFE = re.compile(r'["()^<>&|%]')
 
 
 def _shell_name(shell: str) -> str:

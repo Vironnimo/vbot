@@ -20,7 +20,6 @@ A restricted Session's terminal is checked where vBot can see what runs:
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +33,7 @@ from core.permissions import (
 )
 from core.tools._permission_preflight import authorize_command
 from core.tools._tool_context import ToolContext
-from core.tools.contracts import JsonObject, ToolContractError
+from core.tools.contracts import JsonObject
 
 from ._terminal_launch import integrated_shell_kind, starts_shell_prompt
 from ._terminal_shell_state import ShellState
@@ -44,9 +43,12 @@ if TYPE_CHECKING:
     from core.permissions.commands.commands import ShellKind, SimpleCommand
 
 _SHOWN_CHARS: Final = 300
-# Environment variables a typed line is analyzed with. Others are unknown,
-# since the shell may have changed them at an earlier prompt.
-_LINE_ENVIRONMENT: Final = ("PATH", "PATHEXT")
+
+
+class PreparationChangedError(Exception):
+    """The call must be prepared again under current rules or prompt state."""
+
+
 _UNCHECKED_SHELL: Final = "vBot cannot check the lines typed into this shell"
 _UNCHECKED_SHELL_HINT: Final = (
     "Start the terminal without command for the default shell, whose lines are checked, "
@@ -245,13 +247,12 @@ async def check_line(
         )
     if checker is None:
         return boundary.refusal("command", shown, "unanalyzable", detail=_NO_CHECKER)
-    environment = {name: os.environ[name] for name in _LINE_ENVIRONMENT if name in os.environ}
     return await checker.check_line(
         boundary,
         line,
         shell=typed.shell,
         cwd=Path(typed.state.cwd),
-        env=environment,
+        env=typed.state.environment,
         home=Path.home(),
         refuse_command=_nested_shell,
     )
@@ -325,7 +326,6 @@ async def authorize_input(
             raise PermissionDenied(refused)
         return typed
     identity = (state.at_prompt, state.prompt_count, state.cwd, state.line())
-    environment = {name: os.environ[name] for name in _LINE_ENVIRONMENT if name in os.environ}
     await authorize_command(
         context,
         checker,
@@ -333,13 +333,14 @@ async def authorize_input(
         command=typed.check,
         shell=shell,
         cwd=Path(state.cwd),
-        env=environment,
+        env=state.environment,
         refuse_command=_nested_shell,
     )
     await context.revalidate_permissions()
     if (state.at_prompt, state.prompt_count, state.cwd, state.line()) != identity:
-        raise ToolContractError(
-            "The terminal prompt changed while the input was prepared. Call terminal again."
+        raise PreparationChangedError(
+            "No input was sent. The terminal prompt changed while the input was "
+            "prepared. Call terminal again."
         )
     return typed
 

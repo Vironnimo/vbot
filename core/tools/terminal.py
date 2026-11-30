@@ -95,6 +95,7 @@ from ._terminal_definition import (
 )
 from ._terminal_display import _terminal_detail_blocks, _terminal_display_parts
 from ._terminal_permissions import (
+    PreparationChangedError,
     UnfollowableInput,
     attach_refused_message,
     attached_access_refused_message,
@@ -140,6 +141,7 @@ from ._terminal_results import (
     _wait_seconds,
     _with_notes,
 )
+from ._terminal_state import TerminalInputAttachmentChangedError
 from ._terminal_target import (
     allowed_computers,
     check_terminal_target,
@@ -150,10 +152,6 @@ from ._terminal_target import (
 
 _LOGGER = get_logger("tools.terminal")
 _PREPARE_WORKER = BoundedWorkerPool(name="terminal_prepare", max_workers=4)
-
-
-class _PreparationChangedError(Exception):
-    """The call must be prepared again under current rules or prompt state."""
 
 
 def project_terminal_tool_definitions(definitions: list[JsonObject]) -> list[JsonObject]:
@@ -290,6 +288,8 @@ async def _handle_terminal(
             "Nothing was changed.",
             retryable=False,
         )
+    except TerminalInputAttachmentChangedError as error:
+        return tool_failure("terminal_not_owned", str(error), retryable=False)
     except TerminalNotOwnedError:
         return tool_failure(
             "terminal_not_owned",
@@ -344,7 +344,7 @@ async def _handle_terminal(
             "args and workdir, then start again.",
             retryable=False,
         )
-    except _PreparationChangedError as error:
+    except PreparationChangedError as error:
         return tool_failure("terminal_preparation_changed", str(error), retryable=True)
     except ToolContractError as error:
         return tool_failure("invalid_arguments", str(error), retryable=False)
@@ -487,7 +487,7 @@ async def _handle_start(
         )
     await context.revalidate_permissions(force_refresh=True)
     if permission_scope(context.permissions) != scope:
-        raise _PreparationChangedError(
+        raise PreparationChangedError(
             "No terminal was started. Permission Rules changed while the terminal was "
             "prepared. Call terminal again."
         )
@@ -744,6 +744,8 @@ async def _handle_status(
         return tool_success({**facts, "note": screen_hidden_note()})
     info = _terminal_info(terminal_manager, terminal_id)
     attached_here = info.attachment == owner
+    if attached_here:
+        terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
     if attached_here and start_line is None:
         _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data = _screen_result(
@@ -788,6 +790,7 @@ async def _handle_wait(
         minimum=0,
     )
     matched: list[str] = []
+    terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
     ended = await _wait_unless_released(
         context,
         terminal_manager.wait(
@@ -920,12 +923,12 @@ async def _handle_input(
 
     async def check_input_state() -> None:
         if permission_scope(context.permissions) != scope:
-            raise _PreparationChangedError(
+            raise PreparationChangedError(
                 "No input was sent. Permission Rules changed while the terminal was "
                 "prepared. Call terminal again."
             )
         if prompt_identity() != prepared_prompt:
-            raise _PreparationChangedError(
+            raise PreparationChangedError(
                 "No input was sent. The terminal prompt changed while the input was "
                 "prepared. Call terminal again."
             )
@@ -946,7 +949,7 @@ async def _handle_input(
     if scope is None and checked is None:
         # An unrestricted unfollowable key intentionally forgets the tracked line.
         prepared_prompt = prompt_identity()
-    if context.permissions.restricted and checked is not None and expected_revision is None:
+    if context.permissions.restricted and expected_revision is None:
         expected_revision = info.screen_revision
     await context.revalidate_permissions()
     await context.commit_prepared_secrets()
@@ -1078,6 +1081,7 @@ async def _handle_resize(
         )
     columns = info.columns if columns is None else columns
     rows = info.rows if rows is None else rows
+    terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
     changed = await terminal_manager.resize(
         terminal_id, owner, columns=columns, rows=rows, seconds=TERMINAL_REPLY_SECONDS
     )

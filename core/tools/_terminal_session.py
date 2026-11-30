@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -87,6 +87,7 @@ class TerminalSession:
         cleanup: Callable[[], None] | None,
         services: TerminalSessionServices,
         observer: ProcessTree | None = None,
+        shell_environment: Mapping[str, str] | None = None,
     ) -> None:
         """*observer* watches the program's process tree, whose CPU time and new
         processes show work its output does not."""
@@ -103,7 +104,9 @@ class TerminalSession:
         self.exit_code: int | None = None
         self._launch = launch
         # The prompt and folder an integrated shell reports (Permission Rules).
-        self.shell_state = ShellState(str(launch.cwd)) if launch.shell is not None else None
+        self.shell_state = (
+            ShellState(str(launch.cwd), shell_environment) if launch.shell is not None else None
+        )
         self._workers = TerminalWorkers()
         self._adapter = adapter
         self._services = services
@@ -170,7 +173,6 @@ class TerminalSession:
             services=services,
             lock=self._lock,
             info=self.info,
-            reader=lambda: self._reader_task,
             before_input=self._running_before_input,
             restart=self._restart_quiet,
             publish=self._publish_state,
@@ -211,7 +213,7 @@ class TerminalSession:
             launch_arguments=self._launch.launch_arguments,
             call_name=self.call_name,
             group_id=self.group_id,
-            cwd=Path(str(metadata.get("workdir", self._launch.cwd))),
+            cwd=self._launch.cwd.with_segments(str(metadata.get("workdir", self._launch.cwd))),
             pid=self._adapter.pid,
             started_at=self.started_at,
             finished_at=self.finished_at,
@@ -439,8 +441,7 @@ class TerminalSession:
             self._output.observed = None
             self._output.seen_line = None
         self.attachment = attachment
-        self._writing.origin_run_id = origin_run_id
-        self._writing.execution_owner = execution_owner
+        self.follow_from(origin_run_id, execution_owner)
         self._notices.acknowledged_revision = self._notices.revision
         restart = self._activity.attach(delivery_pending=self._notices.pending())
         if restart is not None:
@@ -449,10 +450,15 @@ class TerminalSession:
             self._publish_state()
         return changed
 
+    def follow_from(self, run_id: str, execution_owner: RunExecutionOwner | None) -> None:
+        self._writing.origin_run_id = run_id
+        self._writing.execution_owner = execution_owner
+
     def detach(self) -> None:
         """Clear the attachment and its delivery state without touching the process."""
         self._notices.cancel()
         self.attachment = None
+        self._writing.attachment_generation += 1
         self._writing.origin_run_id = None
         self._writing.execution_owner = None
         self._activity.detach()
@@ -474,6 +480,7 @@ class TerminalSession:
             self.lifecycle_owner = target
         if attachment_matches:
             self.attachment = target
+            self._writing.attachment_generation += 1
         self._publish_state()
         if pending and attention is not None:
             self._notices.schedule(
@@ -521,7 +528,7 @@ class TerminalSession:
     async def resize(self, columns: int, rows: int) -> dict[str, Any]:
         """Resize the PTY and the rendered screen together."""
         _validate_dimensions(columns, rows)
-        async with self._lock:
+        async with self._output.geometry_lock:
             self._writing.require_live()
             if (columns, rows) != (self._output.screen.columns, self._output.screen.rows):
                 # A resize to the current dimensions would only make the
@@ -544,7 +551,7 @@ class TerminalSession:
         False when the terminal already had this size.
         """
         _validate_dimensions(columns, rows)
-        async with self._lock:
+        async with self._output.geometry_lock:
             self._writing.require_live()
             if (columns, rows) == (self._output.screen.columns, self._output.screen.rows):
                 return False
@@ -562,19 +569,21 @@ class TerminalSession:
         return True
 
     async def _resize_screen(self, columns: int, rows: int, *, restart_quiet: bool = False) -> None:
-        """Resize the PTY and the screen to new dimensions; the lock is held."""
+        """Resize with incoming frames queued until the renderer has the new geometry."""
         await self._workers.query(self._adapter.resize, rows, columns)
-        self._output.resizes.append((self._output.log.size, columns, rows))
-        try:
-            await self._output.screen.resize(columns, rows)
-        except Exception as error:
-            self._output.render_failed(error, self._output.log.size)
-        self._output.resize_count += 1
-        self._activity.expect_redraw(self._services.monotonic())
-        self._publish_state()
-        if restart_quiet and self._activity.state == "working":
-            # Work in progress settles after its redraw.
-            self._restart_quiet(QuietRestart(self._activity.generation, False))
+        async with self._lock:
+            self._writing.require_live()
+            self._output.resizes.append((self._output.log.size, columns, rows))
+            try:
+                await self._output.screen.resize(columns, rows)
+            except Exception as error:
+                self._output.render_failed(error, self._output.log.size)
+            self._output.resize_count += 1
+            self._activity.expect_redraw(self._services.monotonic())
+            self._publish_state()
+            if restart_quiet and self._activity.state == "working":
+                # Work in progress settles after its redraw.
+                self._restart_quiet(QuietRestart(self._activity.generation, False))
 
     # Observation
 
@@ -667,7 +676,7 @@ class TerminalSession:
             raise
         finally:
             if ended:
-                await self._mark_finished()
+                await settle_before_cancelling(self._mark_finished())
 
     async def _render_output(self, received: str) -> None:
         """Log, stream and render one chunk of output; the lock is held.
@@ -675,28 +684,37 @@ class TerminalSession:
         A failing log or renderer degrades the Session instead of ending it:
         its output keeps being read, so the program neither stalls nor ends.
         """
+        shell_changed = False
         if self.shell_state is not None:
+            previous_cwd = self.shell_state.cwd
             self.shell_state.feed(received)
+            shell_changed = self.shell_state.cwd != previous_cwd
         update = await self._output.append(
             received, alternate=self._alternate_screen, publish=self._publish_output
         )
-        self._writing.last_output_at = self._services.monotonic()
+        modes_changed = update is not None and (
+            update.application_cursor != self._writing.application_cursor
+            or update.focus_reporting != self._writing.focus_reporting
+            or update.bracketed_paste != self._writing.bracketed_paste
+        )
         facts_changed = False
         if update is not None:
             if update.cleared_line is not None:
                 self._output.cleared(update.cleared_line)
             facts_changed = await self._apply_update(update)
+        signals = () if update is None else update.signals
         effect = self._activity.output(
             self._services.monotonic(),
             attached=self.attachment is not None,
-            delivery_pending=self._notices.pending(),
-            signals=() if update is None else update.signals,
+            delivery_pending=self._notices.superseded_by_output(signals),
+            signals=signals,
             # A screen that missed the output cannot tell what changed.
             view="new" if update is None else update.view_change,
         )
-        if effect.changes_screen:
+        if effect.changes_screen or shell_changed or modes_changed:
             self._output.revision += 1
         if effect.restart is not None:
+            self._writing.last_output_at = self._services.monotonic()
             self._shown_outputs += 1
             self._restart_quiet(effect.restart)
         if effect.state_changed or facts_changed:
@@ -718,7 +736,7 @@ class TerminalSession:
         if _CONDITIONS.ended((self.terminal_id, "render")):
             _LOGGER.info("Terminal screen drawn anew from its log (terminal=%s)", self.terminal_id)
         settle = self._settle_task
-        if settle is None or settle.done():
+        if self.finished_at is None and (settle is None or settle.done()):
             # The quiet boundary the screen missed while it was behind.
             generation = self._activity.generation
             self._settle_task = self._background(
@@ -753,6 +771,8 @@ class TerminalSession:
         return facts_changed
 
     def _restart_quiet(self, restart: QuietRestart) -> None:
+        if self.finished_at is not None:
+            return
         if restart.supersede_delivery:
             self._notices.cancel()
         self._cancel_task(self._settle_task)
@@ -774,7 +794,7 @@ class TerminalSession:
         latest at the fallback (``TerminalActivity``)."""
         services = self._services
         try:
-            await services.sleep(services.activity_quiet_seconds)
+            await services.sleep(self._activity.settle_delay(services.monotonic()))
             async with self._lock:
                 observation = await self._observe_unchanged(generation)
                 if observation is None:
@@ -891,7 +911,9 @@ class TerminalSession:
         sample = await self._process_sample()
         if sample is None:
             return None
-        self._activity.sample(self._services.monotonic(), sample)
+        async with self._lock:
+            self._writing.require_live()
+            self._activity.sample(self._services.monotonic(), sample)
         return sample.running
 
     async def _observe_unchanged(self, generation: int) -> ScreenObservation | None:
@@ -928,27 +950,28 @@ class TerminalSession:
                 return
             self._termination_pending = False
             self._tree_killed.set()
+        if self.finished_at is not None:
+            return
+        self.finished_at = _utc_now()
         self._workers.close()
         self._cancel_task(self._settle_task)
         self._cancel_task(self._sample_task)
         if self._output.failure is not None and self._output.redrawable() and not self.finished:
             await self._output.final_redraw()
+        lifecycle = lifecycle_workers.for_owner(self)
+        try:
+            self.exit_code = await lifecycle.run(self._adapter.exit_code)
+        except Exception:
+            _LOGGER.warning(
+                "Could not read exit status of terminal=%s", self.terminal_id, exc_info=True
+            )
+        try:
+            await lifecycle.run(self._adapter.close)
+        except Exception:
+            _LOGGER.warning(
+                "Could not close the ended terminal=%s", self.terminal_id, exc_info=True
+            )
         async with self._lock:
-            if self.finished:
-                return
-            self.finished_at = self.finished_at or _utc_now()
-            try:
-                self.exit_code = await lifecycle_workers.for_owner(self).run(
-                    self._adapter.exit_code
-                )
-            except Exception:
-                # Failure to read the code cannot undo confirmation that the process ended.
-                _LOGGER.warning(
-                    "Could not read exit status of terminal=%s", self.terminal_id, exc_info=True
-                )
-            # Release the terminal (on Windows also its console host and reader thread).
-            with contextlib.suppress(OSError):
-                await lifecycle_workers.for_owner(self).run(self._adapter.close)
             error = self._output.read_failure
             self._activity.finish(error=error is not None)
             try:

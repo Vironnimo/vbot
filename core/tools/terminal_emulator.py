@@ -340,8 +340,11 @@ class TerminalEmulator:
                     row += 1
                 row += 1
             begin = max(begin, row)
+        next_line = screen_start - 1
+        while next_line > first and wrapped(next_line - 1):
+            next_line -= 1
         if start_line is not None:
-            begin = max(begin, start_line)
+            begin = max(begin, min(start_line, next_line))
         rows: list[tuple[str, bool]] = [
             (line.text, line.wrapped)
             for line in itertools.islice(self._history, max(0, begin - first), None)
@@ -356,9 +359,6 @@ class TerminalEmulator:
                 parts.clear()
         if parts:
             lines.append("".join(parts))
-        next_line = screen_start - 1
-        while next_line > first and wrapped(next_line - 1):
-            next_line -= 1
         result: dict[str, Any] = {"text": "\n".join(lines), "next_line": max(first, next_line)}
         if track_end:
             result["open_end"] = self._screen.cursor.y == len(screen_rows) - 1
@@ -377,17 +377,20 @@ class TerminalEmulator:
         """
         screen = self._screen
         parts = ["\x1bc", "\x1b[?25l", "\x1b[0m", "\x1b[2J", "\x1b[H"]
+        if self._history:
+            parts.append("\r\n".join(line.text for line in self._history))
+            parts.append("\r\n")
         if screen.alternate_active:
-            parts.append("\x1b[?1049h")
+            if self._history:
+                # Scroll history off the primary viewport before switching buffers.
+                parts.append("\r\n" * (self.rows - 1))
+            parts.append("\x1b[?1049h\x1b[2J\x1b[H")
         for mode in sorted(screen.private_modes):
             if mode in _ALTERNATE_SCREEN_MODES:
                 continue
             parts.append(f"\x1b[?{mode}h")
         if screen.bracketed_paste_enabled and _BRACKETED_PASTE_MODE not in screen.private_modes:
             parts.append(f"\x1b[?{_BRACKETED_PASTE_MODE}h")
-        if self._history:
-            parts.append("\r\n".join(line.text for line in self._history))
-            parts.append("\r\n")
         active_style: tuple[Any, ...] | None = None
         for row_index in range(self.rows):
             if row_index:
@@ -454,7 +457,7 @@ class TerminalEmulator:
 
     def _restore_history(self, count: int) -> list[Any]:
         """Move the newest saved rows back to the screen without renumbering them."""
-        restored = [self._history.pop() for _ in range(min(count, len(self._history)))]
+        restored = [self._history.pop() for _ in range(min(count, len(self._history_cells)))]
         if not restored:
             return []
         restored.reverse()

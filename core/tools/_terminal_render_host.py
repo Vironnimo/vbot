@@ -38,9 +38,9 @@ class TerminalScreen:
     async def resize(self, columns: int, rows: int) -> None:
         if rows > TERMINAL_MAX_ROWS:
             raise ValueError(f"rows must not exceed {TERMINAL_MAX_ROWS}")
+        await self._emulator.call("resize", columns, rows)
         self.columns = columns
         self.rows = rows
-        await self._emulator.call("resize", columns, rows)
 
     async def observe(
         self, masker: SecretMasker | None = None, *, running: bool = False

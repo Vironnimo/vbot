@@ -9,7 +9,7 @@ import functools
 import ntpath
 import os
 import re
-import select
+import selectors
 import shlex
 import shutil
 import signal
@@ -34,7 +34,9 @@ _EXIT_STATUS_GRACE_SECONDS = 0.5
 _CLOSE_GRACE_SECONDS = 0.1
 # How long a Windows program's output must pause after its exit before a read
 # reports the exit; ConPTY delivered all output before the exit in measurements.
-_EXIT_OUTPUT_QUIET_SECONDS = 0.02
+_EXIT_OUTPUT_QUIET_SECONDS = 0.2
+# One million Unicode characters occupy at most four MiB, plus one native read.
+_MAX_BUFFERED_CHARS = 1024 * 1024
 _CLOSE_READER_SECONDS = 2.0
 # ASCII characters that neither cmd.exe nor the C runtime acts on; an argument
 # with any other ASCII character is quoted on a cmd.exe command line.
@@ -59,6 +61,10 @@ class UnpassableArgumentError(ValueError):
         super().__init__(message)
         self.index = index
         self.value = value
+
+
+class TerminalWriteClosedError(EOFError):
+    """The adapter refused input before attempting its first byte."""
 
 
 class TerminalAdapter(Protocol):
@@ -136,7 +142,12 @@ def split_terminal_command(
         words = command_words(command)
     except ValueError:
         return None
-    if len(words) < 2 or shutil.which(words[0], path=path) is None:
+    if len(words) < 2:
+        return None
+    program = words[0]
+    if cwd is not None and os.path.dirname(program):
+        program = str(cwd / program)
+    if shutil.which(program, path=path) is None:
         return None
     return words
 
@@ -201,16 +212,34 @@ class _WindowsTerminalAdapter:
         self._pid = int(pty.pid)
         self._condition = threading.Condition()
         self._chunks: deque[str] = deque()
+        self._buffered = 0
+        self._read_error: Exception | None = None
         self._last_output_at = time.monotonic()
         self._reading = True
         self._closed = False
         self._exit_wake = False
         kernel = _windows_kernel()
         self._process_handle = kernel.open_process(self._pid)
-        self._close_event = kernel.create_event()
+        try:
+            self._close_event = kernel.create_event()
+        except BaseException:
+            kernel.close_handle(self._process_handle)
+            raise
         self._pump = threading.Thread(target=self._read_output, name="vbot-conpty", daemon=True)
-        self._pump.start()
-        threading.Thread(target=self._watch_exit, name="vbot-conpty-exit", daemon=True).start()
+        self._watcher = threading.Thread(
+            target=self._watch_exit, name="vbot-conpty-exit", daemon=True
+        )
+        try:
+            self._watcher.start()
+        except BaseException:
+            kernel.close_handle(self._process_handle)
+            kernel.close_handle(self._close_event)
+            raise
+        try:
+            self._pump.start()
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def pid(self) -> int:
@@ -218,18 +247,28 @@ class _WindowsTerminalAdapter:
 
     def _read_output(self) -> None:
         try:
-            while not self._closed:
+            while True:
+                with self._condition:
+                    self._condition.wait_for(
+                        lambda: self._closed or self._buffered < _MAX_BUFFERED_CHARS
+                    )
+                    if self._closed:
+                        break
                 text = self._pty.read(blocking=True)
                 if text:
                     with self._condition:
+                        self._buffered += len(text)
                         self._chunks.append(text)
                         self._last_output_at = time.monotonic()
                         self._condition.notify_all()
                 elif self._pty.iseof():
                     break
-        except Exception:
-            # close() cancels the pending read; a broken pipe ends the output too.
+        except EOFError:
             pass
+        except Exception as error:
+            with self._condition:
+                if not self._closed:
+                    self._read_error = error
         finally:
             with self._condition:
                 self._reading = False
@@ -237,22 +276,20 @@ class _WindowsTerminalAdapter:
 
     def _watch_exit(self) -> None:
         kernel = _windows_kernel()
-        try:
-            if not kernel.wait_for_either(self._process_handle, self._close_event):
-                return
-            # ConPTY delivers a program's output before its exit completes
-            # (measured); the pause still catches a late final frame.
-            with self._condition:
-                while not self._closed:
-                    quiet = time.monotonic() - self._last_output_at
-                    if quiet >= _EXIT_OUTPUT_QUIET_SECONDS:
-                        break
-                    self._condition.wait(_EXIT_OUTPUT_QUIET_SECONDS - quiet)
-                self._exit_wake = True
-                self._condition.notify_all()
-        finally:
-            kernel.close_handle(self._process_handle)
-            kernel.close_handle(self._close_event)
+        if not kernel.wait_for_either(self._process_handle, self._close_event):
+            return
+        with self._condition:
+            self._last_output_at = time.monotonic()
+            while not self._closed:
+                if self._chunks:
+                    self._condition.wait()
+                    continue
+                remaining = _EXIT_OUTPUT_QUIET_SECONDS - (time.monotonic() - self._last_output_at)
+                if remaining <= 0:
+                    self._exit_wake = True
+                    self._condition.notify_all()
+                    return
+                self._condition.wait(remaining)
 
     def read(self, size: int) -> str:
         with self._condition:
@@ -260,11 +297,14 @@ class _WindowsTerminalAdapter:
                 self._condition.wait(TERMINAL_READ_TIMEOUT_SECONDS)
             if self._chunks:
                 return self._take(size)
-            if self._closed or not self._reading:
+            if self._closed:
                 raise EOFError
-            # After the program's exit, the reader checks it now, not after a timeout.
-            self._exit_wake = False
-            raise TimeoutError
+            if self._read_error is not None:
+                raise OSError(f"ConPTY output failed: {self._read_error}") from self._read_error
+            if not self._reading or self._exit_wake:
+                raise EOFError
+            # An ordinary read timeout must not let a caller skip the exit drain.
+            return ""
 
     def _take(self, size: int) -> str:
         parts: list[str] = []
@@ -276,25 +316,34 @@ class _WindowsTerminalAdapter:
                 chunk = chunk[:remaining]
             parts.append(chunk)
             remaining -= len(chunk)
+        self._buffered -= size - remaining
+        if not self._chunks:
+            self._last_output_at = time.monotonic()
+        self._condition.notify_all()
         return "".join(parts)
 
     def write(self, text: str) -> None:
-        if self._closed or not self._pty.isalive():
-            raise EOFError
-        self._pty.write(text)
+        if self._closed or not self.is_alive():
+            raise TerminalWriteClosedError
+        # ConPTY via pywinpty returns zero even for a successful write.
+        with _winpty_errors():
+            self._pty.write(text)
 
     def resize(self, rows: int, columns: int) -> None:
-        self._pty.set_size(columns, rows)
+        with _winpty_errors():
+            self._pty.set_size(columns, rows)
 
     def is_alive(self) -> bool:
-        return bool(self._pty.isalive())
+        with _winpty_errors():
+            return bool(self._pty.isalive())
 
     def exit_code(self) -> int | None:
-        value = self._pty.get_exitstatus()
+        with _winpty_errors():
+            value = self._pty.get_exitstatus()
         return int(value) if isinstance(value, int) else None
 
     def terminate(self) -> None:
-        if self._pty.isalive():
+        if self.is_alive():
             with contextlib.suppress(OSError):
                 os.kill(self._pid, signal.SIGTERM)
 
@@ -304,7 +353,11 @@ class _WindowsTerminalAdapter:
                 return
             self._closed = True
             self._condition.notify_all()
-        _windows_kernel().set_event(self._close_event)
+        kernel = _windows_kernel()
+        kernel.set_event(self._close_event)
+        self._watcher.join()
+        kernel.close_handle(self._close_event)
+        kernel.close_handle(self._process_handle)
         # A cancel reaches only a read in progress: repeat it until the pump ends.
         deadline = time.monotonic() + _CLOSE_READER_SECONDS
         while self._pump.is_alive() and time.monotonic() < deadline:
@@ -313,6 +366,16 @@ class _WindowsTerminalAdapter:
             self._pump.join(_CLOSE_GRACE_SECONDS / 10)
         # As with pywinpty's close, a program that outlived its tree kill ends here.
         self.terminate()
+
+
+@contextlib.contextmanager
+def _winpty_errors() -> Iterator[None]:
+    from winpty import WinptyError
+
+    try:
+        yield
+    except WinptyError as error:
+        raise OSError(str(error)) from error
 
 
 class _WindowsKernel:
@@ -409,10 +472,12 @@ class _PosixTerminalAdapter:
         return int(self._process.pid)
 
     @contextlib.contextmanager
-    def _master(self) -> Iterator[int]:
+    def _master(self, *, writing: bool = False) -> Iterator[int]:
         """Hold the master open for one operation, so its number cannot be reused meanwhile."""
         with self._lock:
             if self._closed:
+                if writing:
+                    raise TerminalWriteClosedError
                 raise EOFError
             self._users += 1
         try:
@@ -424,15 +489,22 @@ class _PosixTerminalAdapter:
             if release:
                 self._release()
 
+    def _ready(self, fd: int, events: int) -> bool:
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, events)
+            return bool(selector.select(TERMINAL_READ_TIMEOUT_SECONDS))
+
     def read(self, size: int) -> str:
         with self._master() as fd:
-            if not select.select([fd], [], [], TERMINAL_READ_TIMEOUT_SECONDS)[0]:
+            if not self._ready(fd, selectors.EVENT_READ):
                 raise TimeoutError
             try:
                 data = os.read(fd, size)
             except BlockingIOError:
                 raise TimeoutError from None
-            except OSError:
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
                 # Linux reports EIO once every holder of the terminal closed it.
                 data = b""
         if not data:
@@ -446,17 +518,21 @@ class _PosixTerminalAdapter:
 
     def write(self, text: str) -> None:
         remaining = memoryview(text.encode("utf-8"))
-        with self._master() as fd:
+        with self._master(writing=True) as fd:
+            started = False
             while remaining:
                 if self._closed:
+                    if not started:
+                        raise TerminalWriteClosedError
                     raise EOFError
                 try:
                     written = os.write(fd, remaining)
                 except BlockingIOError:
-                    select.select([], [fd], [], TERMINAL_READ_TIMEOUT_SECONDS)
+                    self._ready(fd, selectors.EVENT_WRITE)
                     continue
                 if not written:
                     raise EOFError
+                started = True
                 remaining = remaining[written:]
 
     def resize(self, rows: int, columns: int) -> None:
@@ -572,10 +648,15 @@ def spawn_terminal_adapter(
     platform_name: str = os.name,
 ) -> TerminalAdapter:
     if platform_name == "nt":
-        executable, arguments = _windows_command(argv, env, command_line)
-        return _WindowsTerminalAdapter(
-            _spawn_windows_process(executable, arguments, cwd, env, rows, columns)
-        )
+        executable, arguments = _windows_command(argv, env, command_line, cwd=cwd)
+        with _winpty_errors():
+            pty = _spawn_windows_process(executable, arguments, cwd, env, rows, columns)
+            try:
+                return _WindowsTerminalAdapter(pty)
+            except BaseException:
+                if pty.isalive():
+                    os.kill(pty.pid, signal.SIGTERM)
+                raise
     if command_line is not None:
         raise ValueError("An exact command line exists only on Windows")
     return _spawn_posix_terminal(argv, cwd, env, rows, columns)
@@ -660,7 +741,7 @@ def _command_processor_word(value: str) -> str:
     return f'"{text}{"\\" * backslashes}"'
 
 
-def windows_program(command: str, search_path: str | None) -> str:
+def windows_program(command: str, search_path: str | None, *, cwd: Path | None = None) -> str:
     """Return the program file Windows starts for *command*.
 
     A name without a folder is looked up on *search_path*. Windows starts a
@@ -670,6 +751,8 @@ def windows_program(command: str, search_path: str | None) -> str:
     way, so a check of its extension sees the program that runs. A name that
     is no file comes back unchanged.
     """
+    if cwd is not None and ntpath.dirname(command):
+        command = ntpath.join(str(cwd), command)
     found = shutil.which(command, path=search_path)
     if found is None:
         if not os.path.isfile(command):
@@ -687,7 +770,11 @@ def is_batch_program(program: str) -> bool:
 
 
 def _windows_command(
-    argv: Sequence[str], env: Mapping[str, str], command_line: str | None
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    command_line: str | None,
+    *,
+    cwd: Path | None = None,
 ) -> tuple[str, str]:
     """Return the executable and the command line after it.
 
@@ -695,7 +782,7 @@ def _windows_command(
     through the command processor, whose own grammar the line follows; other
     programs get the C runtime quoting of their arguments.
     """
-    executable = windows_program(argv[0], env.get("PATH"))
+    executable = windows_program(argv[0], env.get("PATH"), cwd=cwd)
     if command_line is not None:
         return executable, command_line
     if not is_batch_program(executable):
@@ -725,9 +812,11 @@ def _spawn_windows_process(
     pty = PTY(columns, rows, backend=int(backend) if backend is not None else None)
     environment = "\0".join(f"{key}={value}" for key, value in env.items()) + "\0"
     if arguments:
-        pty.spawn(executable, cwd=str(cwd), env=environment, cmdline=" " + arguments)
+        spawned = pty.spawn(executable, cwd=str(cwd), env=environment, cmdline=" " + arguments)
     else:
-        pty.spawn(executable, cwd=str(cwd), env=environment)
+        spawned = pty.spawn(executable, cwd=str(cwd), env=environment)
+    if not spawned:
+        raise OSError(f"ConPTY could not start {executable}")
     return pty
 
 

@@ -94,6 +94,11 @@ def _compose_attention(
                 f"Terminal {terminal_id} ({label}) has printed nothing for {idle_seconds:g} "
                 f"seconds; its program still runs and can still be working. {shown}:"
             )
+        elif reason == "quiet":
+            headline = (
+                f"Terminal {terminal_id} ({label}) paused its output. "
+                f"Its program can still be working. {shown}:"
+            )
         else:
             headline = (
                 f"Terminal {terminal_id} ({label}) went idle; its program still runs. {shown}:"

@@ -105,6 +105,13 @@ def test_batch_programs_receive_their_arguments_unchanged_through_the_command_pr
 
     executable, line = terminal_backend._windows_command([str(shim), *arguments], environment, None)
 
+    relative = "./" + shim.name
+    assert terminal_backend._windows_command(
+        [relative, *arguments], environment, None, cwd=shim.parent
+    ) == (executable, line)
+    assert terminal_backend.split_terminal_command(
+        relative + " hello", environment, cwd=shim.parent
+    ) == [relative, "hello"]
     assert Path(executable).name.lower() == "cmd.exe"
     completed = subprocess.run(
         f'"{executable}" {line}', capture_output=True, text=True, timeout=10, check=True
@@ -426,11 +433,11 @@ def test_windows_adapter_read_is_bounded_returns_output_in_order_and_ends_after_
 ):
     # A read waits at most this long for output; zero proves it never blocks past it.
     monkeypatch.setattr(terminal_backend, "TERMINAL_READ_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(terminal_backend, "_MAX_BUFFERED_CHARS", 3)
     pty = _FakeConPty()
     adapter = terminal_backend._WindowsTerminalAdapter(pty)
     try:
-        with pytest.raises(TimeoutError):
-            adapter.read(4096)
+        assert adapter.read(4096) == ""
         pty.output.put("😀 first")
         pty.output.put(" second")
         output = ""
@@ -439,6 +446,12 @@ def test_windows_adapter_read_is_bounded_returns_output_in_order_and_ends_after_
             assert time.monotonic() < deadline, output
             with contextlib.suppress(TimeoutError):
                 output += adapter.read(3)
+        # A native read failure reaches the caller after queued output.
+        pty.output.put(None)
+        with adapter._condition:
+            assert adapter._condition.wait_for(lambda: not adapter._reading, 2)
+        with pytest.raises(OSError):
+            adapter.read(4096)
     finally:
         adapter.close()
     # A kill closes the terminal while its reader thread still reads: that read
@@ -463,7 +476,7 @@ def test_windows_terminal_read_reports_the_program_exit_at_once(
         while True:
             try:
                 chunk = adapter.read(4096)
-            except TimeoutError:
+            except EOFError:
                 break
             output += chunk
             if "\x1b[c" in chunk:
@@ -472,6 +485,8 @@ def test_windows_terminal_read_reports_the_program_exit_at_once(
         assert "DONE" in output
         assert time.monotonic() - started < 10
         assert not adapter.is_alive()
+        with pytest.raises(terminal_backend.TerminalWriteClosedError):
+            adapter.write("too late")
         assert adapter.exit_code() == 0
     finally:
         adapter.close()
@@ -480,7 +495,7 @@ def test_windows_terminal_read_reports_the_program_exit_at_once(
 def test_posix_write_preserves_partial_unicode_input_until_closed(monkeypatch):
     read_fd, write_fd = os.pipe()
     adapter = terminal_backend._PosixTerminalAdapter(EXITED_PROCESS, write_fd)
-    monkeypatch.setattr(terminal_backend.select, "select", lambda *args: ([], [write_fd], []))
+    monkeypatch.setattr(adapter, "_ready", lambda *args: True)
     written = bytearray()
     calls = 0
 

@@ -243,6 +243,14 @@ class TerminalNotices:
             and self.running()
         )
 
+    def superseded_by_output(self, signals: tuple[str, ...]) -> bool:
+        """Redraws cannot withdraw a program's explicit request for attention."""
+        if not self.pending() or self.current is None:
+            return False
+        return self.current.details.get("reason") != "declared" or any(
+            signal in {"command", "progress"} for signal in signals
+        )
+
     def cancel(self) -> None:
         task = self.task
         attention = self.current

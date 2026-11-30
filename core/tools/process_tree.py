@@ -42,7 +42,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import Any, Protocol, cast
@@ -509,6 +509,7 @@ class _WindowsJobTree:
         self._jobs_ended = 0
         self._empty = threading.Event()
         self._closed = False
+        self._job_users = 0
         job = k.CreateJobObjectW(None, None)
         if not job:
             raise kernel.error()
@@ -593,7 +594,25 @@ class _WindowsJobTree:
         finally:
             self._k.CloseHandle(handle)
 
+    @contextlib.contextmanager
+    def _use_job(self) -> Iterator[None]:
+        with self._lock:
+            if self._closed:
+                raise OSError("Process tree is closed")
+            self._job_users += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._job_users -= 1
+                if self._closed and not self._job_users:
+                    self._k.CloseHandle(self._job)
+
     def facts(self) -> ProcessTreeFacts:
+        with self._use_job():
+            return self._facts()
+
+    def _facts(self) -> ProcessTreeFacts:
         accounting = _BasicAccounting()
         if not self._k.QueryInformationJobObject(
             self._job,
@@ -661,6 +680,10 @@ class _WindowsJobTree:
         return tuple(processes)
 
     def terminate(self) -> None:
+        with self._use_job():
+            self._terminate()
+
+    def _terminate(self) -> None:
         if not self._k.TerminateJobObject(self._job, 1):
             # Refused: no process of the Job got the kill.
             raise self._kernel.error()
@@ -694,10 +717,11 @@ class _WindowsJobTree:
                 return
             self._closed = True
             children, self._children = self._children, {}
+            if not self._job_users:
+                self._k.CloseHandle(self._job)
         self._notifications.unregister(self._key)
         for handle, *_identity in children.values():
             self._k.CloseHandle(handle)
-        self._k.CloseHandle(self._job)
 
 
 def _image_name(kernel32: Any, handle: Any) -> str:

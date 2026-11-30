@@ -178,7 +178,7 @@ class TerminalWaits:
 
     async def _output_matches(
         self, pattern: re.Pattern[str], from_line: int | None
-    ) -> tuple[str | None, int, bool]:
+    ) -> tuple[str | None, int | None, bool]:
         """The line where a match in the output from *from_line* on starts, or None;
         also the line to check from next.
 
@@ -188,7 +188,13 @@ class TerminalWaits:
         just above the screen (a match can span two lines).
         """
         async with self._lock:
-            found = await self._output.screen.pattern_text(start_line=from_line)
+            if not self._output.current:
+                return None, None, False
+            try:
+                found = await self._output.screen.pattern_text(start_line=from_line)
+            except Exception as error:
+                self._output.render_failed(error, self._output.log.size)
+                return None, None, False
         matched, exhausted = await _PATTERN_WORKER.run(
             _matching_line, pattern, found["text"], self._services.masker, bool(found["open_end"])
         )

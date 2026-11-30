@@ -366,7 +366,7 @@ async def test_input_types_text_keys_and_exact_data_against_the_current_screen(
     assert adapter.writes[-4:] == ["\x1bOA", "\x1bOH", "\x1b[5~", "\x1b[A"]
 
 
-@pytest.mark.parametrize("cause", ["ended", "refused", "remote_offline"])
+@pytest.mark.parametrize("cause", ["ended", "closed_before_key", "refused", "remote_offline"])
 @pytest.mark.asyncio
 async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
     terminal: Terminal,
@@ -382,6 +382,11 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
 
     def typing(text: str) -> None:
         if text == "\r":
+            if cause == "closed_before_key":
+                from core.tools.terminal_backend import TerminalWriteClosedError
+
+                adapter.finish(0)
+                raise TerminalWriteClosedError
             if cause == "refused":
                 raise OSError(5, "Input/output error")
             if cause == "remote_offline":
@@ -398,7 +403,7 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
     )
 
     assert adapter.writes == ["q"]
-    if cause == "ended":
+    if cause in {"ended", "closed_before_key"}:
         assert result["ok"] is True, result
         assert result["data"]["state"] == "exited"
         assert result["data"]["note"] == (

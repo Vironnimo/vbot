@@ -194,7 +194,8 @@ async def test_terminal_snapshots_obey_byte_budget_and_reconnect(
     # Each return from the alternate screen publishes a snapshot of history and screen.
     for _ in range(20):
         adapter.emit("\x1b[?1049h\x1b[?1049l")
-    await eventually(lambda: terminal_info(manager, terminal_id).screen_revision == 21)
+    adapter.emit("\x1b[5n")
+    await eventually(lambda: "\x1b[0n" in adapter.writes)
 
     # The retained replay window has no public reader.
     events = manager._sessions[terminal_id]._stream.events
@@ -267,6 +268,8 @@ async def test_cancelling_an_admitted_resize_keeps_the_pty_and_renderer_in_sync(
     )
     try:
         await asyncio.wait_for(entered.wait(), 2)
+        view = await asyncio.wait_for(manager.snapshot(terminal_id, owner()), 1)
+        assert (view["columns"], view["rows"]) == (started.columns, started.rows)
         resizing.cancel()
         await asyncio.sleep(0)
     finally:
