@@ -546,31 +546,9 @@
   }
 </script>
 
-<section class="logs-view view-frame" aria-labelledby="logs-title">
-  <header class="logs-view__header view-header">
-    <div class="view-header__intro">
-      <h2 id="logs-title" class="logs-view__title view-header__title">
-        {t('logs.title')}
-      </h2>
-      <p class="logs-view__subtitle view-header__subtitle">
-        {t('logs.subtitle')}
-      </p>
-    </div>
-
-    <div class="logs-view__header-actions view-header__actions">
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users reach the live-update explanation here.) -->
-      <span
-        class="tooltip-anchor logs-view__stream-status"
-        tabindex="0"
-        use:tooltip={() => streamStatusHint(viewState.streamStatus)}
-      >
-        <StatusChip variant={streamStatusVariant(viewState.streamStatus)}>
-          {streamStatusLabel(viewState.streamStatus)}
-        </StatusChip>
-      </span>
-    </div>
-  </header>
-
+<!-- The Logs tab of the Insights page (StatisticsView), which supplies the
+     page header and the tab list. -->
+<section class="logs-view" aria-label={t('logs.title')}>
   {#if viewState.catalogError}
     <Banner variant="error" aria-live="polite">
       <span>{viewState.catalogError}</span>
@@ -756,6 +734,16 @@
           })}
         </span>
       {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users reach the live-update explanation here.) -->
+      <span
+        class="tooltip-anchor logs-view__stream-status"
+        tabindex="0"
+        use:tooltip={() => streamStatusHint(viewState.streamStatus)}
+      >
+        <StatusChip variant={streamStatusVariant(viewState.streamStatus)}>
+          {streamStatusLabel(viewState.streamStatus)}
+        </StatusChip>
+      </span>
     </div>
   </div>
 
@@ -821,18 +809,12 @@
     min-height: 0;
     flex: 1;
     flex-direction: column;
+    gap: var(--space-lg);
     overflow: hidden;
-    background: var(--bg);
   }
 
-  /* An overview page like Statistics: header, toolbar and the framed list
-     share the wide measure, centered. */
-  .logs-view > :global(*) {
-    width: 100%;
-    max-width: var(--content-max-wide);
-    margin-inline: auto;
-  }
   .logs-view__stream-status {
+    margin-left: auto;
     border-radius: var(--r-md);
     cursor: default;
   }
@@ -963,7 +945,6 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
     gap: 8px 16px;
   }
 

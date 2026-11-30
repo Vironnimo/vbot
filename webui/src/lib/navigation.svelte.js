@@ -108,6 +108,38 @@ export function createStandaloneNavigation(initialPlace = []) {
   };
 }
 
+// The handle of a part of a view that owns the places below one segment of
+// the view's place (Statistics' Logs tab, the System Prompt inside Agents):
+// its place is what follows `segment` while the view shows it, else empty,
+// and its steps stay below `segment`. It corrects its place (`replace`) only
+// while shown, so a part that is closing cannot pull the view back to it.
+// `parent` returns the view's handle.
+export function subNavigation(parent, segment) {
+  const inside = () => parent().place[0] === segment;
+  return {
+    get active() {
+      return (parent().active ?? true) && inside();
+    },
+    get place() {
+      return inside() ? parent().place.slice(1) : [];
+    },
+    get extra() {
+      return inside() ? parent().extra : null;
+    },
+    get origin() {
+      return parent().origin;
+    },
+    get revision() {
+      return parent().revision;
+    },
+    navigate: (place = [], options) =>
+      parent().navigate([segment, ...place], options),
+    replace: (place = [], options) =>
+      inside() ? parent().replace([segment, ...place], options) : false,
+    up: (place = [], options) => parent().up([segment, ...place], options),
+  };
+}
+
 // Segments keep `:` and `@` readable (`agent:main`, `agent@project`); both are
 // valid in a URL fragment.
 const encodeSegment = (segment) =>
@@ -205,6 +237,9 @@ export function createNavigator({
   // Maps an existing but unavailable destination to its replacement (for
   // example a view whose capability is unavailable); returns the view id to show.
   resolveView = (viewId) => viewId,
+  // Maps the Location of a retired destination (an old link, a restored
+  // history entry) to where its content lives now; returns null otherwise.
+  relocate = () => null,
   // Runs an action once pending autosave edits are saved (App's transition).
   gate = (action) => action(),
   guardExit = false,
@@ -349,7 +384,8 @@ export function createNavigator({
 
   // A Location the app can show now: known and available, else the default
   // view's start.
-  function resolvable(location) {
+  function resolvable(target) {
+    const location = relocate(target) ?? target;
     const view = isKnownView(location.view) ? resolveView(location.view) : '';
     if (!view) return createLocation(defaultView);
     if (view !== location.view) return createLocation(view);

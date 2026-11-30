@@ -12,7 +12,10 @@
     startStatisticsPeriod,
     clearStatisticsPeriod,
   } from '$lib/api.js';
-  import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
+  import {
+    createStandaloneNavigation,
+    subNavigation,
+  } from '$lib/navigation.svelte.js';
   import { dateTimePrefs } from '$lib/dateTimePrefs.svelte.js';
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import {
@@ -28,7 +31,9 @@
     StatisticsReportQuery,
     statisticsTabForPlace,
     statisticsTabLabel,
+    statisticsTabShowsReport,
   } from '$lib/statisticsView.js';
+  import LazyContent from './ui/LazyContent.svelte';
   import { loadProviderUsage } from '$lib/providerUsage.svelte.js';
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
@@ -48,7 +53,8 @@
   import './statistics/report.css';
 
   let {
-    // The place is the shown tab; an empty place shows the Overview.
+    // The place is the shown tab; an empty place shows the Overview. The
+    // Logs tab continues it with the shown log file (`['logs', file]`).
     navigation = createStandaloneNavigation(),
     refreshToken = 0,
   } = $props();
@@ -80,7 +86,10 @@
 
   const locale = $derived(activeLocaleTag());
   const timeZone = $derived(dateTimePrefs.timeZone);
-  const reportTab = $derived(activeTab === 'limits' ? null : activeTab);
+  const showsReport = $derived(statisticsTabShowsReport(activeTab));
+  const reportTab = $derived(showsReport ? activeTab : null);
+  const logsNavigation = subNavigation(() => navigation, 'logs');
+  const loadLogsView = () => import('./LogsView.svelte');
   const query = $derived(
     periodLoaded && reportTab
       ? new StatisticsReportQuery(reportTab, range, timeZone, periodStartedAt)
@@ -280,7 +289,11 @@
   }
 </script>
 
-<section class="stats-view view-frame" aria-labelledby="stats-title">
+<section
+  class="stats-view view-frame"
+  class:stats-view--fill={activeTab === 'logs'}
+  aria-labelledby="stats-title"
+>
   <header class="stats-view__header view-header">
     <div class="view-header__intro">
       <h2 id="stats-title" class="stats-view__title view-header__title">
@@ -303,7 +316,7 @@
     />
   </div>
 
-  {#if activeTab !== 'limits'}
+  {#if showsReport}
     <div class="stats-period view-toolbar">
       <div class="stats-toolbar__range">
         {#if periodStartedAt}
@@ -375,7 +388,7 @@
     {/if}
   {/if}
 
-  {#if activeTab !== 'limits'}
+  {#if showsReport}
     <div class="stats-toolbar view-toolbar">
       <div class="stats-toolbar__range">
         <span class="stats-toolbar__label" id="stats-range-label"
@@ -431,9 +444,15 @@
     role="tabpanel"
     id={`statistics-subviews-panel-${activeTab}`}
     aria-labelledby={`statistics-subviews-tab-${activeTab}`}
-    aria-busy={activeTab !== 'limits' &&
-      (!periodLoaded || Boolean(entry?.loading))}
+    aria-busy={showsReport && (!periodLoaded || Boolean(entry?.loading))}
   >
+    {#if activeTab === 'logs'}
+      <LazyContent load={loadLogsView}>
+        {#snippet children(Component)}
+          <Component navigation={logsNavigation} embedded />
+        {/snippet}
+      </LazyContent>
+    {/if}
     {#if limitsOpened}
       <ProviderLimits active={activeTab === 'limits'} />
     {/if}
