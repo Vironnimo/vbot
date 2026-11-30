@@ -17,6 +17,7 @@ from core.secrets._references import REDACTED, SecretMasker
 from core.tools.call_syntax import spelling
 
 if TYPE_CHECKING:
+    from core.chat._prompt_block_epoch import PromptBlockChange
     from core.prompts import RenderedBlock
 
 type JsonObject = dict[str, Any]
@@ -138,6 +139,151 @@ def mask_secret_catalog_prompt(content: str, masker: SecretMasker) -> str | None
             )
             return with_secret_catalog(projected.join(map(masker.mask, pieces)), new_block)
     return projected.join(map(masker.mask, pieces))
+
+
+def _has_broker_notice(text: str) -> bool:
+    """Whether another block's paragraph would need a broker-specific projection."""
+    return bool(
+        _CATALOG_ROW.search(text)
+        or _GIVEN.match(text)
+        or _PASS in text
+        or _CATALOG_CHANGE in text
+        or "One-time Secrets " in text
+    )
+
+
+def secret_change_records(change: PromptBlockChange) -> tuple[tuple[str, str], ...]:
+    """Return only the identities authenticated by the complete, unedited announcement."""
+    block = change.blocks.get("tool:secrets")
+    if block is None or block.catalog is None or not block.catalog.entry_fingerprints:
+        return ()
+    from core.chat._prompt_block_epoch import (
+        _SECTION_ADDED,
+        _SECTION_CHANGED,
+        _describe_entries,
+    )
+    from core.tools.secrets import SECRETS_CATALOG_TITLE, SECRETS_PROMPT_BLOCK_HEAD
+
+    catalog = block.catalog
+    if (catalog.title, catalog.frame) != (SECRETS_CATALOG_TITLE, SECRETS_PROMPT_BLOCK_HEAD):
+        return ()
+    if any(
+        (match := _CATALOG_ROW.match(line)) is None or match[1] != key
+        for key, line in catalog.entries
+    ):
+        return ()
+    section = change.text
+    if len(change.blocks) > 1:
+        if change.secret_section is None:
+            return ()
+        start, end = change.secret_section
+        before, section, after = section[:start], section[start:end], section[end:]
+        if (before and not before.endswith("\n\n")) or (after and not after.startswith("\n\n")):
+            return ()
+        if any(_has_broker_notice(part) for part in (before, after)):
+            return ()
+
+    # Reproduce the complete paragraph with the original renderer. A partial
+    # match, a Removed row from the prior catalog or extra text proves nothing.
+    full = "\n".join([catalog.frame, *(line for _, line in catalog.entries)])
+    if section in (
+        _SECTION_ADDED.format(text=full),
+        _SECTION_CHANGED.format(section=catalog.title, text=full),
+    ):
+        names = tuple(name for name, _ in catalog.entries)
+    else:
+        header = _CATALOG_CHANGE + "\n"
+        if not section.startswith(header):
+            return ()
+        at = len(header)
+        remaining = dict(catalog.entries)
+        rows = []
+        previous = []
+        changed_group = False
+        while at < len(section):
+            if section.startswith("Added:\n", at):
+                changed_group = False
+                at += len("Added:\n")
+            elif section.startswith("Changed to:\n", at):
+                changed_group = True
+                at += len("Changed to:\n")
+            match = _CATALOG_ROW.match(section, at)
+            if match is None or (line := remaining.pop(match[1], None)) is None:
+                return ()
+            if not section.startswith(line, at):
+                return ()
+            rows.append((match[1], line))
+            if changed_group:
+                previous.append((match[1], ""))
+            at += len(line)
+            if at != len(section):
+                if section[at] != "\n":
+                    return ()
+                at += 1
+        if _describe_entries(catalog.title, tuple(previous), tuple(rows)) != section:
+            return ()
+        names = tuple(key for key, _ in rows)
+    if not all(catalog.entry_fingerprints.get(name) for name in names):
+        return ()
+    return tuple((name, catalog.entry_fingerprints[name]) for name in names)
+
+
+class _RewrittenSecretNotice(str):
+    """A hook copied intact broker notices into its own ordinary text."""
+
+    spans: tuple[tuple[int, int], ...] = ()
+    secret_records: tuple[tuple[str, str], ...] = ()
+
+
+def guard_hook_secret_notices(originals: list[JsonObject], messages: list[JsonObject]) -> None:
+    """Carry grant checks for copies of actual broker notices; keep rebuilt tags untrusted."""
+    from core.chat.wire_shaping import _SystemReminderContent
+
+    notices = {
+        text: text.secret_records
+        for msg in originals
+        if isinstance(text := msg.get("content"), _SystemReminderContent) and text.secret_records
+    }
+    if not notices:
+        return
+    ordinary = {
+        text
+        for msg in originals
+        if msg.get("role") == "user"
+        and isinstance(text := msg.get("content"), str)
+        and not (isinstance(text, _SystemReminderContent) and text.secret_records)
+    }
+    for index, msg in enumerate(messages):
+        text = msg.get("content")
+        if (
+            msg.get("role") != "user"
+            or not isinstance(text, str)
+            or isinstance(text, _SystemReminderContent)
+            or text in ordinary
+        ):
+            continue
+        spans = []
+        records: list[tuple[str, str]] = []
+        for original, checks in notices.items():
+            at = text.find(original)
+            while at >= 0:
+                end = at + len(original)
+                spans.append((at, end))
+                records.extend(checks)
+                at = text.find(original, end)
+        if spans:
+            marked = _RewrittenSecretNotice(text)
+            marked.spans = tuple(sorted(spans))
+            marked.secret_records = tuple(records)
+            msg["content"] = marked
+        elif (
+            index < len(originals)
+            and isinstance(old := originals[index].get("content"), _SystemReminderContent)
+            and old.secret_records
+        ):
+            # A rewritten broker reminder no longer proves any of its rows.
+            if _has_broker_notice(text):
+                msg["content"] = REDACTED
 
 
 def _unavailable_rows(text: str, masker: SecretMasker, *, reminder: bool = False) -> bool:
@@ -418,11 +564,34 @@ def project_secret_history(message: JsonObject, masker: SecretMasker) -> JsonObj
         from core.chat.wire_shaping import (
             SYSTEM_REMINDER_CLOSE_TAG,
             SYSTEM_REMINDER_OPEN_TAG,
-            is_system_reminder_request_message,
+            _SystemReminderContent,
         )
 
-        if not is_system_reminder_request_message(message):
+        if not isinstance(content, (_SystemReminderContent, _RewrittenSecretNotice)):
             return message
+        # Reauthenticate these exact broker passages even after a context hook
+        # and let ordinary value/reference masking handle their contents again.
+        if content.secret_records:
+            from core.tools.secrets import secret_catalog_fingerprint
+
+            if all(
+                not masker.contains(name)
+                and (record := masker.catalog_record(name)) is not None
+                and secret_catalog_fingerprint(record) == expected
+                for name, expected in content.secret_records
+            ):
+                return message
+            if isinstance(content, _RewrittenSecretNotice):
+                cleaned = str(content)
+                for left, right in reversed(content.spans):
+                    cleaned = cleaned[:left] + REDACTED + cleaned[right:]
+                return {**message, "content": cleaned}
+            return {
+                **message,
+                "content": _SystemReminderContent(
+                    SYSTEM_REMINDER_OPEN_TAG + "\n" + REDACTED + "\n" + SYSTEM_REMINDER_CLOSE_TAG
+                ),
+            }
         start, end = SYSTEM_REMINDER_OPEN_TAG + "\n", "\n" + SYSTEM_REMINDER_CLOSE_TAG
         separator = end + "\n" + start
         bodies = content.removeprefix(start).removesuffix(end).split(separator)

@@ -159,7 +159,7 @@ class _SystemReminderContent(RequestContextText):
     As request context, it is no user turn for an Adapter either.
     """
 
-    __slots__ = ()
+    secret_records: tuple[tuple[str, str], ...] = ()
 
 
 def system_reminder_request_message(*bodies: str) -> JsonObject:
@@ -376,6 +376,10 @@ def _masked_text(value: Any, masker: SecretMasker) -> Any:
             return value
         masked = masker.mask(value)
         # Masking only swaps Secret values for references: rendered context keeps its mark.
+        if isinstance(value, _SystemReminderContent):
+            protected = _SystemReminderContent(masked)
+            protected.secret_records = value.secret_records
+            return protected
         return type(value)(masked) if isinstance(value, RequestContextText) else masked
     if not isinstance(value, list):
         return value
@@ -1087,7 +1091,14 @@ def note_request_messages(
             (tool_change := tool_change_from_note(note)) is None or tool_change.change == "loaded"
         ):
             continue
-        if is_prompt_block_change_note(note) and prompt_block_change_from_note(note) is None:
+        if is_prompt_block_change_note(note):
+            change = prompt_block_change_from_note(note)
+            if change is not None:
+                from core.chat._secret_history import secret_change_records
+
+                notice = system_reminder_request_message(change.text)
+                notice["content"].secret_records = secret_change_records(change)
+                request_messages.append(notice)
             continue
         if is_folder_instructions_note(note) and folder_instructions_from_note(note) is None:
             continue
@@ -1152,9 +1163,6 @@ def _system_reminder_body(message: ChatMessage, *, server_files: bool = True) ->
     tool_change = tool_change_from_note(message)
     if tool_change is not None:
         return render_tool_change(tool_change)
-    prompt_block_change = prompt_block_change_from_note(message)
-    if prompt_block_change is not None:
-        return prompt_block_change.text
     folder_instructions = folder_instructions_from_note(message)
     if folder_instructions is not None:
         return folder_instructions.reminder_text()

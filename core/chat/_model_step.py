@@ -147,6 +147,10 @@ class ModelStepBoundary:
                         marked = restore_secret_catalog(content, system_contents)
                         if marked is not content:
                             message["content"] = marked
+            if masker:
+                from core.chat._secret_history import guard_hook_secret_notices
+
+                guard_hook_secret_notices(hook_messages, messages_for_request)
             # Hook notes were persisted before this Model step. Send them
             # here too, so replay cannot move them ahead of its reply later.
             hook_notes = session.drain_pending_notes()

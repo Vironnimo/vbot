@@ -124,6 +124,7 @@ class PromptBlockChange:
     epoch: str
     blocks: Mapping[str, RenderedBlock]
     text: str
+    secret_section: tuple[int, int] | None = None
 
     def note_content(self) -> str:
         """Return the note content that persists this announcement."""
@@ -134,6 +135,8 @@ class PromptBlockChange:
             "blocks": _blocks_payload(self.blocks),
             "text": self.text,
         }
+        if self.secret_section is not None:
+            payload["secret_section"] = list(self.secret_section)
         return PROMPT_BLOCK_CHANGE_NOTE_PREFIX + json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")
         )
@@ -156,7 +159,16 @@ def prompt_block_change_from_note(message: ChatMessage) -> PromptBlockChange | N
     blocks = _blocks_from_payload(payload.get("blocks"))
     if not isinstance(epoch, str) or not epoch or not isinstance(text, str) or not blocks:
         return None
-    return PromptBlockChange(epoch=epoch, blocks=blocks, text=text)
+    span = payload.get("secret_section")
+    section = (
+        (span[0], span[1])
+        if isinstance(span, list)
+        and len(span) == 2
+        and all(type(i) is int for i in span)
+        and 0 <= span[0] < span[1] <= len(text)
+        else None
+    )
+    return PromptBlockChange(epoch=epoch, blocks=blocks, text=text, secret_section=section)
 
 
 def without_other_epoch_prompt_block_changes(
@@ -218,7 +230,14 @@ def plan_prompt_block_change(
         paragraphs.append(described if described is not None else _describe_change(before, block))
     if not changed:
         return None
-    return PromptBlockChange(epoch=pin.epoch, blocks=changed, text="\n\n".join(paragraphs))
+    section = None
+    if len(changed) > 1 and "tool:secrets" in changed:
+        index = list(changed).index("tool:secrets")
+        start = sum(len(item) + 2 for item in paragraphs[:index])
+        section = (start, start + len(paragraphs[index]))
+    return PromptBlockChange(
+        epoch=pin.epoch, blocks=changed, text="\n\n".join(paragraphs), secret_section=section
+    )
 
 
 def ensure_prompt_block_pin(
