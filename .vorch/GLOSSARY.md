@@ -45,7 +45,7 @@ An Assistant answer that is exactly `[SILENT]`: it stays in the Session for the 
 A Session's ordered waiting work: messages and other Run requests that arrive while the Session is busy wait there and start as Runs one after another (`runs.md`). Not a background job system or a Provider's request queue.
 
 ## Automation
-A configuration that starts an Agent on one trigger, with a Session rule, a prompt supplied by the user or calling program, and a result destination (`automation.md`). Python code also calls it a Cron job. Session Goals and Reflection reviews have their own lifecycles.
+A configuration that starts an Agent on one trigger, with a Session rule, a prompt supplied by the user or calling program, and a result destination (`automation.md`). Python code calls it a Cron job. Session Goals and Reflection reviews have their own lifecycles.
 
 ## Steer
 Delivering a queued User message into the Session's active Run, where the Model sees it at its next request, instead of waiting for a Run of its own (`runs/queue-and-admission.md` -> Steering). Not a new Run, and not a Cancel.
