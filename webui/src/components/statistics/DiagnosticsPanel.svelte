@@ -233,6 +233,12 @@
       format: (row) => formatTokens(row.previous_input_tokens, locale),
     },
     {
+      id: 'cache_baseline_tokens',
+      label: t('statistics.col.cacheBaseline'),
+      align: 'end',
+      format: (row) => formatTokens(row.cache_baseline_tokens, locale),
+    },
+    {
       id: 'cache_read_tokens',
       label: t('statistics.col.cacheRead'),
       align: 'end',
