@@ -101,8 +101,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pdf-browser
         run: python -m playwright install --with-deps --only-shell chromium
       - name: Warm the PowerShell command parser
-        # On Linux ARM64 a cold parser hit its start deadline during the parallel suite.
-        if: runner.os == 'Linux'
+        # Prime the parser before concurrent tests compete for a cold runner.
         shell: bash
         run: |
           python - <<'PY'
@@ -119,7 +118,8 @@ jobs:
               analyzer = CommandAnalyzer(powershell_executable=Path(executable))
               try:
                   await analyzer.analyze(
-                      "Get-Location", shell="powershell", cwd=Path.cwd(), env={}, home=Path.home()
+                      "Get-Location; Start-BitsTransfer -Source sample.txt -Destination copy.txt",
+                      shell="powershell", cwd=Path.cwd(), env={}, home=Path.home(),
                   )
               finally:
                   await analyzer.aclose()
