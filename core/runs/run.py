@@ -768,6 +768,20 @@ class Run:
         if self.cancel_requested:
             raise asyncio.CancelledError
 
+    @property
+    def refuses_approvals(self) -> bool:
+        """Whether every approval request is refused at once, since nobody answers it.
+
+        Background Runs and a Cron job's Runs, including the follow-ups that report
+        their results (user decision 2026-11-30): their Tools get the ordinary
+        Permission Rules refusal, and the job's own rules say what they may do.
+        """
+        return (
+            is_unattended_run_kind(self.run_kind)
+            or self.run_kind == RunKind.CRON
+            or self.schedule_id is not None
+        )
+
     def set_approval_pending(
         self, request_id: str, future: asyncio.Future[ApprovalAnswer] | None
     ) -> None:

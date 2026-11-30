@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from core.runs.run import ApprovalAnswer, Run, RunStatus, is_unattended_run_kind
+from core.runs.run import ApprovalAnswer, Run, RunStatus
 from core.utils.ids import new_id
 
 _LOGGER = logging.getLogger("vbot.runs")
@@ -125,11 +125,7 @@ class RunApprovals:
         rejected_keys: Sequence[str],
         recheck: Callable[[], Awaitable[bool]] | None = None,
     ) -> ApprovalAnswer:
-        if (
-            run.status != RunStatus.RUNNING
-            or run.cancel_requested
-            or is_unattended_run_kind(run.run_kind)
-        ):
+        if run.status != RunStatus.RUNNING or run.cancel_requested or run.refuses_approvals:
             return False
         rejected = self._rejected.setdefault(run.id, set())
         # A sibling can save a grant while this call prepares its access, or

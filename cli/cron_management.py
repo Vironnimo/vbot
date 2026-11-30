@@ -36,6 +36,8 @@ CRON_UPDATE_FLAGS = (
     "--clear-model",
     "--thinking-effort",
     "--clear-thinking-effort",
+    "--permissions",
+    "--clear-permissions",
     "--status",
     "--deliver",
     "--watch",
@@ -361,6 +363,9 @@ def _format_execution(job: Mapping[str, Any]) -> list[str]:
             fields.append(" thinking_effort=default")
         elif overrides.get("thinking_effort"):
             fields.append(f" thinking_effort={overrides['thinking_effort']}")
+    rules = job.get("permission_rules")
+    if isinstance(rules, dict):
+        fields.append(f" permissions={json.dumps(rules, sort_keys=True)}")
     return fields
 
 

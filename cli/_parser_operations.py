@@ -20,6 +20,7 @@ from cli._parser_common import (
     THINKING_EFFORTS,
     _add_command_parser,
     _add_text_file_argument,
+    permissions_argument,
     server_url_argument,
 )
 from cli.device_pairing import PAIR_WAIT_SECONDS
@@ -316,6 +317,25 @@ def _add_cron_execution_arguments(parser: argparse.ArgumentParser, *, update: bo
             "--clear-thinking-effort",
             action="store_true",
             help="Inherit Session or Agent Reasoning again",
+        )
+    permissions = parser.add_mutually_exclusive_group()
+    permissions.add_argument(
+        "--permissions",
+        type=permissions_argument,
+        metavar="<preset|json-object>",
+        help=(
+            "Permission Rules for this job's Runs, replacing the Agent's per part: work-dir, "
+            "work-dir-read-only, full-access or a JSON rule set. Cron Runs never ask for "
+            "approval, so whatever these rules do not allow is refused. Only the user can set "
+            "them. "
+            + ("Omit to keep the current rules" if update else "Omit to use the Agent's rules")
+        ),
+    )
+    if update:
+        permissions.add_argument(
+            "--clear-permissions",
+            action="store_true",
+            help="Use the Agent's Permission Rules again",
         )
 
 

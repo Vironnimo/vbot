@@ -139,12 +139,14 @@ export function deletePermissionProfile(name, base = undefined) {
 // inherits the shared default; without either it is the shared default.
 export function validatePermissionRules(
   permissionRules,
-  { agentId = '', newAgent = false } = {},
+  { agentId = '', newAgent = false, cronJob = false } = {},
   options = {},
 ) {
   const params = { permission_rules: permissionRules ?? null };
   if (agentId) params.agent_id = agentId;
   else if (newAgent) params.new_agent = true;
+  // A Cron job's rules lie over the Agent's effective rules.
+  if (agentId && cronJob) params.cron_job = true;
   return rpc('permissions.validate', params, options);
 }
 

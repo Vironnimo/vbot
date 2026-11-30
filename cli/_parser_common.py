@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 from core.channels import (
     ALLOWED_CHANNEL_DM_SCOPES,
@@ -15,6 +15,9 @@ from core.model_tasks import SUPPORTED_TASK_TYPES
 from core.models import MODEL_TASK_ORDER
 from core.providers.reasoning import THINKING_EFFORT_ORDER
 from core.utils.config import DEFAULT_HOST, DEFAULT_PORT
+
+if TYPE_CHECKING:
+    from core.permissions import PresetName
 
 # Public paths are registered here, alongside their compatibility spellings.
 # Dispatch keeps its existing action ids; help teaches the readable paths.
@@ -603,6 +606,19 @@ def _json_object_argument(raw: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise argparse.ArgumentTypeError("value must be a JSON object")
     return value
+
+
+def permissions_argument(raw: str) -> PresetName | dict[str, object]:
+    """``--permissions``: a preset name or a JSON rule set object, for Agents and Cron jobs."""
+    if raw.lstrip().startswith("{"):
+        return _json_object_argument(raw)
+    # Loaded when the option is parsed, so building the parser skips the rule stack.
+    from core.permissions import PermissionRulesError, preset_name
+
+    try:
+        return preset_name(raw)
+    except PermissionRulesError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 # Nested command groups: ``(area, group)`` -> what the group holds.

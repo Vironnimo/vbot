@@ -40,8 +40,22 @@ async def test_approval_rejection_is_run_local_and_cancellation_removes_request(
         await waiting
     assert manager.approvals_snapshot()["requests"] == []
     assert [snapshot["revision"] for snapshot in changes] == [1, 2, 3, 4]
-    unattended = Run(run_id="r2", agent_id="a", session_id="s", run_kind=RunKind.REFLECTION)
-    assert not await manager.request_approval(unattended, {}, ["other"], ["other"])
+    # Nobody answers a background Run or a Cron job's Runs, including the
+    # follow-up that reports their results: requests are refused unpublished.
+    for kind, schedule_id in (
+        (RunKind.REFLECTION, None),
+        (RunKind.CRON, "job-1"),
+        (RunKind.SYSTEM, "job-1"),
+    ):
+        unattended = Run(
+            run_id=f"r-{kind}",
+            agent_id="a",
+            session_id="s",
+            run_kind=kind,
+            schedule_id=schedule_id,
+        )
+        assert not await manager.request_approval(unattended, {}, ["other"], ["other"])
+    assert [snapshot["revision"] for snapshot in changes] == [1, 2, 3, 4]
 
 
 @pytest.mark.asyncio

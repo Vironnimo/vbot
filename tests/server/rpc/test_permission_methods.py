@@ -329,6 +329,25 @@ async def test_validate_for_a_new_agent_inherits_the_shared_default(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_validate_for_a_cron_job_inherits_the_agents_rules(tmp_path: Path) -> None:
+    state = _state(tmp_path, {"permission_rules": {"read": "work_area"}})
+    state.runtime.agents.create("coder", "Coder")
+    state.runtime.agents.update("coder", permission_rules={"write": "scratch"})
+
+    result = await rpc_result(
+        state,
+        "permissions.validate",
+        agent_id="coder",
+        cron_job=True,
+        permission_rules={"write": "work_area"},
+    )
+
+    # The job's rules lie over what the Agent's Sessions run with, part by part.
+    assert result["inherited"] == {"read": "work_area", "write": "scratch"}
+    assert result["effective"] == {"read": "work_area", "write": "work_area"}
+
+
+@pytest.mark.asyncio
 async def test_validate_for_a_team_member_inherits_and_works_in_the_repository(
     tmp_path: Path,
 ) -> None:
@@ -367,6 +386,9 @@ async def test_validate_for_a_team_member_inherits_and_works_in_the_repository(
             {"permission_rules": None, "new_agent": True, "agent_id": "coder"},
             "new_agent",
             id="new-agent-with-agent",
+        ),
+        pytest.param(
+            {"permission_rules": None, "cron_job": True}, "cron_job", id="cron-job-without-agent"
         ),
     ],
 )

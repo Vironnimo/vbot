@@ -733,6 +733,6 @@ def _execution_kwargs(job: CronJob) -> dict[str, Any]:
         and job.working_project_id is not AGENT_DEFAULT_PROJECT
     ):
         fields["working_project_id"] = job.working_project_id
-    if job.run_overrides is not None:
-        fields["run_overrides"] = job.run_overrides
+    if (settings := job.run_settings()) is not None:
+        fields["run_overrides"] = settings
     return fields

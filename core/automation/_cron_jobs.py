@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -42,7 +42,12 @@ from core.json_documents import (
     validate_collection_root,
     validate_unique_ids,
 )
-from core.permissions import PermissionCeiling, PermissionRulesError
+from core.permissions import (
+    PermissionCeiling,
+    PermissionRulesError,
+    normalize_permission_rules,
+    permission_rules_to_dict,
+)
 from core.projects import (
     AgentOverrides,
     ResolutionAgentNotFoundError,
@@ -158,6 +163,7 @@ _MUTABLE_FIELDS = frozenset(
         "watch",
         "email",
         "permission_ceiling",
+        "permission_rules",
         "notification_policy",
         "owner_schedule",
     )
@@ -289,6 +295,18 @@ def cron_run_overrides(value: Any, *, strict: bool = False) -> AgentOverrides | 
     except (ValueError, TypeError) as error:
         raise CronJobValidationError(f"run_overrides: {error}") from error
     return None if overrides.is_empty else overrides
+
+
+def job_permission_rules(rules: Any) -> dict[str, Any] | None:
+    """Normalize a job's own Permission Rules to their stored form; None keeps the Agent's."""
+    if rules is None:
+        return None
+    if not isinstance(rules, dict):
+        raise CronJobValidationError("permission_rules must be an object or null")
+    try:
+        return permission_rules_to_dict(normalize_permission_rules(rules))
+    except PermissionRulesError as error:
+        raise CronJobValidationError(f"permission_rules: {error}") from error
 
 
 def patch_run_overrides(
@@ -580,6 +598,10 @@ def _validate_cron_job_data(diagnostics: list[JsonDiagnostic], item_path: str, i
             PermissionCeiling.from_ceiling_dict(ceiling)
         except PermissionRulesError as error:
             add_error(diagnostics, f"{item_path}.permission_ceiling", str(error))
+    try:
+        job_permission_rules(item.get("permission_rules"))
+    except CronJobValidationError as error:
+        add_error(diagnostics, f"{item_path}.permission_rules", str(error))
 
 
 def _validate_cron_agent_id(diagnostics: list[JsonDiagnostic], path: str, value: Any) -> None:
@@ -718,6 +740,10 @@ class CronJob:
     # Absence keeps legacy jobs' Agent-default behavior; explicit None is Workspace.
     working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT
     run_overrides: AgentOverrides | None = None
+    # The user's Permission Rules for this job's Runs, in stored form: they
+    # replace the Agent's and Session's rules per part, as a Session's own rules
+    # do, and never lift ``permission_ceiling``. A copy, never a profile reference.
+    permission_rules: dict[str, Any] | None = None
     # The Extension a job belongs to; its fires call that Extension instead of starting a Run.
     owner: CronOwner | None = None
     # Preserve relative source expressions across Extension reconciliation.
@@ -764,6 +790,13 @@ class CronJob:
         if self.permission_ceiling is None:
             return None
         return PermissionCeiling.from_ceiling_dict(self.permission_ceiling)
+
+    def run_settings(self) -> AgentOverrides | None:
+        """What this job's Runs replace of their Session's settings: Model and permissions."""
+        if self.permission_rules is None:
+            return self.run_overrides
+        base = self.run_overrides if self.run_overrides is not None else AgentOverrides()
+        return replace(base, permission_rules=deepcopy(self.permission_rules))
 
     def approval_scope(self) -> str:
         """Bind operator provenance to task configuration, including across older writers."""
@@ -851,6 +884,8 @@ class CronJob:
             data["unread_alert"] = self.unread_alert.to_dict()
         if self.permission_ceiling is not None:
             data["permission_ceiling"] = deepcopy(self.permission_ceiling)
+        if self.permission_rules is not None:
+            data["permission_rules"] = deepcopy(self.permission_rules)
         if self.operator_approval is not None:
             data["operator_approval"] = self.operator_approval
         if self.working_project_id is not AGENT_DEFAULT_PROJECT:
@@ -964,6 +999,11 @@ class CronJob:
                 None
                 if payload.get("permission_ceiling") is None
                 else deepcopy(dict(payload["permission_ceiling"]))
+            ),
+            permission_rules=(
+                None
+                if payload.get("permission_rules") is None
+                else deepcopy(dict(payload["permission_rules"]))
             ),
             operator_approval=payload.get("operator_approval"),
             owner=None if payload.get("owner") is None else CronOwner.from_dict(payload["owner"]),
@@ -1416,6 +1456,7 @@ def normalize_job_fields(job: CronJob) -> None:
             job.ceiling()
         except PermissionRulesError as error:
             raise CronJobValidationError(f"permission_ceiling: {error}") from error
+    job.permission_rules = job_permission_rules(job.permission_rules)
 
     if job.session_id is not None and not isinstance(job.session_id, str):
         raise CronJobValidationError("session_id must be a string when provided")
@@ -1552,10 +1593,11 @@ def _normalize_owned_job(job: CronJob) -> None:
         or job.watch is not None
         or job.email is not None
         or job.permission_ceiling is not None
+        or job.permission_rules is not None
     ):
         raise CronJobValidationError(
             "an Extension's trigger has no Agent, prompt, Session, Project, delivery, "
-            "watch, email or permission ceiling"
+            "watch, email or permissions"
         )
     _parse_utc_timestamp(job.created_at, field_name="created_at")
     for field_name in ("last_fired_at", "last_attempt_at", "last_completed_at", "covered_until"):

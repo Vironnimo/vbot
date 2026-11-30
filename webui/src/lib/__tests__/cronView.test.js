@@ -66,6 +66,25 @@ describe('cron form payloads and history projection', () => {
     });
   });
 
+  it('sends the job’s own Permission Rules only when they change', () => {
+    const rules = { write: 'scratch' };
+    const form = createCronFormValues({
+      agent_id: 'main',
+      permission_rules: rules,
+    });
+    expect(buildUpdateCronPayload(form)).not.toHaveProperty('permission_rules');
+    const fingerprint = cronFormFingerprint(form);
+    form.permission_rules = null;
+    expect(cronFormFingerprint(form)).not.toBe(fingerprint);
+    expect(buildUpdateCronPayload(form).permission_rules).toBeNull();
+    const fresh = createCronFormValues();
+    expect(buildCreateCronPayload(fresh)).not.toHaveProperty(
+      'permission_rules',
+    );
+    fresh.permission_rules = rules;
+    expect(buildCreateCronPayload(fresh).permission_rules).toEqual(rules);
+  });
+
   it('builds interval and repeat payloads while allowing an omitted name', () => {
     const form = createCronFormValues();
     form.agent_id = 'main';

@@ -239,7 +239,12 @@ class ToolRound:
             direct_user_input=context.direct_user_input,
             subagent_session=context.subagent_session,
             permissions=context.permissions,
-            approval_hook=request_approval if context.approval_manager is not None else None,
+            # Nobody answers a background or Cron Run: its Tools get the plain refusal.
+            approval_hook=(
+                request_approval
+                if context.approval_manager is not None and not run.refuses_approvals
+                else None
+            ),
             approval_refresh_hook=(
                 refresh_ssh_authority
                 if context.ssh_directory is not None and context.approval_refresh_hook is not None

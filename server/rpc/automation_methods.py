@@ -11,9 +11,12 @@ from core.automation.cron import (
     CronService,
     CronWatch,
     cron_run_overrides,
+    job_permission_rules,
 )
 from core.projects import format_agent_address
 from core.sessions import AGENT_DEFAULT_PROJECT
+from server.access import ACCESS_DENIED, current_principal
+from server.extension_services import is_extension_service_call
 from server.rpc._session_execution import is_ssh_operator
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
@@ -138,6 +141,7 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
                 actor="rpc",
                 allowed_ssh_directory="operator" if is_ssh_operator() else None,
                 **_execution_fields(params, creating=True),
+                **_job_permissions(params),
                 **event_fields,
             )
     except Exception as exc:
@@ -238,6 +242,7 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
     job_id = _required_string(params, "id")
     updates: JsonObject = {}
     updates.update(_execution_fields(params, creating=False))
+    updates.update(_job_permissions(params))
 
     if "agent_id" in params:
         # Re-targeting also re-parses the address form, so changing the project of
@@ -499,6 +504,8 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
             else {}
         ),
         "run_overrides": None if job.run_overrides is None else job.run_overrides.as_dict(),
+        # The user's Permission Rules for the job's Runs; null keeps the Agent's.
+        "permission_rules": job.permission_rules,
         "notification_policy": job.notification_policy,
         "delivery": (job.delivery or CronDelivery(kind="none")).to_dict(),
         "status": job.status,
@@ -546,6 +553,19 @@ def _execution_fields(params: JsonObject, *, creating: bool) -> JsonObject:
             raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
         fields["run_overrides"] = parsed if creating else raw
     return fields
+
+
+def _job_permissions(params: JsonObject) -> JsonObject:
+    """Parse the job's own Permission Rules, which only the user sets."""
+    if "permission_rules" not in params:
+        return {}
+    principal = current_principal()
+    if principal is None or principal.agent_cli or is_extension_service_call():
+        raise RpcError(ACCESS_DENIED, "Only the user can set a job's permission rules.")
+    try:
+        return {"permission_rules": job_permission_rules(params["permission_rules"])}
+    except CronJobValidationError as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
 
 
 def _webhook_response(cron_service: Any, job: Any) -> JsonObject | None:
