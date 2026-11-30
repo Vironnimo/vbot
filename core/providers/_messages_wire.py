@@ -351,11 +351,7 @@ def mark_recent_cache_turns(
 
 def apply_messages_prompt_caching(payload: dict[str, Any], rules: RequestRules) -> None:
     """Mark the system prefix and newest distinct turns; spare capacity can cache Tools alone."""
-    if (
-        rules.prompt_cache != "anthropic_breakpoints"
-        or rules.extra_body.keys() & {"messages", "tools", "system", "cache_control"}
-        or has_explicit_cache_control(payload)
-    ):
+    if rules.prompt_cache != "anthropic_breakpoints" or has_explicit_cache_control(payload):
         return
     remaining = CACHE_BREAKPOINT_LIMIT
     cached_system = _system_with_cache_control(payload.get("system"))
