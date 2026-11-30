@@ -153,7 +153,7 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
     from contextlib import nullcontext
     from pathlib import PurePosixPath
 
-    from core.computers.ssh import SshDirectory
+    from core.computers.ssh import SshDirectory, SshSetupError
     from core.projects.projects import SshProjectAccessError
     from core.projects.resolver import AgentResolutionError, resolve_prompt_project
     from core.skills.skills import SkillRegistry
@@ -199,6 +199,23 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
         loaded = state.runtime.projects.get("app")
         assert loaded.local_cwd is None
         assert loaded.cwd == target["path"]
+        with monkeypatch.context() as refused:
+
+            def unauthenticated(directory: SshDirectory) -> SshDirectory:
+                raise SshSetupError("authentication", directory.host)
+
+            refused.setattr(SshDirectory, "checked", unauthenticated)
+            for method, params in (
+                ("project.detect", {}),
+                ("project.add", {"display_name": "Separate remote"}),
+                ("project.set", {"project_id": "app"}),
+            ):
+                failure = await rpc_error(
+                    state, method, ssh_directory={**target, "host": "other-box"}, **params
+                )
+                assert failure["code"] == "invalid_request"
+                assert failure["data"] == {"reason": "authentication"}
+        assert state.runtime.projects.get("app").ssh_directory == loaded.ssh_directory
         assert (loaded.repository_root() / "AGENTS.md").read_text() == "Remote instructions."
         assert loaded.ssh_directory is not None
         registry = SkillRegistry.load(loaded.skill_roots[0])

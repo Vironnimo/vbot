@@ -19,6 +19,15 @@ on the SSH host. vBot installs nothing there.
   and its attributes, identifies the SSH account's actual shell family, and checks
   that its shell can enter the returned path. On Windows, setup also runs the guarded
   PowerShell launcher, which must load its command checks successfully.
+  A human Accessor can call `computers.check_ssh_directory {ssh_directory: {host, path}}`
+  to run the same check before choosing a location. Success returns the checked
+  `ssh_directory`. The probe creates no Session, Project or execution grant.
+  Creating a Session or saving a Project still validates the submitted target.
+  An operator setup failure uses the existing `invalid_request` response with
+  `data.reason` (`client`, `host_key`, `authentication`, `reachability`,
+  `connection`, `sftp`, `directory` or `shell`). The message describes the
+  failed check and its recovery. Server-side account and computer names come
+  from the vBot process. Raw SSH stderr and remote error text stay private.
   For a Bash target the same check reads `uname -s`. The optional OS name is
   display metadata. Older Bash bindings report POSIX. Adding an observed OS
   never changes a Session grant, an input credential, or a Project's identity.

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from core.computers import ComputerError, ComputerInfo
-from core.computers.ssh import SshDirectory
+from core.computers.ssh import SshDirectory, SshSetupError
 from core.sessions import SessionAddress
 from core.subagents.links import link_session
 from core.tools import ToolContext, tool_success
@@ -89,7 +89,8 @@ async def test_only_an_operator_can_grant_known_computers_to_an_idle_session(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method", "ssh"), [("chat.send", False), ("chat.stream", False), ("chat.send", True)]
+    ("method", "ssh"),
+    [("chat.send", False), ("chat.stream", False), ("chat.send", True), ("chat.stream", True)],
 )
 async def test_new_session_selection_is_persisted_before_its_first_tool_call(
     tmp_path: Path, method: str, ssh: bool, monkeypatch: pytest.MonkeyPatch
@@ -135,6 +136,16 @@ async def test_new_session_selection_is_persisted_before_its_first_tool_call(
     denied = await rpc_error(state, method, **params)
     assert denied["code"] == "access_denied"
     with bound_principal(HOST):
+        if ssh:
+            with monkeypatch.context() as refused:
+
+                def missing_trust(target: SshDirectory) -> SshDirectory:
+                    raise SshSetupError("host_key", target.host)
+
+                refused.setattr(SshDirectory, "checked", missing_trust)
+                failure = await rpc_error(state, method, **params)
+                assert failure["code"] == "invalid_request"
+                assert failure["data"] == {"reason": "host_key"}
         submitted = await rpc_result(state, method, **params)
     await state.chat_runs.get(submitted["run_id"]).wait()
     assert observed == [expected]
@@ -231,7 +242,7 @@ async def test_creating_and_forking_a_session_preserve_its_operator_selection(
         failure = await rpc_error(
             state, "session.create", agent_id="coder", session_id="windows", ssh_directory=requested
         )
-    assert failure["code"] == "invalid_request" and "command guards" in failure["message"]
+    assert failure["code"] == "invalid_request" and failure["data"] == {"reason": "shell"}
     assert len(checked_guards) == 1 and checked_guards[0].endswith(b"\n.\n")
     remote_fork = await state.runtime.chat_sessions.fork(SessionAddress(None, "coder", "ssh"))
     result = await rpc_result(state, "session.get", agent_id="coder", session_id=remote_fork.id)

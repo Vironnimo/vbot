@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -11,7 +12,9 @@ from typing import IO
 
 from core.utils.processes import subprocess_creation_flags
 
-from .ssh import SshError, ssh_client_cwd, ssh_client_env
+from .ssh import SshTransportError, ssh_client_cwd, ssh_client_env
+
+_AUTHENTICATION_DENIED = re.compile(rb"(?m)^(?:[^\r\n]+: )?permission denied \([a-z0-9,-]*\)\.\r?$")
 
 
 class SshPipe:
@@ -89,9 +92,9 @@ class SshPipe:
         with suppress(OSError):
             self.writer.close()
 
-    def failure(self) -> SshError:
+    def failure(self) -> SshTransportError:
         if self._expired.is_set():
-            return SshError("The SSH connection timed out.")
+            return SshTransportError("connection", "The SSH connection timed out.")
         # stdout EOF can precede both the waitable process exit and the
         # stderr-reader's final chunk. Give the local reader a bounded drain.
         self._drain.join(timeout=0.5)
@@ -101,16 +104,31 @@ class SshPipe:
             b"host key verification failed" in detail
             or b"host identification has changed" in detail
         ):
-            return SshError("Verify the SSH host key in the vBot server account's known_hosts.")
-        if b"permission denied" in detail:
-            return SshError("The SSH host refused the vBot server account's authentication.")
+            return SshTransportError(
+                "host_key", "Verify the SSH host key in the vBot server account's known_hosts."
+            )
         if b"subsystem request failed" in detail:
-            return SshError("SSH connected, but the host refused SFTP.")
+            return SshTransportError("sftp", "SSH connected, but the host refused SFTP.")
         if b"could not resolve hostname" in detail:
-            return SshError("The vBot server could not resolve the SSH host.")
+            return SshTransportError(
+                "reachability", "The vBot server could not resolve the SSH host."
+            )
         if b"connection refused" in detail:
-            return SshError("The SSH host refused the connection.")
-        return SshError("The SSH connection ended before the operation completed.")
+            return SshTransportError("reachability", "The SSH host refused the connection.")
+        if _AUTHENTICATION_DENIED.search(detail):
+            return SshTransportError(
+                "authentication",
+                "The SSH host refused the vBot server account's authentication.",
+            )
+        message = "The SSH connection ended before the operation completed."
+        if b"exec request failed" in detail or b"shell request failed" in detail:
+            return SshTransportError("shell", message)
+        if b"connect to host" in detail and any(
+            failure in detail
+            for failure in (b"timed out", b"no route to host", b"network is unreachable")
+        ):
+            return SshTransportError("reachability", message)
+        return SshTransportError("connection", message)
 
     def wait_for_eof(self) -> None:
         self.close()

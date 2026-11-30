@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
+import { ApiClientError } from '../../lib/apiErrors.js';
 
 import {
   agentPill,
@@ -445,25 +446,41 @@ describe('ChatView Session settings', () => {
         ...overrides,
       });
 
-    it('starts a one-off SSH Session without replacing the Agent default Project', async () => {
+    it('retries SSH setup and starts a one-off Session without replacing the Agent default Project', async () => {
       const sshDirectory = { host: 'devbox', path: 'C:/shop' };
-      rpcMock.mockImplementation(
-        settingsRpcMock({
-          agents: [draftAgent()],
-          streamHandler: () => ({
-            ...runningRun('run-first'),
-            session_id: 'created-ssh',
-          }),
-        }),
-      );
+      const authenticationError =
+        'Test SSH authentication failure on server account.';
+      const directoryError = 'Test SSH shell could not enter directory.';
+      let checks = 0;
+      let sends = 0;
+      const checkedDirectory = {
+        ...sshDirectory,
+        path: '/C:/shop',
+        platform: 'windows',
+      };
+      const check = Promise.withResolvers();
+      const sessionRpc = settingsRpcMock({
+        agents: [draftAgent()],
+        streamHandler: () => {
+          if (sends++ === 0) {
+            throw new ApiClientError('invalid_request', directoryError, {
+              details: { data: { reason: 'directory' } },
+            });
+          }
+          return { ...runningRun('run-first'), session_id: 'created-ssh' };
+        },
+      });
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === 'computers.check_ssh_directory') {
+          if (checks++ === 0) return check.promise;
+          return { ssh_directory: checkedDirectory };
+        }
+        return sessionRpc(method, params);
+      });
       getSessionMock.mockResolvedValue({
         session: {
           id: 'created-ssh',
-          ssh_directory: {
-            ...sshDirectory,
-            path: '/C:/shop',
-            platform: 'windows',
-          },
+          ssh_directory: checkedDirectory,
           execution: {
             computer_id: 'ssh_test',
             allowed_computer_ids: ['ssh_test'],
@@ -502,18 +519,63 @@ describe('ChatView Session settings', () => {
       flushSync();
       setInputValue(path, sshDirectory.path);
       flushSync();
-      form.querySelector('button[type="submit"]').click();
+      expect(rpcCalls('computers.check_ssh_directory')).toEqual([]);
+      const submit = form.querySelector('button[type="submit"]');
+      submit.click();
       flushSync();
+      expect(submit.disabled).toBe(true);
+      expect(rpcCalls('computers.check_ssh_directory')).toEqual([
+        { ssh_directory: sshDirectory },
+      ]);
+      check.reject(
+        new ApiClientError('invalid_request', authenticationError, {
+          details: { data: { reason: 'authentication' } },
+        }),
+      );
+      await waitForCondition(
+        () =>
+          form.querySelector('[role="alert"]')?.textContent ===
+          authenticationError,
+      );
+      expect(submit.textContent.trim()).toBe('Retry');
+      expect([host.value, path.value]).toEqual([
+        sshDirectory.host,
+        sshDirectory.path,
+      ]);
+      expect(pickerText('Project')).toBe('vBot');
+      submit.click();
+      await waitForCondition(
+        () => !document.querySelector('[role="dialog"] form'),
+      );
+      expect(pickerText('Project')).toBe('devbox:C:/shop');
+      expect(rpcCalls('computers.check_ssh_directory')).toEqual([
+        { ssh_directory: sshDirectory },
+        { ssh_directory: sshDirectory },
+      ]);
+      expect(rpcCalls('chat.stream')).toEqual([]);
+      sendComposerMessage('Check this folder');
+      await waitForCondition(() =>
+        [...document.querySelectorAll('[role="alert"]')].some((alert) =>
+          alert.textContent.includes(directoryError),
+        ),
+      );
+      expect(document.querySelector('.msg-input').value).toBe(
+        'Check this folder',
+      );
       expect(pickerText('Project')).toBe('devbox:C:/shop');
       sendComposerMessage('Check this folder');
       await waitForCondition(() =>
         readOnlyProject()?.textContent.includes('devbox:C:/shop'),
       );
       expect(document.querySelector('[data-more-changed]')).toBeNull();
-      expect(rpcCalls('chat.stream')[0].new_session).toEqual({
-        ssh_directory: sshDirectory,
-        agent_overrides: { model: SONNET, thinking_effort: 'medium' },
-      });
+      expect(
+        rpcCalls('chat.stream').map((params) => params.new_session),
+      ).toEqual(
+        Array(2).fill({
+          ssh_directory: sshDirectory,
+          agent_overrides: { model: SONNET, thinking_effort: 'medium' },
+        }),
+      );
       expect(rpcCalls('agent.update')).toEqual([]);
       findNewSessionButton().click();
       await waitForCondition(() => pickerText('Project') === 'vBot');

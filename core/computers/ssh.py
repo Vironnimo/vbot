@@ -9,6 +9,7 @@ import os
 import posixpath
 import re
 import shlex
+import socket
 import stat
 import subprocess
 import sys
@@ -34,6 +35,16 @@ def __getattr__(name: str) -> Any:
 
 type SshPlatform = Literal["linux", "windows"]
 type SshShell = Literal["bash", "powershell"]
+type SshSetupReason = Literal[
+    "client",
+    "host_key",
+    "authentication",
+    "reachability",
+    "connection",
+    "sftp",
+    "directory",
+    "shell",
+]
 
 # Host aliases can be expanded into commands by an operator's OpenSSH config.
 # Restrict both username and host to literal connection identifiers.
@@ -81,8 +92,101 @@ class SshError(OSError):
     """SSH, SFTP, remote path or session capability failure."""
 
 
+class SshTransportError(SshError):
+    """A fixed transport diagnosis shared with the operator setup check."""
+
+    def __init__(self, reason: SshSetupReason, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class SshSetupError(SshError):
+    """A setup refusal with a safe operator hint and a stable reason."""
+
+    def __init__(self, reason: SshSetupReason, host: str, *, hint: str | None = None) -> None:
+        super().__init__(hint if hint is not None else _ssh_setup_hint(reason, host))
+        self.reason = reason
+
+
 class SshOutcomeUnknown(SshError):  # noqa: N818 (the outcome, not a remote refusal)
     """A connection failed after a mutating operation began."""
+
+
+def _ssh_setup_origin() -> str:
+    try:
+        if sys.platform == "win32":
+            account = os.getlogin()
+        else:
+            import pwd
+
+            account = pwd.getpwuid(os.getuid()).pw_name
+    except OSError, KeyError:
+        account = ""
+    try:
+        computer = socket.gethostname()
+    except OSError:
+        computer = ""
+    origin = "the vBot server account"
+    if account:
+        origin += f" {account}"
+    if computer:
+        origin += f" on {computer}"
+    return origin
+
+
+def _ssh_setup_hint(reason: SshSetupReason, host: str) -> str:
+    if reason == "sftp":
+        return f"vBot could not use SFTP on {host}. Check that the SSH account can open SFTP."
+    if reason == "directory":
+        return (
+            f"vBot could not use that directory on {host}. Check that it is an absolute path "
+            "to an existing directory and that the SSH account can access it."
+        )
+    if reason == "shell":
+        return (
+            f"vBot could not confirm shell access on {host}. Check that the SSH account allows "
+            "remote commands and can run Bash or Windows PowerShell without extra startup output."
+        )
+    origin = _ssh_setup_origin()
+    if reason == "client":
+        return (
+            "vBot could not use OpenSSH. Check that the system SSH client is installed "
+            f"and can run under {origin}."
+        )
+    if reason == "host_key":
+        return (
+            f"OpenSSH could not verify the host key for {host}. Confirm its fingerprint with a "
+            f"trusted source before adding or updating the key in known_hosts for {origin}."
+        )
+    if reason == "authentication":
+        return (
+            f"OpenSSH could not sign in to {host} without prompting. Check the SSH user and "
+            f"IdentityFile in OpenSSH configuration for {origin}, or make the correct key "
+            "available through its SSH agent."
+        )
+    if reason == "reachability":
+        return (
+            f"OpenSSH could not reach {host}. Check the SSH alias and port for {origin}, "
+            "and check that the server can reach the host's SSH service."
+        )
+    return (
+        f"The SSH check for {host} did not complete. Check that OpenSSH can connect as "
+        f"{origin} and that the remote account allows both SFTP and remote commands."
+    )
+
+
+@contextmanager
+def ssh_setup_probe(host: str, *, step: Literal["sftp", "shell"]) -> Iterator[None]:
+    try:
+        yield
+    except SshSetupError:
+        raise
+    except SshTransportError as error:
+        raise SshSetupError(error.reason, host) from None
+    except SshError:
+        raise SshSetupError(step, host) from None
+    except OSError:
+        raise SshSetupError("client", host) from None
 
 
 def ssh_client_cwd() -> Path:
@@ -122,7 +226,7 @@ def _ssh_executable() -> str:
     else:
         candidate = Path("/usr/bin/ssh")
     if not candidate.is_file():
-        raise SshError("Install the OpenSSH client on the vBot server.")
+        raise SshTransportError("client", "Install the OpenSSH client on the vBot server.")
     return str(candidate)
 
 
@@ -383,39 +487,60 @@ class SshDirectory:
 
     def checked(self) -> SshDirectory:
         """Read-only setup check. Return the SFTP canonical path and observed shell family."""
+        from core.utils.ssh_authority import require_ssh_work
+
         from ._ssh_process import probe_command, probe_output
 
-        with self.sftp() as files:
-            canonical = files.realpath(self.path)
-            if not stat.S_ISDIR(files.stat(canonical).mode):
-                raise NotADirectoryError(self.path)
+        require_ssh_work(self)
+        with ssh_setup_probe(self.host, step="sftp"), self.sftp() as files:
+            try:
+                canonical = files.realpath(self.path)
+                mode = files.stat(canonical).mode
+            except SshError:
+                raise
+            except OSError:
+                raise SshSetupError("directory", self.host) from None
+            if not stat.S_ISDIR(mode):
+                raise SshSetupError("directory", self.host)
         # The server's OS and the SSH account's actual command interpreter can
         # differ (e.g. an MSYS SSH server). Probe with fixed, data-free commands.
         marker = b"vbot-ssh-shell"
         # Quoting the command name works in POSIX shells, fish and csh. Native
         # cmd and PowerShell must not accidentally select a PATH-provided Bash.
         posix_probe = r"""'bash' -c 'printf "%s\n" vbot-ssh-shell; uname -s 2>/dev/null || :'"""
-        reply = (probe_output([*self._argv(), posix_probe]) or b"").splitlines()
-        if reply and reply[0] == marker:
-            platform: SshPlatform = "linux"
-            kernel = reply[1] if len(reply) == 2 else b""
-            os_name = _UNIX_NAMES.get(kernel, "POSIX")
-            if kernel.startswith((b"CYGWIN_NT-", b"MSYS_NT-", b"MINGW64_NT-", b"MINGW32_NT-")):
+        with ssh_setup_probe(self.host, step="shell"):
+            reply = (probe_output([*self._argv(), posix_probe]) or b"").splitlines()
+            if reply and reply[0] == marker:
+                platform: SshPlatform = "linux"
+                kernel = reply[1] if len(reply) == 2 else b""
+                os_name = _UNIX_NAMES.get(kernel, "POSIX")
+                if kernel.startswith((b"CYGWIN_NT-", b"MSYS_NT-", b"MINGW64_NT-", b"MINGW32_NT-")):
+                    os_name = "Windows"
+                confirm = "printf %s vbot-ssh-cwd"
+            elif probe_command(
+                [*self._argv(), _powershell("[Console]::Write('vbot-ssh-shell')")], marker
+            ):
+                platform = "windows"
                 os_name = "Windows"
-            confirm = "printf %s vbot-ssh-cwd"
-        elif probe_command(
-            [*self._argv(), _powershell("[Console]::Write('vbot-ssh-shell')")], marker
-        ):
-            platform = "windows"
-            os_name = "Windows"
-            confirm = "[Console]::Write('vbot-ssh-cwd')"
-        else:
-            raise SshError(
-                "SFTP works, but the SSH account cannot start Bash or Windows PowerShell."
-            )
-        target = replace(self, path=canonical, platform=platform, os_name=os_name)
-        if not probe_command(target.shell_argv(confirm), b"vbot-ssh-cwd"):
-            raise SshError("The SSH shell could not enter the directory returned by SFTP.")
+                confirm = "[Console]::Write('vbot-ssh-cwd')"
+            else:
+                raise SshSetupError("shell", self.host)
+        try:
+            target = replace(self, path=canonical, platform=platform, os_name=os_name)
+        except ValueError:
+            raise SshSetupError("directory", self.host) from None
+        require_ssh_work(target)
+        with ssh_setup_probe(self.host, step="shell"):
+            if not probe_command(target.shell_argv(confirm), b"vbot-ssh-cwd"):
+                raise SshSetupError(
+                    "directory",
+                    self.host,
+                    hint=(
+                        f"SFTP found the directory on {self.host}. The SSH shell did not confirm "
+                        "its working directory. Check the path and access in the SSH account's "
+                        "shell, and check for extra shell startup output."
+                    ),
+                )
         return target
 
     def probe(self) -> SshPlatform:

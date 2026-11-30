@@ -84,6 +84,7 @@
               disabled={projectsState.addingProject}
               onChange={(value) => updateAddField('ssh_directory', value)}
             />
+            <p class="project-dialog__note">{t('computers.sshProjectCheck')}</p>
           {:else}
             <FormField
               controlId="projects-add-cwd"
@@ -141,7 +142,9 @@
           <Button variant="primary" type="submit" disabled={!canSubmitAdd}>
             {projectsState.addingProject
               ? t('projects.add.submitting')
-              : t('projects.add.submit')}
+              : projectsState.addForm.ssh_directory && projectsState.addError
+                ? t('common.retry')
+                : t('projects.add.submit')}
           </Button>
         </div>
       </form>
@@ -178,6 +181,7 @@
                 projectsState.rePointError = '';
               }}
             />
+            <p class="project-dialog__note">{t('computers.sshProjectCheck')}</p>
           {:else}
             <FormField
               controlId="projects-repoint-cwd"
@@ -227,7 +231,9 @@
           >
             {projectsState.rePointing
               ? t('projects.rePoint.submitting')
-              : t('projects.rePoint.submit')}
+              : projectsState.rePointSshDirectory && projectsState.rePointError
+                ? t('common.retry')
+                : t('projects.rePoint.submit')}
           </Button>
         </div>
       </form>

@@ -1,10 +1,11 @@
-"""Operator computer discovery and removal; native capability execution has its own link."""
+"""Operator computer discovery, SSH setup checks and registration removal."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from server.access import ACCESS_DENIED, current_principal
+from server.rpc._session_execution import checked_ssh_directory, optional_ssh_directory
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -14,6 +15,15 @@ from server.rpc.validation import _reject_unsupported, rpc_request_fields
 def _list(state: Any, params: dict[str, Any]) -> dict[str, Any]:
     _reject_unsupported(params, rpc_request_fields("computers.list"), "computers.list")
     return {"computers": [item.describe() for item in state.runtime.computers.list()]}
+
+
+async def _check_ssh_directory(_state: Any, params: dict[str, Any]) -> dict[str, Any]:
+    _reject_unsupported(params, {"ssh_directory"}, "computers.check_ssh_directory")
+    directory = optional_ssh_directory(params, None)
+    if directory is None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.ssh_directory is required.")
+    checked = await checked_ssh_directory(directory)
+    return {"ssh_directory": checked.to_dict()}
 
 
 async def _remove(state: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -32,4 +42,8 @@ async def _remove(state: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def method_handlers() -> dict[str, RpcMethodHandler]:
-    return {"computers.list": _list, "computers.remove": _remove}
+    return {
+        "computers.list": _list,
+        "computers.check_ssh_directory": _check_ssh_directory,
+        "computers.remove": _remove,
+    }

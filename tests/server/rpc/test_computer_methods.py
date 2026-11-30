@@ -1,4 +1,4 @@
-"""Only the operator removes an offline computer registration."""
+"""Operator-only Computer setup and removal through the RPC surface."""
 
 from __future__ import annotations
 
@@ -9,12 +9,46 @@ from pathlib import Path
 import pytest
 
 from core.computers import ComputerRegistry
+from core.computers.ssh import SshDirectory
 from server._app_lifecycle import _register_computer_change_bridge
 from server.access import bound_principal
 from server.access._principal import HOST
 from server.events import ServerEventBus
+from server.extension_services import extension_service_context
 from tests.core.computers.test_computers import hello
 from tests.server.rpc_test_support import StubAdapter, make_state, rpc_error, rpc_result
+
+
+@pytest.mark.asyncio
+async def test_only_the_operator_can_probe_a_draft_ssh_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    target = {"host": "buildbox", "path": "/workspace"}
+    checked = SshDirectory("buildbox", "/srv/workspace", os_name="Linux")
+    calls = []
+
+    def probe(directory: SshDirectory) -> SshDirectory:
+        calls.append(directory)
+        return checked
+
+    monkeypatch.setattr("server.rpc._session_execution.check_ssh_workdir", probe)
+    method = "computers.check_ssh_directory"
+    with bound_principal(HOST, agent_cli=True):
+        assert (await rpc_error(state, method, ssh_directory=target))["code"] == "access_denied"
+    with extension_service_context():
+        assert (await rpc_error(state, method, ssh_directory=target))["code"] == "access_denied"
+    with bound_principal(HOST):
+        assert (await rpc_error(state, method))["code"] == "invalid_request"
+        untrusted = {**target, "platform": "linux"}
+        assert (await rpc_error(state, method, ssh_directory=untrusted))[
+            "code"
+        ] == "invalid_request"
+        assert not calls
+        assert await rpc_result(state, method, ssh_directory=target) == {
+            "ssh_directory": checked.to_dict()
+        }
+    assert calls == [SshDirectory.from_dict(target)]
 
 
 @pytest.mark.asyncio

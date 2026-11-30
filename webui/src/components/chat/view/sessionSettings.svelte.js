@@ -234,6 +234,7 @@ export function createSessionSettings(context) {
     const { projectId: teamProjectId } = parseAgentAddress(shown.agentAddress);
     const revision = `${context.agentsRefreshToken}:${context.sessionsRefreshToken}:${rowRevision}`;
     const base = {
+      key: shown.key,
       kind: shown.kind,
       agentAddress: shown.agentAddress,
       sessionId: shown.sessionId,

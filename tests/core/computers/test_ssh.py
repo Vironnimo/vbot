@@ -20,7 +20,7 @@ from paramiko.message import Message
 from core.computers import _ssh_process, ssh
 from core.computers._sftp import SftpClient, open_sftp
 from core.computers.policy import working_directory_execution
-from core.computers.ssh import SshDirectory, SshError, SshOutcomeUnknown
+from core.computers.ssh import SshDirectory, SshError, SshOutcomeUnknown, SshSetupError
 
 
 def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
@@ -156,8 +156,9 @@ def test_checked_requires_sftp_and_shell_to_reach_the_observed_directory(
     monkeypatch.setattr(_ssh_process, "probe_output", posix)
     monkeypatch.setattr(_ssh_process, "probe_command", probe)
     if expected is None:
-        with pytest.raises(SshError):
+        with pytest.raises(SshSetupError) as failure:
             candidate.checked()
+        assert failure.value.reason == ("shell" if posix_reply is None else "directory")
     else:
         checked = candidate.checked()
         assert (checked.host, checked.path, checked.platform) == (
@@ -180,8 +181,16 @@ def test_checked_requires_sftp_and_shell_to_reach_the_observed_directory(
 
     files.stat.return_value.mode = stat.S_IFREG
     probe.reset_mock()
-    with pytest.raises(NotADirectoryError):
+    with pytest.raises(SshSetupError) as failure:
         candidate.probe()
+    assert failure.value.reason == "directory"
+    probe.assert_not_called()
+
+    files.stat.side_effect = PermissionError(errno.EACCES, "untrusted SFTP diagnostic")
+    with pytest.raises(SshSetupError) as failure:
+        candidate.checked()
+    assert failure.value.reason == "directory"
+    assert "untrusted SFTP diagnostic" not in str(failure.value)
     probe.assert_not_called()
 
 
@@ -212,6 +221,45 @@ def test_probe_checks_status_marker_and_output_bound(monkeypatch) -> None:
         assert process.stdout.closed and process.stderr.closed
 
 
+@pytest.mark.parametrize(
+    ("diagnostic", "reason"),
+    [
+        (b"Host key verification failed.", "host_key"),
+        (b"test-host: Permission denied (publickey).", "authentication"),
+        (b"Load key identity-file: Permission denied", "connection"),
+        (b"ssh: Could not resolve hostname test-host", "reachability"),
+        (b"ssh: connect to host test-host port 22: Connection refused", "reachability"),
+        (b"ssh: connect to host test-host port 22: Connection timed out", "reachability"),
+        (b"subsystem request failed on channel 0", "sftp"),
+        (b"unexpected connection close", "connection"),
+    ],
+)
+def test_setup_reports_a_safe_reason_for_openssh_failure(monkeypatch, diagnostic, reason) -> None:
+    target = SshDirectory("test-host", "/srv/project")
+    monkeypatch.setattr(ssh, "_ssh_executable", lambda: "/system/ssh")
+    origin = "the vBot server account operator on server-machine"
+    monkeypatch.setattr(ssh, "_ssh_setup_origin", lambda: origin)
+    secret = b"private-key-path-or-remote-banner"
+    _ssh_process_double(monkeypatch, stderr=diagnostic + b"\n" + secret, code=255)
+    with pytest.raises(SshSetupError) as failure:
+        target.checked()
+    assert failure.value.reason == reason
+    assert secret.decode() not in str(failure.value)
+    if reason in {"host_key", "authentication", "reachability", "connection"}:
+        assert origin in str(failure.value)
+
+
+def test_setup_reports_client_startup_failure_without_local_path_details(monkeypatch) -> None:
+    target = SshDirectory("test-host", "/srv/project")
+    monkeypatch.setattr(ssh, "_ssh_executable", lambda: "/system/ssh")
+    start = MagicMock(side_effect=FileNotFoundError("local-private-key-directory"))
+    monkeypatch.setattr(_ssh_process.subprocess, "Popen", start)
+    with pytest.raises(SshSetupError) as failure:
+        target.checked()
+    assert failure.value.reason == "client"
+    assert "local-private-key-directory" not in str(failure.value)
+
+
 def test_pipe_failure_keeps_classified_diagnostics_and_releases_pipes(monkeypatch) -> None:
     process = _ssh_process_double(
         monkeypatch, stderr=b"Host key verification failed: private data\n"
@@ -230,6 +278,14 @@ def test_pipe_failure_keeps_classified_diagnostics_and_releases_pipes(monkeypatc
         assert str(timed_out.value) != str(failure.value)
     assert process.stdout.closed and process.stderr.closed
     process.stdin.close.assert_called()
+
+    _ssh_process_double(
+        monkeypatch, stderr=b"Load key identity-file: Permission denied\n", code=255
+    )
+    with _ssh_process.open_ssh(["ssh"], timeout=10) as channel:
+        with pytest.raises(SshError) as failure:
+            channel.recv(1)
+        assert "authentication" not in str(failure.value)
 
     # A local helper still holding the writing end cannot strand teardown.
     process = _ssh_process_double(monkeypatch)

@@ -40,7 +40,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from core.archive import ArchiveSubjectInUseError
-from core.computers.ssh import SshDirectory, SshError
+from core.computers.ssh import SshDirectory, SshError, SshSetupError
 from core.permissions import normalize_permission_rules, permission_rules_to_dict
 from core.projects import (
     Project,
@@ -91,7 +91,7 @@ from server.rpc._permission_profiles import (
     inline_profile_precondition,
     validate_profile_selection,
 )
-from server.rpc._session_execution import is_ssh_operator, require_ssh_operator
+from server.rpc._session_execution import is_ssh_operator, require_ssh_operator, ssh_setup_rpc_error
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.archive_methods import not_purged, purge_permanently
 from server.rpc.dispatcher import RpcMethodHandler
@@ -1045,6 +1045,8 @@ def _checked_ssh_directory(params: JsonObject) -> SshDirectory | None:
         return None
     try:
         return check_ssh_workdir(SshDirectory.from_dict(params["ssh_directory"]))
+    except SshSetupError as error:
+        raise ssh_setup_rpc_error(error) from error
     except (ValueError, OSError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH working directory: {error}") from error
 

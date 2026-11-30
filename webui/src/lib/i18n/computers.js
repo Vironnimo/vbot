@@ -4,13 +4,21 @@ export default {
   'computers.useSsh': 'Use SSH',
   'computers.sshHost': 'SSH host',
   'computers.sshHostHelp':
-    'The vBot server account must already trust this host and be able to sign in without a prompt.',
+    'Enter an OpenSSH host or alias, optionally as user@host. Configure the vBot server account to trust the host key and sign in without a prompt.',
   'computers.sshDirectory': 'Remote working directory',
+  'computers.sshPathHelp':
+    'Enter an absolute path, such as /srv/project or C:/project.',
   'computers.sshAccessHelp':
-    'To start a Run over SSH, select Full access for the Agent or Session. An inherited permission restriction prevents SSH Runs.',
+    'SSH Runs require Full access for the Agent or Session and no inherited permission restriction.',
   'computers.sshPathPlaceholder': '/srv/project',
   'computers.chooseSshDirectory': 'Choose SSH directory…',
-  'computers.useDirectory': 'Use directory',
+  'computers.useDirectory': 'Check and use directory',
+  'computers.sshSessionCheck':
+    'vBot checks the SSH connection before selecting the directory for this Session.',
+  'computers.sshProjectCheck': 'vBot checks the SSH connection when you save.',
+  'computers.checkingSsh': 'Checking SSH…',
+  'computers.sshCheckFailed':
+    'Could not check the SSH working directory. {reason}',
   'computers.server': 'Server',
   'computers.label': 'Computer',
   'computers.offline': 'Offline',
