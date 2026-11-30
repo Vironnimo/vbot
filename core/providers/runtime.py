@@ -685,14 +685,22 @@ class ProviderRuntime:
             provider_id and provider_id not in WORKSPACE_CATALOG_PROVIDERS
         ):
             return None
-        if changed_keys is not None and not any(
-            account_id_from_credential_key(connection.auth.credential_key, key) is not None
-            for candidate in self._providers.list_ids()
-            if candidate in WORKSPACE_CATALOG_PROVIDERS
-            for connection in self._providers.get(candidate).connections
-            for key in changed_keys
-        ):
-            return None
+        changed_accounts = None
+        if changed_keys is not None:
+            changed_accounts = {
+                Account(candidate, connection.id, account_id)
+                for candidate in self._providers.list_ids()
+                if candidate in WORKSPACE_CATALOG_PROVIDERS
+                for connection in self._providers.get(candidate).connections
+                for key in changed_keys
+                if (
+                    account_id := account_id_from_credential_key(
+                        connection.auth.credential_key, key
+                    )
+                )
+            }
+            if not changed_accounts:
+                return None
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -702,7 +710,10 @@ class ProviderRuntime:
         async def refresh() -> None:
             try:
                 await _catalog_refresh.refresh_account_catalogs(
-                    self, provider_id=provider_id, force=provider_id is not None
+                    self,
+                    provider_id=provider_id,
+                    force=provider_id is not None,
+                    changed_accounts=changed_accounts,
                 )
             except Exception:
                 self._logger.exception("Account Model catalog refresh failed")

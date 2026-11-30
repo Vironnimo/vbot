@@ -227,7 +227,7 @@ async def refresh_model_database(
 
 
 def _account_catalog_targets(
-    runtime: ProviderRuntime, provider_id: str
+    runtime: ProviderRuntime, provider_id: str, changed_accounts: set[Account] | None
 ) -> list[tuple[Account, str]]:
     targets: list[tuple[Account, str]] = []
     for connection in runtime._providers.get(provider_id).connections:
@@ -238,6 +238,8 @@ def _account_catalog_targets(
         for slot in runtime._credentials.list_accounts(provider_id, connection.id):
             if slot.usable:
                 account = Account(provider_id, connection.id, slot.id)
+                if changed_accounts is not None and account not in changed_accounts:
+                    continue
                 fingerprint = runtime._credentials.account_catalog_fingerprint(account)
                 if fingerprint is not None:
                     targets.append((account, fingerprint))
@@ -245,7 +247,11 @@ def _account_catalog_targets(
 
 
 async def refresh_account_catalogs(
-    runtime: ProviderRuntime, *, provider_id: str | None = None, force: bool = False
+    runtime: ProviderRuntime,
+    *,
+    provider_id: str | None = None,
+    force: bool = False,
+    changed_accounts: set[Account] | None = None,
 ) -> list[JsonObject]:
     """Refresh private memberships independently of the published Model database."""
     credentials = runtime._credentials
@@ -258,7 +264,8 @@ async def refresh_account_catalogs(
         # Calls for one Account publish in order. A stuck endpoint retains only
         # its own Connection's network slots, including across simultaneous sweeps.
         lock = runtime._account_catalog_locks.setdefault(account, asyncio.Lock())
-        if not force and lock.locked():
+        # A picker sweep skips a busy Account. A key change must follow its old request.
+        if not force and changed_accounts is None and lock.locked():
             return
         async with lock:
             if runtime._catalog_refresh_closed or runtime._credentials is not credentials:
@@ -332,7 +339,7 @@ async def refresh_account_catalogs(
 
     async def refresh_provider(candidate: str) -> None:
         targets = await _ACCOUNT_IO.for_owner((id(credentials), candidate)).run(
-            _account_catalog_targets, runtime, candidate
+            _account_catalog_targets, runtime, candidate, changed_accounts
         )
         await asyncio.gather(*(refresh(account, fingerprint) for account, fingerprint in targets))
 

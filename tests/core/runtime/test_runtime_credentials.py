@@ -176,6 +176,8 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
     monkeypatch.setenv(key, "initial")
     pending = asyncio.Event()
     release = asyncio.Event()
+    published = asyncio.Event()
+    runtime.add_model_catalog_changed_callback(published.set)
     requests: list[tuple[str, str]] = []
 
     async def fetch(provider, _connection, credential):
@@ -201,8 +203,17 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
         await runtime.reload_environment_credentials_async()
     finally:
         release.set()
-    await runtime.start_auto_catalog_refresh()
     expected_providers = {"opencode-zen", "opencode-go"}
+    async with asyncio.timeout(3):
+        while any(
+            account_model_routes(runtime.provider_credentials, provider, f"{provider}:api-key")(
+                "first"
+            )
+            is not None
+            for provider in expected_providers
+        ):
+            await published.wait()
+            published.clear()
     assert sorted(requests) == sorted(
         (provider, token) for provider in expected_providers for token in ("first", "replacement")
     )
