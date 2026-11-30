@@ -338,8 +338,13 @@ async def test_setup_connects_local_and_login_connections(connection_type: str) 
         if connection_type != "none":
             app.screen.query_one("#setup-login-check", Button).press()
             await pilot.pause()
-        await pilot.click("#setup-skip")
+        # The first connection mounts the Model step and moves the footer buttons.
+        await app.workers.wait_for_complete(w for w in app.workers if w.group == "setup-action")
         await pilot.pause()
+        assert server.state["step"] == "model"
+        assert await pilot.click("#setup-skip")
+        await pilot.pause()
+        await app.workers.wait_for_complete(w for w in app.workers if w.group == "setup-action")
     assert server.connected
     assert server.state["status"] == "skipped"
     assert not any(method == "provider.set_key" for method, _ in server.calls)
