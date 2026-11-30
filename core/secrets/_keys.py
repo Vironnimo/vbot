@@ -251,7 +251,11 @@ class KeyFileProtection:
             return _adopt(explicit)
         # Never where the caller's environment points: the first directory is the
         # default one, which every lookup searches.
-        target = explicit if explicit is not None else self._candidates(store_id)[0]
+        target = (
+            explicit
+            if explicit is not None
+            else self._default_key_directory() / f"{store_id}{_KEY_FILE_SUFFIX}"
+        )
         key = new_data_key()
         key_id = new_identifier()
         try:
@@ -297,7 +301,7 @@ class KeyFileProtection:
 
     def new_key_location(self) -> str:
         explicit = self._explicit_path()
-        return str(explicit if explicit is not None else self._key_directories()[0])
+        return str(explicit if explicit is not None else self._default_key_directory())
 
     def key_paths(self) -> tuple[Path, ...]:
         """Where any store's key can lie: the named key file and every key directory."""
@@ -326,8 +330,23 @@ class KeyFileProtection:
         explicit = self._explicit_path()
         if explicit is not None:
             return [explicit]
+        directories = self._key_directories()
+        if not directories:
+            raise KeyUnavailableError("no key file directory is available")
         name = f"{store_id}{_KEY_FILE_SUFFIX}"
-        return [directory / name for directory in self._key_directories()]
+        return [directory / name for directory in directories]
+
+    def _default_key_directory(self) -> Path:
+        if self._directories is not None:
+            if not self._directories:
+                raise KeyUnavailableError("no key file directory is configured")
+            return self._directories[0]
+        try:
+            return Path.home() / ".config" / "vbot" / "keys"
+        except RuntimeError as error:
+            raise KeyUnavailableError(
+                "the default key directory's home cannot be resolved"
+            ) from error
 
     def _key_directories(self) -> list[Path]:
         if self._directories is not None:
@@ -335,7 +354,9 @@ class KeyFileProtection:
         # The default directory comes first and takes every new key: a service
         # unit and an interactive shell may disagree about XDG_CONFIG_HOME, and
         # the key must be found by both.
-        directories = [Path.home() / ".config" / "vbot" / "keys"]
+        directories: list[Path] = []
+        with suppress(KeyUnavailableError):
+            directories.append(self._default_key_directory())
         configured = self._env().get("XDG_CONFIG_HOME", "")
         # The XDG specification ignores a relative value. Earlier builds created
         # keys there, so a lookup still searches it.
