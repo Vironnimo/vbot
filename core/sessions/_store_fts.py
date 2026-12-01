@@ -140,7 +140,8 @@ def _project(
             for key, content, search_text in rows
         )
         connection.executemany(
-            "INSERT OR REPLACE INTO entries_fts_folded VALUES (?, ?, ?)",
+            "INSERT OR REPLACE INTO entries_fts_folded (entry_key, content, search_text) "
+            "VALUES (?, ?, ?)",
             (row for row in overrides if row[1] is not None or row[2] is not None),
         )
     command = "'delete', " if delete else ""
