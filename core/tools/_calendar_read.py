@@ -245,7 +245,7 @@ class _CalendarRead:
 
     def _event_fields(self, event: CalendarEvent) -> JsonObject:
         if event.all_day:
-            first, last = event.start, _end_text(event.end, all_day=True)
+            first, last = event.start, event.end
         else:
             zone = named_timezone(event.tz_name or self._calendar.system_timezone_name())
             start = datetime.fromisoformat(event.start)
@@ -255,7 +255,11 @@ class _CalendarRead:
                 datetime.fromisoformat(event.start_utc) if event.start_utc else initial, zone
             )
             last = _local(datetime.fromisoformat(event.end_utc) if event.end_utc else final, zone)
-        data: JsonObject = {"id": event.id, "title": event.title, "start": first, "end": last}
+        data: JsonObject = {"id": event.id, "title": event.title, "start": first}
+        if event.kind == "reminder":
+            data["kind"] = "reminder"
+        else:
+            data["end"] = _end_text(last, all_day=event.all_day)
         if event.tz_name:
             data["timezone"] = event.tz_name
         for name in ("rrule", "location", "description"):
@@ -269,18 +273,18 @@ class _CalendarRead:
         data: JsonObject = {"id": item.id}
         if item.recurring:
             data["series"] = event.id
-        data.update(
-            title=item.title,
-            start=_occurrence_start(item, event),
-            end=(
+        data.update(title=item.title, start=_occurrence_start(item, event))
+        if item.kind == "reminder":
+            data["kind"] = "reminder"
+        else:
+            data["end"] = (
                 _end_text(item.end, all_day=True)
                 if item.all_day
                 else _local(
                     item.end_utc,
                     named_timezone(event.tz_name or self._calendar.system_timezone_name()),
                 )
-            ),
-        )
+            )
         if event.tz_name:
             data["timezone"] = event.tz_name
         for name in ("location", "description"):

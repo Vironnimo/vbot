@@ -487,6 +487,7 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
                 ),
                 "consecutive_failures": 0,
                 "next_fire_at": "2026-05-14T10:05:00+00:00",
+                "can_convert_to_reminder": False,
                 "created_at": "2026-05-14T09:00:00+00:00",
                 "webhook": None,
                 "email": None,

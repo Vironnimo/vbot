@@ -44,6 +44,10 @@ function recurrenceDefaults() {
 // A new event's values: one hour from 09:00 on `dayKey`, not repeating.
 export function emptyEventForm(dayKey) {
   return {
+    kind: 'event',
+    target: '',
+    notify: false,
+    minutes_before: '15',
     title: '',
     description: '',
     location: '',
@@ -64,6 +68,7 @@ export function eventFormValues(event, systemTimeZone = 'UTC') {
     ? allDayTimes(event.start, event.end)
     : timedEventFields(event, zone);
   return {
+    kind: event.kind || 'event',
     title: event.title ?? '',
     description: event.description ?? '',
     location: event.location ?? '',
@@ -87,6 +92,7 @@ export function occurrenceFormValues(occurrence, systemTimeZone = 'UTC') {
         ...wallClockFields('end', Date.parse(occurrence.end_utc), zone),
       };
   return {
+    kind: occurrence.kind || 'event',
     title: occurrence.title ?? '',
     description: occurrence.description ?? '',
     location: occurrence.location ?? '',
@@ -108,7 +114,11 @@ function clockKey(values) {
 function exactSpan(source, times, zone) {
   const first = Date.parse(source.start_utc);
   const last = Date.parse(source.end_utc);
-  if (!Number.isFinite(first) || !(last > first)) return {};
+  if (
+    !Number.isFinite(first) ||
+    (source.kind === 'reminder' ? last !== first : !(last > first))
+  )
+    return {};
   return {
     _source_times: {
       start: source.start_utc,
@@ -145,10 +155,13 @@ export function eventFormProblem(values, { repeats = true } = {}) {
   if (!String(values.title ?? '').trim()) {
     return 'title';
   }
-  if (!isDayKey(values.start_date) || !isDayKey(values.end_date)) {
+  const point = values.kind === 'reminder';
+  if (!isDayKey(values.start_date) || (!point && !isDayKey(values.end_date))) {
     return 'date';
   }
-  if (values.all_day) {
+  if (point) {
+    if (!values.all_day && !isTime(values.start_time)) return 'time';
+  } else if (values.all_day) {
     if (values.end_date < values.start_date) {
       return 'end';
     }
@@ -194,31 +207,40 @@ export function eventFormPayload(
     description: values.description.trim() || null,
     location: values.location.trim() || null,
   };
+  const point = values.kind === 'reminder';
+  if (point && !baseline) payload.kind = 'reminder';
   if (values.all_day) {
     payload.start = values.start_date;
-    payload.end = addDaysToKey(values.end_date, 1);
+    if (!point) payload.end = addDaysToKey(values.end_date, 1);
   } else {
     payload.start = `${values.start_date}T${values.start_time}:00`;
-    payload.end = `${values.end_date}T${values.end_time}:00`;
+    if (!point) payload.end = `${values.end_date}T${values.end_time}:00`;
     if (values.timezone) {
       const zone = values.timezone;
       const startWall = naiveWallMilliseconds(payload.start);
-      const endWall = naiveWallMilliseconds(payload.end);
       const exactStart = unchangedEndpoint(values, 'start');
       const start = exactStart
         ? Date.parse(exactStart)
         : zoneInstant(startWall, zone);
-      // A nonexistent start moves the whole entered interval by the gap.
-      const shift = exactStart
-        ? 0
-        : start + zoneOffset(start, zone) - startWall;
-      const exactEnd = shift === 0 ? unchangedEndpoint(values, 'end') : null;
       payload.start = exactStart ?? new Date(start).toISOString();
-      payload.end =
-        exactEnd ??
-        new Date(zoneInstant(endWall + shift, zone, start)).toISOString();
+      if (!point) {
+        // A nonexistent start moves the whole entered interval by the gap.
+        const shift = exactStart
+          ? 0
+          : start + zoneOffset(start, zone) - startWall;
+        const exactEnd = shift === 0 ? unchangedEndpoint(values, 'end') : null;
+        const endWall = naiveWallMilliseconds(payload.end);
+        payload.end =
+          exactEnd ??
+          new Date(zoneInstant(endWall + shift, zone, start)).toISOString();
+      }
       if (repeats) payload.timezone = values.timezone;
     }
+  }
+  if (!baseline && values.target && (point || values.notify)) {
+    payload.target = values.target;
+    if (values.notify && !point)
+      payload.reminder_minutes = [Number(values.minutes_before)];
   }
   if (repeats) {
     payload.rrule = buildRrule(values);
@@ -248,6 +270,10 @@ export function eventFormPayload(
 // Moves the start and keeps the event's length, as calendars do: the end
 // follows a changed start date or time.
 export function moveEventStart(values, patch) {
+  if (values.kind === 'reminder') {
+    Object.assign(values, patch);
+    return;
+  }
   const before = spanMinutes(values);
   Object.assign(values, patch);
   if (before === null) {
@@ -268,7 +294,11 @@ export function moveEventStart(values, patch) {
 
 function spanMinutes(values) {
   if (values.all_day) {
-    if (!isDayKey(values.start_date) || !isDayKey(values.end_date)) {
+    const point = values.kind === 'reminder';
+    if (
+      !isDayKey(values.start_date) ||
+      (!point && !isDayKey(values.end_date))
+    ) {
       return null;
     }
     const days = Math.round(

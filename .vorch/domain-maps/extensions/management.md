@@ -22,6 +22,7 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v46: Calendar reads distinguish personal point reminders from appointments. Automation results report exact reminder conversion eligibility, and the `automation.convert_to_reminder` Service converts an eligible job in place.
 - v45: the application Services for scheduling use `automation.*`. Extension callers of `cron.*`, `input.*` or `bootstrap.*` must switch to this group. Program and startup Automations may only be configured by operators.
 
 - v44: Tool batches have independent capacity. Extension code that constructs SDK `Tool` objects must omit the removed `execution_slot_required` argument and pass later optional fields by keyword.

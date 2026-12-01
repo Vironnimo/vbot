@@ -288,6 +288,7 @@ export {
   markCronRead,
   createCronJob,
   updateCronJob,
+  convertCronToReminder,
   deleteCronJob,
   enableCronJob,
   retryCronDelivery,

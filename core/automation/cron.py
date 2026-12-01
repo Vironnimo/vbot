@@ -478,6 +478,8 @@ class CronService:
         event_id: str | None = None,
         event_edge: EventEdge | None = None,
         event_offset_minutes: int | None = None,
+        additional_event_offsets: tuple[int, ...] = (),
+        require_future_occurrence: bool = False,
         remaining_runs: int | None = None,
         session_id: str | None = None,
         session_rule: str | None = None,
@@ -523,12 +525,16 @@ class CronService:
             event_id is not None or event_edge is not None or event_offset_minutes is not None
         ):
             raise CronJobValidationError(_EVENT_FIELDS_ELSEWHERE)
+        if additional_event_offsets and schedule_type != "event":
+            raise CronJobValidationError(_EVENT_FIELDS_ELSEWHERE)
         async with self._edits:
             self._ensure_jobs_loaded()
             # Update continuations are private to the updater, including their history.
             if (
                 not system_owned
-                and sum(not job.system_owned for job in self._jobs.values()) >= MAX_STORED_CRON_JOBS
+                and sum(not job.system_owned for job in self._jobs.values())
+                + len(additional_event_offsets)
+                >= MAX_STORED_CRON_JOBS
             ):
                 raise CronJobValidationError(
                     f"Cron stores at most {MAX_STORED_CRON_JOBS} jobs; delete history first"
@@ -600,7 +606,41 @@ class CronService:
                 job.ssh_target = await self._configured_directory(job)
             if actor == "rpc" and owner is None:
                 job.operator_approval = job.approval_scope()
+            batch = [job]
+
+            def undo() -> None:
+                for added in batch:
+                    self._jobs.pop(added.id, None)
+
             self._jobs[job.id] = job
+            try:
+                for offset in additional_event_offsets:
+                    sibling = dataclasses.replace(
+                        job,
+                        id=new_id(
+                            "cron",
+                            claim=lambda key: (
+                                key not in self._jobs
+                                and not has_retained_id(self._invalid_job_entries, key)
+                            ),
+                        ),
+                        event_offset_minutes=offset,
+                    )
+                    self._validate_job(sibling, validate_references=False)
+                    self._validate_capacity(sibling)
+                    if actor == "rpc":
+                        sibling.operator_approval = sibling.approval_scope()
+                    self._jobs[sibling.id] = sibling
+                    batch.append(sibling)
+                if require_future_occurrence and any(
+                    self.next_fire_at(added) is None for added in batch
+                ):
+                    raise CronJobValidationError(
+                        "The requested reminder time has passed. Choose a future time."
+                    )
+            except BaseException:
+                undo()
+                raise
 
             async def save() -> None:
                 if job.schedule_type in {"webhook", "task"}:
@@ -613,7 +653,7 @@ class CronService:
                         self._jobs.pop(job.id, None)
                         raise
                 try:
-                    await self._save_edit(lambda: self._jobs.pop(job.id, None))
+                    await self._save_edit(undo)
                 except BaseException:
                     if job.schedule_type == "webhook":
                         await self._webhooks.discard_secret(job.id)
@@ -621,22 +661,24 @@ class CronService:
                         await self.tasks.discard(job)
                     raise
                 if self._started and job.status == "active":
-                    self._scheduler._start_job_task(job)
+                    for added in batch:
+                        self._scheduler._start_job_task(added)
                     if job.watch is not None:
                         self._watcher.start_first_check(job.id)
 
             await settle_before_cancelling(save())
 
-        _LOGGER.info(
-            "Cron job created (job=%s %s%s schedule_type=%s status=%s actor=%s%s)",
-            job.id,
-            f"agent={job.agent_id}" if owner is None else f"extension={owner.extension}",
-            f" project={job.project_id}" if job.project_id else "",
-            job.schedule_type,
-            job.status,
-            actor,
-            " restricted=true" if job.permission_ceiling is not None else "",
-        )
+        for added in batch:
+            _LOGGER.info(
+                "Cron job created (job=%s %s%s schedule_type=%s status=%s actor=%s%s)",
+                added.id,
+                f"agent={job.agent_id}" if owner is None else f"extension={owner.extension}",
+                f" project={job.project_id}" if job.project_id else "",
+                job.schedule_type,
+                job.status,
+                actor,
+                " restricted=true" if job.permission_ceiling is not None else "",
+            )
         return self._clone_job(job)
 
     def list_jobs(self, *, event_id: str | None = None, owner: str | None = None) -> list[CronJob]:
@@ -888,6 +930,15 @@ class CronService:
         due = _events.next_due(self._calendar, event, job, _as_utc(reference))
         return None if due is None else due.due_at.isoformat()
 
+    def ready_for_reminder_conversion(self, job: CronJob) -> bool:
+        """Do not rebind a trigger while it owes or is already executing a fire."""
+        if job.schedule_type == "once" and job.status == "paused":
+            job = dataclasses.replace(job, status="active")
+        return (
+            job.id not in self._executing_jobs
+            and _schedule.owed_fire(self._timezone, _timing._utc_now(), job) is None
+        )
+
     def bound_event(self, job: CronJob) -> CalendarEvent | None:
         """The calendar event an event job runs at; None when it is gone or cannot be read."""
         return self._event_binding._bound_event(job)
@@ -905,7 +956,7 @@ class CronService:
         if job.schedule_type != "event":
             return True
         try:
-            event = self._event_binding._event_of(job)
+            event = self._event_binding._event_of(job, include_pending=True)
         except CalendarStorageError:
             return True
         if event is None:
@@ -933,7 +984,7 @@ class CronService:
             return binding.project_id == project_id
         return job.working_project_id == project_id
 
-    async def load_projection(self) -> None:
+    async def load_projection(self, *, allow_degraded: bool = True) -> None:
         """Load the catalog off the Event Loop or join an initial catalog read in progress."""
         startup = self._scheduler._startup
         if not self._jobs_loaded or (startup is not None and not startup.done()):
@@ -942,6 +993,9 @@ class CronService:
                     await self._writer.call_async(
                         partial(self._load_jobs_for_read, allow_degraded=True)
                     )
+
+        if not allow_degraded:
+            self._ensure_jobs_loaded()
 
     def projection(self) -> CronProjection:
         """Detach scheduled jobs and their bound event records from the live owner."""
@@ -997,6 +1051,7 @@ class CronService:
         actor: str = _DEFAULT_ACTOR,
         owner: str | None = None,
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
+        expected_before_conversion: CronJob | None = None,
         **fields: Any,
     ) -> CronJob:
         """Update mutable cron job fields and persist changes.
@@ -1009,7 +1064,11 @@ class CronService:
             joined = ", ".join(sorted(set(fields) - _OWNED_MUTABLE_FIELDS))
             raise CronJobValidationError(f"An Extension's trigger cannot change: {joined}")
         _job, updated, changed_fields = await self._edit(
-            job_id, fields, actor=actor, allowed_ssh_directory=allowed_ssh_directory
+            job_id,
+            fields,
+            actor=actor,
+            allowed_ssh_directory=allowed_ssh_directory,
+            expected_before_conversion=expected_before_conversion,
         )
         if set(changed_fields) - {"operator_approval"} == {"status"} and updated.status in {
             "active",
@@ -1206,6 +1265,7 @@ class CronService:
         job_id: str,
         fields: dict[str, Any],
         *,
+        expected_before_conversion: CronJob | None = None,
         rename: bool = False,
         actor: str = _DEFAULT_ACTOR,
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
@@ -1294,6 +1354,16 @@ class CronService:
                 ):
                     issued_task = candidate
                     await settle_before_cancelling(self.tasks.issue(candidate))
+                if expected_before_conversion is not None:
+                    if job != expected_before_conversion or not self.ready_for_reminder_conversion(
+                        job
+                    ):
+                        raise CronJobValidationError(
+                            "The job changed during conversion. Reopen it and try again."
+                        )
+                    # Conversion keeps the same Automation and its conversation.
+                    candidate.same_session_id = job.same_session_id
+                    candidate.same_session_generation = job.same_session_generation
                 if changed_fields:
                     job, candidate, changed_fields = await self._apply_edit(
                         job_id,
@@ -1910,6 +1980,10 @@ class CronService:
 
     # -- jobs bound to calendar events ------------------------------------------------------
 
+    def has_persisted_event_binding(self, event_id: str) -> bool:
+        """Resolve a staged Calendar write against the durable Automation catalog."""
+        return self._event_binding.has_persisted_event_binding(event_id)
+
     async def check_event_change(self, before: CalendarEvent, after: CalendarEvent) -> None:
         """Refuse an event change that would revive jobs into a target that is gone.
 
@@ -2115,13 +2189,35 @@ class CronService:
 
     def _validate_capacity(self, candidate: CronJob, *, replacing_id: str | None = None) -> None:
         previous = self._jobs.get(replacing_id) if replacing_id is not None else None
-        if candidate.status != "active" or (previous is not None and previous.status == "active"):
+        if candidate.status != "active":
             return
-        active_jobs = sum(
-            job.status == "active" and job.system_owned == candidate.system_owned
+        if (
+            previous is not None
+            and previous.status == "active"
+            and (
+                previous.schedule_type != "event"
+                or all(
+                    getattr(previous, field) == getattr(candidate, field)
+                    for field in _SCHEDULE_FIELDS
+                )
+                or self.can_fire(previous)
+            )
+        ):
+            return  # This edit consumes no additional slot.
+        if candidate.schedule_type == "event" and not self.can_fire(candidate):
+            return
+        self._check_active_capacity(1, system_owned=candidate.system_owned)
+
+    def _check_active_capacity(self, additional: int, *, system_owned: bool) -> None:
+        active = [
+            job
             for job in self._jobs.values()
-        )
-        if active_jobs >= MAX_ACTIVE_CRON_JOBS:
+            if job.status == "active" and job.system_owned == system_owned
+        ]
+        if len(active) + additional <= MAX_ACTIVE_CRON_JOBS:
+            return
+        now = _timing._utc_now()
+        if sum(self.can_fire(job, now=now) for job in active) + additional > MAX_ACTIVE_CRON_JOBS:
             raise CronJobValidationError(
                 f"At most {MAX_ACTIVE_CRON_JOBS} cron jobs may be active at once"
             )

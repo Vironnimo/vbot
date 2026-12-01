@@ -55,7 +55,9 @@ export function occurrenceWhen(
         : dateFormat(locale, dayOptions(first, currentDayKey)).format(
             dayKeyToUtcDate(first),
           );
-    return t('calendar.detail.allDayOn', { date });
+    return occurrence.kind === 'reminder'
+      ? date
+      : t('calendar.detail.allDayOn', { date });
   }
   const start = new Date(occurrence.start_utc);
   const end = new Date(occurrence.end_utc);

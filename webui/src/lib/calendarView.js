@@ -264,13 +264,16 @@ export function groupOccurrencesByDay(items, timeZone, { from, to }) {
   const grouped = {};
   for (const item of items) {
     const first = dayKeyForOccurrence(item, timeZone);
-    const last = item.all_day
-      ? item.end
-        ? addDaysToKey(item.end.slice(0, 10), -1)
-        : first
-      : item.end_utc
-        ? dayKeyInZone(new Date(Date.parse(item.end_utc) - 1), timeZone)
-        : first;
+    const last =
+      item.kind === 'reminder'
+        ? first
+        : item.all_day
+          ? item.end
+            ? addDaysToKey(item.end.slice(0, 10), -1)
+            : first
+          : item.end_utc
+            ? dayKeyInZone(new Date(Date.parse(item.end_utc) - 1), timeZone)
+            : first;
     for (
       let day = first > from ? first : from;
       first && day <= to && day <= last;
@@ -287,13 +290,14 @@ export function sortDayEntries(entries) {
     if (left.all_day !== right.all_day) {
       return left.all_day ? -1 : 1;
     }
-    if (left.kind !== right.kind) {
-      return left.kind === 'cron' ? -1 : 1;
-    }
     if (left.all_day) {
       return String(left.title).localeCompare(String(right.title));
     }
-    return String(left.start_utc).localeCompare(String(right.start_utc));
+    return (
+      Date.parse(left.start_utc || left.fire_at) -
+        Date.parse(right.start_utc || right.fire_at) ||
+      String(left.title).localeCompare(String(right.title))
+    );
   });
 }
 
@@ -341,8 +345,7 @@ export function createCalendarViewState() {
     jobsError: '',
     systemTimeZone: 'UTC',
     timeZoneResolved: false,
-    showLocalLayer: true,
-    showCronLayer: true,
+    showCronLayer: false,
   };
 }
 
@@ -424,12 +427,8 @@ export function createCalendarController({ state }) {
     }
   }
 
-  function toggleLayer(layer) {
-    if (layer === 'local') {
-      state.showLocalLayer = !state.showLocalLayer;
-    } else if (layer === 'cron') {
-      state.showCronLayer = !state.showCronLayer;
-    }
+  function toggleJobs() {
+    state.showCronLayer = !state.showCronLayer;
   }
 
   async function createEvent(payload) {
@@ -456,7 +455,7 @@ export function createCalendarController({ state }) {
   return {
     show,
     load,
-    toggleLayer,
+    toggleJobs,
     createEvent,
     updateEvent,
     deleteEvent,

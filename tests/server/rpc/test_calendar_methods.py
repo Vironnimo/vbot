@@ -13,7 +13,7 @@ import pytest
 
 from core.automation import CronPreview
 from core.automation.cron import CronOccurrence
-from core.calendar import BoundJob, CalendarService
+from core.calendar import BoundJob, CalendarService, CalendarStorageError
 from server._app_lifecycle import _register_calendar_change_bridge
 from server.events import ServerEventBus
 from tests.server.rpc_test_support import resource_changes, rpc_error, rpc_result
@@ -83,6 +83,7 @@ async def test_calendar_window_returns_event_and_cron_layers(
     assert occurrence == {
         "id": occurrence["event_id"],
         "event_id": occurrence["event_id"],
+        "kind": "event",
         "title": "Zahnarzt",
         "description": None,
         "location": None,
@@ -315,3 +316,120 @@ async def test_calendar_refusals_change_nothing(
     assert named in error["message"]
     assert [event.to_dict() for event in service.list_events()] == before
     assert resource_changes(state) == notices_before
+
+
+@pytest.mark.asyncio
+async def test_reminder_creation_and_conversion_preserve_the_job(
+    state: SimpleNamespace, tmp_path: Path
+) -> None:
+    from tests.core.automation.cron_test_support import make_service
+
+    service = state.runtime.calendar_service
+    cron, _ = make_service(tmp_path, calendar=service, tz="Europe/Berlin")
+    state.runtime.cron_service = cron
+    params = {"title": "Call", "start": "2032-01-15", "kind": "reminder", "target": "main"}
+    event = (await rpc_result(state, "calendar.create", **params))["event"]
+    assert event["start"] == event["end"] and event["kind"] == "reminder"
+    [notification] = cron.list_jobs(event_id=event["id"])
+    assert notification.event_offset_minutes == 0
+    job = await cron.create_job(
+        agent_id="main",
+        name="Invoice",
+        prompt="Send the invoice reminder.",
+        schedule_type="cron",
+        cron_expression="0 10 15 * *",
+    )
+    result = await rpc_result(state, "automation.convert_to_reminder", id=job.id)
+    assert result["event"]["rrule"] == "FREQ=MONTHLY;BYMONTHDAY=15"
+    assert result["event"]["kind"] == "reminder"
+    assert result["job"]["id"] == job.id and result["job"]["prompt"] == job.prompt
+    assert (await rpc_result(state, "automation.convert_to_reminder", id=job.id)) == result
+    assert len(service.list_events()) == 2
+    paused = await cron.create_job(
+        agent_id="main",
+        prompt="Weekdays",
+        schedule_type="cron",
+        cron_expression="15 8 * * MON-FRI",
+        status="paused",
+    )
+    converted = await rpc_result(state, "automation.convert_to_reminder", id=paused.id)
+    assert converted["job"]["status"] == "paused"
+    assert converted["event"]["rrule"] == "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+    for extra in (
+        {"cron_expression": "*/5 * * * *"},
+        {"cron_expression": "0 10 * * *", "remaining_runs": 2},
+        {"cron_expression": "0 10 1 * 1"},
+    ):
+        skipped = await cron.create_job(
+            agent_id="main", prompt="Review.", schedule_type="cron", **extra
+        )
+        await rpc_error(state, "automation.convert_to_reminder", id=skipped.id)
+        assert cron.get_job(skipped.id) == skipped
+    assert len(service.list_events()) == 3
+
+
+@pytest.mark.asyncio
+async def test_invalid_reminder_leaves_both_catalogs_unchanged(
+    state: SimpleNamespace, tmp_path: Path
+) -> None:
+    from tests.core.automation.cron_test_support import make_service
+
+    service = state.runtime.calendar_service
+    cron, _ = make_service(tmp_path, calendar=service)
+    state.runtime.cron_service = cron
+    await rpc_error(
+        state,
+        "calendar.create",
+        title="Past",
+        start="2000-01-01",
+        reminder_minutes=[60, 0],
+        target="main",
+    )
+    assert service.list_events() == [] and cron.list_jobs() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [1, 2], ids=["immediate", "later"])
+async def test_reminder_final_write_recovery_reports_the_saved_id_and_wakes_consumers(
+    state: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    from tests.core.automation.cron_test_support import make_service
+
+    service = state.runtime.calendar_service
+    cron, _ = make_service(tmp_path, calendar=service)
+    state.runtime.cron_service = cron
+    write = service._write_events
+    remaining_failures = failures
+
+    def fail_promotion(*args: Any, **kwargs: Any) -> None:
+        nonlocal remaining_failures
+        if "pending_event" not in kwargs and remaining_failures:
+            remaining_failures -= 1
+            raise CalendarStorageError("temporarily unavailable")
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_write_events", fail_promotion)
+    params = {"title": "Call", "start": "2032-01-15", "kind": "reminder", "target": "main"}
+    await cron.start()
+    try:
+        if failures == 1:
+            event_id = (await rpc_result(state, "calendar.create", **params))["event"]["id"]
+        else:
+            error = await rpc_error(state, "calendar.create", **params)
+            [bound] = cron.list_jobs()
+            event_id = bound.event_id
+            assert (
+                event_id and event_id in error["message"] and "Cannot confirm" in error["message"]
+            )
+            assert service.list_events() == []
+            monkeypatch.setattr("core.calendar.service.monotonic", lambda: float("inf"))
+        changes = len(resource_changes(state, "calendar"))
+        window = await rpc_result(
+            state, "calendar.window", **{"from": "2032-01-15", "to": "2032-01-16"}
+        )
+        assert [item["id"] for item in window["events"]] == [event_id]
+        assert len(resource_changes(state, "calendar")) == (1 if failures == 1 else changes + 1)
+        [job] = cron.list_jobs()
+        assert job.event_id == event_id and not cron._job_tasks[job.id].done()
+    finally:
+        await cron.aclose()

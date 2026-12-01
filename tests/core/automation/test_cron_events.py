@@ -23,10 +23,12 @@ from core.automation.cron import (
     CronService,
     CronStorageError,
 )
+from core.automation.reminders import convert_to_reminder, create_with_reminders
 from core.calendar import (
     BoundJob,
     CalendarService,
     CalendarStorageError,
+    CalendarValidationError,
     EventJobTargetMissingError,
 )
 from core.calendar import service as calendar_module
@@ -195,6 +197,20 @@ _DAILY = {
         # Due during the event: until it ends.
         pytest.param(_SINGLE, "start + 30m", "2030-01-10T15:50", ["2030-01-10T15:00"], id="during"),
         pytest.param(_SINGLE, "start + 30m", "2030-01-10T16:10", [], id="during-closed"),
+        pytest.param(
+            {**_DAILY, "end": _DAILY["start"], "kind": "reminder"},
+            "start",
+            "2030-01-11T09:30",
+            ["2030-01-11T09:00"],
+            id="only-the-latest-point-reminder-is-owed",
+        ),
+        pytest.param(
+            {"title": "Call doctor", "start": "2030-01-10", "kind": "reminder"},
+            "start",
+            "2030-01-11T09:30",
+            ["2030-01-10"],
+            id="a-date-only-reminder-is-owed-after-its-date",
+        ),
         # Due after the event: until the next occurrence starts; one starting later replaces it.
         pytest.param(_DAILY, "end + 1h", "2030-01-11T08:00", ["2030-01-10T09:00"], id="after"),
         pytest.param(_DAILY, "end + 1h", "2030-01-11T09:30", [], id="after-replaced"),
@@ -240,7 +256,7 @@ async def test_an_occurrence_missed_while_vbot_was_off_starts_late_while_its_win
 
     await services.cron._scheduler._run_event_job(job)
 
-    assert [text.split(" to ")[0] for text in _event_times(services)] == fired
+    assert [text.split(" (")[0].split(" to ")[0] for text in _event_times(services)] == fired
     assert all("is starting late" in note for note in _notes(services))
 
 
@@ -256,8 +272,8 @@ async def test_an_occurrence_due_before_the_job_existed_is_not_owed(
     await services.cron._scheduler._run_event_job(job)
 
     services.trigger.trigger_run.assert_not_awaited()
-    # Nothing lies ahead: the job waits for a calendar change and can no longer fire.
-    assert waits == [datetime.max.replace(tzinfo=UTC)]
+    # A Calendar edit will revive the job. There is no scheduler task to park.
+    assert waits == []
     assert services.cron.next_fire_at(job) is None
     assert services.cron.can_fire(job) is False
 
@@ -326,6 +342,16 @@ def _park_idle_scheduler(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
         await asyncio.Future()
         return False
 
+    from core.automation._cron_scheduler import CronScheduler
+
+    original_done = CronScheduler._on_job_task_done
+
+    def done(scheduler: CronScheduler, job_id: str, task: asyncio.Task[None]) -> None:
+        original_done(scheduler, job_id, task)
+        if not task.cancelled() and task.exception() is None:
+            parked.set()
+
+    monkeypatch.setattr(CronScheduler, "_on_job_task_done", done)
     monkeypatch.setattr(cron_timing, "_sleep_until_utc", wait)
     return parked
 
@@ -724,6 +750,22 @@ async def test_moving_a_past_event_later_checks_the_target_of_the_job_it_revives
     if missing:
         removed.add(missing)
 
+    if missing is None:
+        from core.automation import cron as cron_module
+
+        monkeypatch.setattr(cron_module, "MAX_ACTIVE_CRON_JOBS", 1)
+        # The exhausted job released its slot; reviving it needs that slot again.
+        blocker = await cron.create_job(
+            agent_id="agent-one",
+            prompt="Run later",
+            schedule_type="cron",
+            cron_expression="0 10 * * *",
+        )
+        with pytest.raises(CalendarValidationError, match="At most 1"):
+            await calendar.update_event(event.id, start="2030-01-20T15:00")
+        with pytest.raises(CronJobValidationError, match="At most 1"):
+            await cron.update_job(job.id, schedule_type="cron", cron_expression="0 9 * * *")
+        await cron.disable_job(blocker.id)
     move = calendar.update_event(event.id, start="2030-01-20T15:00", actor="test")
 
     if missing:
@@ -898,3 +940,86 @@ async def test_queued_event_is_revalidated_at_actual_run_start(
         await asyncio.gather(task, return_exceptions=True)
         await runtime.chat_runs.aclose()
         runtime.chat_sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conversion", [False, True], ids=("new", "converted"))
+async def test_reminder_recovery_uses_only_durable_job_bindings(
+    tmp_path: Path,
+    services: _Services,
+    monkeypatch: pytest.MonkeyPatch,
+    conversion: bool,
+) -> None:
+    """Reopen each durable boundary of the joint edit, including Cron storage outages."""
+    calendar = services.calendar
+    cron = services.cron
+    existing = calendar.create_event(title="Existing", start="2031-01-10")
+    calendar_path = tmp_path / "calendar" / "events.json"
+    cron_path = tmp_path / "cron" / "jobs.json"
+    job = (
+        await cron.create_job(
+            agent_id="agent-one",
+            name="Call",
+            prompt="Call",
+            schedule_type="once",
+            run_at="2031-01-10T09:00:00Z",
+        )
+        if conversion
+        else None
+    )
+    before = b""
+    staged = b""
+    apply = cron.update_job if conversion else cron.create_job
+
+    async def capture(*args: Any, **kwargs: Any) -> CronJob:
+        nonlocal before, staged
+        before, staged = cron_path.read_bytes(), calendar_path.read_bytes()
+        target = json.loads(staged)["pending_event"]["id"]
+        assert [item.id for item in calendar.projection().list_events()] == [existing.id]
+        result = await apply(*args, **kwargs)
+        assert result.event_id == target and cron.can_fire(result)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cron, "update_job" if conversion else "create_job", capture)
+        if job is not None:
+            event, _ = await convert_to_reminder(calendar, cron, job.id, actor="rpc", operator=True)
+        else:
+            event, _ = await create_with_reminders(
+                calendar,
+                cron,
+                {"kind": "reminder", "title": "Call", "start": "2031-01-10T09:00:00Z"},
+                (0, 30),
+                actor="rpc",
+                job_fields={"agent_id": "agent-one"},
+            )
+
+    def reopen() -> CalendarService:
+        recovered = CalendarService(tmp_path, tz=_ZONE)
+        make_service(tmp_path, calendar=recovered, tz=_ZONE)
+        return recovered
+
+    committed = cron_path.read_bytes()
+    assert "pending_event" not in json.loads(calendar_path.read_bytes())
+
+    calendar_path.write_bytes(staged)
+    cron_path.write_bytes(before)
+    assert [item.id for item in reopen().list_events()] == [existing.id]
+    assert "pending_event" not in json.loads(calendar_path.read_bytes())
+
+    calendar_path.write_bytes(staged)
+    cron_path.unlink()
+    degraded = reopen()
+    await degraded.load(allow_degraded=True)
+    assert [item.id for item in degraded.list_events()] == [existing.id]
+    with pytest.raises(CalendarStorageError):
+        await degraded.update_event(existing.id, title="Changed")
+    assert calendar_path.read_bytes() == staged and not cron_path.exists()
+    cron_path.write_bytes(b"{")
+    assert [item.id for item in reopen().list_events()] == [existing.id]
+    assert calendar_path.read_bytes() == staged
+
+    cron_path.write_bytes(committed)
+    assert {item.id for item in reopen().list_events()} == {existing.id, event.id}
+    assert "pending_event" not in json.loads(calendar_path.read_bytes())
+    assert {item.id for item in reopen().list_events()} == {existing.id, event.id}

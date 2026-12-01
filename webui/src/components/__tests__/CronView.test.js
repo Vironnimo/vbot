@@ -16,6 +16,7 @@ const rpcMock = vi.fn();
 const listCronJobsMock = vi.fn();
 const createCronJobMock = vi.fn();
 const updateCronJobMock = vi.fn();
+const convertCronToReminderMock = vi.fn();
 const deleteCronJobMock = vi.fn();
 const enableCronJobMock = vi.fn();
 const disableCronJobMock = vi.fn();
@@ -31,6 +32,7 @@ vi.mock('$lib/api.js', () =>
     listCronJobs: (...args) => listCronJobsMock(...args),
     createCronJob: (...args) => createCronJobMock(...args),
     updateCronJob: (...args) => updateCronJobMock(...args),
+    convertCronToReminder: (...args) => convertCronToReminderMock(...args),
     deleteCronJob: (...args) => deleteCronJobMock(...args),
     enableCronJob: (...args) => enableCronJobMock(...args),
     disableCronJob: (...args) => disableCronJobMock(...args),
@@ -57,6 +59,7 @@ describe('CronView', () => {
     listCronJobsMock.mockReset();
     createCronJobMock.mockReset();
     updateCronJobMock.mockReset();
+    convertCronToReminderMock.mockReset();
     deleteCronJobMock.mockReset();
     enableCronJobMock.mockReset();
     disableCronJobMock.mockReset();
@@ -776,7 +779,11 @@ describe('CronView', () => {
   it('enables and deletes jobs from their row context menu without selecting them', async () => {
     listCronJobsMock.mockResolvedValue({
       jobs: [
-        cronJob({ id: 'job-active', status: 'active' }),
+        cronJob({
+          id: 'job-active',
+          status: 'active',
+          can_convert_to_reminder: true,
+        }),
         cronJob({ id: 'job-paused', status: 'paused' }),
         cronJob({
           id: 'job-completed',
@@ -811,6 +818,53 @@ describe('CronView', () => {
     items[0].click();
     await waitForCondition(() => enableCronJobMock.mock.calls.length === 1);
     expect(enableCronJobMock).toHaveBeenCalledWith('job-paused');
+
+    await waitForCondition(() => !buttonByText(t('calendar.convert')).disabled);
+    const converted = cronJob({
+      id: 'job-active',
+      schedule_type: 'event',
+      event_id: 'evt-reminder',
+      event_edge: 'start',
+    });
+    convertCronToReminderMock.mockImplementation(async () => {
+      listCronJobsMock.mockResolvedValue({
+        jobs: [
+          converted,
+          cronJob({
+            id: 'job-completed',
+            name: 'Launch reminder',
+            status: 'completed',
+          }),
+        ],
+      });
+      return { job: converted };
+    });
+    items = openRowMenu('job-active');
+    items
+      .find((item) => item.textContent.trim() === t('calendar.convert'))
+      .click();
+    await waitForCondition(
+      () => convertCronToReminderMock.mock.calls.length === 1,
+    );
+    expect(convertCronToReminderMock).toHaveBeenCalledWith('job-active');
+
+    await waitForCondition(
+      () =>
+        ![...document.querySelectorAll('.detail-btns button')].some(
+          (el) => el.textContent.trim() === t('calendar.convert'),
+        ),
+    );
+    const nameInput = inputById('cron-job-name');
+    nameInput.value = 'Call doctor';
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
+    expect(updateCronJobMock.mock.calls[0][0]).toMatchObject({
+      name: 'Call doctor',
+      schedule_type: 'event',
+      event_id: 'evt-reminder',
+    });
 
     // A completed job can no longer be switched on or off.
     items = openRowMenu('job-completed');

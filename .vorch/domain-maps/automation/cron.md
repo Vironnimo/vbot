@@ -12,7 +12,7 @@ Cron records optional `operator_approval`, a SHA-256 digest of the task configur
 
 The Automation catalog keeps the first valid job when records share an ID. Deletion of a conflicting ID requires manual repair, including deletion with a bound Calendar event. Generation, diagnostics and retention of the rejected records follow `../json-documents.md`.
 
-The active limit applies to new activations. Already active jobs in converted catalogs can still be edited. System-owned update continuations have their own active limit and their history does not consume the operator's catalog capacity.
+The active limit applies to new activations. Exhausted event jobs release their place; editing an event to revive an active job checks capacity again. Already active jobs in converted catalogs can still be edited. System-owned update continuations have their own active limit and their history does not consume the operator's catalog capacity.
 
 New automations receive a `cron_` id. Offline conversion keeps every existing id, including `boot_` and `in_` ids, together with their external credential namespaces. See `triggers.md`.
 

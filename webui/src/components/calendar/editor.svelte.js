@@ -15,6 +15,7 @@ import { t } from '$lib/i18n.js';
 const FORM_PROBLEMS = {
   title: () => t('calendar.errors.titleRequired'),
   date: () => t('calendar.errors.dateRequired'),
+  time: () => t('calendar.errors.timeRequired'),
   end: () => t('calendar.errors.endBeforeStart'),
   recurrence: () => t('calendar.errors.recurrence'),
 };
@@ -184,6 +185,23 @@ export function createCalendarEventEditor(context) {
     if (problem) {
       formError = FORM_PROBLEMS[problem]();
       return;
+    }
+    if (
+      formMode === 'create' &&
+      (formValues.kind === 'reminder' || formValues.notify)
+    ) {
+      if (!formValues.target) {
+        formError = t('calendar.jobs.chooseAgent');
+        return;
+      }
+      if (
+        formValues.kind !== 'reminder' &&
+        (!/^\d+$/.test(formValues.minutes_before) ||
+          Number(formValues.minutes_before) > 31 * 24 * 60)
+      ) {
+        formError = t('calendar.errors.reminderOffset');
+        return;
+      }
     }
     submitting = true;
     formError = '';

@@ -219,8 +219,8 @@ function rpcCalls(method) {
     .map(([, params]) => params);
 }
 
-async function mountCalendarView() {
-  const component = mount(CalendarView, { target: document.body });
+async function mountCalendarView(props = {}) {
+  const component = mount(CalendarView, { target: document.body, props });
   flushSync();
   await waitForCondition(
     () => document.querySelector('.calendar-grid') !== null,
@@ -291,11 +291,15 @@ describe('CalendarView', () => {
         document.querySelectorAll(
           '.calendar-view .calendar-preview-notice[role="status"]',
         );
+      await waitForCondition(() => notices().length === 1);
+      document.querySelector('.calendar-chip--cron').click();
       await waitForCondition(() => notices().length === 2);
       const titles = () =>
-        [...document.querySelectorAll('.calendar-entry-title')].map(
-          (entry) => entry.textContent,
-        );
+        [
+          ...document.querySelectorAll(
+            '.calendar-entry-title, .calendar-run-link span:last-child',
+          ),
+        ].map((entry) => entry.textContent);
       expect(titles()).toEqual(
         expect.arrayContaining(['Local event', 'Projected job']),
       );
@@ -341,6 +345,8 @@ describe('CalendarView', () => {
         props: { navigation },
       });
       await waitForCondition(() => document.querySelector('.calendar-agenda'));
+      document.querySelector('.calendar-chip--cron').click();
+      flushSync();
       expect(
         document.querySelector('.calendar-preview-notice[role="status"]'),
       ).not.toBeNull();
@@ -947,65 +953,114 @@ describe('CalendarView', () => {
       );
     });
 
-    it('explains Schedule Runs, hidden entries and layers in tooltips', async () => {
+    it.each(['appointment', 'reminder'])(
+      'creates a %s with reminder delivery in one request',
+      async (kind) => {
+        serveWindow(calendarWindow());
+        mountedComponent = await mountCalendarView();
+        button(t('calendar.newEvent')).click();
+        flushSync();
+        if (kind === 'reminder') {
+          document
+            .querySelector(
+              'input[name="calendar-entry-kind"][value="reminder"]',
+            )
+            .click();
+          flushSync();
+          expect(document.getElementById('calendar-form-end-time')).toBeNull();
+        } else {
+          document.getElementById('calendar-form-notify').click();
+        }
+        await waitForCondition(() =>
+          document
+            .getElementById('calendar-reminder-target')
+            ?.textContent.includes('Main'),
+        );
+        typeInto('calendar-form-title-input', 'Call dentist');
+        if (kind === 'appointment') typeInto('calendar-reminder-minutes', '60');
+        button(
+          kind === 'reminder'
+            ? t('calendar.form.createReminder')
+            : t('calendar.form.create'),
+        ).click();
+        await waitForCondition(() => rpcCalls('calendar.create').length === 1);
+        const [payload] = rpcCalls('calendar.create');
+        expect(payload.target).toBe('main');
+        if (kind === 'reminder') {
+          expect(payload.kind).toBe('reminder');
+          expect(payload).not.toHaveProperty('end');
+        } else {
+          expect(payload.reminder_minutes).toEqual([60]);
+          expect(payload.end).toBeDefined();
+        }
+      },
+    );
+
+    it('groups jobs in Month and Week, and lists them in Day and Agenda only when enabled', async () => {
       const hour = (value) => `2026-09-23T${value}:00:00+00:00`;
       serveWindow(
         calendarWindow({
           occurrences: ['07', '08', '09', '10', '11'].map((value, index) =>
-            occurrence(`Event ${index + 1}`, hour(value), hour(value)),
+            occurrence(`Entry ${index + 1}`, hour(value), hour(value), {
+              kind: 'reminder',
+            }),
           ),
-          cron: [
-            {
-              job_id: 'job-1',
-              name: 'Nightly digest',
-              fire_at: hour('06'),
-              schedule_type: 'cron',
-            },
-          ],
+          cron: ['06', '12'].map((value, index) => ({
+            job_id: `job-${index}`,
+            name: `Check ${index}`,
+            fire_at: hour(value),
+          })),
         }),
       );
-      mountedComponent = await mountCalendarView();
-
-      // A Schedule Run says that clicking opens its Schedule.
-      focusWithKeyboard(document.querySelector('.calendar-entry--cron'));
-      expect(
-        document.querySelector('#app-tooltip .app-tooltip__title').textContent,
-      ).toBe('Nightly digest');
-      expect(
-        document.querySelector('#app-tooltip .app-tooltip__text').textContent,
-      ).toBe(t('calendar.details.cronLead'));
-
-      // The "+N" marker lists the entries the cell has no room for.
-      const more = document.querySelector('.calendar-entry-more');
-      expect(more.textContent).toBe('+2');
-      document.activeElement.blur();
-      more.dispatchEvent(new MouseEvent('pointerenter'));
-      await vi.waitFor(() =>
-        expect(
-          document.querySelector('#app-tooltip .app-tooltip__title')
-            ?.textContent,
-        ).toBe(t('calendar.details.more')),
+      const onOpenCronJob = vi.fn();
+      mountedComponent = await mountCalendarView({ onOpenCronJob });
+      const chip = document.querySelector('.calendar-chip--cron');
+      expect(chip.getAttribute('aria-pressed')).toBe('false');
+      expect(document.querySelector('details.calendar-day-runs')).toBeNull();
+      expect(document.querySelectorAll('.calendar-reminder-icon')).toHaveLength(
+        4,
       );
-      expect(tooltipRows().map(([, value]) => value)).toEqual([
-        'Event 4',
-        'Event 5',
-      ]);
-      more.dispatchEvent(new MouseEvent('pointerleave'));
-
-      // A layer chip is a pressed toggle that counts its entries in the view.
-      const chip = document.querySelector('.calendar-chip--local');
-      expect(chip.getAttribute('aria-pressed')).toBe('true');
-      focusWithKeyboard(chip);
-      expect(
-        document.querySelector('#app-tooltip .app-tooltip__title').textContent,
-      ).toBe(t('calendar.layer.local'));
-      expect(tooltipRows()).toEqual([
-        [t('calendar.layer.inView'), '5'],
-        ['', t('calendar.layer.shown')],
-      ]);
+      const more = document.querySelector('.calendar-entry-more');
+      expect(more.textContent).toBe('+1');
+      focusWithKeyboard(more);
+      expect(tooltipRows().map(([, value]) => value)).toEqual(['Entry 5']);
       chip.click();
       flushSync();
-      expect(chip.getAttribute('aria-pressed')).toBe('false');
+      for (const mode of ['month', 'week']) {
+        if (mode === 'week') showView('week');
+        await waitForCondition(() =>
+          document.querySelector('details.calendar-day-runs'),
+        );
+        const details = document.querySelectorAll('details.calendar-day-runs');
+        expect(details).toHaveLength(1);
+        expect(details[0].open).toBe(false);
+        details[0].querySelector('summary').click();
+        expect(details[0].open).toBe(true);
+        const jobs = [...details[0].querySelectorAll('button')];
+        expect(jobs.map((item) => item.lastElementChild.textContent)).toEqual([
+          'Check 0',
+          'Check 1',
+        ]);
+        jobs[1].click();
+        expect(onOpenCronJob).toHaveBeenLastCalledWith('job-1');
+      }
+      for (const mode of ['day', 'agenda']) {
+        showView(mode);
+        await waitForCondition(
+          () => document.querySelectorAll('.calendar-entry--cron').length === 2,
+        );
+        expect(document.querySelector('details.calendar-day-runs')).toBeNull();
+        focusWithKeyboard(document.querySelector('.calendar-entry--cron'));
+        expect(
+          document.querySelector('#app-tooltip .app-tooltip__text').textContent,
+        ).toBe(t('calendar.details.cronLead'));
+      }
+      chip.click();
+      flushSync();
+      expect(document.querySelector('.calendar-entry--cron')).toBeNull();
+      expect(document.querySelectorAll('.calendar-reminder-icon')).toHaveLength(
+        5,
+      );
     });
 
     it('deletes only the chosen occurrence of a repeating event by its id', async () => {

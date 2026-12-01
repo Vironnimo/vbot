@@ -485,6 +485,13 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "Retry blocked messages, optionally rebinding them to a chat destination.",
     ),
     service(
+        "automation.convert_to_reminder",
+        "execute",
+        _ID_PARAMS,
+        ("calendar", "cron"),
+        "Convert a time-based Automation into a personal reminder while keeping its job.",
+    ),
+    service(
         "calendar.window",
         "query",
         params(
@@ -726,6 +733,9 @@ _JOB_PERMISSIONS = {
     "permission_rules": "A Cron job's Permission Rules are the user's configuration.",
 }
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
+    "calendar.create": dict.fromkeys(
+        ("kind", "reminder_minutes", "target"), "Creates Agent jobs for personal notifications."
+    ),
     "automation.create": _JOB_PERMISSIONS,
     "automation.update": _JOB_PERMISSIONS,
     "archive.purge": {

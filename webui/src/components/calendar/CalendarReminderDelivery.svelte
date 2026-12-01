@@ -1,0 +1,71 @@
+<script>
+  import { onMount } from 'svelte';
+  import { listAgents, listProjects } from '$lib/api.js';
+  import {
+    buildAgentTargetOptions,
+    createAgentTargetCatalogLoader,
+  } from '$lib/agentTargetOptions.js';
+  import { t } from '$lib/i18n.js';
+  import Dropdown from '../Dropdown.svelte';
+  import FormField from '../ui/FormField.svelte';
+  import TextField from '../ui/TextField.svelte';
+  import Banner from '../ui/Banner.svelte';
+
+  let { values, onTarget, onOffset } = $props();
+  let options = $state([]);
+  let loadError = $state('');
+
+  onMount(() => {
+    const catalog = createAgentTargetCatalogLoader({
+      listAgents,
+      listProjects,
+    });
+    catalog.load().then((result) => {
+      if (!result) return;
+      options = buildAgentTargetOptions(result.agents, result.projectTeams);
+      if (!options.some((option) => option.value === values.target))
+        onTarget(options[0]?.value ?? '');
+      if (
+        result.agentError ||
+        result.projectError ||
+        result.failedProjects.length
+      )
+        loadError = t('calendar.jobs.targetsPartial');
+    });
+    return () => catalog.dispose();
+  });
+</script>
+
+<div class="calendar-form-pair">
+  <FormField
+    label={t('calendar.form.reminderAgent')}
+    controlId="calendar-reminder-target"
+  >
+    <Dropdown
+      id="calendar-reminder-target"
+      value={values.target}
+      {options}
+      placeholder={t('calendar.jobs.chooseAgent')}
+      ariaLabel={t('calendar.form.reminderAgent')}
+      onValueChange={onTarget}
+    />
+  </FormField>
+  {#if values.kind !== 'reminder'}
+    <FormField
+      label={t('calendar.form.minutesBefore')}
+      controlId="calendar-reminder-minutes"
+    >
+      <TextField
+        id="calendar-reminder-minutes"
+        type="number"
+        min="0"
+        max="44640"
+        value={values.minutes_before}
+        onInput={onOffset}
+      />
+    </FormField>
+  {/if}
+</div>
+{#if loadError}
+  <Banner variant="warn">{loadError}</Banner>
+{/if}

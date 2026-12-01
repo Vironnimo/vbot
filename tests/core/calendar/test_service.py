@@ -643,6 +643,7 @@ class TestFindFreeSlots:
 
     def test_slots_are_whole_gaps_around_events(self, service: CalendarService) -> None:
         service.create_event(title="Block", start="2026-09-03T15:00:00+02:00")
+        service.create_event(title="Call", start="2026-09-03T09:37", kind="reminder")
         window_start, window_end = service.parse_window("2026-09-03", "2026-09-03")
 
         slots = service.find_free_slots(window_start, window_end, 60, now_utc=window_start)
@@ -791,6 +792,33 @@ def _events_path(root: Path) -> Path:
 
 
 class TestPersistence:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("start", "moved"),
+        [("2030-01-15", "2030-02-17"), ("2030-01-15T10:00", "2030-02-17T13:30")],
+    )
+    async def test_recurring_point_reminder_keeps_its_instant_on_edits_and_restart(
+        self, tmp_path: Path, start: str, moved: str
+    ) -> None:
+        calendar = CalendarService(tmp_path, tz="Europe/Berlin")
+        series = await calendar.create_event_async(
+            title="Call the doctor", kind="reminder", start=start, rrule="FREQ=MONTHLY;COUNT=3"
+        )
+        january, february, march = _window(calendar, "2030-01-01", "2030-03-31")
+        await calendar.update_occurrence(february.id, start=moved)
+        await calendar.delete_occurrence(march.id)
+        calendar = CalendarService(tmp_path, tz="Europe/Berlin")
+        reminder = calendar.get_occurrence(february.id)
+        assert reminder.kind == calendar.get_event(series.id).kind == "reminder"
+        assert reminder.id == february.id
+        assert reminder.start == reminder.end == (moved if series.all_day else moved + ":00")
+        assert reminder.start_utc == reminder.end_utc
+        # The window includes its left endpoint and excludes its right endpoint.
+        assert calendar.occurrences_in_window(january.start_utc, reminder.start_utc) == [january]
+        assert _window(calendar, moved, "2030-03-31") == [reminder]
+        with pytest.raises(CalendarValidationError):
+            await calendar.update_occurrence(february.id, end=march.end)
+
     def test_duplicate_ids_keep_both_records_until_the_conflict_is_repaired(
         self, tmp_path: Path
     ) -> None:

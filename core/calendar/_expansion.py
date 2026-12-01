@@ -62,21 +62,29 @@ def occurrence_key(moment: datetime, *, all_day: bool) -> str:
 def iter_occurrences(
     event: CalendarEvent, after: datetime, system_tz: tzinfo
 ) -> Iterator[EventOccurrence]:
-    """Yield the occurrences of ``event`` that end after ``after``, in start order, lazily."""
+    """Yield spans extending past the lower bound and reminders due at or after it."""
     series = event_series(event, system_tz)
     if series.rule is None:
         single = _occurrence(series, series.start, None)
-        if single.end_utc > max(after, single.start_utc):
+        if _visible_after(single, after, system_tz):
             yield single
         return
-    moved = [
-        item for item in _moved_occurrences(series) if item.end_utc > max(after, item.start_utc)
-    ]
+    moved = [item for item in _moved_occurrences(series) if _visible_after(item, after, system_tz)]
     yield from heapq.merge(
         _rule_occurrences(series, after),
         sorted(moved, key=lambda item: (item.start_utc, item.id)),
         key=lambda item: (item.start_utc, item.id),
     )
+
+
+def _visible_after(item: EventOccurrence, after: datetime, system_tz: tzinfo) -> bool:
+    if item.kind == "reminder":
+        # A removed local day has no midnight at which to deliver a date-only reminder.
+        return item.start_utc >= after and (
+            not item.all_day
+            or item.start_utc.astimezone(system_tz).date().isoformat() == item.start
+        )
+    return item.end_utc > max(after, item.start_utc)
 
 
 def single_occurrence(event: CalendarEvent, system_tz: tzinfo) -> EventOccurrence:
@@ -161,7 +169,7 @@ def _rule_occurrences(series: _Series, after: datetime) -> Iterator[EventOccurre
         if key in series.exdates or (override is not None and "start" in override):
             continue
         item = _representable_occurrence(series, moment, override)
-        if item is not None and item.end_utc > max(after, item.start_utc):
+        if item is not None and _visible_after(item, after, series.system_tz):
             heapq.heappush(pending, (item.start_utc, item.id, item))
     while pending:
         yield heapq.heappop(pending)[2]
@@ -229,6 +237,7 @@ def _occurrence(
     return EventOccurrence(
         id=event.id if key is None else occurrence_id(event.id, key),
         event_id=event.id,
+        kind=event.kind,
         title=changes.get("title", event.title),
         description=changes.get("description", event.description),
         location=changes.get("location", event.location),

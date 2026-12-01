@@ -8,10 +8,8 @@ RRULE strings, ``eventId``, ``originalStartTime``, ``timeMin``/``timeMax`` and
 clear executes; readings with different effects fail before any side effect
 with the corrected call.
 
-Reminders and instructions to run at an event (``reminders``,
-``minutes_before``, ``prompt``, ``add_action``) become the unadvertised
-``reminder``, which the handler refuses with the ``cron`` call that does it:
-only the handler knows whether that Tool is offered. Attendees (``attendees``,
+Personal reminders accept minute offsets, including Google Calendar popup overrides.
+Custom instructions bound to events retain the event-job recovery path. Attendees (``attendees``,
 ``guests``, also as a JSON string) become the unadvertised ``attendees`` list
 of names, which the handler refuses with a description line: only the handler
 knows the stored description that line joins. A ``when`` phrase such as
@@ -83,6 +81,8 @@ class CalendarCallRefusedError(ValueError):
 _CALL_ORDER = (
     "action",
     "id",
+    "kind",
+    "reminder_minutes",
     "title",
     "start",
     "end",
@@ -233,7 +233,6 @@ _INERT_KEYS = frozenset(
         "guestscaninviteothers",
         "guestscanseeotherguests",
         "showdeleted",
-        "kind",
     }
 )
 _CALENDAR_KEYS = frozenset({"calendarid", "calendar", "calendarname"})
@@ -278,7 +277,26 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     zone_name, original_start = _take_zone(value, problems), _take_original_start(value, problems)
     if zone_name is not None:
         value["timezone"] = zone_name
+    # Translate personal reminders on create; explicit job instructions retain
+    # the event-job recovery path and occurrence-specific scope on update.
+    action_word = spelling(str(value.get("action") or ""))
+    if (
+        action_word in {"createreminder", "addreminder", "remind", "setreminder"}
+        and not any(spelling(key) in {"id", "eventid", "occurrenceid"} for key in value)
+        and not any(spelling(key) in _PROMPT_KEYS for key in value)
+    ):
+        value["action"] = "create"
+        value.setdefault("kind", "reminder")
+    if value.get("kind") == "calendar#event":
+        value.pop("kind")
+    if _action_word(value.get("action", "create")) == "create" and not any(
+        spelling(key) in _PROMPT_KEYS for key in value
+    ):
+        _read_reminder_minutes(value, problems)
+    minutes = value.pop("reminder_minutes", None)
     reminder = _take_reminder(value)
+    if minutes is not None:
+        value["reminder_minutes"] = minutes
     attendees = _take_attendees(value)
     for key in [key for key in value if spelling(key) in _RULE_KEYS]:
         value[key] = _rule_text(value[key], problems)
@@ -493,6 +511,34 @@ def _take_original_start(arguments: dict[str, Any], problems: _Problems) -> str 
     return keys[0] if keys else None
 
 
+def _read_reminder_minutes(value: dict[str, Any], problems: _Problems) -> None:
+    offsets: list[int] = []
+    for key in list(value):
+        if spelling(key) not in _REMINDER_KEYS | _BEFORE_KEYS:
+            continue
+        item = value.pop(key)
+        if isinstance(item, dict) and "overrides" in item and not item.get("useDefault"):
+            item = item["overrides"]
+        if item is None or item is False or item == "":
+            continue
+        for offset in item if isinstance(item, list) else [item]:
+            if (
+                isinstance(offset, dict)
+                and set(offset) <= {"method", "minutes"}
+                and offset.get("method", "popup") == "popup"
+            ):
+                offset = offset.get("minutes")
+            minutes = (
+                0 if type(offset) in (int, str) and str(offset) == "0" else duration_minutes(offset)
+            )
+            if minutes is None:
+                problems.add("reminder_minutes needs whole minutes before start, e.g. [60, 10].")
+            else:
+                offsets.append(minutes)
+    if offsets:
+        value["reminder_minutes"] = list(dict.fromkeys(offsets))
+
+
 def _take_reminder(arguments: dict[str, Any]) -> dict[str, str] | None:
     """Take reminder and instruction fields out of the call; None when none asks for one."""
     asked = False
@@ -583,7 +629,7 @@ def _read_extras(arguments: dict[str, Any], problems: _Problems) -> None:
             raise ToolContractError(
                 REFUSAL_PREFIX
                 + (
-                    "transparent events are not supported. Calendar events block time;"
+                    "transparent appointments are not supported. Reminders leave time free;"
                     " omit transparency only when a blocking event is intended."
                 )
             )
