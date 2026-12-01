@@ -127,27 +127,36 @@ class RequestBuilder:
         dispatch; the current prompt-epoch Skill catalog and therefore the System Prompt
         remain unchanged.
         """
+        registry = await _CHAT_TRANSFORM_WORKERS.run(
+            self.resolve_activation_skills,
+            project_id,
+            skill_subject_id(context.agent),
+            context.session.address,
+        )
+        context.skill_project_id = project_id
+        from core.chat._run_state import owned_skill_registry
+
+        context.skill_registry = owned_skill_registry(registry, context.owner_binding)
+
+    def resolve_activation_skills(
+        self, project_id: str | None, identity_agent_id: str | None, address: SessionAddress
+    ) -> SkillRegistry:
+        """Resolve the activation registry without substituting another Project's Skills."""
         try:
-            registry = await _CHAT_TRANSFORM_WORKERS.run(
-                self._dependencies.resolve_skills,
-                project_id,
-                skill_subject_id(context.agent),
-            )
+            return self._dependencies.resolve_skills(project_id, identity_agent_id)
         except (ProjectError, OSError) as error:
+            if project_id is None or identity_agent_id is None:
+                raise
             _LOGGER.warning(
                 "Loaded Project Skill context is unavailable (agent=%s session=%s project=%s): %s",
-                context.run.agent_id,
-                context.run.session_id,
+                address.agent_id,
+                address.session_id,
                 project_id,
                 error,
             )
             # Keep the selected Project for the next lookup. Falling back here can
             # activate a same-named Skill from a different Project or private home.
-            registry = SkillRegistry({}, environment={})
-        context.skill_project_id = project_id
-        from core.chat._run_state import owned_skill_registry
-
-        context.skill_registry = owned_skill_registry(registry, context.owner_binding)
+            return SkillRegistry({}, environment={})
 
     @staticmethod
     def available_skill_names(agent: Any, skill_registry: SkillRegistry) -> list[str]:

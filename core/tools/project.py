@@ -344,8 +344,8 @@ def _file_issue_text(issue: PromptFileIssue) -> str:
     problem, remedy = {
         "missing": (
             "does not exist",
-            "Restore it or remove it from the Project's instruction files, "
-            "then reload the Project.",
+            "If these instructions are needed, restore the file and reload the Project. "
+            "If the entry is no longer wanted, remove it from the Project's instruction files.",
         ),
         "access_denied": (
             "could not be read because access was denied",
