@@ -59,7 +59,8 @@ class _SpeechService:
         if self._error is not None:
             raise self._error
         self.spoken = text
-        await on_audio(SpeechAudioChunk(audio=b"\x01\x00", sample_rate_hz=24_000))
+        if on_audio is not None:
+            await on_audio(SpeechAudioChunk(audio=b"\x01\x00", sample_rate_hz=24_000))
         if self.after_audio is not None:
             await self.after_audio()
         return SimpleNamespace(file_path=self._file_path, to_dict=lambda: dict(_ARTIFACT_PAYLOAD))
@@ -131,9 +132,14 @@ async def test_speech_is_returned_as_an_artifact_for_the_run(tmp_path: Path) -> 
     # The model-facing copy carries the absolute file path for out-of-chat delivery.
     assert result["data"] == {"artifact": {**_ARTIFACT_PAYLOAD, "path": model_path(audio_path)}}
     remote = await _speak(
-        tmp_path, {"text": "hello"}, service, ssh_directory=SshDirectory("host", "/work")
+        tmp_path,
+        {"text": "hello", "autoplay": False},
+        service,
+        ssh_directory=SshDirectory("host", "/work"),
+        emit_hook=emit,
     )
-    assert remote["data"] == {"artifact": _ARTIFACT_PAYLOAD}
+    assert remote["data"] == {"artifact": {**_ARTIFACT_PAYLOAD, "autoplay": False}}
+    assert remote["artifacts"] == [remote["data"]["artifact"]]
     assert len(events) == 1
     assert events[0][0] == "speech_playback"
     assert events[0][1]["tool_call_id"] == "tool-call"
@@ -151,15 +157,16 @@ async def test_restricted_speech_only_returns_a_readable_session_copy(tmp_path: 
         normalize_permission_rules({"write": "work_area"}),
         BoundaryContext(workdir=tmp_path, home=tmp_path, data_dir=tmp_path),
     )
-    result = await _speak(tmp_path, {"text": "Hello"}, service, permissions=boundary)
+    arguments = {"text": "Hello", "autoplay": False}
+    result = await _speak(tmp_path, arguments, service, permissions=boundary)
     audio_copy = Path(result["data"]["artifact"]["path"])
+    assert result["data"]["artifact"]["autoplay"] is False
     assert audio_copy != audio
     assert audio_copy.read_bytes() == audio.read_bytes()
 
-    unavailable = await _speak(
-        tmp_path, {"text": "Hello"}, service, permissions=boundary, data_root=audio
-    )
-    assert unavailable["artifacts"] == [_ARTIFACT_PAYLOAD]
+    unavailable = await _speak(tmp_path, arguments, service, permissions=boundary, data_root=audio)
+    assert unavailable["artifacts"] == [{**_ARTIFACT_PAYLOAD, "autoplay": False}]
+    assert unavailable["data"]["artifact"] == unavailable["artifacts"][0]
     assert "path" not in unavailable["data"]["artifact"]
     assert "web chat" in unavailable["data"]["note"]
 
@@ -218,6 +225,37 @@ async def test_other_names_for_the_text_are_spoken(
     assert service.spoken == "Hello there"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"autoplay": "false"},
+        {"disableAutoplay": True},
+        {"playAudio": False},
+        {"file_only": True, "autoplay": False},
+        {"silent": True},
+    ],
+)
+async def test_file_only_speech_returns_a_manual_recording_without_starting_playback(
+    tmp_path: Path, options: dict[str, Any]
+) -> None:
+    audio = tmp_path / "recording.mp3"
+    service = _SpeechService(audio)
+
+    async def emit(event_type: str, payload: dict[str, Any]) -> None:
+        pytest.fail(f"Unexpected {event_type}: {payload}")
+
+    result = await _speak(tmp_path, {"text": "Hello", **options}, service, emit_hook=emit)
+
+    assert service.spoken == "Hello"
+    assert result["data"]["artifact"] == {
+        **_ARTIFACT_PAYLOAD,
+        "autoplay": False,
+        "path": model_path(audio),
+    }
+    assert result["artifacts"] == [{**_ARTIFACT_PAYLOAD, "autoplay": False}]
+
+
 def _provider_failure(cause: Exception) -> SpeechExecutionError:
     error = SpeechExecutionError(str(cause))
     error.__cause__ = cause
@@ -244,22 +282,22 @@ def _provider_failure(cause: Exception) -> SpeechExecutionError:
             id="incompatible-format-and-speed",
         ),
         pytest.param(
-            {"text": "hello", "autoplay": "false"},
+            {"text": "hello", "autoplay": True, "file_only": True},
             None,
-            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
-            id="autoplay-disabled",
+            {"code": "invalid_arguments", "message": ["Conflicting", "autoplay"]},
+            id="conflicting-playback",
         ),
         pytest.param(
-            {"text": "hello", "silent": True},
+            {"text": "hello", "silent": "sometimes"},
             None,
-            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
-            id="silent-recording",
+            {"code": "invalid_arguments", "message": ["autoplay"]},
+            id="ambiguous-silence",
         ),
         pytest.param(
-            {"text": "hello", "disable_autoplay": True},
+            {"text": "hello", "autoplay": "later"},
             None,
-            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
-            id="disable-autoplay",
+            {"code": "invalid_arguments", "message": ["autoplay"]},
+            id="ambiguous-playback",
         ),
         pytest.param(
             {"text": "hello", "volume": 0},

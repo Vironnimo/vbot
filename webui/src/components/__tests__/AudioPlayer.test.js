@@ -261,12 +261,19 @@ it('pauses the previous player and releases its media and listener on unmount', 
   );
 });
 
-it.each(['run', 'event'])(
-  'renders the same controllable player in the %s Chat representation',
-  async (kind) => {
+it.each([
+  ['run', true],
+  ['event', true],
+  ['run', false],
+  ['event', false],
+])(
+  'renders the %s Chat player with automatic playback %s',
+  async (kind, autoplay) => {
+    const artifact = { kind: 'speech', url: '/chat.wav' };
+    if (!autoplay) artifact.autoplay = false;
     const result = {
       ok: true,
-      data: { artifact: { kind: 'speech', url: '/chat.wav' } },
+      data: { artifact },
     };
     const toolCall = {
       id: 'call-speech',
@@ -303,6 +310,11 @@ it.each(['run', 'event'])(
     expect(audio.controls).toBe(false);
     ready(audio);
     await flush();
+    if (!autoplay) {
+      expect(play).not.toHaveBeenCalled();
+      control('audio.play').click();
+      await flush();
+    }
     expect(control('audio.pause')).toBeTruthy();
     expect(control('audio.download')).toBeTruthy();
   },

@@ -228,7 +228,9 @@ from Session history (`chatTimelinePresentation/messages.js`).
 App creates `lib/speechAudio.svelte.js` once and forwards connection and Run
 events through `appController.js`. Fresh `speech_playback` notifications and
 successful `generate_speech` results from the app-wide WebSocket enqueue speech
-by Run id and Tool call id, including Sessions with no mounted Chat. One output
+by Run id and Tool call id, including Sessions with no mounted Chat. A result with
+`artifact.autoplay === false` stays out of the queue and offers manual playback
+in Chat. Results without that flag retain automatic playback. One output
 plays at a time; waiting speech uses its durable artifact once available. A
 fresh speech takes over from one the user paused part of the way, which stays
 resumable from its own player. Chat

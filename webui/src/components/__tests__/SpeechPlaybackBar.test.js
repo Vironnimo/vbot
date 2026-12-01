@@ -151,7 +151,12 @@ it('starts unseen Session speech, keeps it through navigation and shares control
 });
 
 it('plays simultaneous Session outputs in order and uses durable audio after waiting', async () => {
+  const fileOnly = speechEvent('manual', 'tool_call_result');
+  fileOnly.payload.output.result.data.artifact.autoplay = false;
+  owner.handleServerEvent(fileOnly);
+  expect(owner.active).toBeNull();
   owner.handleServerEvent(speechEvent('one'));
+  owner.handleServerEvent(fileOnly);
   owner.handleServerEvent(speechEvent('two'));
   expect(streams[0].play).toHaveBeenCalledOnce();
   expect(streams[1].play).not.toHaveBeenCalled();

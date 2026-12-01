@@ -664,6 +664,7 @@
                 : ''}
               src={speechArtifact.url}
               autoplay={!viewState.readOnly &&
+                speechArtifact.autoplay !== false &&
                 viewState.claimAutoplay(speechArtifact.url)}
             />
           {/if}

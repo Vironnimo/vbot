@@ -211,7 +211,7 @@ export function createSpeechAudio({
         entries.get(key)?.resource.cancel();
         return;
       }
-      if (!playback && !artifact) return;
+      if ((!playback && !artifact) || artifact?.autoplay === false) return;
       const entry = entryFor(key);
       entry.runId = runId;
       entry.agentId = formatAgentAddress(payload.agent_id, payload.project_id);

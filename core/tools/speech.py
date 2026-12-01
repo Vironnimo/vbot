@@ -46,7 +46,7 @@ _SPEECH_ARTIFACT = OwnerWorkerPools[Path](name="speech_artifact", max_workers=1)
 
 GENERATE_SPEECH_TOOL_NAME = "generate_speech"
 GENERATE_SPEECH_TOOL_DESCRIPTION = (
-    "Convert text to spoken audio. The web chat plays it automatically "
+    "Convert text to a speech recording. By default the web chat plays it aloud "
     "and can start before the call finishes."
 )
 GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
@@ -55,7 +55,11 @@ GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
         "text": {
             "type": "string",
             "minLength": 1,
-        }
+        },
+        "autoplay": {
+            "type": "boolean",
+            "description": "Set false to return the recording for later playback.",
+        },
     },
     "required": ["text"],
 }
@@ -66,7 +70,6 @@ _GENERATE_SPEECH_CONTRACT = compile_tool_contract(
         **GENERATE_SPEECH_TOOL_PARAMETERS,
         "properties": {
             **GENERATE_SPEECH_TOOL_PARAMETERS["properties"],
-            "autoplay": {"type": "boolean"},
             "silent": {"type": "boolean"},
         },
     },
@@ -86,6 +89,8 @@ _FIELD_ALIASES = SpellingAliases(
             "disable_autoplay",
             "disable_playback",
             "suppress_playback",
+            "file_only",
+            "save_only",
         ),
         "volume": (
             "audio_volume",
@@ -122,17 +127,27 @@ def _normalize_generate_speech_arguments(arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
-    for field, actual in (("autoplay", True), ("silent", False)):
-        if normalized.pop(field, actual) is not actual:
+    if "silent" in normalized:
+        silent = normalized.pop("silent")
+        if not isinstance(silent, bool):
             raise ToolContractError(
-                "No speech was generated. The web chat plays generated speech automatically. "
-                "Only repeat the call if the user wants playback."
+                "No speech was generated. The silent flag needs a boolean. "
+                "Use autoplay: false to return only the recording."
             )
+        autoplay = not silent
+        if "autoplay" in normalized and normalized["autoplay"] is not autoplay:
+            raise ToolContractError.conflicting_values(
+                "autoplay",
+                ("autoplay", normalized["autoplay"]),
+                ("silent", silent),
+                tool_name=GENERATE_SPEECH_TOOL_NAME,
+            )
+        normalized["autoplay"] = autoplay
     volume = normalized.pop("volume", None)
     if volume is not None and not (isinstance(volume, str) and not volume.strip()):
         raise ToolContractError(
             "No speech was generated. This call cannot set the playback volume. "
-            "The web chat plays speech at the user's current volume."
+            "For a recording to play later, set autoplay to false."
         )
     unsupported = [name for name in normalized if spelling(name) in _SPEECH_OPTIONS]
     if unsupported:
@@ -201,6 +216,7 @@ def make_generate_speech_handler(speech_service: Any):
 
         playback: SpeechPlayback | None = None
         announced = False
+        autoplay = arguments.get("autoplay", True)
 
         async def publish_audio(chunk: SpeechAudioChunk) -> None:
             nonlocal playback, announced
@@ -221,7 +237,7 @@ def make_generate_speech_handler(speech_service: Any):
         try:
             artifact = await speech_service.synthesize_artifact(
                 text,
-                on_audio=publish_audio,
+                on_audio=publish_audio if autoplay else None,
                 usage_context=TaskUsageContext(
                     agent_id=context.agent_id,
                     project_id=context.project_id,
@@ -251,6 +267,8 @@ def make_generate_speech_handler(speech_service: Any):
         # can deliver it outside the web chat (e.g. channel_send); the UI-facing
         # artifacts payload stays path-free — the WebUI renders from `url`.
         artifact_payload = artifact.to_dict()
+        if not autoplay:
+            artifact_payload["autoplay"] = False
         if context.ssh_directory is not None:
             return tool_success({"artifact": artifact_payload}, artifacts=[artifact_payload])
         audio = Path(artifact.file_path)
@@ -315,6 +333,7 @@ def register_generate_speech_tool(registry: ToolRegistry, speech_service: Any) -
         family="media",
         open_input_schema=True,
         argument_normalizer=_normalize_generate_speech_arguments,
+        announce_changes=("description", "parameters.autoplay"),
         result_schema={"type": "object", "required": ["artifact"]},
         display=ToolDisplay(
             primary_candidates=(ToolDisplayField("text", kind="text", quote=True),)
