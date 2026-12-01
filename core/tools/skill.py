@@ -8,6 +8,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
 from functools import partial
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from core.projects import ProjectNotFoundError
@@ -31,16 +32,20 @@ from core.tools._skill_reading import (
     SKILL_ARCHIVED_MESSAGE,
     SKILL_READ_ONLY_MARKS,
     SKILL_READ_ONLY_NOTE,
+    SKILL_SSH_ENVIRONMENT_NOTE,
     SKILL_STATUS_ALREADY_ACTIVE,
     SKILL_STATUS_CONTINUED,
     SKILL_STATUS_FILE_LOADED,
     SKILL_STATUS_LOADED,
     _already_active_result,
     _continued_skill_result,
-    _load_skill_content_with_env,
     _loaded_skill_file_result,
     _loaded_skill_result,
     _skill_read_failure,
+    absolute_package_path,
+    package_relative_path,
+    position_argument,
+    skill_read_call,
 )
 from core.tools._skill_reading import (
     SKILL_BASE_DIR_MARKER as SKILL_BASE_DIR_MARKER,
@@ -57,7 +62,7 @@ from core.tools._skill_reading import load_skill_file as load_skill_file
 from core.tools._skill_reading import load_skill_instructions_page as load_skill_instructions_page
 from core.tools._skill_reading import skill_name_key as skill_name_key
 from core.tools.arguments import optional_int
-from core.tools.call_syntax import normalize_call_arguments
+from core.tools.call_syntax import PLACEHOLDER_WORDS, normalize_call_arguments
 from core.tools.contracts import compile_tool_contract
 from core.tools.tools import (
     JsonObject,
@@ -131,22 +136,23 @@ _SKILL_NAME_PARAMETER: JsonObject = {
     "type": "string",
     "minLength": 1,
     "description": (
-        "Skill to load or read. Omit to list available Skills; required when file_path is provided."
+        "Skill to load or read. Include with file_path or offset. "
+        "Omit all arguments to list available Skills."
     ),
 }
 _SKILL_FILE_PATH_PARAMETER: JsonObject = {
     "type": "string",
     "minLength": 1,
     "description": (
-        "Relative path of a UTF-8 file inside the Skill package, including 'SKILL.md'. "
-        "Omit to load the named Skill."
+        "Package-relative UTF-8 file to read without activating the Skill. "
+        "Use 'SKILL.md' to include frontmatter. Omit for the instructions."
     ),
 }
 _SKILL_OFFSET_PARAMETER: JsonObject = {
-    "type": "integer",
-    "minimum": 1,
+    "type": "string",
     "description": (
-        "1-based line to start at in the instructions or file_path. Omit to start at the beginning."
+        'Starting line in the file or instruction body, such as "20". Omit for line 1, '
+        "or copy the offset from a truncated page."
     ),
 }
 _SKILL_PROPERTIES: JsonObject = {
@@ -166,6 +172,7 @@ SKILL_TOOL_PARAMETERS: JsonObject = {
 # which continues a long line where a page cut it.
 _SKILL_UNADVERTISED_PARAMETERS: JsonObject = {
     "args": {"type": "string"},
+    "limit": {"type": "integer", "minimum": 1},
     "character": {"type": "integer", "minimum": 1},
 }
 _SKILL_FIELD_ALIASES = {
@@ -185,7 +192,11 @@ _SKILL_RUNTIME_CONTRACT = compile_tool_contract(
     name=SKILL_TOOL_NAME,
     input_schema={
         **SKILL_TOOL_PARAMETERS,
-        "properties": {**_SKILL_PROPERTIES, **_SKILL_UNADVERTISED_PARAMETERS},
+        "properties": {
+            **_SKILL_PROPERTIES,
+            "offset": {"type": "integer"},
+            **_SKILL_UNADVERTISED_PARAMETERS,
+        },
     },
     require_closed_input=False,
 )
@@ -197,7 +208,7 @@ def _normalize_skill_arguments(arguments: Any) -> Any:
         _SKILL_RUNTIME_CONTRACT,
         arguments,
         field_aliases=_SKILL_FIELD_ALIASES,
-        empty_as_omitted=("name", "file_path", "args"),
+        empty_as_omitted=("name", "file_path", "args", "offset", "limit", "character"),
     )
     if not isinstance(repaired, dict):
         return repaired
@@ -207,16 +218,33 @@ def _normalize_skill_arguments(arguments: Any) -> Any:
             repaired.pop("name")
     path = repaired.get("file_path")
     if isinstance(path, str):
-        repaired["file_path"] = clean_skill_file_path(path)
+        if cleaned := clean_skill_file_path(path):
+            repaired["file_path"] = cleaned
+        else:
+            repaired.pop("file_path")
     offset = repaired.get("offset")
-    if isinstance(offset, str) and (position := _POSITION.fullmatch(offset)) is not None:
-        # A page continues a long line at ``offset="line:character"``.
-        offset = repaired["offset"] = int(position[1])
-        if position[2] is not None and "character" not in repaired:
-            repaired["character"] = int(position[2])
-    if offset == 0 and "character" not in repaired:
-        # Line 0 can only mean the start.
-        del repaired["offset"]
+    if isinstance(offset, str):
+        if not offset.strip() or offset.strip().casefold() in PLACEHOLDER_WORDS:
+            repaired.pop("offset")
+            return repaired
+        if (position := _POSITION.fullmatch(offset)) is None:
+            raise ValueError(
+                f"Invalid offset {json.dumps(offset)}. Use a line number or the continuation "
+                "offset from the preceding page."
+            )
+        offset = int(position[1])
+        if position[2] is not None:
+            character = int(position[2])
+            if "character" in repaired and repaired["character"] != character:
+                raise ValueError(
+                    "offset and character select different starting characters. "
+                    "Use the continuation offset from the preceding page."
+                )
+            repaired["character"] = character
+    if offset is not None:
+        if type(offset) is int and offset == 0 and "character" not in repaired:
+            offset = 1
+        repaired["offset"] = str(optional_int(offset, field_name="offset", minimum=1))
     return repaired
 
 
@@ -245,7 +273,9 @@ def similar_skill_names(name: str, names: Iterable[str]) -> list[str]:
     return [candidate for _, candidate in sorted(scored)[:_SUGGESTION_LIMIT]]
 
 
-def _resolve_skill_address(requested: str, names: Collection[str]) -> tuple[str, str | None] | None:
+def _resolve_skill_address(
+    requested: str, registry: SkillRegistry, names: Collection[str]
+) -> tuple[str, str | None] | None:
     """Resolve a name that differs only in formatting, or a path to a Skill file.
 
     Accepts case and separator differences, invocation marks (``/name``) and
@@ -265,14 +295,28 @@ def _resolve_skill_address(requested: str, names: Collection[str]) -> tuple[str,
         matches = by_key.get(skill_name_key(segment), [])
         return matches[0] if len(matches) == 1 else None
 
-    text = clean_skill_file_path(requested).lstrip(_SKILL_NAME_MARKS)
-    segments = [segment for segment in text.split("/") if segment]
+    text = clean_skill_file_path(requested)
+    if text.startswith("/") and "/" not in text[1:]:
+        matched = exact(text[1:])
+        if matched is not None:
+            return matched, None
+    if PurePosixPath(text).is_absolute() or PureWindowsPath(text).drive:
+        matches = []
+        for name in names:
+            skill = registry.get(name)
+            base = skill.resource_directory or skill.path.parent.as_posix()
+            relative = absolute_package_path(text, base)
+            if relative is not None:
+                matches.append((len(base), name, relative))
+        if matches:
+            _, name, relative = max(matches)
+            return name, relative if relative != "." else None
+        return None
+    segments = [segment for segment in text.lstrip(_SKILL_NAME_MARKS).split("/") if segment]
     for index, segment in enumerate(segments):
         matched = exact(segment)
-        if matched is None:
-            continue
-        rest = "/".join(segments[index + 1 :])
-        return matched, (rest if rest and rest != "SKILL.md" else None)
+        if matched is not None:
+            return matched, "/".join(segments[index + 1 :]) or None
     return None
 
 
@@ -333,14 +377,16 @@ def make_skill_handler(
             skill_registry = await current_registry()
         except ProjectNotFoundError:
             return _missing_project_failure(context.skill_project_id)
-        requested = arguments.get("name")
+        name = arguments.get("name")
         file_path = arguments.get("file_path")
+        requested = name if name is not None else file_path
         notes = [_SKILL_ARGS_NOTE] if arguments.get("args") else []
         try:
             position = ReadPosition(
-                optional_int(arguments.get("offset"), field_name="offset", minimum=1) or 1,
+                int(arguments.get("offset", 1)),
                 optional_int(arguments.get("character"), field_name="character", minimum=1) or 1,
             )
+            limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
         except ValueError as error:
             return tool_failure("invalid_arguments", str(error))
         protect = (
@@ -350,20 +396,16 @@ def make_skill_handler(
             and skill_writer(context).background
             else None
         )
-        if requested is None and file_path is None:
+        if requested is None:
+            if any(key in arguments for key in ("offset", "character", "limit")):
+                return tool_failure(
+                    "invalid_arguments",
+                    "Paging needs a Skill name. Pass name to read instructions, "
+                    "or name and file_path to read a file.",
+                )
             return await run_tool_worker(
                 _skill_catalog_result, skill_registry, context.allowed_skills, protect
             )
-        if requested is None:
-            # A package path such as ``name/references/guide.md`` names its Skill.
-            requested, file_path = file_path, None
-            if not isinstance(requested, str) or not _names_package_file(
-                requested, skill_registry, context.allowed_skills
-            ):
-                return tool_failure(
-                    "invalid_arguments",
-                    "file_path needs the Skill's name: call skill with name and file_path.",
-                )
         if not isinstance(requested, str) or not requested.strip():
             return tool_failure("invalid_arguments", "name must be a non-empty string")
         if file_path is not None and (not isinstance(file_path, str) or not file_path.strip()):
@@ -387,7 +429,7 @@ def make_skill_handler(
             except ProjectNotFoundError:
                 return _missing_project_failure(context.skill_project_id)
             located = _locate_skill(skill_registry, requested, context.allowed_skills)
-        if located is None and resolve_archived is not None:
+        if located is None and name is not None and resolve_archived is not None:
             archived = await run_tool_worker(
                 resolve_archived, identity_agent_id, requested.strip().lstrip(_SKILL_NAME_MARKS)
             )
@@ -419,21 +461,27 @@ def make_skill_handler(
                             date=archived.archived_at[:10],
                         ),
                     )
+        if name is None and (located is None or located[1] is None):
+            return tool_failure(
+                "invalid_arguments",
+                "file_path needs the Skill's name. Call skill with name and file_path.",
+            )
         if located is None:
             return tool_failure(
                 "skill_not_found",
-                _not_found_message(requested, skill_registry, context.allowed_skills),
+                await run_tool_worker(
+                    _not_found_message,
+                    requested,
+                    skill_registry,
+                    context.allowed_skills,
+                    file_path,
+                    position,
+                    limit,
+                    context.can_call("skill_manage"),
+                ),
             )
         skill_name, named_file = located
-        if named_file is not None and file_path is not None and named_file != file_path:
-            return tool_failure(
-                "invalid_arguments",
-                f"name points to file '{named_file}' but file_path is '{file_path}'; "
-                f'call skill with name "{skill_name}" and the one file_path you mean.',
-            )
-        file_path = file_path or named_file
         skill = skill_registry.get(skill_name)
-
         if not _is_skill_allowed(skill_registry, skill_name, context.allowed_skills):
             return tool_failure(
                 "skill_not_found",
@@ -453,6 +501,29 @@ def make_skill_handler(
             if mark is not None:
                 notes.insert(0, SKILL_READ_ONLY_NOTE.format(name=skill_name, mark=mark))
 
+        if name is None:
+            file_path = named_file
+        elif named_file is not None and file_path is not None:
+            try:
+                relative = await run_tool_worker(
+                    package_relative_path,
+                    file_path,
+                    skill_name,
+                    skill.path.parent,
+                    skill.resource_directory,
+                )
+            except OSError as error:
+                return _skill_read_failure(skill_name, file_path, error)
+            if named_file != relative and requested != file_path:
+                return tool_failure(
+                    "invalid_arguments",
+                    f"name points to file '{named_file}' but file_path is '{file_path}'; "
+                    f'call skill with name "{skill_name}" and the one file_path you mean.',
+                )
+            file_path = named_file
+        elif file_path is None and named_file != "SKILL.md":
+            file_path = named_file
+
         if isinstance(file_path, str):
             try:
                 data = await run_tool_worker(
@@ -462,6 +533,7 @@ def make_skill_handler(
                     file_path,
                     position,
                     skill.resource_directory,
+                    limit,
                 )
             except OSError as error:
                 return _skill_read_failure(skill_name, file_path, error)
@@ -482,6 +554,7 @@ def make_skill_handler(
                     skill.path,
                     position,
                     skill.resource_directory,
+                    limit,
                 )
             except OSError as error:
                 return _skill_read_failure(skill_name, "SKILL.md", error)
@@ -491,11 +564,15 @@ def make_skill_handler(
 
         try:
             data = await run_tool_worker(
-                _load_skill_content_with_env,
+                load_skill_content,
                 skill_name,
                 skill.path,
-                environment_requirement_names(skill.requirements),
-                skill.resource_directory,
+                env_keys=environment_requirement_names(skill.requirements),
+                shell=("ssh" if context.ssh_directory else "local")
+                if context.can_call("bash")
+                else None,
+                resource_directory=skill.resource_directory,
+                limit=limit,
             )
         except OSError as error:
             return _skill_read_failure(skill_name, "SKILL.md", error)
@@ -545,6 +622,7 @@ def register_skill_tool(
         SKILL_TOOL_PARAMETERS,
         make_skill_handler(resolve_registry, refresh_skills, resolve_archived, resolve_protection),
         summary="Load a Skill or read its files.",
+        announce_changes=("parameters.offset",),
         argument_normalizer=_normalize_skill_arguments,
         unadvertised_parameters=_SKILL_UNADVERTISED_PARAMETERS,
         family="skills",
@@ -585,7 +663,7 @@ def _skill_detail_blocks(arguments: JsonObject, result: JsonObject | None) -> li
         else "results"
     )
     blocks = [display_text(label, source="result", path=("data", "content"))]
-    if data.get("environment_access"):
+    if data.get("environment_access") and data["environment_access"] != SKILL_SSH_ENVIRONMENT_NOTE:
         blocks.append(
             display_notice(
                 "info",
@@ -654,7 +732,9 @@ def _locate_skill(
     try:
         skill_registry.get(requested)
     except KeyError:
-        return _resolve_skill_address(requested, _addressable_names(skill_registry, allowed_skills))
+        return _resolve_skill_address(
+            requested, skill_registry, _addressable_names(skill_registry, allowed_skills)
+        )
     return requested, None
 
 
@@ -674,24 +754,43 @@ def _archive_reason(archived: ArchivedSkill) -> str:
     return _ARCHIVE_REASONS.get(archived.reason or "", "deleted")
 
 
-def _names_package_file(
-    path: str, skill_registry: SkillRegistry, allowed_skills: Sequence[str] | None
-) -> bool:
-    located = _resolve_skill_address(path, _addressable_names(skill_registry, allowed_skills))
-    return located is not None and located[1] is not None
-
-
 def _not_found_message(
-    requested: str, skill_registry: SkillRegistry, allowed_skills: Sequence[str] | None
+    requested: str,
+    skill_registry: SkillRegistry,
+    allowed_skills: Sequence[str] | None,
+    file_path: str | None,
+    position: ReadPosition,
+    limit: int | None,
+    can_manage: bool,
 ) -> str:
-    names = _addressable_names(skill_registry, allowed_skills)
+    names = sorted(_allowed_skill_names(skill_registry, allowed_skills))
     lead = f"Skill not found: {requested}."
-    suggestions = similar_skill_names(requested, names)
+    address = clean_skill_file_path(requested)
+    if (PurePosixPath(address).is_absolute() and "/" in address[1:]) or PureWindowsPath(
+        address
+    ).drive:
+        return f"{lead} Use the Skill name and a file_path relative to its package."
+    address = address.lstrip(_SKILL_NAME_MARKS)
+    for prefix in (".agents/skills/", "skills/"):
+        if address.startswith(prefix):
+            address = address.removeprefix(prefix)
+            break
+    subject, _, named_file = address.partition("/")
+    if named_file:
+        if file_path and file_path not in (requested, named_file):
+            return f"{lead} Pass the Skill name and the one file_path you mean."
+        if file_path or named_file != "SKILL.md":
+            file_path = named_file
+    suggestions = similar_skill_names(subject, names)
     if len(suggestions) == 1:
-        return f'{lead} Did you mean "{suggestions[0]}"? Load it with name "{suggestions[0]}".'
+        name = suggestions[0]
+        call = skill_read_call(name, file_path, position_argument(position), limit)
+        return f'{lead} Did you mean "{name}"? Use {call}.'
     if suggestions:
         quoted = ", ".join(f'"{name}"' for name in suggestions)
         return f"{lead} Did you mean one of: {quoted}?"
+    if can_manage:
+        lead += " skill loads existing Skills. skill_manage creates new ones."
     if not names:
         return f"{lead} No Skills are available to you."
     if len(names) <= _LISTED_NAME_LIMIT:

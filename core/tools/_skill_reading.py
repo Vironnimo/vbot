@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
-from difflib import get_close_matches
-from pathlib import Path, PurePosixPath
+from collections.abc import Callable, Sequence
+from difflib import SequenceMatcher
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Literal
 
 from core.skills import resolve_package_resource
 from core.skills.skill_validator import split_skill_document
@@ -14,14 +15,14 @@ from core.skills.skills import (
     format_skill_activation_context,
     scan_skill_resources,
 )
-from core.tools._read_text import ReadPosition, render_text_window
+from core.tools._read_text import DEFAULT_LINE_LIMIT, ReadPosition, render_text_window
 from core.tools.shell import format_shell_env_usage
 from core.tools.tools import (
     JsonObject,
     tool_failure,
     tool_success,
 )
-from core.utils.file_status import is_file_strict
+from core.utils.file_status import is_dir_strict, is_file_strict
 
 # Marks a Skill in a background Run's list that the Run cannot change.
 SKILL_READ_ONLY_MARKS = {
@@ -56,6 +57,7 @@ _ARCHIVE_REASONS = {
 SKILL_TOOL_NAME = "skill"
 SKILL_TOOL_DESCRIPTION = "List available Skills, load one Skill, or read one file from it."
 SKILL_STATUS_LOADED = "loaded"
+SKILL_SSH_ENVIRONMENT_NOTE = "SSH commands use the remote account's environment."
 SKILL_STATUS_ALREADY_ACTIVE = "already_active"
 SKILL_STATUS_FILE_LOADED = "file_loaded"
 SKILL_STATUS_CONTINUED = "continued"
@@ -101,6 +103,8 @@ def load_skill_content(
     *,
     env_keys: Sequence[str] = (),
     resource_directory: str | None = None,
+    limit: int | None = None,
+    shell: Literal["local", "ssh"] | None = "local",
 ) -> JsonObject:
     """Load the instruction body and activation metadata for one Skill file.
 
@@ -111,13 +115,17 @@ def load_skill_content(
     """
     skill_directory = skill_file.resolve().parent
     directory = resource_directory or skill_directory.as_posix()
-    body, partial = _skill_instructions_window(skill_name, skill_file, ReadPosition(1), directory)
+    body, partial = _skill_instructions_window(
+        skill_name, skill_file, ReadPosition(1), directory, limit
+    )
     if partial:
         body = f"{SKILL_PARTIAL_INSTRUCTIONS_NOTE}\n\n{body}"
     resources = scan_skill_resources(skill_directory)
     presented_resources = [_present_resource_path(resource, directory) for resource in resources]
     environment_access = ""
-    if env_keys:
+    if env_keys and shell == "ssh":
+        environment_access = SKILL_SSH_ENVIRONMENT_NOTE
+    elif env_keys and shell == "local":
         environment_access = format_shell_env_usage(
             env_keys,
             intro=(
@@ -148,27 +156,26 @@ def load_skill_content(
     return result
 
 
-def _load_skill_content_with_env(
+def load_skill_instructions_page(
     skill_name: str,
     skill_file: Path,
-    env_keys: Sequence[str],
+    position: ReadPosition,
     resource_directory: str | None = None,
-) -> JsonObject:
-    return load_skill_content(
-        skill_name, skill_file, env_keys=env_keys, resource_directory=resource_directory
-    )
-
-
-def load_skill_instructions_page(
-    skill_name: str, skill_file: Path, position: ReadPosition, resource_directory: str | None = None
+    limit: int | None = None,
 ) -> str:
     """Return the page of a Skill's instructions that starts at *position*."""
-    page, _ = _skill_instructions_window(skill_name, skill_file, position, resource_directory)
+    page, _ = _skill_instructions_window(
+        skill_name, skill_file, position, resource_directory, limit
+    )
     return page
 
 
 def _skill_instructions_window(
-    skill_name: str, skill_file: Path, position: ReadPosition, resource_directory: str | None
+    skill_name: str,
+    skill_file: Path,
+    position: ReadPosition,
+    resource_directory: str | None,
+    limit: int | None,
 ) -> tuple[str, bool]:
     """Page the instruction body exactly as activation presents it.
 
@@ -180,20 +187,36 @@ def _skill_instructions_window(
     return render_text_window(
         body,
         position.line,
-        None,
+        limit,
         number=False,
+        max_page_lines=DEFAULT_LINE_LIMIT,
         start_character=position.character,
-        continuation=_continuation_call(skill_name),
+        continuation=_continuation_call(skill_name, None, limit),
     )
 
 
-def _continuation_call(skill_name: str, file_path: str | None = None) -> str:
-    """Name the ``skill`` call that continues a page; ``{offset}`` stays a placeholder."""
-    fields = [f"name={json.dumps(skill_name, ensure_ascii=False)}"]
-    if file_path is not None:
-        fields.append(f"file_path={json.dumps(file_path, ensure_ascii=False)}")
-    fields.append("offset={offset}")
-    return f"Continue with {SKILL_TOOL_NAME}({', '.join(fields)})."
+def skill_read_call(
+    name: str, file_path: str | None = None, offset: str | None = None, limit: int | None = None
+) -> str:
+    fields = {"name": name, "file_path": file_path, "offset": offset, "limit": limit}
+    arguments = ", ".join(
+        f"{key}={json.dumps(value, ensure_ascii=False)}"
+        for key, value in fields.items()
+        if value is not None
+    )
+    return f"skill({arguments})"
+
+
+def _continuation_call(
+    name: str, file_path: str | None, limit: int | None
+) -> Callable[[int | str], str]:
+    return lambda offset: f"Continue with {skill_read_call(name, file_path, str(offset), limit)}."
+
+
+def position_argument(position: ReadPosition) -> str | None:
+    if position.character != 1:
+        return f"{position.line}:{position.character}"
+    return str(position.line) if position.line != 1 else None
 
 
 def load_skill_file(
@@ -202,6 +225,7 @@ def load_skill_file(
     file_path: str,
     position: ReadPosition | None = None,
     resource_directory: str | None = None,
+    limit: int | None = None,
 ) -> JsonObject:
     """Read one page of a UTF-8 package file by skill-relative path.
 
@@ -209,18 +233,26 @@ def load_skill_file(
     at *position* (default: the first line), ended by the ``skill`` call that
     continues it.
     """
-    file_path = file_path.replace("\\", "/")
-    if resource_directory and file_path.startswith(resource_directory + "/"):
-        file_path = file_path[len(resource_directory) + 1 :]
-    file_path = _package_relative_path(file_path, skill_name, skill_file.parent)
-    normalized = file_path.replace("\\", "/")
+    normalized = package_relative_path(file_path, skill_name, skill_file.parent, resource_directory)
+    start = position or ReadPosition(1)
     skill_directory = skill_file.resolve().parent
     try:
-        candidate = resolve_package_resource(skill_directory, normalized)
+        candidate = resolve_package_resource(skill_directory, normalized.removesuffix("/"))
     except ValueError as error:
         raise ValueError(_invalid_file_message(skill_name, file_path)) from error
     if not is_file_strict(candidate):
-        raise ValueError(_missing_file_message(skill_name, skill_directory, normalized))
+        if not is_dir_strict(candidate):
+            raise ValueError(
+                _missing_file_message(skill_name, skill_directory, normalized, start, limit)
+            )
+
+        files = [
+            path
+            for path in scan_skill_resources(skill_directory)
+            if path.startswith(normalized.rstrip("/") + "/")
+        ]
+        detail = _file_choices(files) if files else "This directory contains no Skill resources."
+        raise ValueError(f"Skill '{skill_name}' path '{normalized}' is a directory. {detail}")
     try:
         content = candidate.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
@@ -233,14 +265,14 @@ def load_skill_file(
             f"'{displayed}' as directed by the Skill; "
             "for a text file, save it as UTF-8 before reading it again."
         ) from error
-    start = position or ReadPosition(1)
     page, _ = render_text_window(
         content,
         start.line,
-        None,
+        limit,
         number=False,
+        max_page_lines=DEFAULT_LINE_LIMIT,
         start_character=start.character,
-        continuation=_continuation_call(skill_name, normalized),
+        continuation=_continuation_call(skill_name, normalized, limit),
     )
     return {"name": skill_name, "file_path": normalized, "content": page}
 
@@ -308,20 +340,30 @@ def _already_active_result(skill_name: str, notes: list[str]) -> JsonObject:
     return tool_success(data)
 
 
-def _package_relative_path(file_path: str, skill_name: str, skill_directory: Path) -> str:
-    """Map an absolute path inside the package, or a ``name/...`` path, to its relative path."""
-    directory = skill_directory.resolve()
-    if PurePosixPath(file_path).is_absolute() or re.match(r"^[A-Za-z]:/", file_path):
-        try:
-            return Path(file_path).resolve().relative_to(directory).as_posix()
-        except OSError, ValueError:
-            return file_path
+def absolute_package_path(path: str, directory: str) -> str | None:
+    """Relativize an absolute path using the package host's path conventions."""
+    path_type = PureWindowsPath if PureWindowsPath(directory).drive else PurePosixPath
+    candidate = path_type(path)
+    root = path_type(directory)
+    if candidate.is_absolute() and candidate.is_relative_to(root):
+        return candidate.relative_to(root).as_posix()
+    return None
+
+
+def package_relative_path(
+    file_path: str, skill_name: str, skill_directory: Path, resource_directory: str | None = None
+) -> str:
+    file_path = file_path.replace("\\", "/")
+    directory = skill_directory
+    base = resource_directory or directory.as_posix()
+    if (relative := absolute_package_path(file_path, base)) is not None:
+        return relative
     first, _, rest = file_path.partition("/")
     if (
         rest
         and skill_name_key(first) == skill_name_key(skill_name)
-        and not (directory / file_path).is_file()
-        and (directory / rest).is_file()
+        and not is_file_strict(directory / file_path)
+        and is_file_strict(directory / rest)
     ):
         return rest
     return file_path
@@ -348,25 +390,51 @@ def _invalid_file_message(skill_name: str, file_path: str) -> str:
     )
 
 
-def _missing_file_message(skill_name: str, directory: Path, file_path: str) -> str:
+def _file_choices(files: Sequence[str]) -> str:
+    more = " See this Skill's resource list for more." if len(files) > 8 else ""
+    return f"Available files: {', '.join(files[:8])}. Use one as file_path with this name.{more}"
+
+
+def _missing_file_message(
+    skill_name: str, directory: Path, file_path: str, position: ReadPosition, limit: int | None
+) -> str:
     lead = f"Skill '{skill_name}' file not found: {file_path}."
     candidates = scan_skill_resources(directory)
     if is_file_strict(directory / "SKILL.md"):
         candidates.insert(0, "SKILL.md")
-    suggestions = get_close_matches(file_path, candidates, n=3, cutoff=0.6)
-    if len(suggestions) == 1:
+    requested = PurePosixPath(file_path)
+    if candidates == ["SKILL.md"] and (
+        requested.parent != PurePosixPath(".")
+        or SequenceMatcher(None, requested.name.casefold(), "skill.md").ratio() < 0.8
+    ):
         return (
-            f"{lead} Did you mean '{suggestions[0]}'? Read it with "
-            f"skill(name={json.dumps(skill_name)}, file_path={json.dumps(suggestions[0])})."
+            f"{lead} This Skill has no files besides SKILL.md. "
+            "Use its instructions where they cover the task."
         )
+    # Compare the distinctive filename, not the shared directory or extension.
+    scored = []
+    for candidate in candidates:
+        path = PurePosixPath(candidate)
+        similarity = SequenceMatcher(None, requested.stem.casefold(), path.stem.casefold()).ratio()
+        if similarity >= 0.8:
+            scored.append(
+                (
+                    -similarity,
+                    path.name != requested.name,
+                    path.parent != requested.parent,
+                    candidate,
+                )
+            )
+    suggestions = [entry[-1] for entry in sorted(scored)[:3]]
+    if len(suggestions) == 1:
+        call = skill_read_call(skill_name, suggestions[0], position_argument(position), limit)
+        return f"{lead} Did you mean '{suggestions[0]}'? Read it with {call}."
     if suggestions:
         return (
             f"{lead} Similar files: {', '.join(suggestions)}. Use one as file_path with this name."
         )
     if candidates:
-        shown = ", ".join(candidates[:8])
-        more = " See this Skill's resource list for more." if len(candidates) > 8 else ""
-        return f"{lead} Available files: {shown}. Use one as file_path with this name.{more}"
+        return f"{lead} {_file_choices(candidates)}"
     return (
         f"{lead} No readable files were found in this package. "
         "Restore the Skill's files before retrying."

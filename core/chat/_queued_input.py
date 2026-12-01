@@ -21,8 +21,7 @@ from core.chat._run_state import (
     subagent_input_reply_target,
     switches_subagent_reply_to_user,
 )
-from core.chat._skill_activation import _activate_triggered_skills
-from core.chat._workers import _CHAT_TRANSFORM_WORKERS
+from core.chat._skill_activation import activate_input_skills
 from core.chat.content_blocks import ContentBlock, masked_content
 from core.chat.errors import ChatError
 from core.chat.events import _visible_message_payload
@@ -45,6 +44,7 @@ if TYPE_CHECKING:
     from core.chat.chat import ChatLoop
     from core.computers.ssh import SshDirectory
     from core.sessions import TemporarySessionBinding
+    from core.tools import ToolRegistry
 
 
 _LOGGER = get_logger("chat")
@@ -213,7 +213,10 @@ async def persist_steering_input(
 
 
 async def rebuild_after_steering(
-    context: _RunExecutionContext, target: _ModelTarget, requests: RequestBuilder
+    context: _RunExecutionContext,
+    target: _ModelTarget,
+    requests: RequestBuilder,
+    tools: ToolRegistry,
 ) -> None:
     """Resolve newly supplied media and Skills, keeping the live Run request state."""
     session = context.session
@@ -230,13 +233,7 @@ async def rebuild_after_steering(
                 and isinstance(message.content, str)
                 and (message.sender is None or message.sender.kind != "session")
             ):
-                await _CHAT_TRANSFORM_WORKERS.run(
-                    _activate_triggered_skills,
-                    context.agent,
-                    session,
-                    message.content,
-                    context.skill_registry,
-                )
+                await activate_input_skills(context, message.content, tools)
     finally:
         await session.flush_deferred_notes_async()
     await context.session_snapshot.refresh(session)

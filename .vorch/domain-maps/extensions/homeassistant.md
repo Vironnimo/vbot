@@ -8,7 +8,7 @@ Lives in the install tree at `resources/extensions/homeassistant/` (`extension.p
 
 The four tools are **always registered** regardless of configuration. A shared readiness predicate keeps them out of the prompt, the provider definitions, and every tool picker until `HASS_TOKEN` resolves to a non-empty string; the Extensions tab then shows the extension as loaded and `ready_state="waiting"` until it does.
 
-The bundled `home-assistant` Skill under `resources/skills/home-assistant/` is the separate deep-configuration surface. It requires the same `HASS_TOKEN`, which activation grants to Bash, and teaches the bundled WebSocket script for Lovelace dashboard export, validation, race-safe backup/apply, creation with rollback, and allowlisted read-only registry inspection. It assumes the Extension connection already exists and never teaches or mutates setup. Keep ordinary entity/state/service work in the four Extension Tools; do not widen the script to bypass their validation or blocked-domain policy.
+The bundled `home-assistant` Skill under `resources/skills/home-assistant/` is the separate deep-configuration surface. It requires the same `HASS_TOKEN`, which activation grants to the server shell, and teaches the bundled WebSocket script for Lovelace dashboard export, validation, race-safe backup/apply, creation with rollback, and allowlisted read-only registry inspection. In an SSH Session or without a shell the Agent uses the available Extension Tools and reports which steps require the server shell. It assumes the Extension connection already exists and never teaches or mutates setup. Keep ordinary entity/state/service work in the four Extension Tools; do not widen the script to bypass their validation or blocked-domain policy.
 
 Connection diagnostics and Tool guidance name the live WebUI path: Settings -> Integrations -> Extensions.
 
@@ -53,6 +53,7 @@ Results are compact text: `count` or `service`/`changed` fields plus a `content`
 
 | Text | Reason |
 | --- | --- |
+| `The bundled script runs in a shell on the vBot server.` / `In an SSH Session or a Session without a shell ...` / `In the server shell, include HASS_TOKEN ...` | The bundled script and its credential grant live on the server. In a Session with a remote or unavailable shell, the Agent can use its available Home Assistant Tools and identify any unfinished script steps. |
 | `brightness=<returned value> (~<percentage>%)` for a `brightness_pct` request | F4: service inputs and state attributes use different names. Three successful brightness calls on 2026-10-18/19 returned only `on`, after which Agents confirmed the requested percentage without returned brightness evidence. |
 | `brightness not reported` | F4: a missing or null state attribute cannot confirm the requested brightness; name the missing evidence instead of silently omitting it. |
 | `Home Assistant accepted ... but the requested outcome is not confirmed ...` / `Check with ... before reporting success or repeating the service.` | F4: an accepted service whose target remains unavailable is not evidence that the device reached the requested state. Keeps acceptance separate from outcome and avoids blind mutation retries; an unchanged known state such as off needs no warning. |

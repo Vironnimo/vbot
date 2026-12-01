@@ -78,7 +78,11 @@ def test_triggered_env_skill_carries_bash_usage_guidance(tmp_path: Path) -> None
     harness = ToolDispatchHarness(tmp_path, ToolRegistry(), allowed_skills=["provider-probe"])
 
     _activate_triggered_skills(
-        harness.agent, harness.session, "$provider-probe run a probe", _env_skill_registry(tmp_path)
+        harness.agent,
+        harness.session,
+        "$provider-probe run a probe",
+        _env_skill_registry(tmp_path),
+        "local",
     )
 
     content = harness.session.activated_skill_contents()["provider-probe"]

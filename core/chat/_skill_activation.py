@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
+from core.chat._tool_context import _dispatch_allowed_tools
+from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.sessions import ChatSession
 from core.skills.requirements import SkillRequirements, environment_requirement_names
 from core.skills.skill_validator import SKILL_SLASH_TRIGGER_PATTERN, triggered_skill_names
@@ -11,7 +13,9 @@ from core.tools.skill import load_skill_content
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.chat._run_state import _RunExecutionContext
     from core.skills.skills import SkillRegistry
+    from core.tools.tools import ToolRegistry
 
 
 _LOGGER = get_logger("chat")
@@ -34,14 +38,41 @@ def _active_skill_env_keys(
     return tuple(dict.fromkeys(names))
 
 
+async def activate_input_skills(
+    context: _RunExecutionContext, content: str, tools: ToolRegistry
+) -> None:
+    if not triggered_skill_names(content):
+        return
+    state = context.request_state
+    allowed = _dispatch_allowed_tools(
+        context.agent,
+        tools,
+        context.request.tool_restriction,
+        base_allowed_tools=state.allowed_tool_names if state is not None else None,
+    )
+    denial = context.request.tool_denial_resolver
+    shell: Literal["local", "ssh"] | None = None
+    if (allowed is None or "bash" in allowed or "*" in allowed) and (
+        denial is None or denial("bash") is None
+    ):
+        shell = "ssh" if context.ssh_directory is not None else "local"
+    await _CHAT_TRANSFORM_WORKERS.run(
+        _activate_triggered_skills,
+        context.agent,
+        context.session,
+        content,
+        context.skill_registry,
+        shell,
+    )
+
+
 def _activate_triggered_skills(
     agent: Any,
     session: ChatSession,
     content: str,
     skill_registry: SkillRegistry,
+    shell: Literal["local", "ssh"] | None,
 ) -> None:
-    if not triggered_skill_names(content):
-        return
 
     allowed_skills = getattr(agent, "allowed_skills", None)
     if allowed_skills is None:
@@ -95,6 +126,7 @@ def _activate_triggered_skills(
                 skill.name,
                 skill.path,
                 resource_directory=getattr(skill, "resource_directory", None),
+                shell=shell,
                 env_keys=environment_requirement_names(
                     getattr(skill, "requirements", SkillRequirements())
                 ),

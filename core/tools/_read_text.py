@@ -17,7 +17,7 @@ import json
 import re
 from bisect import bisect_right
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import IO, Any, Protocol, override
 
@@ -43,9 +43,11 @@ _LINE_COUNT_MAX_BYTES = 256 * 1024 * 1024
 _COUNT_CHUNK_BYTES = 1024 * 1024
 # A matching line longer than this is cut, with the offset that continues it.
 _MATCH_LINE_CHARACTERS = 2000
-# How a cut-off window names its next call; ``{offset}`` becomes the offset to
-# send, such as ``813`` or ``"813:5"``.
-READ_CONTINUATION = "Use offset={offset} to continue."
+
+
+def read_continuation(offset: int | str) -> str:
+    shown = json.dumps(offset)
+    return f"Use offset={shown} to continue."
 
 
 @dataclass(frozen=True)
@@ -283,7 +285,7 @@ def _build_read_hint(
     *,
     byte_limited: bool,
     continuation_offset: str | None = None,
-    continuation: str = READ_CONTINUATION,
+    continuation: Callable[[int | str], str] = read_continuation,
 ) -> str:
     message = f"[Showing lines {shown_start}-{shown_end}"
     if total_lines is not None:
@@ -292,9 +294,9 @@ def _build_read_hint(
     if byte_limited:
         message += " Output truncated at 50 KB."
     if continuation_offset is not None:
-        message += " " + continuation.replace("{offset}", f'"{continuation_offset}"')
+        message += " " + continuation(continuation_offset)
     elif total_lines is None or shown_end < total_lines:
-        message += " " + continuation.replace("{offset}", str(shown_end + 1))
+        message += " " + continuation(shown_end + 1)
     return message + "]"
 
 
@@ -421,8 +423,9 @@ def render_text_window(
     limit: int | None,
     *,
     number: bool,
+    max_page_lines: int | None = None,
     start_character: int = 1,
-    continuation: str = READ_CONTINUATION,
+    continuation: Callable[[int | str], str] = read_continuation,
 ) -> tuple[str, bool]:
     """Render like ``render_text`` and say whether the window stopped before the end.
 
@@ -434,6 +437,7 @@ def render_text_window(
         start_line,
         limit,
         number=number,
+        max_page_lines=max_page_lines,
         start_character=start_character,
         continuation=continuation,
     )
@@ -446,12 +450,15 @@ def render_text_page(
     limit: int | None,
     *,
     number: bool,
+    max_page_lines: int | None = None,
     start_character: int = 1,
-    continuation: str = READ_CONTINUATION,
+    continuation: Callable[[int | str], str] = read_continuation,
     max_bytes: int = MAX_FILE_BYTES,
 ) -> ReadPage:
     """Render a bounded text page, keeping the continuation as data."""
     max_lines = limit or DEFAULT_LINE_LIMIT
+    if max_page_lines is not None:
+        max_lines = min(max_lines, max_page_lines)
     all_lines = split_text_lines(text, keepends=True)
     total_lines = len(all_lines)
 
@@ -477,6 +484,7 @@ def render_text_page(
             count,
             number=number,
             continuation=continuation,
+            max_page_lines=max_page_lines,
             max_bytes=max_bytes - len(note.encode("utf-8")),
         )
         return page.prefixed(note)
@@ -519,7 +527,7 @@ def finalize_limited_text(
     total_lines: int | None,
     byte_limited: bool,
     number: bool,
-    continuation: str = READ_CONTINUATION,
+    continuation: Callable[[int | str], str] = read_continuation,
     max_bytes: int = MAX_FILE_BYTES,
 ) -> tuple[ReadPage, int]:
     """Fit rendered lines, append a continuation hint, and return the last line shown."""
