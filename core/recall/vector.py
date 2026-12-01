@@ -51,12 +51,8 @@ from core.recall.recall import (
 # Agent-facing query guidance for session_search when this backend is active.
 # Static: it describes the capability, not the current availability — actual
 # availability is surfaced per-call in the error result.
-_SEMANTIC_SEARCH_GUIDANCE = (
-    "Short topic description to find by meaning. Bare keywords anchor poorly and exact "
-    "occurrences may be missed. Matches are ranked by semantic "
-    "relevance."
-)
-_SEMANTIC_TOOL_SUMMARY = "Find past conversations about a topic, ranked by similarity in meaning."
+_SEMANTIC_SEARCH_GUIDANCE = "Describe the topic in a short phrase. Exact occurrences can be missed."
+_SEMANTIC_TOOL_SUMMARY = "Find past conversations about a topic, closest in meaning first."
 # Agent-facing: the search answered before every eligible Passage had a vector.
 SEMANTIC_PARTIAL_REASON = (
     "Semantic search has not finished indexing the eligible Sessions and continues in the "

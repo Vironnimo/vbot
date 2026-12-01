@@ -930,7 +930,7 @@ The result contains only Models with at least one usable Connection (including e
 
 ### Recall
 
-Recall searches canonical persisted Session history; it does not replace curated `MEMORY.md`. Available first-party backends are `canonical_scan` for direct chronological scanning, `sqlite_fts` for indexed substring and relevance search, `vector` for semantic Passage search through the configured `text_embedding` Model, and `hybrid` for fused lexical and semantic results. SQLite indexes under `<data-dir>/recall/` are derived and disposable; incompatible schemas or embedding spaces rebuild rather than migrate.
+Recall searches saved Session conversations. The default backend, `sqlite_fts`, finds keywords and ranks matching Messages by relevance. Choose `vector` to search by meaning with the configured `text_embedding` Model, or `hybrid` to combine keyword and semantic search. The vector and hybrid backends share a disposable Passage index under `<data-dir>/recall/`. Curated Memory is stored separately.
 
 The `session_search` Tool exposes Recall to Agents. For complete transcripts, including the current Session's Messages before a Compaction checkpoint, the bundled `vbot-docs` Skill teaches read-only queries through the shell Tool.
 

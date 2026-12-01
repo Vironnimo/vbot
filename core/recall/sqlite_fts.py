@@ -29,10 +29,9 @@ class SqliteFtsRecallBackend(CanonicalSessionRecallBackend):
     @override
     def search_capabilities() -> RecallSearchCapabilities:
         query_description = (
-            "Distinctive words to find, ignoring case. Every "
-            "whitespace-separated term must occur. One- or "
-            "two-character terms require whole-token matching for the query; otherwise terms "
-            "also match inside words. Matches are ranked by text relevance."
+            "Distinctive terms from the same Message, ignoring case and order. "
+            "Each must occur. One- or two-character terms match whole words; "
+            "longer terms also match inside words."
         )
         return RecallSearchCapabilities(
             result_type="message",

@@ -92,7 +92,7 @@ def test_search_availability_uses_lifecycle_markers_without_coverage_scans(
         sessions.close()
 
 
-def test_search_without_trigram_support_uses_the_standard_index(
+def test_search_without_trigram_support_keeps_word_and_substring_semantics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from core.sessions import _store_fts as store_module
@@ -101,15 +101,20 @@ def test_search_without_trigram_support_uses_the_standard_index(
     monkeypatch.setattr(store_module, "FTS_SQL", store_module.FTS_SQL_FALLBACK)
     sessions = ChatSessionManager(tmp_path)
     try:
-        message = ChatMessage.user("standard index needle")
+        message = ChatMessage.user("AI standard index needle")
         sessions.create("agent", session_id="no-trigram").append(message)
 
         result = sessions.search_messages(
-            "needle", project_id=None, agent_id="agent", roles=("user", "assistant")
+            "needl", project_id=None, agent_id="agent", roles=("user", "assistant")
+        )
+        short = sessions.search_messages(
+            "AI", project_id=None, agent_id="agent", roles=("user", "assistant")
         )
 
         assert [hit.message_id for hit in result.hits] == [message.id]
-        assert result.method == "fts"
+        assert result.method == "scan" and result.fallback_reason == "fts_unavailable"
+        assert short.method == "fts"
+        assert [hit.message_id for hit in short.hits] == [message.id]
         assert sessions.fts_health().state == "healthy"
     finally:
         sessions.close()
@@ -377,15 +382,32 @@ def test_fts_and_canonical_search_apply_explicit_result_bounds(tmp_path: Path) -
         sessions.close()
 
 
-def test_short_fts_terms_match_tokens_without_substring_scanning(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("query", "mode", "expected"),
+    [
+        ("DB", "all_terms", {"mixed", "short"}),
+        ("DB migration", "all_terms", {"mixed"}),
+        ("DB migration", "any_term", {"mixed", "short", "long"}),
+        ("db STRASS", "all_terms", {"short"}),
+    ],
+)
+def test_short_fts_terms_keep_their_own_word_boundaries(
+    tmp_path: Path, query: str, mode: str, expected: set[str]
+) -> None:
     sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("agent", session_id="short-terms")
-    exact = ChatMessage.user("AI project")
-    substring_only = ChatMessage.user("main project")
-    session.append_many([exact, substring_only])
     try:
-        hits = sessions.search_messages("ai", project_id=None, agent_id="agent").hits
-        assert [hit.message_id for hit in hits] == [exact.id]
+        for owner, text in (
+            ("mixed", "DB migrations"),
+            ("short", "DB Straße"),
+            ("long", "ADB premigrations"),
+            ("other", "ADB"),
+        ):
+            sessions.create("agent", session_id=owner).append(ChatMessage.user(text))
+        result = sessions.search_messages(
+            query, match_mode=mode, roles=("user", "assistant"), project_id=None, agent_id="agent"
+        )
+        assert result.method == "fts"
+        assert {hit.address.session_id for hit in result.hits} == expected
     finally:
         sessions.close()
 
@@ -504,7 +526,7 @@ def test_session_delete_and_history_edit_remove_exactly_their_indexed_rows(
     seeded: dict[str, list[ChatMessage]] = {}
     for session_id in ("kept", "removed"):
         messages = [
-            ChatMessage.user(f"alpha needle question {session_id}"),
+            ChatMessage.user(f"Straße alpha needle question {session_id}"),
             ChatMessage.assistant(model="model", content=f"alpha needle answer {session_id}"),
             ChatMessage.tool(
                 tool_call_id=f"call-{session_id}",
@@ -523,6 +545,16 @@ def test_session_delete_and_history_edit_remove_exactly_their_indexed_rows(
 
     try:
         with sqlite3.connect(tmp_path / "sessions.db") as connection:
+            # A downgraded writer rebuilds the old indexes and never calls
+            # their newer override cleanup. Removing canonical text must
+            # still erase its folded copy in the same transaction.
+            connection.execute("PRAGMA foreign_keys=ON")
+            [(key,)] = connection.execute("SELECT entry_key FROM entries_fts_folded").fetchall()
+            connection.execute("SAVEPOINT legacy_delete")
+            connection.execute("DELETE FROM entry_text WHERE entry_key=?", (key,))
+            assert not connection.execute("SELECT entry_key FROM entries_fts_folded").fetchall()
+            connection.execute("ROLLBACK TO legacy_delete")
+            connection.execute("RELEASE legacy_delete")
             # rank=1 compares every indexed row with its external content.
             connection.execute(
                 "INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)"
@@ -829,13 +861,14 @@ def test_time_filters_compare_exact_instants_across_timestamp_encodings(
         sessions.close()
 
 
-def test_fts_query_keeps_unicode_tokenizer_spelling(tmp_path: Path) -> None:
+@pytest.mark.parametrize("query", ["Straße", "STRASSE"])
+def test_fts_query_folds_index_and_query_together(tmp_path: Path, query: str) -> None:
     sessions = ChatSessionManager(tmp_path)
     message = ChatMessage.user("Die Stra\u00dfe ist lang")
     sessions.create("agent", session_id="unicode").append(message)
     try:
         hits = sessions.search_messages(
-            "Stra\u00dfe", project_id=None, agent_id="agent", session_id="unicode", roles=("user",)
+            query, project_id=None, agent_id="agent", session_id="unicode", roles=("user",)
         ).hits
         assert [hit.message_id for hit in hits] == [message.id]
     finally:

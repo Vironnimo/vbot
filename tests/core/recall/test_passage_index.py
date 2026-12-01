@@ -924,9 +924,11 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         ("\u2003alpha\u00a0beta\t", "phrase", {"phrase"}),
         ("first word second", "phrase", {"lines"}),
         ("ab cd", "phrase", {"short-lines"}),
-        ("Straße\u2003lang", "all_terms", {"unicode"}),
+        ("STRASSE\u2003lang", "all_terms", {"unicode"}),
+        ("AI migration", "all_terms", {"short"}),
+        ("AI migration", "any_term", {"short", "substring", "unicode"}),
         ('"hello"', "all_terms", {"quoted"}),
-        ("ai", "all_terms", {"short"}),
+        ("ai", "all_terms", {"short", "unicode"}),
     ],
     ids=[
         "phrase",
@@ -937,6 +939,8 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         "phrase-through-line-break",
         "short-phrase-through-line-break",
         "unicode-terms",
+        "mixed-all",
+        "mixed-any",
         "quoted-term",
         "short-token",
     ],
@@ -953,9 +957,10 @@ async def test_literal_search_honours_the_match_mode(
         ("lines", "first word\n\tsecond"),
         ("short-lines", "ab\ncd"),
         ("term", "gamma"),
-        ("unicode", "Die Straße ist lang"),
+        ("unicode", "AI: Die Straße ist lang"),
         ("quoted", 'Say "hello" now'),
-        ("short", "AI first"),
+        ("short", "AI migrations first"),
+        ("substring", "said premigrations"),
     ):
         sessions.create("coder", session_id=session_id).append(
             ChatMessage.user(text, timestamp=timestamp(1))
@@ -964,6 +969,32 @@ async def test_literal_search_honours_the_match_mode(
     page = await recall.search_page(request(query, match_mode=match_mode))
 
     assert {hit.session_id for hit in page.hits} == expected
+
+
+async def test_literal_index_upgrade_keeps_existing_vectors(tmp_path: Path) -> None:
+    index = PassageIndex(tmp_path)
+    await index.use_space(HEADER)
+    await _apply(index, _change("one", [_passage("Straße")]))
+    await index.store_vectors(HEADER, {text_hash("Straße"): VECTORS["alpha"]})
+    path = index.path
+    index.close()
+    with closing(connect_store(path)) as connection, connection:
+        connection.execute("DROP VIEW passages_fts_source")
+        connection.execute("DROP TRIGGER passages_fts_insert")
+        connection.execute("DROP TRIGGER passages_fts_delete")
+        connection.execute("DROP INDEX passages_needing_fts_text")
+        connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
+    reopened = PassageIndex(tmp_path)
+    try:
+        query = request("STRASSE")
+        literal = passage_index_module.literal_query(query)
+        assert literal is not None
+        rows, _ = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        assert [(item.text, session) for item, session, _ in rows] == [("Straße", "one")]
+        assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", "Straße")]
+        assert await reopened.pending_texts(limit=1) == []
+    finally:
+        reopened.close()
 
 
 async def test_literal_time_filters_include_the_bounds_as_instants(

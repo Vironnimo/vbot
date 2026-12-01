@@ -59,7 +59,7 @@ from core.recall.passages import (
 )
 from core.recall.recall import RecallSearchRequest
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
-from core.sessions.search_content import LiteralSearchQuery
+from core.sessions.search_content import LiteralSearchQuery, folded_index_override
 from core.utils.timestamps import format_canonical_timestamp, parse_canonical_timestamp
 
 INDEX_DIR_NAME = "recall"
@@ -155,26 +155,28 @@ END;
 _FTS_TABLES = {
     _TRIGRAM_TABLE: (
         f"CREATE VIRTUAL TABLE {_TRIGRAM_TABLE} USING fts5("
-        "text, content='passages', content_rowid='passage_ref', tokenize='trigram')"
+        "text, content='passages_fts_source', content_rowid='passage_ref', tokenize='trigram')"
     ),
     _TOKEN_TABLE: (
         f"CREATE VIRTUAL TABLE {_TOKEN_TABLE} USING fts5("
-        "text, content='passages', content_rowid='passage_ref')"
+        "text, content='passages_fts_source', content_rowid='passage_ref')"
     ),
 }
 _FTS_TRIGGERS = {
     "passages_fts_insert": f"""
         CREATE TRIGGER passages_fts_insert AFTER INSERT ON passages BEGIN
-          INSERT INTO {_TRIGRAM_TABLE}(rowid, text) VALUES (new.passage_ref, new.text);
-          INSERT INTO {_TOKEN_TABLE}(rowid, text) VALUES (new.passage_ref, new.text);
+          INSERT INTO {_TRIGRAM_TABLE}(rowid, text)
+            VALUES (new.passage_ref, COALESCE(NULLIF(new.fts_text,''),new.text));
+          INSERT INTO {_TOKEN_TABLE}(rowid, text)
+            VALUES (new.passage_ref, COALESCE(NULLIF(new.fts_text,''),new.text));
         END
     """,
     "passages_fts_delete": f"""
         CREATE TRIGGER passages_fts_delete AFTER DELETE ON passages BEGIN
           INSERT INTO {_TRIGRAM_TABLE}({_TRIGRAM_TABLE}, rowid, text)
-            VALUES ('delete', old.passage_ref, old.text);
+            VALUES ('delete', old.passage_ref, COALESCE(NULLIF(old.fts_text,''),old.text));
           INSERT INTO {_TOKEN_TABLE}({_TOKEN_TABLE}, rowid, text)
-            VALUES ('delete', old.passage_ref, old.text);
+            VALUES ('delete', old.passage_ref, COALESCE(NULLIF(old.fts_text,''),old.text));
         END
     """,
 }
@@ -277,10 +279,9 @@ class KnnMatches:
 
 @dataclass(frozen=True)
 class LiteralQuery:
-    """One FTS table and ``MATCH`` expression for a literal Passage query."""
+    """The indexed MATCH arms and ranking label of one literal Passage query."""
 
-    table: str
-    expression: str
+    parts: tuple[tuple[str, str], ...]
     ranking: str
 
 
@@ -352,7 +353,8 @@ def _load_sqlite_vec(connection: sqlite3.Connection) -> None:
 
 def _prepare_fts(connection: sqlite3.Connection) -> None:
     """Create missing FTS tables and triggers; a new table indexes existing rows."""
-    names = [*_FTS_TABLES, *_FTS_TRIGGERS]
+    source = "passages_fts_source"
+    names = [source, *_FTS_TABLES, *_FTS_TRIGGERS]
     present = {
         str(row[0])
         for row in connection.execute(
@@ -360,10 +362,33 @@ def _prepare_fts(connection: sqlite3.Connection) -> None:
             names,
         )
     }
-    if present.issuperset(names):
+    # Old writers can still insert Passages. Their NULL marker makes this
+    # upgrade idempotent after a downgrade; it never invalidates existing vectors.
+    pending = connection.execute("SELECT 1 FROM passages WHERE fts_text IS NULL LIMIT 1").fetchone()
+    if present.issuperset(names) and not pending:
         return
     connection.execute("BEGIN IMMEDIATE")
     try:
+        if source not in present or pending:
+            for trigger in _FTS_TRIGGERS:
+                connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            for table in _FTS_TABLES:
+                connection.execute(f"DROP TABLE IF EXISTS {table}")
+            connection.execute(
+                "CREATE VIEW IF NOT EXISTS passages_fts_source AS SELECT passage_ref, "
+                "COALESCE(NULLIF(fts_text,''),text) AS text FROM passages"
+            )
+            while rows := connection.execute(
+                "SELECT passage_ref,text FROM passages WHERE fts_text IS NULL LIMIT 512"
+            ).fetchall():
+                connection.executemany(
+                    "UPDATE passages SET fts_text = ? WHERE passage_ref = ?",
+                    ((folded_index_override(text) or "", ref) for ref, text in rows),
+                )
+            connection.execute(
+                "UPDATE passage_rank_revision SET revision = lower(hex(randomblob(16)))"
+            )
+            present.difference_update((*_FTS_TABLES, *_FTS_TRIGGERS))
         for name, sql in _FTS_TABLES.items():
             if name not in present:
                 connection.execute(sql)
@@ -879,18 +904,13 @@ class PassageIndex(PassageCatalog):
 
 
 def literal_query(request: RecallSearchRequest) -> LiteralQuery | None:
-    """Choose the trigram index when every value has three characters, else tokens.
-
-    Values keep their spelling; both indexes fold case themselves. ``None``
-    means the query has no searchable value.
-    """
-
+    """Select the word and substring index expressions required by the query."""
     literal = LiteralSearchQuery(request.query, request.match_mode)
-    if not literal.values:
+    parts = literal.index_expressions(_TOKEN_TABLE, _TRIGRAM_TABLE)
+    if not parts:
         return None
-    if (anchor := literal.trigram_candidates) is not None:
-        return LiteralQuery(_TRIGRAM_TABLE, anchor.fts_expression, TRIGRAM_RANKING)
-    return LiteralQuery(_TOKEN_TABLE, literal.fts_expression, _TOKEN_RANKING)
+    ranking = TRIGRAM_RANKING if parts[0][0] == _TRIGRAM_TABLE else _TOKEN_RANKING
+    return LiteralQuery(parts, ranking)
 
 
 def _matching_passages(
@@ -911,24 +931,32 @@ def _matching_passages(
     refs = candidate_refs(connection, candidates)
     if not refs:
         return []
-    table = query.table
-    conditions = [f"{table} MATCH ?", f"p.passage_ref IN ({VIEWED_BY_SESSIONS})"]
-    parameters: list[Any] = [query.expression, refs_parameter(refs)]
     bounds, bound_parameters = time_bounds("p", request.since, request.until)
-    conditions.extend(bounds)
-    parameters.extend(bound_parameters)
+    selects = []
+    parameters: list[Any] = []
+    for table, expression in query.parts:
+        conditions = [f"{table} MATCH ?", f"p.passage_ref IN ({VIEWED_BY_SESSIONS})", *bounds]
+        selects.append(
+            f"SELECT p.passage_ref, bm25({table}) AS score FROM {table} "
+            f"JOIN passages AS p ON p.passage_ref = {table}.rowid WHERE {' AND '.join(conditions)}"
+        )
+        parameters.extend((expression, refs_parameter(refs), *bound_parameters))
+    ranking = "SELECT passage_ref, score AS rank FROM arms"
+    if len(query.parts) > 1:
+        ranking = "SELECT passage_ref, SUM(score) AS rank FROM arms GROUP BY passage_ref"
+        if request.match_mode != "any_term":
+            ranking += " HAVING count(*) = 2"
     sql = f"""
-        SELECT {passage_columns("p")}, bm25({table}) AS rank
-        FROM {table}
-        JOIN passages AS p ON p.passage_ref = {table}.rowid
-        WHERE {" AND ".join(conditions)}
-        ORDER BY rank ASC, p.start_timestamp DESC, p.passage_id ASC, p.passage_ref ASC
+        WITH arms AS MATERIALIZED ({" UNION ALL ".join(selects)}), ranked AS ({ranking})
+        SELECT {passage_columns("p")}, ranked.rank FROM ranked
+        JOIN passages AS p ON p.passage_ref = ranked.passage_ref
+        ORDER BY ranked.rank, p.start_timestamp DESC, p.passage_id ASC, p.passage_ref ASC
     """
     matched: list[tuple[StoredPassage, float]] = []
     literal = LiteralSearchQuery(request.query, request.match_mode)
     with closing(connection.execute(sql, parameters)) as cursor:
         for row in cursor:
-            if literal.matches(str(row["text"])):
+            if literal.matches(str(row["text"]), whole_short_terms=True):
                 matched.append((stored_passage(row), float(row["rank"])))
                 if len(matched) >= wanted:
                     break

@@ -27,7 +27,7 @@ FTS_TARGET_HIGH_WATER_KEY = "fts_rebuild_target_high_water"
 FTS_COMPLETED_HIGH_WATER_KEY = "fts_rebuild_completed_high_water"
 FTS_DEGRADED_REASON_KEY = "fts_degraded_reason"
 FTS_STORAGE_VERSION_KEY = "fts_storage_version"
-FTS_STORAGE_VERSION = 1
+FTS_STORAGE_VERSION = 2
 # Entry roles whose text the trigram index covers: conversation text only.
 FTS_TRIGRAM_ROLES = SESSION_RECALL_DEFAULT_ROLES
 
@@ -929,9 +929,17 @@ FTS_TRIGRAM_MEMBERSHIP_SQL = (
 # the only columns search matches. Reasoning, Tool names and arguments and error
 # kinds are not indexed.
 _FTS_STANDARD_SQL = f"""
+CREATE TABLE IF NOT EXISTS entries_fts_folded (
+  entry_key INTEGER PRIMARY KEY REFERENCES entry_text (entry_key) ON DELETE CASCADE,
+  content TEXT,
+  search_text TEXT
+) STRICT;
+
 CREATE VIEW IF NOT EXISTS entries_fts_source AS
-  SELECT e.entry_key, t.content, t.search_text
+  SELECT e.entry_key, COALESCE(f.content, t.content) AS content,
+         COALESCE(f.search_text, t.search_text) AS search_text
   FROM entries AS e LEFT JOIN entry_text AS t ON t.entry_key = e.entry_key
+  LEFT JOIN entries_fts_folded AS f ON f.entry_key = e.entry_key
   WHERE {FTS_MEMBERSHIP_SQL};
 
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
@@ -947,8 +955,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
 # Assistant text and Compaction checkpoint summaries.
 _FTS_TRIGRAM_SQL = f"""
 CREATE VIEW IF NOT EXISTS entries_fts_trigram_source AS
-  SELECT e.entry_key, t.content, t.search_text
+  SELECT e.entry_key, COALESCE(f.content, t.content) AS content,
+         COALESCE(f.search_text, t.search_text) AS search_text
   FROM entries AS e JOIN entry_text AS t ON t.entry_key = e.entry_key
+  LEFT JOIN entries_fts_folded AS f ON f.entry_key = e.entry_key
   WHERE {FTS_TRIGRAM_MEMBERSHIP_SQL};
 
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts_trigram USING fts5(
