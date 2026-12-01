@@ -321,7 +321,7 @@ class FactoryJobExecution:
             self._active_run_ids.pop(group_id, None)
             await self._settle_finished(run, outcome, run_id=context.run_id)
 
-    async def _settle_finished(self, run: Json, outcome: str, *, run_id: str | None = None) -> None:
+    async def _settle_finished(self, run: Json, outcome: str, *, run_id: str) -> None:
         if run["state"] in {"needs_attention", "failed", "done", "cancelled"}:
             await self.publish_run(run, notify_attention=False)
             self.service.request_schedule()
@@ -349,34 +349,30 @@ class FactoryJobExecution:
         )
         self.service.request_schedule()
 
-    async def _extract_summary(self, run: Json, *, run_id: str | None = None) -> str:
+    async def _extract_summary(self, run: Json, *, run_id: str) -> str:
+        query: Json = {"limit": 12}
         try:
-            snapshot = await self.groups.inspect(
-                run["group_id"], run["participant_id"], {"limit": 12}
-            )
+            while True:
+                snapshot = await self.groups.inspect(run["group_id"], run["participant_id"], query)
+                for msg in reversed(snapshot.page.messages):
+                    if (
+                        msg.run_id == run_id
+                        and msg.role == "assistant"
+                        and not msg.tool_calls
+                        and isinstance(msg.content, str)
+                        and msg.content.strip()
+                    ):
+                        if is_silent_answer(msg.content):
+                            return ""
+                        return msg.content.strip()[:_SUMMARY_LIMIT]
+                if not snapshot.page.before_cursor:
+                    return ""
+                query["before"] = snapshot.page.before_cursor
         except RunNotFoundError:
             return ""
         except Exception:
             _LOGGER.exception("Factory job summary could not be read (run=%s)", run["id"])
             return ""
-        messages = list(snapshot.page.messages)
-        if run_id:
-            run_messages = [msg for msg in messages if getattr(msg, "run_id", None) == run_id]
-            if run_messages:
-                messages = run_messages
-        answer = next(
-            (
-                msg.content.strip()
-                for msg in reversed(messages)
-                if getattr(msg, "role", None) == "assistant"
-                and not getattr(msg, "tool_calls", None)
-                and isinstance(getattr(msg, "content", None), str)
-                and msg.content.strip()
-                and not is_silent_answer(msg.content)
-            ),
-            "",
-        )
-        return answer[:_SUMMARY_LIMIT]
 
     async def _all_group_ids(self, groups: Any) -> set[str]:
         found: set[str] = set()

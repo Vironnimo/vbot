@@ -7,7 +7,7 @@ Factory's runtime Agent-facing texts live in `resources/extensions/factory/_job_
 | Text | Reason |
 |---|---|
 | `Report this Job Run's status and end the turn. Finishing normally marks the Job Run done.` | Reporting a status ends the worker's turn. The automatic completion rule lets a worker finish with its normal answer when it needs no special dashboard status. |
-| `status`: `Use needs_attention to pause and ask the user, failed when the job cannot be completed, or done with a short summary.` | Maps each enum value to its exact lifecycle transition so workers do not use `failed` for user questions or `needs_attention` for hard errors. |
+| `status`: `Use needs_attention to pause and ask the user, failed when the job cannot be completed, or done for a separate dashboard summary.` | Maps each enum value to its exact lifecycle transition so workers do not use `failed` for user questions or `needs_attention` for hard errors. |
 | `question`: `Required for needs_attention. Clear question or approval prompt for the user.` | Ensures the Dashboard attention card and host notification carry an actionable prompt for the user. |
 | `reason`: `Required for failed; optional context for needs_attention. Explain what blocked or failed.` | Ensures failed runs record why they stopped without forcing a reason on `done`. |
 | `summary`: `1-2 sentence plain-text summary of the outcome for the dashboard. Omit to leave unchanged.` | Keeps dashboard cards scannable by asking for a plain-text 1-2 sentence summary instead of raw Markdown reports. |
@@ -17,7 +17,9 @@ Factory's runtime Agent-facing texts live in `resources/extensions/factory/_job_
 | `member_id`: `For trigger: Factory member id, role, or name to run this execution instead of the job default. Omit to use the job default.` | Documents per-execution member override and accepted identifiers (id, role, or name). |
 | `You are running a Factory job for Factory ... (run ...).` | Frames the Session as an isolated Job Run rather than Leader Chat or an interactive user conversation. |
 | `Factory remit (data)`, `Your Factory role and instructions (data)`, `Input note (data)`, `Trigger event (data)` | Separates authored instructions from untrusted user/webhook data; `_data` escapes `<` and `>` so JSON content cannot close wrapper tags. |
-| `When finished, call factory_job_status with status='done' and a 1-2 sentence plain-text summary for the dashboard (include any full report in your message alongside the call). Use status='needs_attention' ...` | Prompts workers to provide a concise plain-text dashboard summary alongside any detailed report while keeping escalation paths clear. |
+| `Your final answer completes the job and becomes its dashboard summary.` | A short result reaches the dashboard directly; requiring a status call used to make workers report it twice. |
+| `For a long report, write it in the same message as factory_job_status ...` | The Tool ends the turn. Keeping the full report alongside the call preserves it in the Session while the separate 1-2 sentence summary goes on the dashboard. |
+| `If you need user input or approval, use needs_attention with question.` / `If the job cannot be completed, use failed with reason.` | A plain final answer marks the Job Run done, so requests for a decision and failures need the matching status. |
 | `Required for update. Identifies a job for get, delete, trigger, or runs.` / `Exact job name` / `Job ... is named ...` | A name is the new value when updating. On other actions it selects a Job and must agree with any supplied id; a conflicting name previously allowed a different Job to be triggered or deleted. |
 
 ## Public cross-Factory `factory` Tool (`_public_tool.py`)

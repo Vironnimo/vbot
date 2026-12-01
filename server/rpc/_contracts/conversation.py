@@ -1078,6 +1078,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
 # Extension facade. Every exception is explicit so new shared fields become
 # visible to Extensions without maintaining a second accepted-field list.
 _CHAT_RPC_ONLY_FIELDS = {
+    "content_mode": "Accessors may explicitly send a message or invoke a Slash Command.",
     "new_session": (
         "Extensions submit SYSTEM input to existing Sessions; "
         "Accessors own human new-Session admission."

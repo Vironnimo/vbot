@@ -16,7 +16,7 @@ document_file_review: ContextVar[Callable[[dict[str, str]], dict[str, str]] | No
 )
 
 
-def _read_text_file(path: str) -> str:
+def _read_text_file(path: str, *, preserve_newlines: bool = False) -> str:
     """Read shell-authored content without leaking a BOM into the saved text."""
 
     raw = Path(path).read_bytes()
@@ -33,7 +33,7 @@ def _read_text_file(path: str) -> str:
             f"Cannot decode the content file as {label}; save it as UTF-8 or UTF-16 with BOM"
         ) from None
     # Match text-mode universal newlines on every supported platform.
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return text if preserve_newlines else text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _prompt_content_from_args(args: argparse.Namespace) -> str:
@@ -70,13 +70,10 @@ def _read_secret(prompt: str) -> str:
     return _read_stdin_utf8()
 
 
-def _read_stdin_utf8() -> str:
-    """Read a piped secret or setting value through an explicit UTF-8 contract."""
+def _read_stdin_utf8(*, preserve_newlines: bool = False) -> str:
+    """Read UTF-8 stdin, preserving line endings when they belong to message content."""
 
     buffer = getattr(sys.stdin, "buffer", None)
-    if buffer is None:
-        return sys.stdin.read().rstrip("\r\n")
-    raw_value = buffer.read()
-    if isinstance(raw_value, bytes):
-        return raw_value.decode("utf-8-sig").rstrip("\r\n")
-    return str(raw_value).rstrip("\r\n")
+    raw_value = sys.stdin.read() if buffer is None else buffer.read()
+    text = raw_value.decode("utf-8-sig") if isinstance(raw_value, bytes) else str(raw_value)
+    return text if preserve_newlines else text.rstrip("\r\n")

@@ -85,6 +85,7 @@ from server.rpc.payloads import (
     _run_response,
 )
 from server.rpc.validation import (
+    CHAT_INPUT_ORIGIN_LIVE_VOICE,
     ChatInputOrigin,
     _chat_reply_surface,
     _optional_chat_input_origin,
@@ -121,7 +122,9 @@ async def _submit_chat(
     (``session_id``) or a new one (``new_session``, see :func:`_chat_target`).
     """
 
-    _reject_unsupported(params, rpc_request_fields(method), method)
+    extension_input = is_extension_service_call()
+    fields = service_request_fields(method) if extension_input else rpc_request_fields(method)
+    _reject_unsupported(params, fields, method)
     agent_id, project_id = _required_agent_address(params, "agent_id")
     target = _chat_target(params, agent_id, project_id, state=state)
     content = _parse_chat_content(params, "content")
@@ -148,12 +151,30 @@ async def _submit_chat(
         )
 
     chat_loop: ChatLoop = state.chat_loop
+    content_mode = params.get("content_mode")
+    if "content_mode" in params and content_mode not in ("message", "command"):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.content_mode must be message or command")
+    if input_origin == CHAT_INPUT_ORIGIN_LIVE_VOICE:
+        if content_mode == "command":
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "Live voice relays messages as text.")
+        content_mode = "message"
     dispatcher: CommandDispatcher = state.command_dispatcher
     prepared_command = dispatcher.prepare(content)
-    if is_extension_service_call():
+    if content_mode == "message":
+        if prepared_command and prepared_command.secret_argument and prepared_command.argument:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                "Nothing was sent. This command can contain a Secret value. "
+                "Refer to the Secret by name in your message.",
+            )
+        prepared_command = None
+    elif content_mode == "command" and prepared_command is None:
+        raise RpcError(
+            RPC_ERROR_COMMAND_NOT_FOUND, "No recognized Slash Command. Nothing was sent."
+        )
+    if extension_input:
         # Integration calls use the same canonical target and content parsing,
         # but cannot become human input or execute a user's Slash Commands.
-        _reject_unsupported(params, service_request_fields(method), method)
         if not isinstance(target, SessionAddress) or prepared_command is not None:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,

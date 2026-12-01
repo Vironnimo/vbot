@@ -263,8 +263,11 @@ def run(
 
     if args.area == "chat":
         from cli._dispatch_agents import dispatch_chat_command
+        from cli.server_management import has_vbot_run_context
 
-        result = dispatch_chat_command(args, instance)
+        result = dispatch_chat_command(
+            args, instance, agent_call=app_instance is not None or has_vbot_run_context()
+        )
         print_chat_command_result(result)
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
 

@@ -19,7 +19,7 @@ from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 from cli._parser_agents import DEFAULT_CHAT_AGENT
 from cli._progress import Status, status_line
@@ -90,6 +90,7 @@ class ChatRequest:
     ephemeral: bool = False
     attachments: tuple[str, ...] = ()
     json_output: bool = False
+    content_mode: Literal["command", "message"] | None = None
 
 
 def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
@@ -129,7 +130,11 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
         params["new_session"] = new_session
     else:
         params["session_id"] = session_id
-    if not request.prompt.lstrip().startswith("/"):
+    if request.content_mode is not None:
+        params["content_mode"] = request.content_mode
+    if request.content_mode == "message" or (
+        request.content_mode is None and not request.prompt.lstrip().startswith("/")
+    ):
         params["input_id"] = new_id("inp")
     payload = _rpc_call(instance, "chat.stream", params)
     if (
@@ -420,7 +425,10 @@ def _accepted_receipt(
     if failed is not None:
         lines.append("Current history or Queue could not be read; acceptance remains confirmed.")
     if available:
-        lines.append(f"Next: {_chat_command(instance, report.agent, report.session_id, '/status')}")
+        status_command = _chat_command(
+            instance, report.agent, report.session_id, "--command", "/status"
+        )
+        lines.append(f"Next: {status_command}")
     return CommandResult(
         ok=failed is None,
         message="\n".join(lines),
@@ -503,7 +511,7 @@ def _run_outcome(
     kind = "Ephemeral Session" if report.ephemeral else "Session"
     where = f"in {kind} {session_id} (Agent {request.agent}, Model {model})"
     if lost is not None:
-        status_command = _chat_command(instance, request.agent, session_id, "/status")
+        status_command = _chat_command(instance, request.agent, session_id, "--command", "/status")
         return CommandResult(
             ok=False,
             message=(

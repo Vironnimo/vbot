@@ -36,7 +36,7 @@ _JOB_STATUS_PARAMETERS: Json = {
             "enum": ["needs_attention", "failed", "done"],
             "description": (
                 "Use needs_attention to pause and ask the user, failed when the job "
-                "cannot be completed, or done with a short summary."
+                "cannot be completed, or done for a separate dashboard summary."
             ),
         },
         "summary": {
@@ -228,11 +228,11 @@ def build_job_run_instructions(factory: Json, member: Json, job_run: Json) -> st
             ),
         ),
         (
-            "When finished, call factory_job_status with status='done' and a 1-2 sentence "
-            "plain-text summary for the dashboard (include any full report in your message "
-            "alongside the call). Use status='needs_attention' with question when you need "
-            "user input or approval, or status='failed' with reason if the job cannot be "
-            "completed."
+            "Your final answer completes the job and becomes its dashboard summary. "
+            "For a long report, write it in the same message as factory_job_status "
+            "with status='done' and a separate 1-2 sentence summary. "
+            "If you need user input or approval, use needs_attention with question. "
+            "If the job cannot be completed, use failed with reason."
         ),
     ]
     return "\n\n".join(parts)

@@ -130,7 +130,7 @@ async def test_overview_for_one_agent_lists_its_sessions(fx: Fixture) -> None:
 
 @pytest.mark.asyncio
 async def test_starts_several_sessions_at_an_agent_as_speech(fx: Fixture) -> None:
-    text = await fx.ok("start_agent_session", agent="coder", task="Fix the tests", count=3)
+    text = await fx.ok("start_agent_session", agent="coder", task="/new", count=3)
     assert text == (
         "Started 3 Sessions at Coder with the task: s1, s2, s3. They work in the background; "
         "an update follows when each finishes."
@@ -143,7 +143,7 @@ async def test_starts_several_sessions_at_an_agent_as_speech(fx: Fixture) -> Non
             {
                 "agent_id": "coder",
                 "new_session": {},
-                "content": "Fix the tests",
+                "content": "/new",
                 "input_origin": "live_voice",
             }
         ]
@@ -201,45 +201,18 @@ async def test_reports_started_sessions_when_a_later_start_fails_without_retryin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("task", "failure", "expected"),
-    [
-        pytest.param(
-            "x",
-            RuntimeError("socket closed"),
-            "Starting Session 1 of 1 was not confirmed: It failed. Nothing was retried. "
-            "It may or may not have been delivered; do not send it again.",
-            id="unknown-delivery",
-        ),
-        pytest.param(
-            "/help",
-            None,
-            "Starting Session 1 of 1 failed: The task ran as a slash command and started no "
-            "Session. To start a Session with it, send the task without the leading slash. "
-            "Nothing was retried.",
-            id="slash-command",
-        ),
-    ],
+    "lost_connection", [False, True], ids=["missing-session", "unknown-delivery"]
 )
 async def test_reports_a_start_whose_task_started_no_known_session(
-    fx: Fixture, task: str, failure: Exception | None, expected: str
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, lost_connection: bool
 ) -> None:
-    if failure is not None:
-        fx.app.fail("chat.stream", failure)
-    code, message = await fx.failed("start_agent_session", agent="Coder", task=task)
+    if lost_connection:
+        fx.app.fail("chat.stream", RuntimeError("socket closed"))
+    else:
+        monkeypatch.setattr(fx.app, "_chat_stream", lambda _params: {})
+    code, message = await fx.failed("start_agent_session", agent="Coder", task="Review")
     assert code == "start_failed"
-    assert message == expected
-
-
-@pytest.mark.asyncio
-async def test_a_command_that_created_a_session_stops_before_the_next_copy(
-    fx: Fixture, monkeypatch
-) -> None:
-    monkeypatch.setattr(
-        fx.app, "_chat_stream", lambda _params: {"command_handled": True, "session_id": "ses_new"}
-    )
-    code, message = await fx.failed("start_agent_session", agent="Coder", task="/new", count=3)
-    assert code == "partial"
-    assert "s1" in message and "No task Run" in message
+    assert "may or may not have been delivered" in message
     assert fx.app.count("chat.stream") == 1
 
 
@@ -283,8 +256,9 @@ async def test_sends_to_a_session_by_ref_in_tolerant_spellings(fx: Fixture) -> N
     message = "  Keep indentation\n"
     await fx.ok("send_message", target="s1", text=message)
     assert fx.app.params("chat.stream")[-1]["content"] == message
-    command = await fx.ok("send_message", target="s1", text="/help")
-    assert "Slash Command" in command and "/help" in command and "update" not in command
+    sent = await fx.ok("send_message", target="s1", text="/new")
+    assert sent.startswith("Sent to s1")
+    assert fx.app.params("chat.stream")[-1]["content"] == "/new"
 
 
 @pytest.mark.asyncio

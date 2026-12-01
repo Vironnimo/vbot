@@ -90,8 +90,15 @@ class _FakeTemporaryAgents:
         return TemporaryRunAdmission(run_id=run_id, status="running", existing=False)
 
     async def inspect(self, group_id: str, participant_id: str, query: Json) -> SimpleNamespace:
-        _ = participant_id, query
-        return SimpleNamespace(page=SimpleNamespace(messages=self.snapshots.get(group_id, [])))
+        _ = participant_id
+        messages = self.snapshots.get(group_id, [])
+        end = int(query.get("before", len(messages)))
+        start = max(0, end - query.get("limit", 50))
+        return SimpleNamespace(
+            page=SimpleNamespace(
+                messages=messages[start:end], before_cursor=str(start) if start else None
+            )
+        )
 
     async def close_group(self, group_id: str, reason: str = "extension") -> Json:
         self.closed.append((group_id, reason))
@@ -213,8 +220,22 @@ async def test_schedule_admits_queued_runs_respecting_wip_limit(
     }
 
 
+@pytest.mark.parametrize(
+    ("answers", "newer_messages", "expected"),
+    [
+        (["All checks passed."], 0, "All checks passed."),
+        (["Staging is ready."], 12, "Staging is ready."),
+        ([], 0, ""),
+        (["Initial result", "[SILENT]"], 0, ""),
+    ],
+    ids=["short-answer", "earlier-page", "missing-run-answer", "silent-ending"],
+)
 async def test_normal_completion_without_tool_settles_done_with_summary(
-    tmp_path: Path, factory_store: FactoryStore
+    tmp_path: Path,
+    factory_store: FactoryStore,
+    answers: list[str],
+    newer_messages: int,
+    expected: str,
 ) -> None:
     engine, store, _, groups, service, factory, worker = await _setup(tmp_path, factory_store)
     job = await store.jobs.create_job(
@@ -225,14 +246,18 @@ async def test_normal_completion_without_tool_settles_done_with_summary(
     await engine.schedule()
 
     groups.snapshots[run["group_id"]] = [
-        _FakeMessage(role="user", content="Build project", run_id="run-1"),
-        _FakeMessage(role="assistant", content="All checks passed.", run_id="run-1"),
+        _FakeMessage(role="assistant", content="Unrelated earlier result", run_id="previous"),
+        *[_FakeMessage(role="assistant", content=answer, run_id="run-1") for answer in answers],
+        *[
+            _FakeMessage(role="assistant", content="Later result", run_id="later")
+            for _ in range(newer_messages)
+        ],
     ]
     await engine.run_finished(_request_context(run["group_id"], "run-1"), outcome="success")
 
     settled = await store.jobs.get_run(run["id"])
     assert settled["state"] == "done"
-    assert settled["summary"] == "All checks passed."
+    assert settled["summary"] == expected
     assert service.schedule_requests >= 1
 
 
