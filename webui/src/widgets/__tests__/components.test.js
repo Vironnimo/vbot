@@ -12,6 +12,7 @@ it.each(['vbot-compare', 'div'])(
   (wrapper) => {
     const dom = new JSDOM(
       `<script data-libraries="{}">${source}</script>
+    <button data-variant="primary">Save</button><button data-variant="secondary">Cancel</button>
     <vbot-compare><section data-variant="Solo">One design</section></vbot-compare>
     <${wrapper}><section data-variant="List">List</section><section data-variant="Cards">Cards</section></${wrapper}>
     <vbot-range name="gap" label="Spacing" value="12" unit="px" presets="8,20"></vbot-range>`,
@@ -22,6 +23,9 @@ it.each(['vbot-compare', 'div'])(
       const { document } = window;
       window.vbotComponents.start({ view: [null, 1] });
       expect(document.querySelectorAll('[role=tablist]')).toHaveLength(1);
+      expect(
+        document.querySelector('button[data-variant=secondary]').hidden,
+      ).toBe(false);
       const [first, second] = document.querySelectorAll('[role=tab]');
       expect(second.textContent).toBe('B · Cards');
       expect(second.getAttribute('aria-selected')).toBe('true');

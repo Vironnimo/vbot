@@ -150,6 +150,7 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
         '<section data-variant="Timeline"></section><section data-variant="Cards"></section>'
         f"</{wrapper}>"
     )
+    code = '<button data-variant="primary">Save</button>' + code
     source = tmp_path / "preview.html"
     source.write_text(code, encoding="utf-8")
     payloads = _Payloads()

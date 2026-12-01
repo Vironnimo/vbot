@@ -74,16 +74,16 @@
     } while (index >= 0);
     return name;
   }
-  function panels(group, index, initial) {
+  function panels(group, index, initial, siblings) {
     const compare = group?.localName !== 'vbot-tabs';
     const attribute = compare ? 'data-variant' : 'data-tab';
-    const sections = Array.from(
-      (group ?? document).querySelectorAll('[' + attribute + ']'),
-    ).filter(
-      (panel) =>
-        panel.localName !== 'template' &&
-        panel.closest('vbot-compare,vbot-tabs') === group,
-    );
+    const sections =
+      siblings ??
+      Array.from(group.querySelectorAll('[' + attribute + ']')).filter(
+        (panel) =>
+          panel.localName !== 'template' &&
+          panel.closest('vbot-compare,vbot-tabs') === group,
+      );
     sections.forEach((section) => {
       section.hidden = false;
     });
@@ -207,8 +207,17 @@
     }
     const groups = document.querySelectorAll('vbot-compare,vbot-tabs');
     groups.forEach((group, i) => panels(group, i, previous?.[i]));
-    // Unwrapped declarations form one document-wide comparison.
-    panels(null, groups.length, previous?.[groups.length]);
+    const siblings = Array.from(
+      document.querySelectorAll('section[data-variant]'),
+    ).filter((section) => !section.closest('vbot-compare,vbot-tabs'));
+    if (
+      siblings.length > 1 &&
+      siblings.every(
+        (section) => section.parentElement === siblings[0].parentElement,
+      )
+    ) {
+      panels(null, groups.length, previous?.[groups.length], siblings);
+    }
     document.querySelectorAll('vbot-range').forEach(range);
     document.querySelectorAll('[data-tooltip]').forEach((node) => {
       node.title = node.dataset.tooltip;

@@ -17,7 +17,7 @@ class _WidgetParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False, scripting=True)
         self.comparisons: list[list[str]] = []
-        self.ungrouped: list[str] = []
+        self.ungrouped: list[tuple[tuple[int, int], str]] = []
         self.active_comparison: list[str] | None = None
         self.block: str | None = None
         self.block_line = 0
@@ -42,17 +42,18 @@ class _WidgetParser(HTMLParser):
             self.comparisons.append(self.active_comparison)
         if tag in {"vbot-compare", "vbot-tabs"}:
             self.groups.append(tag)
-        labels = self.active_comparison if self.groups else self.ungrouped
+        if tag == "section" and "data-variant" in values and not self.groups:
+            self.ungrouped.append((self.getpos(), (values["data-variant"] or "").strip()))
         if (
-            "data-variant" in values
+            self.active_comparison is not None
             and tag not in {"vbot-compare", "vbot-tabs"}
-            and (not self.groups or self.groups[-1] == "vbot-compare")
-            and labels is not None
+            and self.groups[-1] == "vbot-compare"
+            and "data-variant" in values
         ):
             label = (values["data-variant"] or "").strip()
-            if not label or label in labels:
+            if not label or label in self.active_comparison:
                 raise _invalid(line, "Give each data-variant a distinct, nonempty name.")
-            labels.append(label)
+            self.active_comparison.append(label)
         if tag == "script" and "data-vega-lite" in values:
             if (values.get("type") or "").lower() != "application/json":
                 raise _invalid(line, 'Use <script type="application/json" data-vega-lite>.')
@@ -110,4 +111,22 @@ def inspect_widget(code: str) -> list[list[str]]:
         raise _invalid(parser.block_line, "Close the chart JSON with </script>.")
     if parser.active_comparison is not None:
         raise _invalid(parser.getpos()[0], "Close the comparison with </vbot-compare>.")
-    return [labels for labels in [*parser.comparisons, parser.ungrouped] if len(labels) > 1]
+    if len(parser.ungrouped) >= 2:
+        # Resolve parents only for the shorthand. Source positions exclude
+        # sections in templates, raw text and explicitly owned groups.
+        from bs4 import BeautifulSoup
+
+        names = dict(parser.ungrouped)
+        sections = [
+            section
+            for section in BeautifulSoup(code, "html.parser").find_all("section")
+            if (section.sourceline, section.sourcepos) in names
+        ]
+        if len(sections) == len(names) and len({id(section.parent) for section in sections}) == 1:
+            labels = list(names.values())
+            if not all(labels) or len(set(labels)) != len(labels):
+                raise _invalid(
+                    parser.ungrouped[0][0][0], "Give each data-variant a distinct, nonempty name."
+                )
+            parser.comparisons.append(labels)
+    return [labels for labels in parser.comparisons if len(labels) > 1]
