@@ -48,6 +48,9 @@
   let textNode = $state();
   let clampable = $state(false);
   let clamped = $derived(clampable && !expanded);
+  let toggleLabel = $derived(
+    expanded ? t('chat.collapseCommand') : t('chat.expandCommand'),
+  );
 
   // Wrapped lines count: a one-line command wider than the box clamps too.
   function measure() {
@@ -75,11 +78,26 @@
   {#if clampable}
     <Button
       variant="tertiary"
+      icon
       class="teb-clamp-toggle"
+      ariaLabel={toggleLabel}
+      tooltip={toggleLabel}
       aria-expanded={expanded}
       onClick={() => onExpandedChange(!expanded)}
     >
-      {expanded ? t('chat.showLess') : t('chat.showMore')}
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d={expanded ? 'm3 10 5-5 5 5' : 'm3 6 5 5 5-5'} />
+      </svg>
     </Button>
   {/if}
 {/snippet}

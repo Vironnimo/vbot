@@ -484,6 +484,8 @@ export default Object.freeze({
   'chat.toolValueUnavailable': 'The full value is unavailable.',
   'chat.toolRawUnavailable': 'The call could not be loaded: {error}',
   'chat.toolDetailTruncated': 'Shortened. The raw call holds the full text.',
+  'chat.expandCommand': 'Expand command',
+  'chat.collapseCommand': 'Collapse command',
   'chat.toolDetailLabel.command': 'Command',
   'chat.toolDetailLabel.content': 'Content',
   'chat.toolDetailLabel.input': 'Input',

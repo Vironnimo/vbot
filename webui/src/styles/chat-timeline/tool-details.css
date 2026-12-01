@@ -132,10 +132,12 @@
   line-clamp: var(--teb-clamp-lines, 2);
 }
 
-.teb-section-header .teb-clamp-toggle {
-  min-height: 0;
-  padding: 0 6px;
-  font-size: var(--fs-label-sm);
+@media (min-width: 641px) {
+  .btn-tertiary.btn-icon.teb-clamp-toggle {
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+  }
 }
 
 /* Shared frame for a value and its inline actions. */

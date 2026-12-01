@@ -731,7 +731,9 @@ describe('ChatTimeline Tools', () => {
         const text = command.querySelector('.teb-text');
         const toggle = command.querySelector('.teb-clamp-toggle');
         expect(text.classList.contains('teb-text--clamped')).toBe(true);
-        expect(toggle.textContent.trim()).toBe(t('chat.showMore'));
+        expect(toggle.textContent.trim()).toBe('');
+        expect(toggle.getAttribute('aria-label')).toBe(t('chat.expandCommand'));
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
         expect(
           detailRow('chat.toolDetailLabel.output').querySelector(
             '.teb-clamp-toggle',
@@ -753,8 +755,14 @@ describe('ChatTimeline Tools', () => {
         flushSync();
 
         expect(text.classList.contains('teb-text--clamped')).toBe(false);
-        expect(toggle.textContent.trim()).toBe(t('chat.showLess'));
+        expect(toggle.getAttribute('aria-label')).toBe(
+          t('chat.collapseCommand'),
+        );
         expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+        toggle.click();
+        flushSync();
+        expect(text.classList.contains('teb-text--clamped')).toBe(true);
       } finally {
         scrollHeight.mockRestore();
       }
@@ -801,6 +809,11 @@ describe('ChatTimeline Tools', () => {
 
       openDisclosures('.tool-event');
       expect(detailText('chat.toolDetailLabel.command')).toBe('npm test');
+      expect(
+        detailRow('chat.toolDetailLabel.command').querySelector(
+          '.teb-clamp-toggle',
+        ),
+      ).toBeNull();
       expect(detailText('chat.toolDetailLabel.output')).toBe('{"passed": 3}');
       expect(detailRow('chat.toolDetailLabel.query')).toBeNull();
       expect(detailText('chat.toolDetailLabel.results')).toBe('a.py:1:needle');
