@@ -15,14 +15,17 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from core.computers.ssh import SshError
 from core.permissions import PermissionDenied
 from core.tools._permission_preflight import authorize_paths
 from core.tools._ssh_files import FileTarget, file_access
+from core.tools._tool_context import UnusablePathError
 from core.tools._tool_display import display_text
 from core.tools._tool_workers import run_tool_worker_guarded
 from core.tools._widget_markup import inspect_widget
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
+from core.tools.file_state import os_error_reason
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -39,13 +42,14 @@ WIDGET_PAYLOAD_TITLE = "title"
 WIDGET_PAYLOAD_CODE = "widget_code"
 MAX_WIDGET_CODE_BYTES = 1024 * 1024
 MAX_WIDGET_TITLE_LENGTH = 120
+_SOURCES = frozenset({WIDGET_PAYLOAD_CODE, "path"})
 REFUSAL_PREFIX = "show_widget was not run: "
 
 SHOW_WIDGET_DESCRIPTION = (
     "Show design options, UI previews, charts, diagrams or interactive explanations directly "
-    "in the chat. For several designs, make one call with one <vbot-compare> and a named "
-    "data-variant section per design. The host supplies A/B/C navigation. A single design "
-    "needs no <vbot-compare>. Pass widget_code or path. The chat-visuals Skill has examples."
+    "in the chat. For several designs, make one call with one <vbot-compare>; the host "
+    "supplies A/B/C navigation. A single design needs no <vbot-compare>. Pass either "
+    "widget_code or path."
 )
 SHOW_WIDGET_PARAMETERS: JsonObject = {
     "type": "object",
@@ -54,14 +58,15 @@ SHOW_WIDGET_PARAMETERS: JsonObject = {
         "widget_code": {
             "type": "string",
             "description": 'HTML fragment. Use <script type="application/json" data-vega-lite> '
-            'for a chart, <pre class="mermaid"> for a diagram, and <vbot-compare> with '
-            "data-variant children for alternatives. Named controls send their values with "
+            'for a chart, <pre class="mermaid"> for a diagram, and <vbot-compare> with a short '
+            'data-variant name on each design, such as "Timeline", for alternatives. Named '
+            "controls send their values with "
             "the user's next message. Embed your data. Scripts, styles and fonts load only from "
             "cdnjs, jsdelivr, unpkg, esm.sh and Google Fonts; images from any HTTPS URL.",
         },
         "path": {
             "type": "string",
-            "description": "Snapshot a UTF-8 HTML file from the current workspace.",
+            "description": "Snapshot a UTF-8 HTML file.",
         },
     },
     "required": ["title"],
@@ -71,6 +76,7 @@ _FIELD_ALIASES = SpellingAliases(
     {
         WIDGET_PAYLOAD_CODE: ("html", "code", "content", "widget_html", "markup", "body"),
         WIDGET_PAYLOAD_TITLE: ("name", "label", "heading"),
+        "path": ("file_path", "filepath", "file", "filename", "html_path", "html_file"),
     }
 )
 
@@ -93,8 +99,18 @@ def _normalize_arguments(arguments: Any) -> Any:
         normalized[WIDGET_PAYLOAD_TITLE] = " ".join(title.split())[:MAX_WIDGET_TITLE_LENGTH]
         if not normalized[WIDGET_PAYLOAD_TITLE]:
             raise ToolContractError(f"{REFUSAL_PREFIX}title is empty; pass a short label.")
-    if (WIDGET_PAYLOAD_CODE in normalized) == ("path" in normalized):
-        raise ToolContractError(f"{REFUSAL_PREFIX}give exactly one of widget_code or path.")
+    for field in (WIDGET_PAYLOAD_CODE, "path"):
+        # A source left empty or null beside the other one is a placeholder.
+        if normalized.get(field) is None or (
+            normalized[field] == "" and len(_SOURCES & normalized.keys()) == 2
+        ):
+            normalized.pop(field, None)
+    if not _SOURCES & normalized.keys():
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}pass widget_code with the HTML, or path for an HTML file."
+        )
+    if normalized.keys() >= _SOURCES:
+        raise ToolContractError(f"{REFUSAL_PREFIX}pass widget_code or path, not both.")
     if "path" in normalized and not str(normalized["path"]).strip():
         raise ToolContractError(f"{REFUSAL_PREFIX}path is empty; pass an HTML file.")
     code = normalized.get(WIDGET_PAYLOAD_CODE)
@@ -148,14 +164,16 @@ def _read_html(context: ToolContext, name: str) -> tuple[str, Path | None]:
 
 
 def _refusal(error: OSError | ValueError, arguments: JsonObject) -> str:
+    name = arguments.get("path", "The widget file")
+    if isinstance(error, UnusablePathError):
+        return f'Cannot use path "{name}": {error.reason}.'
     if not isinstance(error, OSError):
         return str(error)
-    name = arguments.get("path", "The widget file")
     if isinstance(error, FileNotFoundError):
         return f"{name} does not exist; pass the path of the HTML file you wrote."
-    if isinstance(error, PermissionError):
-        return f"{name} cannot be read: access was denied."
-    return f"{name} could not be read: {error.strerror or error}."
+    return (
+        f"{name} could not be read: {os_error_reason(error)}. Pass the HTML as widget_code instead."
+    )
 
 
 def _letter(index: int) -> str:
@@ -198,6 +216,8 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
                     refusal = context.permission_access.check_path(local_path, "read")
                     if refusal is not None:
                         raise PermissionDenied(refusal)
+        except SshError:
+            raise  # Report the connection failure at the SSH boundary.
         except (OSError, ValueError) as error:
             return tool_failure(
                 "invalid_arguments", f"Nothing was shown. {_refusal(error, arguments)}"

@@ -19,6 +19,11 @@ _THEME_PREFIXES = ("fs-", "series-")
 # Elements that hold a whole design. Several of them with data-variant outside a
 # comparison look like alternatives the host will not turn into tabs.
 _DESIGN_CONTAINERS = frozenset({"article", "div", "section"})
+_VOID_ELEMENTS = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
+    | {"track", "wbr"}
+)
+_CHART_KEYS = ("mark", "layer", "facet", "repeat", "hconcat", "vconcat", "concat")
 
 
 def _invalid(line: int, detail: str) -> ToolContractError:
@@ -36,6 +41,11 @@ class _WidgetParser(HTMLParser):
         self.content: list[str] = []
         self.template_depth = 0
         self.groups: list[str] = []
+        self.compare_line = 0
+        # The open design of the active comparison: its tag and how many
+        # elements of that tag are open inside it. Attributes inside a design,
+        # such as a button's data-variant style, belong to that design.
+        self.panel: tuple[str, int] | None = None
         self.loose_designs = 0
 
     @override
@@ -53,6 +63,7 @@ class _WidgetParser(HTMLParser):
                 )
             self.active_comparison = []
             self.comparisons.append(self.active_comparison)
+            self.compare_line = line
         if tag in {"vbot-compare", "vbot-tabs"}:
             self.groups.append(tag)
         if "data-variant" in values and "vbot-compare" not in self.groups:
@@ -70,8 +81,11 @@ class _WidgetParser(HTMLParser):
                     f'vbot-range name "{name}" would replace the theme value --{name}; '
                     "choose another name.",
                 )
-        if (
-            self.active_comparison is not None
+        if self.panel is not None and tag == self.panel[0]:
+            self.panel = (tag, self.panel[1] + 1)
+        elif (
+            self.panel is None
+            and self.active_comparison is not None
             and tag not in {"vbot-compare", "vbot-tabs"}
             and self.groups[-1] == "vbot-compare"
             and "data-variant" in values
@@ -79,9 +93,16 @@ class _WidgetParser(HTMLParser):
             label = (values["data-variant"] or "").strip()
             _check_label(line, label, self.active_comparison)
             self.active_comparison.append(label)
+            if tag not in _VOID_ELEMENTS:
+                self.panel = (tag, 1)
         if tag == "script" and "data-vega-lite" in values:
-            if (values.get("type") or "").lower() != "application/json":
-                raise _invalid(line, 'Use <script type="application/json" data-vega-lite>.')
+            kind = (values.get("type") or "").split(";")[0].strip().lower()
+            if kind != "application/json":
+                raise _invalid(
+                    line,
+                    f'A chart script has type="{values.get("type") or ""}"; use '
+                    '<script type="application/json" data-vega-lite>.',
+                )
             self.block, self.block_line, self.content = "Vega-Lite", line, []
 
     @override
@@ -95,10 +116,22 @@ class _WidgetParser(HTMLParser):
             if tag == "template":
                 self.template_depth -= 1
             return
-        if tag in {"vbot-compare", "vbot-tabs"} and self.groups and self.groups[-1] == tag:
-            self.groups.pop()
-        if tag == "vbot-compare":
+        if self.panel is not None and tag == self.panel[0]:
+            self.panel = (tag, self.panel[1] - 1) if self.panel[1] > 1 else None
+        if tag in self.groups:
+            # Like the browser, a closing tag also closes the groups opened inside it.
+            while self.groups.pop() != tag:
+                pass
+        if tag == "vbot-compare" and self.active_comparison is not None:
+            if not self.active_comparison:
+                raise _invalid(
+                    self.compare_line,
+                    "<vbot-compare> holds no design with a data-variant name; give each "
+                    'design one, such as <section data-variant="Timeline">, or leave out '
+                    "<vbot-compare> for a single design.",
+                )
             self.active_comparison = None
+            self.panel = None
         if tag != "script" or self.block is None:
             return
         try:
@@ -110,12 +143,15 @@ class _WidgetParser(HTMLParser):
             ) from error
         except (ValueError, RecursionError) as error:
             raise _invalid(self.block_line, f"Invalid chart JSON: {error}.") from error
-        if not isinstance(spec, dict) or not any(
-            key in spec
-            for key in ("mark", "layer", "facet", "repeat", "hconcat", "vconcat", "concat")
-        ):
+        if not isinstance(spec, dict) or not any(key in spec for key in _CHART_KEYS):
+            if isinstance(spec, dict):
+                found = f"it has {', '.join(list(spec)[:6]) or 'no fields'}"
+            else:
+                found = f"it is a JSON {'array' if isinstance(spec, list) else 'value'}"
             raise _invalid(
-                self.block_line, "Supply a Vega-Lite object with a mark or a composition."
+                self.block_line,
+                'The chart JSON needs "mark", or a composition such as "layer", "hconcat" '
+                f'or "facet"; {found}.',
             )
         self.block = None
 
@@ -128,7 +164,7 @@ def _check_label(line: int, label: str, earlier: list[str]) -> None:
 
 
 def _non_json_number(value: str) -> None:
-    raise ValueError(f"{value} is not a JSON number")
+    raise ValueError(f"{value} is not valid JSON; write null instead")
 
 
 class WidgetMarkup(NamedTuple):
@@ -146,6 +182,10 @@ def inspect_widget(code: str) -> WidgetMarkup:
         parser.feed(code)
         if parser.rawdata.lstrip().startswith("<"):
             raise _invalid(parser.getpos()[0], "Unfinished HTML tag.")
+        # A raw-text element the parser is still inside; a chart has its own message.
+        unclosed = getattr(parser, "cdata_elem", None)
+        if unclosed and not parser.block:
+            raise _invalid(parser.getpos()[0], f"Close the <{unclosed}> with </{unclosed}>.")
         parser.close()
     except AssertionError as error:
         raise _invalid(parser.getpos()[0], "Invalid HTML declaration.") from error

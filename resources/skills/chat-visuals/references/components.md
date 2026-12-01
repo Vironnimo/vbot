@@ -14,4 +14,4 @@ Use semantic HTML and the app's styles. Content can grow and wrap at phone width
 | `<vbot-tabs><section data-tab="Today">…</section><section data-tab="Week">…</section></vbot-tabs>` | Named panels with keyboard navigation |
 | `vbot-compare`, `vbot-range` | See the mockups and interactive guides |
 
-The host passes `--text`, `--muted`, `--bg`, `--surface`, `--surface-2`, `--accent`, `--border`, status colors and six categorical colors `--series-1` through `--series-6`. Your own CSS overrides them.
+The host passes `--text`, `--muted`, `--bg`, `--surface`, `--surface-2`, `--accent`, `--border`, the status colors `--green`, `--amber`, `--red` and `--blue`, and six categorical colors `--series-1` through `--series-6`. Your own CSS overrides them.

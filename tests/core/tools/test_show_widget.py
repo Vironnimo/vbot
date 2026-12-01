@@ -58,8 +58,13 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
     context = make_context(
         tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=payloads, reply_surface=surface
     )
-    # Spellings from other harnesses work; the title becomes one short line.
-    arguments = {"name": "  Text\n spacing ", "html": "<input type=range name=gap>"}
+    # Spellings from other harnesses work; the title becomes one short line, and
+    # an empty second source is a placeholder.
+    arguments = {
+        "name": "  Text\n spacing ",
+        "html": "<input type=range name=gap>",
+        "file_path": "",
+    }
 
     result = await dispatch_as_executor(registry, context, arguments)
 
@@ -102,8 +107,8 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
 @pytest.mark.parametrize(
     ("arguments", "named"),
     [
-        ({"title": "T"}, "exactly one"),
-        ({"title": "T", "path": "source.html", "widget_code": "x"}, "exactly one"),
+        ({"title": "T", "path": None}, "pass widget_code with the HTML, or path"),
+        ({"title": "T", "path": "source.html", "widget_code": "x"}, "not both"),
         ({"title": " ", "widget_code": "<p>x</p>"}, "title is empty"),
         ({"title": "T", "widget_code": "  \n"}, "widget_code is empty"),
         (
@@ -147,7 +152,8 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
 ) -> None:
     code = (
         f'<{wrapper}><template><section data-variant="Unused"></section></template>'
-        '<section data-variant="Timeline"></section><section data-variant="Cards"></section>'
+        '<section data-variant="Timeline"><button data-variant="primary">Open</button></section>'
+        '<section data-variant="Cards"><button data-variant="primary">Open</button></section>'
         f"</{wrapper}>"
     )
     code = '<button data-variant="primary">Save</button>' + code
@@ -156,7 +162,7 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
     payloads = _Payloads()
     context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=payloads)
     result = await dispatch_as_executor(
-        _registry(), context, {"title": "Agenda", "path": str(source)}
+        _registry(), context, {"title": "Agenda", "file_path": str(source)}
     )
     source.write_text("revised", encoding="utf-8")
     assert result["ok"], result
@@ -195,8 +201,19 @@ async def test_designs_outside_a_comparison_are_reported_as_plain_markup(tmp_pat
             '<section data-variant="Cards"></section><section data-variant=" Cards">',
             'Two designs are named "Cards"',
         ),
+        (
+            "<vbot-compare><section>One</section><section>Two</section></vbot-compare>",
+            "<vbot-compare> holds no design with a data-variant name",
+        ),
+        ("<p>x</p>\n<script>draw(", "line 2: Close the <script> with </script>."),
     ],
-    ids=["chart-json", "theme-range-name", "duplicate-design-name"],
+    ids=[
+        "chart-json",
+        "theme-range-name",
+        "duplicate-design-name",
+        "comparison-without-names",
+        "unclosed-script",
+    ],
 )
 async def test_bad_markup_names_its_line_without_publishing(
     tmp_path: Path, code: str, named: str

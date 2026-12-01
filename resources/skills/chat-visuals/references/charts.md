@@ -16,4 +16,4 @@ Place a Vega-Lite specification in a JSON script. The host supplies the renderer
 </script>
 ```
 
-Use a bar for comparing categories, a line for an ordered series and a point for paired measurements. Simple and layered charts fit the available width automatically; for facet, repeat or concat, set `"width"` on each chart. `data.url` works only for files on the CDNs the sandbox allows; embed other data. Use a concise title in the chat frame. For a small set of exact values, a Markdown table may answer the question directly. If the Tool reports invalid JSON, correct the indicated line and call again.
+Use a bar for comparing categories, a line for an ordered series and a point for paired measurements. Simple and layered charts fit the available width automatically; for facet, repeat or concat, set `"width"` on each chart. `data.url` works only for files on the CDNs the sandbox allows; embed other data. Use a concise title in the chat frame. For a small set of exact values, a Markdown table answers the question directly. If the Tool reports invalid JSON, correct the indicated line and call again.
