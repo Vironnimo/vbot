@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from core.model_tasks.live import live_failure, live_success
-from core.tools.live import MAX_LIVE_NAME_CHARS
+from core.tools.live import MAX_LIVE_NAME_CHARS, TOOL_MANAGE_TERMINALS
 from server.live._context import (
     VOICE_STOPPED,
     JsonObject,
@@ -47,14 +47,13 @@ async def action_target(
     """The target a ``terminal`` action names; every action but a few needs one."""
     target_text = text_field(arguments, "target")
     if not target_text:
+        target_kind = "group name" if action.endswith("_group") else "Terminal ref"
         raise LiveToolError(
             "missing_target",
-            f"{action} needs a target. Call manage_terminals again with "
-            f'{{"action": "{action}", "target": '
-            f'"{"<group name>" if action.endswith("_group") else "t1"}"}}.',
+            f"Nothing was changed. For {action}, pass the intended {target_kind} as target.",
         )
     return await resolve_target(
-        target_text, kinds, tool="terminal", field="target", refs=refs, catalog=catalog
+        target_text, kinds, tool=TOOL_MANAGE_TERMINALS, field="target", refs=refs, catalog=catalog
     )
 
 
@@ -100,8 +99,8 @@ class LiveTerminalLayout:
         if not name or len(name) > MAX_LIVE_NAME_CHARS:
             raise LiveToolError(
                 "invalid_name",
-                f"create_group needs a name of at most {MAX_LIVE_NAME_CHARS} characters. Call "
-                'manage_terminals again with {"action": "create_group", "name": "<group name>"}.',
+                "No group was created. Pass the requested group name in name "
+                f"({MAX_LIVE_NAME_CHARS} characters at most).",
             )
         created = await self._ctx.call("terminal.group.create", {"name": name})
         text = f'Created the Terminal group "{name}".'
@@ -120,10 +119,8 @@ class LiveTerminalLayout:
             if not name or len(name) > MAX_LIVE_NAME_CHARS:
                 raise LiveToolError(
                     "invalid_name",
-                    f"rename_group needs a new name of at most {MAX_LIVE_NAME_CHARS} characters. "
-                    f'Call manage_terminals again with {{"action": "rename_group", "target": '
-                    f'"{label}", '
-                    '"name": "<new name>"}.',
+                    f'The group "{label}" was not renamed. Pass its requested new name in name '
+                    f"({MAX_LIVE_NAME_CHARS} characters at most).",
                 )
             await self._ctx.call(
                 "terminal.group.rename", {"group_id": group["group_id"], "name": name}
@@ -149,13 +146,18 @@ class LiveTerminalLayout:
         ):
             raise LiveToolError(
                 "missing_order",
-                "reorder needs order: every Terminal ref of the group in the new order. Call "
-                'manage_terminals again with {"action": "reorder", "order": ["t2", "t1"]}.',
+                "Nothing was reordered. Pass every Terminal ref of the group in the requested "
+                "order as order.",
             )
         terminals: list[JsonObject] = []
         for item in order:
             target = await resolve_target(
-                item, {TERMINAL}, tool="terminal", field="order", refs=self._refs, catalog=catalog
+                item,
+                {TERMINAL},
+                tool=TOOL_MANAGE_TERMINALS,
+                field="order",
+                refs=self._refs,
+                catalog=catalog,
             )
             assert target.terminal is not None
             terminals.append(target.terminal)
@@ -164,7 +166,7 @@ class LiveTerminalLayout:
             target = await resolve_target(
                 target_text,
                 {GROUP},
-                tool="terminal",
+                tool=TOOL_MANAGE_TERMINALS,
                 field="target",
                 refs=self._refs,
                 catalog=catalog,
@@ -180,10 +182,8 @@ class LiveTerminalLayout:
         if group is None:
             raise LiveToolError(
                 "missing_group",
-                "The Terminals are in different groups. Call manage_terminals again with the "
-                "group name "
-                'as target, for example {"action": "reorder", "target": "Codex", "order": '
-                '["t2", "t1"]}.',
+                "Nothing was reordered. Pass every Terminal ref of one group in the requested "
+                "order.",
             )
         label = group_label(group)
         members = [

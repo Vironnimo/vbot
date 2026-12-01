@@ -88,7 +88,7 @@ async def _run_a_session(executor: LiveToolExecutor, adapter: StubAdapter, state
     ]
 
     assert "- s1 Coder Agent: working" in await _ok(executor, "overview")
-    assert "waits in its Queue" in await _ok(
+    assert "Queued the message for s1" in await _ok(
         executor, "send_message", target="s1", text="Also try Linux."
     )
     read = await _ok(executor, "read_output", target="s1")

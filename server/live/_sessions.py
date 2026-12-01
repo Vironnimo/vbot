@@ -49,7 +49,13 @@ from server.live._targets import (
     session_title,
 )
 from server.live._terminals import LiveTerminals
-from server.rpc.errors import RpcError
+from server.rpc.errors import (
+    RPC_ERROR_AGENT_NOT_FOUND,
+    RPC_ERROR_INVALID_REQUEST,
+    RPC_ERROR_METHOD_NOT_FOUND,
+    RPC_ERROR_PROJECT_NOT_FOUND,
+    RpcError,
+)
 from server.rpc.validation import CHAT_INPUT_ORIGIN_LIVE_VOICE
 
 _LOGGER = logging.getLogger("vbot.server.live")
@@ -66,6 +72,14 @@ _QUESTION_END = re.compile(r"\?[\s\"')\]*_]*$")
 _FAILED_COMPLETIONS = {"failed": "failed", "interrupted": "interrupted"}
 # How a Session list marks a Session a Cron job or Channel started.
 _BACKGROUND_SESSION = "Cron or Channel Session"
+# Other RPC failures may follow a committed submission, for example when
+# reading its receipt fails. Repeating it could start or send the work twice.
+_SUBMISSION_REJECTIONS = {
+    RPC_ERROR_INVALID_REQUEST,
+    RPC_ERROR_METHOD_NOT_FOUND,
+    RPC_ERROR_AGENT_NOT_FOUND,
+    RPC_ERROR_PROJECT_NOT_FOUND,
+}
 
 
 class LiveSessions:
@@ -111,9 +125,7 @@ class LiveSessions:
         return "\n".join(lines)
 
     async def agent_overview(self, agent: LiveAgent, catalog: LiveCatalog) -> str:
-        sessions = [
-            item for item in await catalog.sessions() if item["agent_address"] == agent.address
-        ]
+        sessions = await catalog.agent_sessions(agent.address)
         if not sessions:
             return f"{agent.label} has no Sessions."
         background = {session_key(item) for item in (await self.agent_sessions(agent, catalog))[1]}
@@ -178,7 +190,7 @@ class LiveSessions:
         agent = await self._start_agent(
             text_field(arguments, "agent"), text_field(arguments, "project"), catalog
         )
-        task = text_field(arguments, "task")
+        task = arguments["task"]
         count = arguments.get("count", 1)
         count = count if isinstance(count, int) and count >= 1 else 1
         started: list[str] = []
@@ -208,13 +220,23 @@ class LiveSessions:
                     started,
                     LiveToolError(
                         "start_failed",
-                        "The task ran as a slash command and started no Session. "
-                        "To start a Session with it, send the task without the leading slash.",
+                        (
+                            "The task ran as a slash command and started no Session. "
+                            "To start a Session with it, send the task without the leading slash."
+                            if result.get("command_handled") is True
+                            else f"vBot returned no Session id. {UNCERTAIN_DELIVERY}"
+                        ),
                     ),
                 )
             key = SessionKey(address=agent.address, session_id=session_id)
             ref = self._refs.touch(key, session_title(agent.label))
             started.append(ref)
+            if result.get("command_handled") is True:
+                return live_failure(
+                    "partial",
+                    f"vBot handled the text as a Slash Command. Sessions created at "
+                    f"{agent.label}: {join_words(started)}. No task Run started in {ref}.",
+                )
             if result.get("queued") is True:
                 queued.append(ref)
         if count == 1:
@@ -242,9 +264,13 @@ class LiveSessions:
         started: list[str],
         exc: Exception,
     ) -> JsonObject:
-        uncertain = not isinstance(exc, LiveToolError | RpcError)
-        if uncertain:
+        if not isinstance(exc, LiveToolError | RpcError):
             _LOGGER.exception("Live Session start failed unexpectedly")
+        uncertain = not (
+            isinstance(exc, LiveToolError)
+            or isinstance(exc, RpcError)
+            and exc.code in _SUBMISSION_REJECTIONS
+        )
         reason = exc.message if isinstance(exc, LiveToolError | RpcError) else "It failed."
         parts = []
         if started:
@@ -252,7 +278,8 @@ class LiveSessions:
                 f"Started {len(started)} of {count} Sessions at {agent.label}: "
                 f"{join_words(started)}."
             )
-        parts.append(f"Starting Session {len(started) + 1} of {count} failed: {reason}")
+        outcome = "was not confirmed" if uncertain else "failed"
+        parts.append(f"Starting Session {len(started) + 1} of {count} {outcome}: {reason}")
         parts.append("Nothing was retried.")
         if uncertain:
             parts.append(UNCERTAIN_DELIVERY)
@@ -297,7 +324,7 @@ class LiveSessions:
         )
 
     async def send_message(self, arguments: JsonObject, catalog: LiveCatalog) -> JsonObject:
-        text = text_field(arguments, "text")
+        text = arguments["text"]
         target = await self._conversation_target(arguments, TOOL_SEND_MESSAGE, catalog)
         if target.terminal is not None:
             return await self._terminals.send(target.terminal, text)
@@ -310,6 +337,12 @@ class LiveSessions:
         except LiveToolError:
             raise
         except RpcError as exc:
+            if exc.code not in _SUBMISSION_REJECTIONS:
+                return live_failure(
+                    exc.code,
+                    f"vBot did not confirm delivery to {ref} ({name}): {exc.message} "
+                    f"{UNCERTAIN_DELIVERY}",
+                )
             return live_failure(exc.code, f"Nothing was sent to {ref} ({name}): {exc.message}")
         except Exception:
             _LOGGER.exception("Live message failed unexpectedly")
@@ -317,10 +350,13 @@ class LiveSessions:
                 "send_failed",
                 f"Sending to {ref} ({name}) failed unexpectedly. {UNCERTAIN_DELIVERY}",
             )
+        if result.get("command_handled") is True:
+            reply = str(result.get("reply") or "").strip()
+            message = f"vBot handled the text as a Slash Command in {ref} ({name})."
+            return live_success(f"{message} Result: {_excerpt(reply)}" if reply else message)
         if result.get("queued") is True:
             return live_success(
-                f"Sent to {ref} ({name}). It is still working, so the message waits in its Queue "
-                "and runs next."
+                f"Queued the message for {ref} ({name}). An update follows when it finishes."
             )
         return live_success(f"Sent to {ref} ({name}). An update follows when it finishes.")
 
@@ -338,6 +374,11 @@ class LiveSessions:
         state = "working" if history.get("active_run") else "not working"
         messages = _recent_messages(history.get("messages"))
         if not messages:
+            if history.get("messages") or history.get("has_more"):
+                return live_success(
+                    f"{ref} at {name} ({state}) has no user, assistant or error text "
+                    "in the latest history page."
+                )
             return live_success(f"{ref} at {name} ({state}) has no messages yet.")
         blocks = []
         for message in messages:
@@ -363,9 +404,14 @@ class LiveSessions:
         active = history.get("active_run")
         run_id = active.get("run_id") if isinstance(active, dict) else None
         if not isinstance(run_id, str) or not run_id:
-            return live_success(f"{ref} ({name}) is not working on anything; nothing changed.")
+            return live_success(f"{ref} ({name}) has no active Run to stop.")
         self._ctx.ensure_active()
-        await self._ctx.call("chat.cancel", {"run_id": run_id})
+        result = await self._ctx.call("chat.cancel", {"run_id": run_id})
+        if result["status"] != "cancelled":
+            return live_success(
+                f"The Run in {ref} ({name}) ended with status {result['status']}; "
+                "there was nothing left to stop."
+            )
         return live_success(
             f"Stopped the current work of {ref} ({name}). It stays open for new messages."
         )
@@ -439,18 +485,14 @@ class LiveSessions:
         A Cron job's or Channel's Session is not the user's conversation with the
         Agent, so its name selects one only when the Agent has no other Session.
         """
-        sessions = [
-            item for item in await catalog.sessions() if item["agent_address"] == agent.address
-        ]
+        sessions = await catalog.agent_sessions(agent.address)
         if not sessions:
             return [], []
-        own = await catalog.own_sessions(agent.address)
+        own = await catalog.agent_sessions(agent.address, own=True)
         if not own:
             return sessions, []
-        return (
-            [item for item in sessions if session_key(item) in own],
-            [item for item in sessions if session_key(item) not in own],
-        )
+        own_keys = {session_key(item) for item in own}
+        return own, [item for item in sessions if session_key(item) not in own_keys]
 
     async def _send(self, key: SessionKey, text: str) -> JsonObject:
         return await self._ctx.call(
@@ -471,10 +513,18 @@ def _recent_messages(messages: Any) -> list[JsonObject]:
     for message in reversed(messages if isinstance(messages, list) else []):
         if not isinstance(message, dict):
             continue
+        if message.get("role") not in {"user", "assistant", "error"}:
+            continue
         content = message.get("content")
-        if message.get("role") not in {"user", "assistant", "error"} or not isinstance(
-            content, str
-        ):
+        if isinstance(content, list):
+            content = "\n".join(
+                block["text"]
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "text"
+                and isinstance(block.get("text"), str)
+            )
+        if not isinstance(content, str):
             continue
         content = live_layout_text(content)
         if not content.strip():

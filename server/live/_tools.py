@@ -331,7 +331,7 @@ class LiveToolExecutor:
             program=program,
             count=count if isinstance(count, int) and count >= 1 else 1,
             folder=text_field(arguments, "folder"),
-            task=text_field(arguments, "task"),
+            task=arguments.get("task", ""),
             catalog=catalog,
         )
 
@@ -347,8 +347,7 @@ class LiveToolExecutor:
             if not view:
                 raise LiveToolError(
                     "missing_target",
-                    'open needs a target or a view. Call open again, for example with {"target": '
-                    '"s2"} or {"view": "terminals"}.',
+                    "Name the target to show, or supply the view to open.",
                 )
             await self._navigate({"view": view})
             return live_success(f"Opened the {view} view.")
@@ -389,10 +388,10 @@ class LiveToolExecutor:
         return await self._open_agent(target.agent, view, catalog)
 
     async def _open_session(self, key: SessionKey, catalog: LiveCatalog) -> JsonObject:
+        name = await catalog.agent_name(key.address)
         await self._navigate(
             {"view": "chat", "agent_id": key.address, "session_id": key.session_id}
         )
-        name = await catalog.agent_name(key.address)
         ref = self._refs.session(key, session_title(name))
         return live_success(f"Showing {ref} ({name}) in the chat.")
 

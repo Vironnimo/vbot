@@ -17,7 +17,7 @@ from core.runs import TOOL_CALL_RESULT_EVENT, RunCancelledError, RunKind
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.tools.live import LiveToolHosts
 
-EFFECTS = "vBot changes for this request (from the Tool results):"
+EFFECTS = "vBot action results:"
 
 
 def _result(name: str, result: dict[str, Any]) -> SimpleNamespace:

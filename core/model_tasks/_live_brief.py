@@ -23,7 +23,7 @@ from core.tools.live import (
 ToolCheck = Callable[[str], bool]
 
 # The first line of a vBot backend answer that lists what the request changed.
-EFFECTS_LABEL = "vBot changes for this request (from the Tool results):"
+EFFECTS_LABEL = "vBot action results:"
 
 _HELPERS = "\n".join(
     (

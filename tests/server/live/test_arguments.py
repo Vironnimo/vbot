@@ -30,6 +30,8 @@ def refused(name: Any, arguments: Any) -> tuple[str, str]:
         {"target": "s2", "text": "yes"},
         # Arguments as JSON text, as realtime voice wires deliver them.
         '{"target": "s2", "text": "yes"}',
+        '{"target": "s2", "target": "s2", "text": "yes"}',
+        {"target": "s2", "session_id": "s2", "text": "yes"},
     ],
 )
 def test_accepts_canonical_calls_as_objects_or_json_text(arguments: Any) -> None:
@@ -144,11 +146,10 @@ def test_refuses_unknown_tools_and_names_the_live_tools() -> None:
 
 @pytest.mark.parametrize("arguments", ["not json", ["s1"], "[1, 2]"])
 def test_refuses_arguments_that_are_not_one_object(arguments: Any) -> None:
-    assert refused("send_message", arguments) == (
-        "invalid_arguments",
-        "The arguments are not one JSON object. Call send_message again with an object such as "
-        '{"target": "s2", "text": "<the message>"}.',
-    )
+    code, message = refused("send_message", arguments)
+    assert code == "invalid_arguments"
+    assert "JSON argument object" in message and "target" in message
+    assert "s2" not in message
 
 
 @pytest.mark.parametrize(
@@ -165,14 +166,19 @@ def test_refuses_arguments_that_are_not_one_object(arguments: Any) -> None:
         (
             "send_message",
             {"target": "s1", "text": "a", "message": "b"},
-            '"message" is not a parameter',
+            "Conflicting values for text",
+        ),
+        (
+            "send_message",
+            '{"target":"s1","target":"s2","text":"go"}',
+            "Conflicting values for target",
         ),
     ],
 )
-def test_refuses_invalid_calls_with_an_example_of_a_valid_one(
-    name: str, arguments: JsonObject, problem: str
+def test_refuses_invalid_calls_with_the_intended_parameters(
+    name: str, arguments: Any, problem: str
 ) -> None:
     code, message = refused(name, arguments)
     assert code == "invalid_arguments"
     assert problem in message
-    assert f"Call {name} again, for example with {{" in message
+    assert "for example" not in message

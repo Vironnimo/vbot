@@ -9,13 +9,13 @@ and names the next valid call. The Tool registry already resolved the name.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
 from core.model_tasks.live import live_failure
+from core.tools._argument_repair import json_argument_decoder
 from core.tools.call_syntax import (
     SpellingAliases,
     is_placeholder,
@@ -47,8 +47,7 @@ _COUNT = ("n", "times", "copies", "number", "instances", "amount", "quantity")
 _TARGET = ("session", "session_id", "terminal", "terminal_id", "id", "ref", "to", "recipient")
 _FOLDER = ("workdir", "cwd", "directory", "dir", "path", "project_folder")
 
-# Field names other harnesses use, per Tool; an alias applies only when the
-# canonical field is absent.
+# Field names other harnesses use, per Tool.
 _FIELD_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     TOOL_OVERVIEW: {"agent": ("agent_name", "agent_id", "assistant")},
     TOOL_START_AGENT_SESSION: {
@@ -94,17 +93,18 @@ _KEY_ALIASES = {
     "controlc": "ctrl-c",
 }
 
-# Examples of a valid call, used in failure messages.
-_EXAMPLES = {
-    TOOL_OVERVIEW: "{}",
-    TOOL_START_AGENT_SESSION: '{"agent": "<Agent name from overview>", "task": "<the task>"}',
-    TOOL_START_CODING_TERMINAL: '{"program": "codex", "task": "<the task>"}',
-    TOOL_SEND_MESSAGE: '{"target": "s2", "text": "<the message>"}',
-    TOOL_READ_OUTPUT: '{"target": "s2"}',
-    TOOL_STOP: '{"target": "s2"}',
-    TOOL_OPEN: '{"target": "s2"} or {"view": "terminals"}',
-    TOOL_MANAGE_TERMINALS: '{"action": "maximize", "target": "t1"}',
-    TOOL_END_CALL: "{}",
+_ARGUMENT_HINTS = {
+    TOOL_OVERVIEW: "Use an Agent name to show its Sessions, or omit agent for the full overview.",
+    TOOL_START_AGENT_SESSION: "Use the intended Agent's name and the user's task.",
+    TOOL_START_CODING_TERMINAL: (
+        "Choose codex or claude as program and keep the requested task and folder."
+    ),
+    TOOL_SEND_MESSAGE: "Pass the intended Session or Terminal as target and the message as text.",
+    TOOL_READ_OUTPUT: "Use the intended Session or Terminal as target.",
+    TOOL_STOP: "Pass the ref of the Session or coding Terminal the user wants to interrupt.",
+    TOOL_OPEN: "Name the target to show, or supply the view to open.",
+    TOOL_MANAGE_TERMINALS: "Pass the intended action and its Terminal refs or group name.",
+    TOOL_END_CALL: "Use an empty object only when the user wants to end this voice call.",
 }
 
 
@@ -123,35 +123,32 @@ def prepare_live_call(name: str, arguments: Any) -> PreparedLiveCall | JsonObjec
             "unknown_tool",
             f'There is no Live Tool called "{name}". Call one of: {", ".join(LIVE_TOOL_NAMES)}.',
         )
-    parsed = _parsed_arguments(arguments)
-    if parsed is None:
-        return live_failure(
-            "invalid_arguments",
-            f"The arguments are not one JSON object. Call {name} again with an object such as "
-            f"{_EXAMPLES[name]}.",
-        )
     try:
-        prepared = _normalized(name, parsed)
+        prepared = _normalized(name, _parsed_arguments(arguments))
         _contract(name).validate_arguments(prepared)
     except ToolContractError as error:
         return live_failure(
             "invalid_arguments",
-            f"{error} Call {name} again, for example with {_EXAMPLES[name]}.",
+            f"{error} {_ARGUMENT_HINTS[name]}",
         )
     return PreparedLiveCall(name=name, arguments=prepared)
 
 
-def _parsed_arguments(arguments: Any) -> JsonObject | None:
+def _parsed_arguments(arguments: Any) -> JsonObject:
     if arguments is None:
         return {}
     if isinstance(arguments, str):
         if not arguments.strip():
             return {}
         try:
-            arguments = json.loads(arguments)
-        except ValueError:
-            return None
-    return dict(arguments) if isinstance(arguments, dict) else None
+            arguments = json_argument_decoder(allow_equal_duplicates=True).decode(arguments)
+        except ToolContractError:
+            raise
+        except ValueError as exc:
+            raise ToolContractError("Provide one JSON argument object.") from exc
+    if not isinstance(arguments, dict):
+        raise ToolContractError("Provide one JSON argument object.")
+    return arguments
 
 
 def _normalized(tool: str, arguments: JsonObject) -> JsonObject:
@@ -170,7 +167,7 @@ def _normalized(tool: str, arguments: JsonObject) -> JsonObject:
         _contract(tool),
         cleaned,
         enum_fields=("program", "view", "key", "action"),
-        field_aliases=_absent_field_aliases(tool, cleaned),
+        field_aliases=SpellingAliases(_FIELD_ALIASES[tool]),
         field_normalizers=_FIELD_NORMALIZERS,
         empty_as_omitted=_TEXT_FIELDS,
     )
@@ -203,14 +200,6 @@ def _payload_spellings(tool: str) -> frozenset[str]:
 
 def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
-
-
-def _absent_field_aliases(tool: str, arguments: JsonObject) -> SpellingAliases:
-    """The Tool's field aliases, without those whose canonical field the call sets."""
-
-    return SpellingAliases(
-        {field: names for field, names in _FIELD_ALIASES[tool].items() if field not in arguments}
-    )
 
 
 def _single_text(value: Any) -> Any:

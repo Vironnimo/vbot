@@ -355,13 +355,13 @@ class LiveCatalog:
             if _text(item.get("id")) and _text(item.get("agent_address"))
         ]
 
-    async def own_sessions(self, address: str) -> frozenset[SessionKey]:
-        """The Agent's Sessions that no Cron job or Channel started, by the Session list."""
+    async def agent_sessions(self, address: str, *, own: bool = False) -> list[JsonObject]:
+        """The Agent's own page, optionally excluding Cron and Channel Sessions."""
         return await self._once(  # type: ignore[no-any-return]
-            f"own:{address}", lambda: self._load_own_sessions(address)
+            f"agent_sessions:{own}:{address}", lambda: self._load_agent_sessions(address, own)
         )
 
-    async def _load_own_sessions(self, address: str) -> frozenset[SessionKey]:
+    async def _load_agent_sessions(self, address: str, own: bool) -> list[JsonObject]:
         listed = await self._ctx.call(
             "session.list",
             {
@@ -370,15 +370,15 @@ class LiveCatalog:
                 "include_subagents": False,
                 "include_memory_reflections": False,
                 "include_skill_reflections": False,
-                "include_cron": False,
-                "include_channels": False,
+                "include_cron": not own,
+                "include_channels": not own,
             },
         )
-        return frozenset(
-            session_key(item)
+        return [
+            item
             for item in _objects(listed.get("sessions"))
             if _text(item.get("id")) and _text(item.get("agent_address"))
-        )
+        ]
 
     async def terminals(self) -> list[JsonObject]:
         return (await self._terminal_catalog())[0]
@@ -547,7 +547,8 @@ async def _ref_target(
         raise LiveToolError(
             "wrong_target",
             f"{ref} is a Session; {tool} needs a {_kinds_phrase(allowed)} as {field}. Call "
-            f"{tool} again with a matching ref, or use send_message, read, or stop for {ref}.",
+            f"{tool} again with a matching ref, or use send_message, read_output, "
+            f"or stop for {ref}.",
         )
     terminal = next(
         (item for item in await catalog.terminals() if item["terminal_id"] == found), None
