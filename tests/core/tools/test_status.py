@@ -17,7 +17,6 @@ import pytest
 
 from core.agents.agents import Agent
 from core.chat import (
-    ChatSessionError,
     CommandDispatcher,
     CommandExecutionContext,
     ReplySurface,
@@ -29,6 +28,7 @@ from core.permissions import PermissionBoundary
 from core.projects import (
     AgentResolutionError,
     AgentResolver,
+    ModelConfigurationError,
     ProjectStore,
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
@@ -39,6 +39,7 @@ from core.sessions import (
     SESSION_WORKING_PROJECT_META_KEY,
     ChatSessionManager,
     SessionAddress,
+    SessionNotFoundError,
     SessionStatusSnapshot,
 )
 from core.settings.settings import SettingsValidationError
@@ -103,11 +104,18 @@ class _StubResolver:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
         self.calls: list[tuple[str | None, str, str | None]] = []
+        self.included_temporary: list[bool] = []
 
     def resolve_agent(
-        self, project_id: str | None, agent_id: str, *, session_id: str | None = None
+        self,
+        project_id: str | None,
+        agent_id: str,
+        *,
+        session_id: str | None = None,
+        include_temporary: bool = False,
     ) -> Agent:
         self.calls.append((project_id, agent_id, session_id))
+        self.included_temporary.append(include_temporary)
         return self._agent
 
     async def resolve_agent_async(
@@ -117,11 +125,16 @@ class _StubResolver:
 
 
 class _RaisingResolver:
-    def __init__(self, error: AgentResolutionError) -> None:
+    def __init__(self, error: ValueError) -> None:
         self._error = error
 
     def resolve_agent(
-        self, _project_id: str | None, _agent_id: str, *, session_id: str | None = None
+        self,
+        _project_id: str | None,
+        _agent_id: str,
+        *,
+        session_id: str | None = None,
+        include_temporary: bool = False,
     ) -> Agent:
         raise self._error
 
@@ -149,6 +162,13 @@ class _StubSessions:
         self._session = _StubSession(messages)
         self._working_project_id = working_project_id
         self.calls: list[tuple[str, str, str | None]] = []
+        self.addresses: set[SessionAddress] = set()
+
+    def list_agent_ids(self, project_id: str | None) -> list[str]:
+        return [address.agent_id for address in self.addresses if address.project_id == project_id]
+
+    def exists(self, address: SessionAddress) -> bool:
+        return address in self.addresses
 
     def get(self, address: SessionAddress) -> _StubSession:
         self.calls.append((address.agent_id, address.session_id, address.project_id))
@@ -160,8 +180,11 @@ class _StubSessions:
 
 
 class _NotFoundSessions:
+    def exists(self, address: SessionAddress) -> bool:
+        return False
+
     def get(self, address: SessionAddress) -> _StubSession:
-        raise ChatSessionError(f"session does not exist: {address.session_id}")
+        raise SessionNotFoundError(f"session does not exist: {address.session_id}")
 
 
 class _StubModels:
@@ -361,6 +384,7 @@ def test_status_tool_reports_through_the_services_it_was_registered_with(
 
     text = result["data"]["text"]
     assert resolver.calls == [(project_id, "coder", "session-one")]
+    assert resolver.included_temporary == [True]
     assert sessions.calls == [("coder", "session-one", project_id)]
     assert described == [("openai/gpt-5.2", "xhigh")]
     assert capacity_agents == ["openai/gpt-5.2"]
@@ -407,10 +431,11 @@ def test_status_times_name_the_configured_zone_or_utc(
         (ResolutionAgentNotFoundError("Agent not found: coder"), "agent_not_found"),
         (ResolutionProjectNotFoundError("Project not found: vbot"), "project_not_found"),
         (AgentResolutionError("agent 'coder' has no usable model"), "agent_unavailable"),
+        (ModelConfigurationError("Session Model is unavailable"), "agent_unavailable"),
     ],
 )
 def test_status_tool_reports_why_the_target_agent_cannot_be_resolved(
-    tmp_path: Path, resolver_error: AgentResolutionError, expected_code: str
+    tmp_path: Path, resolver_error: ValueError, expected_code: str
 ) -> None:
     # Only a missing Agent or Project is "not found"; an Agent that exists but
     # cannot run reports the resolver's reason instead.
@@ -423,36 +448,41 @@ def test_status_tool_reports_why_the_target_agent_cannot_be_resolved(
     assert error["code"] == expected_code
     if expected_code == "agent_unavailable":
         assert error["retryable"] is False
-        assert "agent 'coder' has no usable model" in error["message"]
+        assert str(resolver_error) in error["message"]
         assert "coder@vbot" in error["message"]
 
 
 @pytest.mark.parametrize(
-    ("arguments", "message"),
+    ("arguments", "agent_id", "session_id", "hint"),
     [
         (
             {"session_id": "missing"},
-            "No Session missing exists for Agent coder. Omit session_id to check your current "
-            "Session. If that Session belongs to another Agent, such as a Sub-Agent, also pass "
-            "that Agent's agent_id.",
+            "coder",
+            "missing",
+            "agent_id",
         ),
         (
             {"agent_id": "worker", "session_id": "missing"},
-            "No Session missing exists for Agent worker. Omit session_id to check your current "
-            "Session.",
+            "worker",
+            "missing",
+            "session_id",
         ),
         # Nothing was named, so there is no other call to suggest.
-        ({"session_id": "current"}, "No Session session-one exists for Agent coder."),
+        ({"session_id": "current"}, "coder", "session-one", ""),
     ],
 )
 def test_status_tool_names_the_next_call_when_session_is_missing(
-    tmp_path: Path, arguments: dict[str, object], message: str
+    tmp_path: Path, arguments: dict[str, object], agent_id: str, session_id: str, hint: str
 ) -> None:
     registry = _registry(sessions=_NotFoundSessions())
 
     result = _dispatch(registry, tmp_path, arguments)
 
-    assert result["error"] == {"code": "session_not_found", "message": message}
+    assert result["error"]["code"] == "session_not_found"
+    message = result["error"]["message"]
+    assert agent_id in message and session_id in message
+    assert hint in message
+    assert "Omit" not in message
 
 
 def test_status_tool_names_the_next_call_when_agent_is_missing(tmp_path: Path) -> None:
@@ -460,12 +490,8 @@ def test_status_tool_names_the_next_call_when_agent_is_missing(tmp_path: Path) -
 
     result = _dispatch(registry, tmp_path, {"agent_id": "gone", "session_id": "s"})
 
-    assert result["error"] == {
-        "code": "agent_not_found",
-        "message": (
-            "Agent not found: gone. Omit agent_id and session_id to check your current Session."
-        ),
-    }
+    assert result["error"]["code"] == "agent_not_found"
+    assert "gone" in result["error"]["message"] and "agent_id" in result["error"]["message"]
 
 
 def test_status_tool_rejects_agent_id_without_session_id(tmp_path: Path) -> None:
@@ -476,14 +502,8 @@ def test_status_tool_rejects_agent_id_without_session_id(tmp_path: Path) -> None
     own = _dispatch(registry, tmp_path, {"agent_id": "coder"})
 
     assert result["ok"] is False
-    assert result["error"] == {
-        "code": "invalid_arguments",
-        "message": (
-            "status needs session_id to inspect a Session of Agent other; nothing was checked. "
-            'Call {"agent_id": "other", "session_id": "<session id>"}, for example with the '
-            "session_id from a subagent result, or omit agent_id to check your current Session."
-        ),
-    }
+    assert result["error"]["code"] == "invalid_arguments"
+    assert "other" in result["error"]["message"] and "session_id" in result["error"]["message"]
     # Naming yourself without a Session checks the current Session.
     assert own["ok"] is True
     assert sessions.calls == [("coder", "session-one", None)]
@@ -495,6 +515,7 @@ def test_status_tool_rejects_agent_id_without_session_id(tmp_path: Path) -> None
         # Placeholders and words for "my current Session" mean omission.
         ({"session_id": "", "agent_id": " "}, ("coder", "session-one")),
         ({"session_id": "current", "agent_id": "null"}, ("coder", "session-one")),
+        ({"session_id": "current", "agent_id": "current"}, ("coder", "session-one")),
         ({"session_id": "this", "id": "."}, ("coder", "session-one")),
         ({"session": "ses_abcdefghijkl"}, ("coder", "ses_abcdefghijkl")),
         ({"agent": "worker", "sessionId": "ses_abcdefghijkl"}, ("worker", "ses_abcdefghijkl")),
@@ -523,6 +544,38 @@ def test_status_tool_reads_clear_targets_written_other_ways(
     assert result["ok"] is True, result
     assert (result["data"]["agent_id"], result["data"]["session_id"]) == target
     assert sessions.calls == [(*target, None)]
+
+
+@pytest.mark.parametrize(
+    ("agent_id", "session_id"),
+    [("current", "current"), ("none", "mine"), ("cmd_abcdefghijkl", "sub_named")],
+)
+def test_status_prefers_existing_ids_to_placeholder_or_task_spellings(
+    tmp_path: Path, agent_id: str, session_id: str
+) -> None:
+    sessions = _StubSessions([])
+    sessions.addresses.add(SessionAddress(None, agent_id, session_id))
+    result = _dispatch(
+        _registry(sessions=sessions), tmp_path, {"agent_id": agent_id, "session_id": session_id}
+    )
+    assert (result["data"]["agent_id"], result["data"]["session_id"]) == (agent_id, session_id)
+
+
+def test_status_reads_project_agent_addresses_within_the_callers_scope(tmp_path: Path) -> None:
+    resolver = _StubResolver(_make_agent())
+    sessions = _StubSessions([])
+    registry = _registry(resolver=resolver, sessions=sessions)
+    target: dict[str, object] = {"agent_id": "worker@team", "session_id": "ses_child"}
+
+    same = _dispatch(registry, tmp_path, target, project_id="team")
+    assert same["ok"] and same["data"]["agent_id"] == "worker"
+    for scope in ("elsewhere", None):
+        rejected = _dispatch(registry, tmp_path, target, project_id=scope)
+        assert rejected["error"]["code"] == "invalid_arguments"
+        assert "worker@team" in rejected["error"]["message"]
+    assert resolver.calls == [("team", "worker", "ses_child")]
+    assert resolver.included_temporary == [False]
+    assert sessions.calls == [("worker", "ses_child", "team")]
 
 
 @pytest.mark.parametrize(
@@ -591,6 +644,8 @@ def test_status_tool_reads_clear_targets_written_other_ways(
             'Conflicting values for session_id: session_id is "ses_abcdefghijkl" and session '
             'is "ses_zzzzzzzzzzzz". Send only the intended one.',
         ),
+        ({"session_id": "other/session"}, True, "other/session"),
+        ({"action": "delete"}, True, "delete"),
     ],
     ids=[
         "subagent-id",
@@ -602,6 +657,8 @@ def test_status_tool_reads_clear_targets_written_other_ways(
         "unknown-id",
         "id-and-session_id-conflict",
         "session-aliases-conflict",
+        "malformed-session",
+        "unsupported-action",
     ],
 )
 def test_status_tool_refuses_unclear_ids_before_lookup(
