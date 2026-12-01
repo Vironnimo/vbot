@@ -295,6 +295,7 @@ class CompactionRunCoordinator:
                     group_id=(
                         run.execution_owner.group_id if run.execution_owner is not None else None
                     ),
+                    working_project_id=run.working_project_id,
                     prompt_cache_affinity_id=prompt_cache_affinity_id,
                     summary_adapter=request.summary_adapter,
                     summary_model_id=request.summary_model_id,
@@ -614,6 +615,7 @@ class CompactionRunCoordinator:
                     group_id=(
                         run.execution_owner.group_id if run.execution_owner is not None else None
                     ),
+                    working_project_id=run.working_project_id,
                     prompt_cache_affinity_id=context.prompt_cache_affinity_id,
                     summary_adapter=summary_adapter,
                     summary_model_id=summary_model_id,

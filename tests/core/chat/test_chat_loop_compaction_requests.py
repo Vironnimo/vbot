@@ -13,6 +13,7 @@ from core.chat._request_history import _restore_in_run_tool_result_content
 from core.compaction import TOOL_RESULT_COMPACTED_FIELD, CompactionService
 from core.extensions import ExtensionRegistry
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.sessions import SessionAddress
 from core.utils.tokens import estimate_request_input_tokens
 from tests.core.chat.chat_loop_compaction_test_support import (
     CompactOnceService,
@@ -27,6 +28,8 @@ from tests.core.chat.chat_loop_support import (
     StubAgent,
     StubCompactionService,
     StubModels,
+    StubProject,
+    StubProjects,
     build_chat_loop,
     build_request_messages,
     session_address,
@@ -34,6 +37,12 @@ from tests.core.chat.chat_loop_support import (
 
 
 class _ContextAdapter(RecordingCompactionAdapter):
+    @override
+    def request_cache_affinity(
+        self, lineage_id: str, address: SessionAddress, *, working_project_id: str | None
+    ) -> str:
+        return f"{working_project_id}:{lineage_id}"
+
     @override
     def request_context_kwargs(self, **context: Any) -> JsonObject:
         return {"_test_context": {**context, "adapter": id(self)}}
@@ -131,10 +140,13 @@ async def test_compaction_routes_session_context_through_selected_adapter(
             "strategy": strategy_settings,
         },
         provider_ids={"openai", "other"},
+        projects=StubProjects({"repo": StubProject("repo", str(tmp_path), [])}),
         adapters_by_connection={"other:api-key": summary},
         models=StubModels({("openai", "gpt-5.2"): 1_000_000, ("other", "summary"): 1_000_000}),
     )
-    session = runtime.chat_sessions.create("coder", session_id="child-session")
+    session = runtime.chat_sessions.create(
+        "coder", session_id="child-session", working_project_id="repo"
+    )
     session.append(ChatMessage.user("old context " * 8_000))
     session.append(ChatMessage.assistant(model="openai/gpt-5.2", content="old response " * 8_000))
     session.append(ChatMessage.user("recent request"))
@@ -164,7 +176,7 @@ async def test_compaction_routes_session_context_through_selected_adapter(
         "agent_id": "coder",
         "session_id": session.id,
         "project_id": None,
-        "prompt_cache_affinity_id": affinity,
+        "prompt_cache_affinity_id": f"repo:{affinity}",
         "session_generation_id": session.generation_id,
         "request_kind": "compaction",
         "adapter": id(selected),
@@ -176,7 +188,10 @@ async def test_compaction_routes_session_context_through_selected_adapter(
     # to the cache holding the unchanged System Prompt and Tool prefix.
     assert runtime.chat_sessions.prompt_cache_affinity_id(session.address) == affinity
     if not manual:
-        assert active.requests[0]["kwargs"]["_test_context"]["prompt_cache_affinity_id"] == affinity
+        assert (
+            active.requests[0]["kwargs"]["_test_context"]["prompt_cache_affinity_id"]
+            == f"repo:{affinity}"
+        )
 
 
 @pytest.mark.asyncio
