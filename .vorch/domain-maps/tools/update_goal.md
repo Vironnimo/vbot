@@ -34,11 +34,13 @@ there and register at Runtime bootstrap after the service is built.
 ## Results, failures and tolerance
 
 Creation returns `Goal started.` and records the goal-set note and visible
-goal row. Refusals are `goal_exists` (an open goal), `invalid_arguments` (empty
-objective) and `goal_creation_not_allowed` (non-user scope); each says nothing
-changed and gives the next action. Unexpected failures are
-`goal_creation_failed`, asking the Agent to continue the task and report that
-automatic continuation could not be enabled.
+goal row. Repeating the same active objective succeeds without resetting its
+allowance or recording another goal row. `goal_exists` preserves a different
+open goal or a paused or blocked goal. `invalid_arguments` refuses an empty
+objective or an explicit unsupported limit such as `max_turns`, `token_budget`
+or `deadline` before starting automatic turns. Other unknown fields follow
+shared dispatch policy. `goal_creation_not_allowed` identifies non-user scope.
+An unexpected failure is `goal_creation_failed`.
 
 An update confirms its terminal status and directs the closing reply: verified
 outcome and results for completion, completed work and concrete missing input
@@ -66,12 +68,14 @@ Tool or broadening of shared Agent policy is needed.
 
 | Text | Reason |
 |---|---|
-| `Keep this Session working on an objective through automatic follow-up turns.` | Explains that creation enables work beyond the current turn. |
-| `Use it when the direct human request is a long-running objective, even if the user did not say "goal".` | Allows clear task intent without a slash command or particular language. |
-| `Skip tasks that fit in one turn.` | Keeps bounded requests out of automatic continuation. |
+| `Start automatic follow-up turns in this Session when the user's direct request takes more than one turn, even if the user did not say "goal".` | Explains continuation and the one-turn boundary without making a slash command or particular language necessary. |
 | Summary `Start a goal for a long-running user request.` | Makes that purpose discoverable when the definition is on demand. |
-| Objective `The requested end result, inferred from the user's direct request.` | Elicits the user's result rather than progress or a self-assigned objective. |
+| Objective `The end result the user asked for.` | Elicits the user's result rather than progress or a self-assigned objective. |
 | `Goal started.` | Confirms the effect without repeating the goal-set note or submitted objective. |
+| `This goal is already active.` | A repeat after an uncertain outcome leaves progress and remaining automatic turns intact. |
+| `create_goal cannot apply ...` / `It allows up to ...` | Prevents starting the default number of automatic turns after an explicitly requested budget or deadline would have been dropped. |
+| `The user can set a turn limit with /goal ...` / `Continue the task within the requested limit without creating a goal.` | Shows the supported recovery for a turn cap and avoids promising a time or token cap. |
+| `Could not confirm whether the goal started.` / `Continue the current task.` / `The user can check the goal with /goal before retrying.` | An unexpected error does not prove whether creation took effect. Check the stored state before another start. |
 | `Mark the Session goal complete, blocked or paused, stopping its automatic turns.` | Identifies terminal control rather than a progress log. |
 | Status `complete: verify every part of the objective against the current result before marking it complete.` | Preserves the whole-goal check, including completion before the first automatic turn. |
 | Status `blocked: the same condition has prevented progress for at least 3 consecutive automatic turns, and no useful step remains without user input or an external change.` | Prevents an immediate give-up after a difficult attempt; the kernel enforces the count and the Agent judges the condition. |
@@ -87,7 +91,7 @@ Tool or broadening of shared Agent policy is needed.
 | `Finish your reply without further Tool calls.` | Ends the autonomous attempt after its terminal status. |
 | Pause result names `/goal clear` | Explains how the user can discard instead of merely pause a goal. |
 | Refusals start `Nothing was changed.` | Distinguishes pre-effect refusal from uncertain execution failures. |
-| Creation refusals say to continue the task, or name user clear/resume for an open goal | Gives a next action without another forbidden creation or silent replacement. |
+| Creation refusals name the non-user scope or the existing status and user command | Prevents retrying a forbidden creation or resuming a different or user-paused objective by mistake. |
 | Early-block refusal names the required and current automatic turn count | Explains why continuation remains active; retries within one turn do not satisfy it. |
 | Missing-blocker refusal names `blocked_reason` | Gives the repair before any state change. |
 | No-goal feedback names the user's `/goal` | Gives a recovery path even when this Agent cannot create goals. |

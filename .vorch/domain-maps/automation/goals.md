@@ -22,7 +22,8 @@ the kernel checks the turn count only.
 
 `create_from_agent` creates an active goal with the default 30-turn limit inside
 the exact current Run with direct user input, starting no second Run and
-refusing replacement of an open goal. Chat supplies the host-authored
+refusing replacement of an open goal. Repeating the same active objective
+returns without recording another row or resetting the turn allowance. Chat supplies the host-authored
 `direct_user_input` execution fact for real User/Channel input and delivered
 human steering; the Run's original kind/internal flag stays unchanged. The Tool refuses Sub-Agent Sessions
 and group conversations. Both creation paths share the existing lifecycle and
