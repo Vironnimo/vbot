@@ -4,6 +4,7 @@
   // pairing screen or a refusal instead, and takes the app down again when a
   // transport reports an access loss (lib/accessGate.js owns the decisions).
   import { onDestroy } from 'svelte';
+  import brandMark from '../../assets/vbot-mark.webp?inline';
 
   import Button from '../ui/Button.svelte';
   import PairingScreen from './PairingScreen.svelte';
@@ -57,7 +58,7 @@
     <section class="access-gate__card" aria-labelledby="access-gate-title">
       <img
         class="access-gate__mark"
-        src="/brand/vbot-mark-transparent.png"
+        src={brandMark}
         alt=""
         width="48"
         height="48"

@@ -1,4 +1,5 @@
 <script>
+  import brandMark from '../assets/vbot-mark.webp?inline';
   import { t } from '$lib/i18n.js';
   import Button from './ui/Button.svelte';
   import ContributionSurface from './extensions/ContributionSurface.svelte';
@@ -586,7 +587,7 @@
       <div class="app-shell__brand" aria-label={t('app.title')}>
         <img
           class="app-shell__brand-mark"
-          src="/brand/vbot-mark-transparent.png"
+          src={brandMark}
           alt=""
           width="30"
           height="30"

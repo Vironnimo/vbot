@@ -1,5 +1,6 @@
 <script>
   import { onMount, tick, untrack } from 'svelte';
+  import brandMark from '../assets/vbot-mark.webp?inline';
 
   import {
     getAgent,
@@ -531,12 +532,7 @@
     <div class="onboarding-layout">
       <header class="onboarding-overview">
         <div class="onboarding-brand">
-          <img
-            src="/brand/vbot-mark-transparent.png"
-            alt=""
-            width="44"
-            height="32"
-          />
+          <img src={brandMark} alt="" width="44" height="32" />
           <h2 id="onboarding-title">{t('onboarding.title')}</h2>
         </div>
         <Button

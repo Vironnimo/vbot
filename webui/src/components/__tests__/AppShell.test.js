@@ -85,6 +85,12 @@ const navItem = (item) =>
   );
 
 describe('AppShell sidebar', () => {
+  it('renders the brand mark without a separate image request', () => {
+    mountShell();
+    const mark = document.querySelector('.app-shell__brand-mark');
+    expect(mark.src).toMatch(/^data:image\/[^;]+;base64,.+/);
+  });
+
   it('composes Live, microphone and connection status with saved visibility', async () => {
     let registry;
     mountedComponent = mount(ContributionContextHost, {
