@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
-
 from core.tools import builtin_payload_owner
 from core.tools.show_widget import (
     SHOW_WIDGET_TOOL_NAME,
     WIDGET_PAYLOAD_CODE,
     WIDGET_PAYLOAD_TITLE,
 )
+from core.utils.workers import BoundedWorkerPool
 from server._http_dependencies import FastAPIType, Request, Response
 from server.file_delivery import WIDGET_URL_PREFIX
 from server.widget_document import unavailable_widget_document, widget_document
@@ -18,6 +17,8 @@ _WIDGET_OWNER = builtin_payload_owner(SHOW_WIDGET_TOOL_NAME)
 
 
 def register_widget_routes(app: FastAPIType) -> None:
+    document_workers = BoundedWorkerPool(name="widget-document", max_workers=2, daemon=True)
+
     @app.get(WIDGET_URL_PREFIX + "{token}")
     async def get_widget(request: Request, token: str) -> Response:
         """Serve a widget while a Session keeps it; it can reach nothing on the server."""
@@ -50,7 +51,7 @@ def register_widget_routes(app: FastAPIType) -> None:
                 if inline_libraries
                 else str(request.base_url).rstrip("/") + "/assets/widgets/"
             )
-        document = await asyncio.to_thread(
+        document = await document_workers.run(
             widget_document,
             payload[WIDGET_PAYLOAD_TITLE],
             payload[WIDGET_PAYLOAD_CODE],
