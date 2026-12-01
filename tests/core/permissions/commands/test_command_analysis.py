@@ -345,6 +345,40 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             ),
             urls=("https://e.example/r.git",),
         ),
+        case(
+            "python -m py_compile src/a.py; python -m compileall -b src/b.py; "
+            "python -m compileall pkg; python -m zipfile -c out.zip src; "
+            "python -m zipfile -e in.zip extracted; python -m tarfile -e in.tar; "
+            "python -m json.tool in.json out.json",
+            id="python stdlib modules record their writes",
+            paths=(
+                "read w/p/src/a.py",
+                "write w/p/src/__pycache__/**",
+                "read w/p/src/b.py",
+                "write w/p/src/b.pyc",
+                "write w/p/pkg/**",
+                "write w/p/out.zip",
+                "read w/p/src/**",
+                "read w/p/in.zip",
+                "write w/p/extracted/**",
+                "read w/p/in.tar",
+                "write w/p/**",
+                "read w/p/in.json",
+                "write w/p/out.json",
+            ),
+        ),
+        case(
+            "python -m py_compile -h; python -m zipfile -l in.zip; python -m json.tool in.json",
+            id="python stdlib read-only and help modes do not write",
+            paths=("read w/p/in.zip", "read w/p/in.json"),
+        ),
+        case(
+            "python -m py_compile -; python -m compileall; "
+            "python -m compileall -i targets.txt; python -m ensurepip",
+            id="python stdlib modules with unknown write targets stay unresolved",
+            paths=("read w/p/targets.txt",),
+            unresolved=("path_write",),
+        ),
         case("mytool ../a out.txt", id="unknown programs only read", paths=("read w/a",)),
         case(
             "uv run vbot agent list; uvx ruff check",

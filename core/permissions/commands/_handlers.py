@@ -863,7 +863,7 @@ def handle_python(
     arguments: Sequence[Word],
     fed: bool,
 ) -> None:
-    """python: the script it runs is a read; ``-m venv`` and ``-m pip`` write where they say."""
+    """python: the script it runs is a read; known ``-m`` modules record their writes."""
     location = analysis.first(context, raw)
     index = 0
     while index < len(arguments):
@@ -893,18 +893,8 @@ def handle_python(
             module = (
                 None if module_word is None else analysis.value(context, module_word, location).text
             )
-            if module in VENV_MODULES:
-                operands = _operands(
-                    [(item, analysis.value(context, item, location).text) for item in rest],
-                    frozenset({"-p", "--python", "--prompt", "--upgrade-deps"}),
-                )
-                for operand, _ in operands:
-                    analysis.access(
-                        context, raw, "write", operand, glob=False, tier="a", subtree=True
-                    )
-                return
             if module is not None:
-                program_outputs(analysis, context, raw, module.lower(), rest)
+                _handle_python_module(analysis, context, raw, module.lower(), rest)
                 return
             if module_word is not None:
                 analysis.unresolve(
@@ -924,6 +914,205 @@ def handle_python(
         analysis.tier_b(context, raw, arguments[index + 1 :])
         return
     analysis.tier_b(context, raw, arguments[index:])
+
+
+_COMPILEALL_LONG_VALUES = frozenset({"--workers", "--invalidation-mode"})
+_COMPILEALL_SHORT_VALUE_LETTERS = frozenset("rdspxijoe")
+
+
+def _has_help_flag(pairs: Sequence[tuple[Word, str | None]]) -> bool:
+    for _, text in pairs:
+        if text == "--":
+            return False
+        if text in ("-h", "--help"):
+            return True
+    return False
+
+
+def _expands_glob(context: Context, word: Word, text: str) -> bool:
+    if context.shell == "bash":
+        return word.glob and _paths.has_glob(text, brace=True)
+    return context.shell == "powershell" and word.glob and _paths.has_glob(text, brace=False)
+
+
+def _handle_python_module(
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    module: str,
+    rest: Sequence[Word],
+) -> None:
+    location = analysis.first(context, raw)
+    pairs = [(item, analysis.value(context, item, location).text) for item in rest]
+    if module in VENV_MODULES:
+        operands = _operands(pairs, frozenset({"-p", "--python", "--prompt", "--upgrade-deps"}))
+        for operand, _ in operands:
+            analysis.access(context, raw, "write", operand, glob=False, tier="a", subtree=True)
+        return
+    if module == "py_compile":
+        if _has_help_flag(pairs):
+            return
+        for operand, text in _operands(pairs, frozenset()):
+            if text == "-":
+                analysis.unresolve(
+                    "path_write", raw.source, "py_compile reads target paths from standard input"
+                )
+            elif text is None:
+                analysis.access(context, raw, "write", operand, glob=False, tier="a")
+            elif _expands_glob(context, operand, text):
+                for path, source in analysis.access(
+                    context, raw, "read", operand, glob=False, tier="a"
+                ):
+                    analysis.add("write", path, source, subtree=True)
+            else:
+                for path, source in analysis.access(
+                    context, raw, "read", operand, glob=False, tier="a"
+                ):
+                    analysis.add("write", path.parent / "__pycache__", source, subtree=True)
+        return
+    if module == "compileall":
+        if _has_help_flag(pairs):
+            return
+        _handle_compileall(analysis, context, raw, pairs)
+        return
+    if module in ("zipfile", "tarfile"):
+        if _has_help_flag(pairs):
+            return
+        _handle_python_archive(analysis, context, raw, module, pairs)
+        return
+    if module in ("json.tool", "json"):
+        if _has_help_flag(pairs):
+            return
+        operands = _operands(pairs, frozenset({"--indent"}))
+        if operands and operands[0][1] != "-":
+            analysis.access(context, raw, "read", operands[0][0], glob=False, tier="a")
+        if len(operands) >= 2 and operands[1][1] != "-":
+            analysis.access(context, raw, "write", operands[1][0], glob=False, tier="a")
+        return
+    if module == "ensurepip":
+        if _has_help_flag(pairs):
+            return
+        analysis.unresolve("path_write", raw.source, "ensurepip modifies the Python installation")
+        return
+    program_outputs(analysis, context, raw, module, rest)
+
+
+def _handle_compileall(
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    pairs: Sequence[tuple[Word, str | None]],
+) -> None:
+    location = analysis.first(context, raw)
+    legacy = False
+    list_files: list[Word] = []
+    operands: list[tuple[Word, str | None]] = []
+    index = 0
+    ended = False
+    while index < len(pairs):
+        word, text = pairs[index]
+        index += 1
+        if not ended and text == "--":
+            ended = True
+            continue
+        if not ended and text is not None and text.startswith("-") and text != "-":
+            if text.startswith("--"):
+                if "=" not in text and text in _COMPILEALL_LONG_VALUES:
+                    index += 1
+                continue
+            for pos, letter in enumerate(text[1:], start=1):
+                if letter == "b":
+                    legacy = True
+                elif letter in _COMPILEALL_SHORT_VALUE_LETTERS:
+                    attached = text[pos + 1 :]
+                    value_word = (
+                        word.part(attached)
+                        if attached
+                        else (pairs[index][0] if index < len(pairs) else None)
+                    )
+                    if not attached:
+                        index += 1
+                    if letter == "i" and value_word is not None:
+                        list_files.append(value_word)
+                    break
+            continue
+        operands.append((word, text))
+    for list_file in list_files:
+        if analysis.value(context, list_file, location).text != "-":
+            analysis.access(context, raw, "read", list_file, glob=False, tier="a")
+        analysis.unresolve(
+            "path_write", raw.source, "compileall reads target paths from a list file"
+        )
+    if not operands and not list_files:
+        analysis.unresolve(
+            "path_write", raw.source, "compileall without targets writes across sys.path"
+        )
+        return
+    for operand, text in operands:
+        if text is None:
+            analysis.access(context, raw, "write", operand, glob=False, tier="a", subtree=True)
+        elif _expands_glob(context, operand, text):
+            for path, source in analysis.access(
+                context, raw, "read", operand, glob=False, tier="a"
+            ):
+                analysis.add("write", path, source, subtree=True)
+        elif text.lower().endswith(".py"):
+            for path, source in analysis.access(
+                context, raw, "read", operand, glob=False, tier="a"
+            ):
+                if legacy:
+                    analysis.add("write", path.with_suffix(".pyc"), source)
+                else:
+                    analysis.add("write", path.parent / "__pycache__", source, subtree=True)
+        else:
+            analysis.access(context, raw, "write", operand, glob=False, tier="a", subtree=True)
+
+
+def _handle_python_archive(
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    module: str,
+    pairs: Sequence[tuple[Word, str | None]],
+) -> None:
+    mode: str | None = None
+    args: list[Word] = []
+    index = 0
+    while index < len(pairs):
+        word, text = pairs[index]
+        index += 1
+        if text is not None and text.startswith("-") and text != "-":
+            option, equals, attached = text.partition("=")
+            if option in ("--metadata-encoding", "--filter"):
+                if not equals:
+                    index += 1
+                continue
+            if option in ("-v", "--verbose"):
+                continue
+            if option in ("-c", "--create", "-e", "--extract", "-l", "--list", "-t", "--test"):
+                mode = option
+                if equals:
+                    args.append(word.part(attached))
+                continue
+            if len(text) > 2 and text[:2] in ("-c", "-e", "-l", "-t"):
+                mode = text[:2]
+                args.append(word.part(text[2:]))
+                continue
+            continue
+        args.append(word)
+    if mode in ("-c", "--create") and args:
+        analysis.access(context, raw, "write", args[0], glob=False, tier="a")
+        for source in args[1:]:
+            analysis.access(context, raw, "read", source, glob=False, tier="a", subtree=True)
+    elif mode in ("-e", "--extract") and args:
+        analysis.access(context, raw, "read", args[0], glob=False, tier="a")
+        targets = args[1:] or (
+            [Word.literal(".", source=raw.source)] if module == "tarfile" else []
+        )
+        for target in targets:
+            analysis.access(context, raw, "write", target, glob=False, tier="a", subtree=True)
+    elif mode in ("-l", "--list", "-t", "--test") and args:
+        analysis.access(context, raw, "read", args[0], glob=False, tier="a")
 
 
 def _handle_node(
