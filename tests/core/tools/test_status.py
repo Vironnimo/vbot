@@ -101,8 +101,9 @@ def _context(tmp_path: Path, *, project_id: str | None = None) -> ToolContext:
 class _StubResolver:
     """Returns one Agent for every target and records the targets it was asked for."""
 
-    def __init__(self, agent: Agent) -> None:
+    def __init__(self, agent: Agent, *, missing: tuple[str, ...] = ()) -> None:
         self._agent = agent
+        self._missing = missing
         self.calls: list[tuple[str | None, str, str | None]] = []
         self.included_temporary: list[bool] = []
 
@@ -113,9 +114,12 @@ class _StubResolver:
         *,
         session_id: str | None = None,
         include_temporary: bool = False,
+        require_model: bool = True,
     ) -> Agent:
         self.calls.append((project_id, agent_id, session_id))
         self.included_temporary.append(include_temporary)
+        if agent_id in self._missing:
+            raise ResolutionAgentNotFoundError(f"Agent not found: {agent_id}")
         return self._agent
 
     async def resolve_agent_async(
@@ -180,6 +184,9 @@ class _StubSessions:
 
 
 class _NotFoundSessions:
+    def list_agent_ids(self, project_id: str | None) -> list[str]:
+        return []
+
     def exists(self, address: SessionAddress) -> bool:
         return False
 
@@ -469,6 +476,13 @@ def test_status_tool_reports_why_the_target_agent_cannot_be_resolved(
         ),
         # Nothing was named, so there is no other call to suggest.
         ({"session_id": "current"}, "coder", "session-one", ""),
+        # This literal Agent exists, even though it owns no Sessions yet.
+        (
+            {"agent_id": "current", "session_id": "ses_report"},
+            "current",
+            "ses_report",
+            "session_id",
+        ),
     ],
 )
 def test_status_tool_names_the_next_call_when_session_is_missing(
@@ -521,6 +535,7 @@ def test_status_tool_rejects_agent_id_without_session_id(tmp_path: Path) -> None
         ({"agent": "worker", "sessionId": "ses_abcdefghijkl"}, ("worker", "ses_abcdefghijkl")),
         # A Session id sent as "id" is read as session_id.
         ({"id": "ses_abcdefghijkl"}, ("coder", "ses_abcdefghijkl")),
+        ({"id": "ses_abcdefghijkl", "session_id": "none"}, ("coder", "ses_abcdefghijkl")),
         (
             {"id": "ses_abcdefghijkl", "session_id": "ses_abcdefghijkl"},
             ("coder", "ses_abcdefghijkl"),
@@ -537,7 +552,9 @@ def test_status_tool_reads_clear_targets_written_other_ways(
     tmp_path: Path, arguments: dict[str, object], target: tuple[str, str]
 ) -> None:
     sessions = _StubSessions([])
-    registry = _registry(sessions=sessions)
+    registry = _registry(
+        sessions=sessions, resolver=_StubResolver(_make_agent(), missing=("current", "null"))
+    )
 
     result = _dispatch(registry, tmp_path, arguments)
 
@@ -555,10 +572,16 @@ def test_status_prefers_existing_ids_to_placeholder_or_task_spellings(
 ) -> None:
     sessions = _StubSessions([])
     sessions.addresses.add(SessionAddress(None, agent_id, session_id))
-    result = _dispatch(
-        _registry(sessions=sessions), tmp_path, {"agent_id": agent_id, "session_id": session_id}
-    )
+    registry = _registry(sessions=sessions)
+    arguments: dict[str, object] = {"agent_id": agent_id, "session_id": session_id}
+    result = _dispatch(registry, tmp_path, arguments)
     assert (result["data"]["agent_id"], result["data"]["session_id"]) == (agent_id, session_id)
+    conflict = _dispatch(registry, tmp_path, {**arguments, "id": "ses_other"})
+    assert conflict["error"]["code"] == "invalid_arguments"
+    assert (
+        session_id in conflict["error"]["message"] and "ses_other" in conflict["error"]["message"]
+    )
+    assert sessions.calls == [(agent_id, session_id, None)]
 
 
 def test_status_reads_project_agent_addresses_within_the_callers_scope(tmp_path: Path) -> None:
@@ -665,7 +688,9 @@ def test_status_tool_refuses_unclear_ids_before_lookup(
     tmp_path: Path, arguments: dict[str, object], tasks_callable: bool, message: str
 ) -> None:
     sessions = _StubSessions([])
-    registry = _registry(sessions=sessions)
+    registry = _registry(
+        sessions=sessions, resolver=_StubResolver(_make_agent(), missing=("cmd_abcdefghijkl",))
+    )
     tools = (STATUS_TOOL_NAME, "background_tasks") if tasks_callable else (STATUS_TOOL_NAME,)
 
     result = _dispatch(registry, tmp_path, arguments, allowed_tools=tools)

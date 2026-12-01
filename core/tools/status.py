@@ -192,15 +192,17 @@ def _read_id_field(arguments: dict[str, Any]) -> None:
             arguments[_TASK_ID_SENT] = text
             return
         if spelling(key) == "id" and isinstance(text, str) and text.startswith(_SESSION_ID_PREFIX):
-            session_id = arguments.get("session_id")
-            if session_id is not None and session_id != text:
+            previous = arguments.get("id")
+            if previous is not None and previous != text:
                 raise ToolContractError.conflicting_values(
                     "session_id",
-                    ("session_id", session_id),
+                    ("id", previous),
                     (key, value),
                     tool_name=STATUS_TOOL_NAME,
                 )
-            arguments["session_id"] = text
+            # Resolve alongside session_id once the owner of a possible literal
+            # placeholder is known. Never overwrite either selector here.
+            arguments["id"] = text
             continue
         raise ToolContractError(_ID_MESSAGE_TEMPLATE.format(value=json.dumps(value)))
 
@@ -223,6 +225,18 @@ def _task_id_message(context: ToolContext, task_id: str) -> str:
         else ""
     )
     return _TASK_ID_MESSAGE_TEMPLATE.format(task_id=task_id, kind=kind, see_task=see_task)
+
+
+def _agent_is_missing(resolver: AgentResolver, project_id: str | None, agent_id: str) -> bool:
+    try:
+        resolver.resolve_agent(project_id, agent_id, require_model=False)
+    except ResolutionAgentNotFoundError:
+        return True
+    except AgentResolutionError, ModelConfigurationError:
+        # Preserve an unavailable explicit owner. Resolution of its requested
+        # Session reports the failure with any Session Model override applied.
+        return False
+    return False
 
 
 def _configured_zone(timezone_name_loader: Callable[[], str] | None) -> tzinfo | None:
@@ -301,18 +315,19 @@ def make_status_handler(
             )
         except ValueError as error:
             return tool_failure("invalid_arguments", str(error))
-        if requested_session_id is not None and not SESSION_ID_PATTERN.fullmatch(
-            requested_session_id
-        ):
-            return tool_failure(
-                "invalid_arguments",
-                f"Invalid session_id {json.dumps(requested_session_id)}. "
-                "Pass the Session's exact id.",
-            )
+        other_id = arguments.get("id")
+        for candidate in (requested_session_id, other_id):
+            if candidate is not None and not SESSION_ID_PATTERN.fullmatch(candidate):
+                return tool_failure(
+                    "invalid_arguments",
+                    f"Invalid session_id {json.dumps(candidate)}. Pass the Session's exact id.",
+                )
         if requested_agent_id and requested_agent_id != context.agent_id and project_id is None:
             looks_like_task = _GENERATED_TASK_ID.fullmatch(requested_agent_id)
-            if (looks_like_task or is_placeholder(requested_agent_id, _CURRENT_AGENT_WORDS)) and (
-                requested_agent_id not in sessions.list_agent_ids(context.project_id)
+            if (
+                (looks_like_task or is_placeholder(requested_agent_id, _CURRENT_AGENT_WORDS))
+                and requested_agent_id not in sessions.list_agent_ids(context.project_id)
+                and _agent_is_missing(agent_resolver, context.project_id, requested_agent_id)
             ):
                 if looks_like_task:
                     return tool_failure(
@@ -335,6 +350,15 @@ def make_status_handler(
                     "invalid_arguments", _task_id_message(context, requested_session_id)
                 )
             requested_session_id = None
+        if other_id is not None:
+            if requested_session_id is not None and requested_session_id != other_id:
+                raise ToolContractError.conflicting_values(
+                    "session_id",
+                    ("session_id", requested_session_id),
+                    ("id", other_id),
+                    tool_name=STATUS_TOOL_NAME,
+                )
+            requested_session_id = other_id
         if requested_agent_id not in (None, context.agent_id) and requested_session_id is None:
             return tool_failure(
                 "invalid_arguments",
@@ -481,7 +505,7 @@ def register_status_tool(
         summary="Check a Session's model, context and usage.",
         open_input_schema=True,
         argument_normalizer=_normalize_status_arguments,
-        unadvertised_parameters={_TASK_ID_SENT: {"type": "string"}},
+        unadvertised_parameters={_TASK_ID_SENT: {"type": "string"}, "id": {"type": "string"}},
         result_schema={"type": "object", "required": ["text", "agent_id", "session_id"]},
         display=ToolDisplay(),
         parallel_safe=True,
