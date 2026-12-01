@@ -44,8 +44,8 @@ REFUSAL_PREFIX = "show_widget was not run: "
 SHOW_WIDGET_DESCRIPTION = (
     "Show design options, UI previews, charts, diagrams or interactive explanations directly "
     "in the chat. For several designs, make one call with one <vbot-compare> and a named "
-    "data-variant section per design. The host supplies A/B/C navigation. Show one design "
-    "directly. Pass widget_code or path. The chat-visuals Skill has examples."
+    "data-variant section per design. The host supplies A/B/C navigation. A single design "
+    "needs no <vbot-compare>. Pass widget_code or path. The chat-visuals Skill has examples."
 )
 SHOW_WIDGET_PARAMETERS: JsonObject = {
     "type": "object",
@@ -130,17 +130,32 @@ def _read_html(context: ToolContext, name: str) -> tuple[str, Path | None]:
             path = ssh.resolve(name)
             mode = path.info().mode
         if not stat.S_ISREG(mode):
-            raise ToolContractError("Widget path must name a regular HTML file.")
+            raise ToolContractError(f"{name} is not a regular file; pass an HTML file.")
         with path.open("rb") as source:
             raw = source.read(MAX_WIDGET_CODE_BYTES + 1)
         if len(raw) > MAX_WIDGET_CODE_BYTES:
             raise ToolContractError(
-                "Widget file exceeds 1 MiB. Shorten the HTML or aggregate the data."
+                f"{name} has more than {MAX_WIDGET_CODE_BYTES // 1024} KiB. Shorten the HTML, "
+                "such as by aggregating the data or building repeated elements with a script."
             )
-        code = raw.decode("utf-8-sig")
+        try:
+            code = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise ToolContractError(f"{name} is not UTF-8; save it as UTF-8.") from None
         if not code.strip():
-            raise ToolContractError("Widget file is empty.")
+            raise ToolContractError(f"{name} is empty; write the HTML into it first.")
         return code, path if isinstance(path, Path) else None
+
+
+def _refusal(error: OSError | ValueError, arguments: JsonObject) -> str:
+    if not isinstance(error, OSError):
+        return str(error)
+    name = arguments.get("path", "The widget file")
+    if isinstance(error, FileNotFoundError):
+        return f"{name} does not exist; pass the path of the HTML file you wrote."
+    if isinstance(error, PermissionError):
+        return f"{name} cannot be read: access was denied."
+    return f"{name} could not be read: {error.strerror or error}."
 
 
 def _letter(index: int) -> str:
@@ -183,10 +198,10 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
                     refusal = context.permission_access.check_path(local_path, "read")
                     if refusal is not None:
                         raise PermissionDenied(refusal)
-        except UnicodeDecodeError:
-            return tool_failure("invalid_arguments", "Save the widget file as UTF-8 and try again.")
         except (OSError, ValueError) as error:
-            return tool_failure("invalid_arguments", f"Could not show widget: {error}")
+            return tool_failure(
+                "invalid_arguments", f"Nothing was shown. {_refusal(error, arguments)}"
+            )
         widget_id = context.attach_result_payload(
             {WIDGET_PAYLOAD_TITLE: title, WIDGET_PAYLOAD_CODE: code, "runtime_version": 2}
         )

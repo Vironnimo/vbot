@@ -80,7 +80,8 @@ class _WidgetParser(HTMLParser):
             spec = json.loads("".join(self.content), parse_constant=_non_json_number)
         except json.JSONDecodeError as error:
             raise _invalid(
-                self.block_line + error.lineno - 1, f"Invalid chart JSON: {error.msg}."
+                self.block_line + error.lineno - 1,
+                f"Invalid chart JSON: {error.msg}. Fix that line and call again.",
             ) from error
         except (ValueError, RecursionError) as error:
             raise _invalid(self.block_line, f"Invalid chart JSON: {error}.") from error
