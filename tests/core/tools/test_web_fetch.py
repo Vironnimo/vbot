@@ -409,7 +409,9 @@ async def test_copied_continuations_and_ref_labels_read_the_saved_page(
 
     for arguments in (
         {"next": {"ref": next_ref}},
+        {"next": {"reference": next_ref}},
         {"more": more},
+        {"ref": more},
         {"ref": f"[ref {next_ref}]"},
         {"reference": next_ref},
     ):
@@ -425,3 +427,18 @@ async def test_copied_continuations_and_ref_labels_read_the_saved_page(
 
     with pytest.raises(ToolContractError, match="Conflicting values for ref"):
         await registry.dispatch(context, {"ref": first["data"]["ref"], "next": {"ref": next_ref}})
+
+    fresh = "https://example.org/other"
+    invalid = await registry.dispatch(context, {"ref": f"[ref {fresh}]"})
+    assert invalid["error"]["code"] == "invalid_ref"
+    for arguments in (
+        {"ref": f'Read on with {{"url": "{fresh}"}}'},
+        {"more": f'Some prose {{"url": "{fresh}"}}'},
+        {"more": f'Some prose {{"ref": "{next_ref}"}}'},
+        {"more": {"url": fresh}},
+        {"next": {"ref": fresh}},
+        {"more": {"ref": next_ref, "url": fresh}},
+    ):
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(context, arguments)
+    assert fetched == ["https://example.com/long"]
