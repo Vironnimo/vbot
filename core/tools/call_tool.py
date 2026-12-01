@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from core.tools._argument_repair import load_json_value, same_json_value
 from core.tools.arguments import required_string
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import JsonObject, ToolContractError, compile_tool_contract
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.tools.tools import ToolContext, ToolDisplay, ToolRegistry, tool_failure
@@ -19,7 +20,7 @@ CALL_TOOL_PARAMETERS: JsonObject = {
         "arguments": {
             "type": "object",
             "description": (
-                "The arguments for that Tool, as an object. Omit for a Tool without parameters."
+                "Arguments from the target Tool's definition. Omit when none are needed."
             ),
         },
     },
@@ -29,30 +30,51 @@ _CONTRACT = compile_tool_contract(
     name=CALL_TOOL_NAME, input_schema=CALL_TOOL_PARAMETERS, require_closed_input=False
 )
 _ALIASES = SpellingAliases(
-    {"name": ("tool", "tool_name"), "arguments": ("args", "parameters", "input")}
+    {
+        "name": ("name", "tool", "tool_name"),
+        "arguments": ("arguments", "args", "parameters", "input"),
+    }
 )
 
 
-def _normalized(arguments: object) -> object:
+def _normalized(arguments: object, *, depth: int = 0) -> object:
     """Repair the call, moving target parameters sent beside ``arguments`` into it."""
+    if depth > 8:
+        raise ToolContractError("Nothing was run. Provide one call with name and arguments.")
+    if isinstance(arguments, str):
+        try:
+            arguments = load_json_value(arguments)
+        except ToolContractError:
+            raise
+        except ValueError as error:
+            raise ToolContractError("Nothing was run. Provide one JSON argument object.") from error
+    if not isinstance(arguments, dict):
+        return arguments
+    # Only wrapper fields belong to the proxy's schema. The target owns the
+    # interpretation of flat fields, including empty content and empty lists.
+    wrapper = {key: item for key, item in arguments.items() if key in _ALIASES}
+    flat = {key: item for key, item in arguments.items() if key not in _ALIASES}
+    # A request can wrap the target name. Beside an explicit name it belongs to
+    # the target, even when its value looks like another call.
+    if not any(_ALIASES[key] == "name" for key in wrapper):
+        for key in tuple(flat):
+            if spelling(key) == "request":
+                wrapper[key] = _normalized(flat.pop(key), depth=depth + 1)
     value = normalize_call_arguments(
-        _CONTRACT, arguments, field_aliases=_ALIASES, empty_as_omitted=("arguments",)
+        _CONTRACT, wrapper, field_aliases=_ALIASES, empty_as_omitted=("arguments",)
     )
-    if not isinstance(value, dict):
-        return value
     nested = value.get("arguments", {})
-    flat = {key: item for key, item in value.items() if key not in {"name", "arguments"}}
-    if not flat or not isinstance(nested, dict):
+    if not flat:
         return value
-    if twice := sorted(flat.keys() & nested.keys()):
-        raise ToolContractError(
-            f"Nothing was run. {', '.join(twice)} appears both inside and beside arguments; "
-            "send it once, inside arguments."
-        )
-    return {
-        **{key: item for key, item in value.items() if key == "name"},
-        "arguments": {**nested, **flat},
-    }
+    if not isinstance(nested, dict):
+        return {**value, **flat}
+    for key, item in flat.items():
+        if key in nested and not same_json_value(nested[key], item):
+            raise ToolContractError(
+                f"Nothing was run. {key} has different values inside and beside arguments. "
+                "Send the intended value once, inside arguments."
+            )
+    return {**value, "arguments": {**nested, **flat}}
 
 
 def _target_name(arguments: object) -> str | None:

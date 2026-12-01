@@ -17,8 +17,10 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 - `name` and object `arguments` identify one target call. Only `name` is
   required: `arguments` may be omitted, and `null` or `""` count as omitted.
   Shared repair accepts `tool`/`tool_name` and `args`/`parameters`/`input`. Fields
-  beside `arguments` are target parameters and move into it; one sent both ways
-  is refused. Target arguments then pass into the ordinary target-specific
+  beside `arguments` are target parameters and move into it, including empty
+  values and `request` beside an explicit name. A `request` object can wrap
+  the target name instead. A parameter sent both ways forwards once if its JSON
+  value agrees, or refuses the call if it differs. Target arguments then pass into the ordinary target-specific
   validation and repair.
 - The proxy grants no authority, so no Run denial covers it or `load_tools`
   (`TOOL_TRANSPORT_NAMES`, `ToolContext.tool_denial`): a Reflection Run or Channel
@@ -49,16 +51,16 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 
 ## Agent-facing text
 
-Approved 2026-11-05. The complete definition and parameters total about 62
-text tokens (characters / 4); this transport replaces listing every target.
+The fixed definition replaces listing every target.
 
 | Text | Reason |
 |---|---|
 | `Call an available Tool using its name and arguments.` | States the actual operation without requiring a program or another loader call. |
 | `Use this for Tools loaded with load_tools or announced in this Session.` | Covers both on-demand definitions and a Session Grant such as update_goal arriving after creation. |
 | `The Tool name from its definition.` | Names the source of a valid target rather than inviting invented operations. |
-| `The arguments for that Tool, as an object. Omit for a Tool without parameters.` | Keeps target values structured, following the loaded schema, instead of a Python program or stringified JSON; the omit rule covers a Tool without parameters, which a required field refused. |
-| `<field> appears both inside and beside arguments; send it once, inside arguments.` | Two values for one parameter: guessing could run the wrong call. |
+| `Arguments from the target Tool's definition. Omit when none are needed.` | The Agent follows the target schema and can also call a Tool whose defaults cover all its parameters. |
+| `<field> has different values inside and beside arguments. Send the intended value once, inside arguments.` | The two payload values disagree. The message identifies the parameter without exposing the payload. |
+| `Provide one JSON argument object.` / `Provide one call with name and arguments.` | Invalid JSON text or excessive wrapping needs a fresh call carrying one target. |
 | `Nothing was run.` | A refused nested proxy or missing Run causes no target effects. |
 | `Set name to the target Tool, not call_tool.` | Repairs recursion without another recursive example. |
 | `Inside Python, call the target with tools.<name>(...).` | A Python caller already has the direct client; another proxy adds no capability. |

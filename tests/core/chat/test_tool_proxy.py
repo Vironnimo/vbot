@@ -41,9 +41,30 @@ def _proxy(name: str, arguments: dict[str, Any], call_id: str = "proxy") -> Tool
         ({"name": "target", "value": 7}, {"value": 7}),
         ({"name": "target", "arguments": {}, "value": 7}, {"value": 7}),
         ({"name": "target", "arguments": {"other": 1}, "value": 7}, {"other": 1, "value": 7}),
+        (
+            {"name": "target", "content": "", "items": [], "config": {}, "option": None},
+            {"content": "", "items": [], "config": {}, "option": None},
+        ),
+        ({"name": "target", "request": {"name": "nested"}}, {"request": {"name": "nested"}}),
+        ({"request": {"tool": "target", "content": ""}}, {"content": ""}),
+        ({"request": {"tool": "target"}, "content": ""}, {"content": ""}),
+        ({"name": "target", "arguments": {"value": 7}, "value": 7}, {"value": 7}),
         ({"tool": "target", "input": '{"value": 7}'}, {"value": 7}),
     ],
-    ids=["omitted", "null", "empty", "flat", "flat-empty", "flat-beside", "dialect"],
+    ids=[
+        "omitted",
+        "null",
+        "empty",
+        "flat",
+        "flat-empty",
+        "flat-beside",
+        "empty-payload",
+        "request-payload",
+        "request-wrapper",
+        "wrapped-target",
+        "same-value",
+        "dialect",
+    ],
 )
 async def test_proxy_repairs_how_a_call_carries_its_target_arguments(
     tmp_path: Path, arguments: dict[str, Any], received: dict[str, Any]
@@ -65,7 +86,10 @@ async def test_proxy_repairs_how_a_call_carries_its_target_arguments(
     assert seen == [received]
 
 
-async def test_proxy_refuses_a_target_parameter_sent_twice(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("nested", "flat"), [(1, 2), (False, 0)])
+async def test_proxy_refuses_conflicting_target_parameters(
+    tmp_path: Path, nested: object, flat: object
+) -> None:
     tools = ToolRegistry()
     register_call_tool(tools)
     ran: list[str] = []
@@ -80,7 +104,7 @@ async def test_proxy_refuses_a_target_parameter_sent_twice(tmp_path: Path) -> No
             ToolCall(
                 id="proxy",
                 name="call_tool",
-                arguments={"name": "target", "arguments": {"value": 1}, "value": 2},
+                arguments={"name": "target", "arguments": {"value": nested}, "value": flat},
             )
         ],
         base_allowed_tools=["call_tool", "target"],

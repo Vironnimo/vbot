@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import Any
 
+from core.tools._argument_repair import json_argument_decoder
 from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContractError, compile_tool_contract
@@ -38,8 +39,8 @@ from core.tools.tools import (
 )
 
 LOAD_TOOLS_DESCRIPTION = (
-    "Load the full definitions of Tools that your instructions list as loadable on demand, "
-    "so you can call them. Pass every Tool the current task needs in one call."
+    "Load Tool definitions from the on-demand list in your instructions. "
+    "Request the ones this task needs together."
 )
 LOAD_TOOLS_PARAMETERS: JsonObject = {
     "type": "object",
@@ -315,7 +316,9 @@ def _names(value: Any) -> list[str]:
         text = value.strip()
         if text.startswith("["):
             try:
-                parsed = json.loads(text)
+                parsed = json_argument_decoder(allow_equal_duplicates=True).decode(text)
+            except ToolContractError:
+                raise
             except ValueError:
                 parsed = None
             if isinstance(parsed, list):
@@ -331,8 +334,16 @@ def _names(value: Any) -> list[str]:
     if isinstance(value, list):
         return [name for item in value for name in _names(item)]
     if isinstance(value, dict):
-        named = next((value[key] for key in ("name", "tool") if key in value), None)
-        return _names(named) if named is not None else []
+        selector = normalize_call_arguments(
+            _CONTRACT, value, field_aliases=_FIELD_ALIASES, field_normalizers={"names": _names}
+        )
+        if unknown := sorted(selector.keys() - {"names"}):
+            raise ToolContractError(
+                f"Nothing was loaded. Unknown selector field {', '.join(unknown)}. "
+                "Pass the Tool names as a list of strings in names."
+            )
+        selected_names: list[str] = selector.get("names", [])
+        return selected_names
     if value is None:
         return []
     return [str(value)]
