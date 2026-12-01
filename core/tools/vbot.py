@@ -69,7 +69,10 @@ def register_vbot_tool(
             argv = argv[1:]
         host, port = server_bind()
         if port is None:
-            return tool_failure("vbot_unavailable", "The local vBot server has no active port.")
+            return tool_failure(
+                "vbot_unavailable",
+                "No command ran. Try again once the local vBot server is listening.",
+            )
         grant = issue_for_tool_context(update_handoffs, context)
 
         async def execute(
@@ -134,6 +137,8 @@ def register_vbot_tool(
             output = "\n".join(
                 text.rstrip() for text in (result["stdout"], result["stderr"]) if text
             )
+            if not output.strip():
+                output = "No diagnostic was returned. Check the current state before retrying."
             return tool_failure(
                 "vbot_command_failed",
                 f"vbot exited with code {result['exit_code']}.\n{output}".rstrip(),

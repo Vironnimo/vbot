@@ -163,6 +163,6 @@ async def run_vbot_cli(
         "exit_code": result,
         "stdout": stdout.text(),
         "stderr": error_output,
-        "stdout_truncated": stdout.truncated,
-        "stderr_truncated": stderr.truncated,
+        **({"stdout_truncated": True} if stdout.truncated else {}),
+        **({"stderr_truncated": True} if stderr.truncated else {}),
     }

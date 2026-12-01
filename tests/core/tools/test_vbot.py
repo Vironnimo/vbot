@@ -108,6 +108,12 @@ async def test_vbot_requires_the_app_profile_and_session_grant_and_rechecks_revi
     assert not rejected["ok"]
     assert rejected["error"]["message"] == "vbot exited with code 2.\nunknown subcommand"
 
+    for stdout, stderr in (("", ""), ("\n", "  \n")):
+        cli.return_value = {"exit_code": 1, "stdout": stdout, "stderr": stderr}
+        failed = await dispatch_as_executor(registry, context, {"argv": ["update", "--yes"]})
+        assert failed["error"]["code"] == "vbot_command_failed"
+        assert "check the current state" in failed["error"]["message"].lower()
+
     approval = AsyncMock(return_value=False)
     limited = replace(context, permissions=restricted(tmp_path), approval_hook=approval)
     cli.return_value = {"exit_code": 0, "stdout": "ok", "stderr": ""}
