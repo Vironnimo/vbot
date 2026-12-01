@@ -1205,7 +1205,9 @@ async def create_run_execution_context(
                 target.model_id,
                 agent_id=run.agent_id,
                 session_id=run.session_id,
-                affinity_id=prompt_cache_affinity_id,
+                affinity_id=target.adapter.request_cache_affinity(
+                    prompt_cache_affinity_id, session_address, working_project_id=working_project_id
+                ),
                 fast_mode=metadata.get("fast_mode") is True,
             )
         folder_instructions = (

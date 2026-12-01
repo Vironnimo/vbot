@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
 import respx
 
-from core.providers.adapter import IMAGE_WIRE_MEDIA_TYPES, request_input_budget
+from core.providers.adapter import (
+    IMAGE_WIRE_MEDIA_TYPES,
+    request_input_budget,
+    session_request_context,
+)
 from core.providers.errors import ProviderAuthError, ProviderError
 from core.providers.openai import (
     CODEX_EXTRA_HEADERS,
@@ -18,6 +22,7 @@ from core.providers.openai import (
     OpenAIAdapter,
 )
 from core.providers.providers import RequestInput
+from core.sessions import SessionAddress
 from core.utils.tokens import estimate_structured_tokens
 
 from .openai_test_support import (
@@ -40,6 +45,51 @@ from .openai_test_support import (
     send_codex_request,
     subscription_config,
 )
+
+
+@pytest.mark.asyncio
+async def test_subscription_cache_routing_by_agent_and_working_project() -> None:
+    subscription = codex_adapter()
+    platform = platform_adapter()
+    first = SessionAddress(None, "coder", "first")
+    second = SessionAddress(None, "coder", "second")
+
+    def context(
+        adapter: OpenAIAdapter,
+        address: SessionAddress,
+        working_project: str | None,
+        kind: Literal["chat", "compaction"] = "chat",
+    ) -> dict[str, Any]:
+        return session_request_context(
+            adapter,
+            address,
+            working_project_id=working_project,
+            lineage_id=address.session_id,
+            generation_id=None,
+            kind=kind,
+        )
+
+    try:
+        start = context(subscription, first, "repo")
+        route = start["prompt_cache_affinity_id"]
+        other = context(subscription, second, "repo")
+        assert other["prompt_cache_affinity_id"] == route
+        assert other["conversation_id"] != start["conversation_id"]
+        assert context(subscription, second, "repo", "compaction") == other
+        for address, working_project in [
+            (second, "another-repo"),
+            (SessionAddress(None, "other-agent", "second"), "repo"),
+            (SessionAddress("repo", "coder", "second"), "repo"),
+        ]:
+            assert (
+                context(subscription, address, working_project)["prompt_cache_affinity_id"] != route
+            )
+        assert context(subscription, second, None)["prompt_cache_affinity_id"] == second.session_id
+        assert context(platform, second, "repo")["prompt_cache_affinity_id"] == second.session_id
+    finally:
+        await subscription.aclose()
+        await platform.aclose()
+
 
 # ---------------------------------------------------------------------------
 # api-key connection: public Responses defaults and legacy Chat Completions

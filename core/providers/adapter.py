@@ -62,6 +62,7 @@ from core.utils.logging import get_logger
 if TYPE_CHECKING:
     from core.debug import DebugContext, ProviderDebugRecorder
     from core.providers.providers import ConnectionConfig, ProviderConfig
+    from core.sessions import SessionAddress
 
 __all__ = [
     "ANTHROPIC_MESSAGES_TOOL_CALL_ID_PROFILE",
@@ -98,6 +99,7 @@ __all__ = [
     "normalize_tool_call_ids",
     "project_tool_result_content_fallbacks",
     "request_input_budget",
+    "session_request_context",
     "resolve_request_input_budget",
     "terminal_outcome_from_response",
     "tool_result_content_blocks",
@@ -300,6 +302,28 @@ def is_local_provider_base_url(base_url: str | None) -> bool:
     except ValueError:
         return False
     return address.is_loopback or address.is_private or address.is_link_local
+
+
+def session_request_context(
+    adapter: ProviderAdapter,
+    address: SessionAddress,
+    *,
+    working_project_id: str | None,
+    lineage_id: str,
+    generation_id: str | None,
+    kind: Literal["chat", "compaction"],
+) -> JsonObject:
+    """Build Chat or Compaction request options on the selected Adapter's cache route."""
+    return adapter.request_context_kwargs(
+        agent_id=address.agent_id,
+        session_id=address.session_id,
+        project_id=address.project_id,
+        prompt_cache_affinity_id=adapter.request_cache_affinity(
+            lineage_id, address, working_project_id=working_project_id
+        ),
+        session_generation_id=generation_id,
+        request_kind=kind,
+    )
 
 
 @runtime_checkable
@@ -864,6 +888,12 @@ class ProviderAdapter(ABC):
             return {"service_tier": "priority"}
         return {}
 
+    def request_cache_affinity(
+        self, lineage_id: str, address: SessionAddress, *, working_project_id: str | None
+    ) -> str:
+        """Select the Provider's cache route for Chat and Compaction in this Session."""
+        return lineage_id
+
     def request_context_kwargs(
         self,
         *,
@@ -877,13 +907,10 @@ class ProviderAdapter(ABC):
         """Return extra per-request kwargs derived from the conversation identity.
 
         The chat layer calls this once per provider request and merges the
-        result into the ``send()``/``stream()`` kwargs, letting an adapter turn
-        Session identity stays available for stateful transport continuation;
-        ``prompt_cache_affinity_id`` is a separate, provider-neutral routing
-        lineage inherited only by cache-compatible forks. Concrete adapters map
-        either identity onto their own wire without the chat layer knowing any
-        provider specifics. The ABC default adds nothing, so no unrelated wire
-        receives an unknown field.
+        result into the ``send()``/``stream()`` kwargs. Session identity stays
+        available for stateful transport continuation. Chat and Compaction pass
+        the separate cache route selected by ``request_cache_affinity``.
+        Each Adapter translates this context into its own wire options.
 
         ``session_generation_id`` distinguishes a recreated Session at the same
         public address. ``request_kind`` separates its primary chat from

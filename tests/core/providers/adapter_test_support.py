@@ -59,6 +59,11 @@ class AdapterHookDefaults:
         del model_id, enabled
         return {}
 
+    def request_cache_affinity(
+        self, lineage_id: str, address: Any, *, working_project_id: str | None
+    ) -> str:
+        return lineage_id
+
     def request_context_kwargs(self, **context: Any) -> dict[str, Any]:
         del context
         return {}

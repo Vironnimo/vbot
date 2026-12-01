@@ -48,6 +48,7 @@ from core.chat.wire_shaping import (
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     ProviderAdapter,
+    session_request_context,
     terminal_outcome_from_response,
 )
 from core.providers.errors import (
@@ -121,25 +122,6 @@ def _normalize_non_streaming_step(
     return _AssistantStep(
         message=message,
         terminal_outcome=terminal_outcome,
-    )
-
-
-def _resolve_request_context_kwargs(
-    adapter: Any,
-    run: Run,
-    prompt_cache_affinity_id: str,
-    session_generation_id: str | None,
-) -> dict[str, Any]:
-    """Resolve per-request conversation-context kwargs for one request build."""
-    return dict(
-        adapter.request_context_kwargs(
-            agent_id=run.agent_id,
-            session_id=run.session_id,
-            project_id=run.project_id,
-            prompt_cache_affinity_id=prompt_cache_affinity_id,
-            session_generation_id=session_generation_id,
-            request_kind="chat",
-        )
     )
 
 
@@ -218,8 +200,13 @@ class WireRequestRunner:
         projected_masker = None
         fast_mode = await self._dependencies.sessions.metadata_value_async(address, "fast_mode")
         request_context = {
-            **_resolve_request_context_kwargs(
-                adapter, run, prompt_cache_affinity_id, session_generation_id
+            **session_request_context(
+                adapter,
+                address,
+                working_project_id=run.working_project_id,
+                lineage_id=prompt_cache_affinity_id,
+                generation_id=session_generation_id,
+                kind="chat",
             ),
             **effort_kwargs,
             **adapter.fast_mode_kwargs(model_id, enabled=fast_mode is True),

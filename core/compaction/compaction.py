@@ -54,7 +54,7 @@ from core.compaction.errors import (
     CompactionInsufficientReclaimError as CompactionInsufficientReclaimError,
 )
 from core.models.pricing import TokenPricing, price_usage
-from core.providers.adapter import request_input_budget
+from core.providers.adapter import request_input_budget, session_request_context
 from core.providers.providers import RequestInput
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions import (
@@ -461,6 +461,7 @@ class CompactionService:
         *,
         session_address: SessionAddress,
         prompt_cache_affinity_id: str,
+        working_project_id: str | None = None,
         session_generation_id: str | None = None,
         summary_adapter: Any,
         summary_model_id: str,
@@ -531,13 +532,13 @@ class CompactionService:
                 # and loses the Run's Provider prompt cache.
                 request_options: dict[str, Any] = {"model_id": model_id}
                 request_options.update(
-                    adapter.request_context_kwargs(
-                        agent_id=session_address.agent_id,
-                        session_id=session_address.session_id,
-                        project_id=session_address.project_id,
-                        prompt_cache_affinity_id=prompt_cache_affinity_id,
-                        session_generation_id=session_generation_id,
-                        request_kind="compaction",
+                    session_request_context(
+                        adapter,
+                        session_address,
+                        working_project_id=working_project_id,
+                        lineage_id=prompt_cache_affinity_id,
+                        generation_id=session_generation_id,
+                        kind="compaction",
                     )
                 )
 

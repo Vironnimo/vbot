@@ -11,6 +11,7 @@ to SSE with a zstd-compressed body; that transport lives here."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
 
     from core.debug import ProviderDebugRecorder
     from core.providers.http import ProviderHTTPTransportScope
+    from core.sessions import SessionAddress
 
 __all__ = [
     "CODEX_CACHE_SCOPE_HEADERS",
@@ -381,6 +383,19 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         self._responses_socket.start_preconnect(conversation_id, model_id, handshake_headers)
 
     @override
+    def request_cache_affinity(
+        self, lineage_id: str, address: SessionAddress, *, working_project_id: str | None
+    ) -> str:
+        working_project_id = working_project_id or address.project_id
+        if self._connection_mode != CODEX_RESPONSES_MODE or working_project_id is None:
+            return lineage_id
+        # An Identity Agent and a Project Agent can share a name in the same Working Project.
+        scope = json.dumps(
+            [address.project_id, address.agent_id, working_project_id], separators=(",", ":")
+        )
+        return hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
+    @override
     def request_context_kwargs(
         self,
         *,
@@ -395,8 +410,8 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
 
         The ChatGPT Codex backend routes its prompt cache by per-request headers
         (``CODEX_CACHE_SCOPE_HEADERS``), not the body-level ``prompt_cache_key``.
-        Cache-compatible forks share ``prompt_cache_affinity_id`` so their exact
-        copied prefix reaches the same cache-warm route. ``conversation_id``
+        ``prompt_cache_affinity_id`` routes independently started Project
+        Sessions and cache-compatible forks to a common prefix cache. ``conversation_id``
         remains unique per vBot Session and scopes the local WebSocket plus
         ``previous_response_id`` continuation on both Connections. Older Platform
         Models route requests using the body-level key.
