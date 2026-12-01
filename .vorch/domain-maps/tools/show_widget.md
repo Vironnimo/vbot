@@ -38,7 +38,7 @@ Bridge protocol (plain objects; the parent posts only to the frame's window, the
 
 | Text | Reason |
 |---|---|
-| Description and summary name design options, previews, charts and diagrams; the Skill links to examples | A user asking to see a design should reach the inline Tool directly. |
+| Description and summary name concrete visual requests; the definition calls for one comparison per call and describes host A/B/C navigation | Keeps a three-option request in one compact widget. In Sidebar Evals one Agent stacked three mockups and another published its comparison twice. |
 | HTML, named controls and embedded data; optional file path | Gives the minimum usable syntax. Iterated files yield independent snapshots. The sandbox cannot fetch live data. |
 | Variant mapping and source-line errors | A short chat reply refers to the labels actually shown. Invalid chart JSON has an actionable location before publication. |
 | Result: `Showed the widget "<title>" in the chat. When the user changes it and sends a message, its values arrive with that message.` | Tells the Agent the turn is done and that it need not ask for the values or poll for them. |

@@ -43,8 +43,9 @@ REFUSAL_PREFIX = "show_widget was not run: "
 
 SHOW_WIDGET_DESCRIPTION = (
     "Show design options, UI previews, charts, diagrams or interactive explanations directly "
-    "in the chat. When the user wants to see designs or compare layouts, show the HTML here. "
-    "Pass widget_code or path. The chat-visuals Skill has component examples."
+    "in the chat. For several designs, make one call with one <vbot-compare> and a named "
+    "data-variant section per design. The host supplies A/B/C navigation. Show one design "
+    "directly. Pass widget_code or path. The chat-visuals Skill has examples."
 )
 SHOW_WIDGET_PARAMETERS: JsonObject = {
     "type": "object",
