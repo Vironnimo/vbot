@@ -304,8 +304,15 @@ async def test_programmatic_removed_name_never_remaps_to_another_operation(tmp_p
     ("positional", "named", "expected"),
     [
         (["a.txt"], {}, {"path": "a.txt"}),
-        (["a.txt", 5], {"offset": 5}, {"path": "a.txt", "offset": 5}),
+        (["a.txt", 5], {"offset": 5.0}, {"path": "a.txt", "offset": 5}),
+        (
+            ["a.txt", {"values": [1]}],
+            {"offset": {"values": [1.0]}},
+            {"path": "a.txt", "offset": {"values": [1]}},
+        ),
+        (["a.txt", {"values": [1]}], {"offset": {"values": [True]}}, None),
         (["a.txt", 5], {"offset": 6}, None),
+        (["a.txt", 1], {"offset": True}, None),
         (["a.txt", 5, 9], {}, None),
     ],
 )
@@ -325,7 +332,7 @@ async def test_programmatic_positional_values_fill_parameters_in_schema_order(
     tools.register("program", "test-sentinel", {"type": "object"}, program)
     schema = {
         "type": "object",
-        "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}},
+        "properties": {"path": {"type": "string"}, "offset": {}},
         "additionalProperties": False,
     }
     tools.register("probe", "test-sentinel", schema, probe)

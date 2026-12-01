@@ -245,7 +245,8 @@ async def test_python_tool_keywords_do_not_collide_with_the_client(tmp_path: Pat
 from vbot_tools import tools
 tools.skill(name='demo')
 tools.mcp(action='call', target='demo/echo', arguments={'text': 'hello'})
-tools.call('dynamic', {'name': 'kept', 'arguments': {'nested': True}})
+tools.call('dynamic', {'name': 'kept', 'arguments': {'nested': [1, True]}},
+           arguments={'nested': [1.0, True]})
 # Values in parameter order reach the host, which knows the parameters.
 tools.read(pathlib.Path('notes.txt'), limit=5)
 tools.call('read', 'notes.txt', 1)
@@ -265,7 +266,7 @@ tools.echo(when=datetime.date(2026, 10, 27), tags={'a'})
         },
         {
             "tool": "dynamic",
-            "arguments": {"name": "kept", "arguments": {"nested": True}},
+            "arguments": {"name": "kept", "arguments": {"nested": [1, True]}},
             "positional": [],
         },
         {"tool": "read", "arguments": {"limit": 5}, "positional": ["notes.txt"]},
@@ -286,17 +287,18 @@ for value in [float('nan'), b'raw', 'x' * (2 * 1024 * 1024)]:
         tools.echo(value=value)
     except ToolError as error:
         print(error.code, error.message.split(':')[0])
-try:
-    tools.call('read', {'path': 'a.txt'}, path='b.txt')
-except ToolError as error:
-    print(error.code, error.message.split(':')[0])
+for first, second in [('a.txt', 'b.txt'), ([True], [1])]:
+    try:
+        tools.call('echo', {'value': first}, value=second)
+    except ToolError as error:
+        print(error.code, error.message.split(':')[0])
 """,
         cwd=tmp_path,
         environment=os.environ,
         invoke=invoke,
     )
     assert result.status == "completed" and result.tool_calls == 0
-    assert result.output.splitlines() == ["invalid_arguments Nothing was sent"] * 4
+    assert result.output.splitlines() == ["invalid_arguments Nothing was sent"] * 5
 
 
 @pytest.mark.asyncio
