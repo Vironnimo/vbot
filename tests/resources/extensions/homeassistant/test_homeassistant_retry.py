@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
@@ -12,7 +13,9 @@ import respx
 from tests.resources.extensions.homeassistant.homeassistant_test_support import (
     EXTENSION_NAME,
     HA_CALL_SERVICE_NAME,
+    HA_GET_STATE_NAME,
     HA_LIST_ENTITIES_NAME,
+    HA_LIST_SERVICES_NAME,
     HASS_URL,
     LiveSettings,
     assert_failure_envelope,
@@ -139,6 +142,55 @@ async def test_non_json_answer_points_at_the_server_url() -> None:
     assert "points to Home Assistant" in error["message"]
 
 
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "path", "arguments", "payload"),
+    [
+        (HA_LIST_ENTITIES_NAME, "/api/states", {}, [{"message": "unexpected"}]),
+        (
+            HA_LIST_SERVICES_NAME,
+            "/api/services",
+            {},
+            [{"domain": "light", "services": {"turn_on": []}}],
+        ),
+        (
+            HA_GET_STATE_NAME,
+            "/api/states/light.kitchen",
+            {"entity_id": "light.kitchen"},
+            {"entity_id": "light.hall", "state": "on"},
+        ),
+        (HA_GET_STATE_NAME, "/api/states/light.kitchen", {"entity_id": "light.kitchen"}, {}),
+        (HA_CALL_SERVICE_NAME, "/api/services/light/turn_on", _TURN_ON, {"message": "unexpected"}),
+        (
+            HA_CALL_SERVICE_NAME,
+            "/api/services/light/turn_on",
+            _TURN_ON,
+            [{"entity_id": "light.kitchen"}],
+        ),
+        (HA_CALL_SERVICE_NAME, "/api/services/light/turn_on", _TURN_ON, None),
+    ],
+)
+async def test_unusable_success_response_cannot_confirm_a_state_or_action(
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+    payload: Any,
+) -> None:
+    mutate = tool == HA_CALL_SERVICE_NAME
+    route = respx.request("POST" if mutate else "GET", f"{HASS_URL}{path}").mock(
+        return_value=httpx.Response(200, text="not JSON")
+        if payload is None
+        else httpx.Response(200, json=payload)
+    )
+    result = await dispatch(tools_with_token(), tool, arguments)
+    error = assert_failure_envelope(result, "home_assistant_error")
+    assert error["retryable"] is False and route.call_count == 1
+    if mutate:
+        assert 'ha_get_state {"entity_id":"light.kitchen"}' in error["message"]
+        assert "before reporting success or repeating the service" in error["message"]
+
+
 # Service calls repeat only requests that cannot have acted
 @respx.mock
 @pytest.mark.asyncio
@@ -160,7 +212,7 @@ async def test_json_redirect_does_not_confirm_or_retry_a_service_call() -> None:
 
 @respx.mock
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [500, 502])
+@pytest.mark.parametrize("status_code", [500, 502, 503, 504])
 async def test_service_call_failing_while_running_is_not_repeated(status_code: int) -> None:
     # A POST service call may already have acted, so these statuses never repeat it.
     route = respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(
@@ -185,7 +237,7 @@ async def test_service_call_failing_while_running_is_not_repeated(status_code: i
 async def test_service_call_refused_as_busy_is_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
     route = respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(
         side_effect=[
-            httpx.Response(503, json={"message": "busy"}),
+            httpx.Response(429, json={"message": "busy"}),
             httpx.Response(200, json=[{"entity_id": "light.kitchen", "state": "on"}]),
         ]
     )

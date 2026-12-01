@@ -15,6 +15,7 @@ REST payloads as short text lines. Failures name the exact next call.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,7 @@ from core.tools.tools import (
 
 from ._arguments import (
     ENTITY_ID_RE,
+    TARGET_FIELDS,
     call_service_normalizer,
     call_text,
     get_state_normalizer,
@@ -48,6 +50,7 @@ from ._listing import (
     service_detail,
     service_line,
     states,
+    valid_state,
 )
 from ._wakeword import WakewordCommands
 
@@ -82,8 +85,8 @@ _BLOCKED_DOMAINS = frozenset(
 
 HA_LIST_ENTITIES_NAME = "ha_list_entities"
 HA_LIST_ENTITIES_DESCRIPTION = (
-    "List Home Assistant entities as lines of entity_id, state and name. Filter by domain or by "
-    "area text matched against names and ids; a long unfiltered list returns counts per domain."
+    "List Home Assistant entity ids, states and names. "
+    "Large unfiltered lists show counts by domain."
 )
 HA_LIST_ENTITIES_PARAMETERS: JsonObject = {
     "type": "object",
@@ -115,16 +118,16 @@ HA_GET_STATE_PARAMETERS: JsonObject = {
 }
 
 HA_LIST_SERVICES_NAME = "ha_list_services"
-HA_LIST_SERVICES_DESCRIPTION = (
-    "List Home Assistant services (actions). Without domain: service names per domain. With "
-    "domain: each service's fields (* required). Use before ha_call_service."
-)
+HA_LIST_SERVICES_DESCRIPTION = "List Home Assistant services and their fields (* required)."
 HA_LIST_SERVICES_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
         "domain": {
             "type": "string",
-            "description": "Domain, such as light. Omit for all domains.",
+            "description": (
+                "A domain such as light, or domain.service for one service's fields. "
+                "Omit for all domains."
+            ),
         },
     },
     "required": [],
@@ -132,8 +135,7 @@ HA_LIST_SERVICES_PARAMETERS: JsonObject = {
 
 HA_CALL_SERVICE_NAME = "ha_call_service"
 HA_CALL_SERVICE_DESCRIPTION = (
-    "Call a Home Assistant service (action) such as light.turn_on on entity_id, with optional "
-    "data fields from ha_list_services. Returns the entity states it changed."
+    "Call a Home Assistant service. Returns reported entity state changes and any service response."
 )
 HA_TOOL_FAMILY = "home_assistant"
 HA_CALL_SERVICE_PARAMETERS: JsonObject = {
@@ -156,7 +158,9 @@ HA_CALL_SERVICE_PARAMETERS: JsonObject = {
         },
         "data": {
             "type": "object",
-            "description": 'Service fields, such as {"brightness_pct": 50}.',
+            "description": (
+                'Service fields such as {"brightness_pct":50}, or target selectors such as area_id.'
+            ),
         },
     },
     "required": ["domain", "service"],
@@ -189,6 +193,11 @@ def _failure_result(
             f"Home Assistant rejected the access token (HTTP {status}). Tell the user to check "
             "the Home Assistant token in Settings -> Integrations -> Extensions."
         )
+    elif failure.invalid_json and effect:
+        message = (
+            f"{effect} received a successful HTTP status with an unreadable response. "
+            f"{check} before reporting success or repeating the service."
+        )
     elif failure.invalid_json:
         message = (
             f"Home Assistant at {hass_url} answered with something other than JSON. Check that "
@@ -197,7 +206,7 @@ def _failure_result(
     elif status is None and effect is not None and failure.sent:
         message = (
             f"The connection to Home Assistant failed after {effect} was sent ({detail}), so it "
-            f"may or may not have run. Check with {check} before calling it again."
+            f"may or may not have run. {check} before calling it again."
         )
     elif status is None:
         skipped = f"; {effect} was not called" if effect is not None else ""
@@ -209,7 +218,7 @@ def _failure_result(
     elif effect is not None and status >= 500 and status not in _REFUSED_STATUSES:
         message = (
             f"Home Assistant failed while running {effect} (HTTP {status}: {detail}); it may "
-            f"have partly run. Check with {check} before calling it again."
+            f"have partly run. {check} before calling it again."
         )
     elif status >= 500 or status in _REFUSED_STATUSES:
         message = (
@@ -321,22 +330,6 @@ def _no_match_note(entries: list[dict[str, Any]], domain: str, area: str) -> str
     return note + f" List {'the domain' if domain else 'counts per domain'} with {listing}."
 
 
-def _page_note(matched: list[dict[str, Any]], domain: str, area: str) -> str:
-    note = f"Showing the first {LINE_LIMIT} of {len(matched)} entities."
-    if not area:
-        return note + (
-            f" Narrow with area text, such as {call_text({'domain': domain, 'area': 'kitchen'})}."
-        )
-    if not domain:
-        busiest = max(
-            {entry["entity_id"].partition(".")[0] for entry in matched},
-            key=lambda name: sum(entry["entity_id"].startswith(f"{name}.") for entry in matched),
-        )
-        call = {"domain": busiest, "area": area}
-        return note + f" Narrow with a domain, such as {call_text(call)}."
-    return note + " Use more specific area text."
-
-
 async def _handle_list_entities(
     context: ToolContext,
     arguments: JsonObject,
@@ -345,14 +338,14 @@ async def _handle_list_entities(
     del context
     domain = str(arguments.get("domain") or "")
     area = str(arguments.get("area") or "")
+    after = str(arguments.get("after") or "")
 
     payload, failure = await client.request("GET", "/api/states")
     if failure is not None:
         return _failure_result(failure, client.url)
-    if not isinstance(payload, list):
-        return _unexpected(client.url, "/api/states")
-
     entries = states(payload)
+    if entries is None:
+        return _unexpected(client.url, "/api/states")
     matched = [
         entry
         for entry in entries
@@ -361,13 +354,24 @@ async def _handle_list_entities(
     ]
     if not matched:
         return tool_success({"count": 0, "note": _no_match_note(entries, domain, area)})
-    if not domain and not area and len(matched) > LINE_LIMIT:
+    if not domain and not area and not after and len(matched) > LINE_LIMIT:
         content, note = domain_overview(matched)
         return tool_success({"count": len(matched), "note": note, "content": content})
     data: JsonObject = {"count": len(matched)}
-    if len(matched) > LINE_LIMIT:
-        data["note"] = _page_note(matched, domain, area)
-    data["content"] = "\n".join(entity_line(entry) for entry in matched[:LINE_LIMIT])
+    start = bisect_right(matched, after, key=lambda entry: entry["entity_id"]) if after else 0
+    page = matched[start : start + LINE_LIMIT]
+    if start + len(page) < len(matched):
+        following: JsonObject = {
+            key: arguments[key] for key in ("domain", "area") if key in arguments
+        }
+        following["after"] = page[-1]["entity_id"]
+        data["note"] = (
+            f"Showing {start + 1}-{start + len(page)} of {len(matched)} entities. "
+            f"Continue with {HA_LIST_ENTITIES_NAME} {call_text(following)}."
+        )
+    elif not page:
+        data["note"] = f"No matching entities after {after}."
+    data["content"] = "\n".join(entity_line(entry) for entry in page)
     return tool_success(data)
 
 
@@ -406,12 +410,12 @@ async def _handle_get_state(
         )
     if failure is not None:
         return _failure_result(failure, client.url)
-    if not isinstance(payload, dict):
+    if not valid_state(payload, entity_id):
         return _unexpected(client.url, f"/api/states/{entity_id}")
 
     data: JsonObject = {
-        "entity_id": payload.get("entity_id", entity_id),
-        "state": payload.get("state"),
+        "entity_id": entity_id,
+        "state": payload["state"],
         "attributes": payload.get("attributes") or {},
         "last_changed": payload.get("last_changed"),
     }
@@ -425,14 +429,20 @@ async def _handle_get_state(
 # ---------------------------------------------------------------------------
 
 
-def _catalog(payload: list[Any]) -> dict[str, dict[str, Any]]:
-    return {
-        entry["domain"]: entry["services"]
-        for entry in payload
-        if isinstance(entry, dict)
-        and isinstance(entry.get("domain"), str)
-        and isinstance(entry.get("services"), dict)
-    }
+def _catalog(payload: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(payload, list):
+        return None
+    catalog = {}
+    for entry in payload:
+        if not isinstance(entry, dict):
+            return None
+        domain, services = entry.get("domain"), entry.get("services")
+        if not isinstance(domain, str) or not domain or not isinstance(services, dict):
+            return None
+        if not all(isinstance(definition, dict) for definition in services.values()):
+            return None
+        catalog[domain] = services
+    return catalog
 
 
 def _unknown_domain(domain: str, catalog: dict[str, dict[str, Any]], effect: str) -> JsonObject:
@@ -477,10 +487,9 @@ async def _handle_list_services(
     payload, failure = await client.request("GET", "/api/services")
     if failure is not None:
         return _failure_result(failure, client.url)
-    if not isinstance(payload, list):
-        return _unexpected(client.url, "/api/services")
-
     catalog = _catalog(payload)
+    if catalog is None:
+        return _unexpected(client.url, "/api/services")
     if not domain:
         lines = [
             f"{name}: "
@@ -516,10 +525,12 @@ async def _handle_list_services(
 # ---------------------------------------------------------------------------
 
 
-def _check_call(domain: str, entities: list[str]) -> str:
+def _check_call(entities: list[str]) -> str:
     if len(entities) == 1:
-        return f"{HA_GET_STATE_NAME} {call_text({'entity_id': entities[0]})}"
-    return f"{HA_LIST_ENTITIES_NAME} {call_text({'domain': domain})}"
+        return f"Check with {HA_GET_STATE_NAME} {call_text({'entity_id': entities[0]})}"
+    if entities:
+        return f"Check with {HA_GET_STATE_NAME} for each named entity"
+    return "Check the intended effect at its destination"
 
 
 async def _rejected_call(
@@ -531,7 +542,7 @@ async def _rejected_call(
     domain, service = str(arguments["domain"]), str(arguments["service"])
     effect = f"{domain}.{service}"
     payload, services_failure = await client.request("GET", "/api/services")
-    catalog = _catalog(payload) if services_failure is None and isinstance(payload, list) else {}
+    catalog = (_catalog(payload) or {}) if services_failure is None else {}
     if catalog and domain not in catalog:
         return _unknown_domain(domain, catalog, f", so {effect} was not called")
     services = catalog.get(domain) or {}
@@ -552,15 +563,7 @@ async def _rejected_call(
     )
 
 
-def _latest_states(payload: Any) -> list[dict[str, Any]]:
-    """Return the last reported state of each changed entity, sorted by id."""
-    # ``states`` sorts stably, so the dict keeps each entity's latest state.
-    return list({entry["entity_id"]: entry for entry in states(payload)}.values())
-
-
 def _response_fields(response: Any) -> JsonObject:
-    if response is None:
-        return {}
     text = call_text(response)
     if len(text) <= _RESPONSE_CHARACTERS:
         return {"response": response}
@@ -620,7 +623,7 @@ async def _handle_call_service(
         body,
         bool(arguments.get("return_response")),
     )
-    if response_problem is not None:
+    if response_problem == "unsupported":
         return tool_failure(
             "invalid_arguments",
             f"{effect} returns no data, so Home Assistant refused return_response and did not "
@@ -630,14 +633,24 @@ async def _handle_call_service(
     if failure is not None and failure.status in (400, 404):
         return await _rejected_call(arguments, failure, client)
     if failure is not None:
-        return _failure_result(
-            failure, client.url, effect=effect, check=_check_call(domain, entities)
-        )
+        return _failure_result(failure, client.url, effect=effect, check=_check_call(entities))
 
-    response = payload.get("service_response") if isinstance(payload, dict) else None
+    response_fields = {}
     if isinstance(payload, dict):
+        if "service_response" in payload:
+            response_fields = _response_fields(payload["service_response"])
         payload = payload.get("changed_states")
-    changed = _latest_states(payload)
+    reported = states(payload)
+    if reported is None:
+        return tool_failure(
+            "home_assistant_error",
+            f"{effect} received a successful HTTP status, but the response did not contain "
+            f"valid entity states. {_check_call(entities)} before reporting success "
+            "or repeating the service.",
+            retryable=False,
+        )
+    # State order within each entity is stable, so the final entry is the latest one.
+    changed = list({entry["entity_id"]: entry for entry in reported}.values())
     changed_ids = {entry["entity_id"] for entry in changed}
     attributes = tuple(key for key in data if isinstance(key, str))
     lines = [entity_line(entry, attributes) for entry in changed]
@@ -652,12 +665,7 @@ async def _handle_call_service(
                 missing.append(entity)
             else:
                 unverified[entity] = _state_read_failure(check_failure)
-        elif (
-            isinstance(current, dict)
-            and current.get("entity_id") == entity
-            and isinstance(current.get("state"), str)
-            and current["state"]
-        ):
+        elif valid_state(current, entity):
             observed.append({**current, "entity_id": entity})
             lines.append(f"{entity_line(current, attributes)} [unchanged]")
         else:
@@ -667,24 +675,32 @@ async def _handle_call_service(
             f"state not checked: the {_TARGET_CHECK_LIMIT}-target readback limit was reached"
         )
 
-    if missing and not changed and len(missing) == len(entities):
+    if (
+        missing
+        and len(missing) == len(entities)
+        and not changed
+        and not response_fields
+        and response_problem is None
+        and not data.keys() & TARGET_FIELDS
+    ):
         return await _entity_reference_failure(
             "entity_not_found",
-            f"Home Assistant has no entity {missing[0]}, so {effect} changed nothing.",
+            f"Home Assistant accepted {effect} and reported no state changes. "
+            f"Could not find {', '.join(missing)} after the call.",
             missing[0],
-            _repeat_call(arguments, missing[0]),
-            HA_CALL_SERVICE_NAME,
+            lambda candidate: {"entity_id": candidate},
+            HA_GET_STATE_NAME,
             client,
         )
     result: JsonObject = {"service": effect, "changed": len(changed)}
     if missing:
         listing = call_text({"domain": missing[0].partition(".")[0]})
         result["note"] = (
-            f"Home Assistant has no entity {', '.join(missing)}, so {effect} did nothing for it. "
+            f"Could not find {', '.join(missing)} after {effect}. "
             f"Find the id with {HA_LIST_ENTITIES_NAME} {listing}."
         )
     elif not changed and not unverified:
-        result["note"] = "No entity state changed."
+        result["note"] = "Home Assistant reported no entity state changes."
     for entry in observed:
         if entry.get("state") in ("unavailable", "unknown"):
             unverified[entry["entity_id"]] = f"state is {entry['state']}"
@@ -695,11 +711,16 @@ async def _handle_call_service(
         note = (
             f"Home Assistant accepted {effect}, but the requested outcome is not confirmed "
             f"for {', '.join(unconfirmed)}. "
-            f"Check with {_check_call(domain, unconfirmed)} before reporting success or "
+            f"{_check_call(unconfirmed)} before reporting success or "
             "repeating the service."
         )
         result["note"] = f"{result['note']} {note}" if missing else note
-    result.update(_response_fields(response))
+    result.update(response_fields)
+    if response_problem == "missing":
+        result["response_note"] = (
+            f"Home Assistant accepted {effect} but omitted the requested service response. "
+            f"{_check_call(entities)} before repeating the service."
+        )
     if lines:
         result["content"] = "\n".join(lines)
     return tool_success(result)
@@ -846,6 +867,7 @@ def register(api: Any) -> None:
         HA_LIST_ENTITIES_DESCRIPTION,
         HA_LIST_ENTITIES_PARAMETERS,
         list_entities_handler,
+        unadvertised_parameters={"after": {"type": "string"}},
         summary="List Home Assistant entities.",
         argument_normalizer=list_entities_normalizer(
             HA_LIST_ENTITIES_NAME, HA_LIST_ENTITIES_PARAMETERS

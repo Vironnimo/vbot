@@ -10,12 +10,12 @@ disagree it refuses with the corrected calls; it never chooses an entity.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 from collections.abc import Callable
 from typing import Any
 
+from core.tools._argument_repair import json_argument_decoder
 from core.tools.call_syntax import normalize_call_arguments
 from core.tools.contracts import ToolContractError, compile_tool_contract
 
@@ -24,7 +24,7 @@ IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
 
 # Service targets other than entities travel as service data.
-_TARGET_FIELDS = ("area_id", "device_id", "floor_id", "label_id")
+TARGET_FIELDS = ("area_id", "device_id", "floor_id", "label_id")
 
 _LIST_ENTITIES_ALIASES = {
     "room": "area",
@@ -61,12 +61,12 @@ def split_entity_ids(value: str) -> list[str]:
 def _entity_text(tool: str, field: str, value: Any) -> str:
     """Return one or several entity ids as one comma-separated field value."""
     items = value if isinstance(value, list) else [value]
-    if any(isinstance(item, (dict, list)) for item in items):
+    if any(not isinstance(item, str) for item in items):
         raise ToolContractError(
             f'{tool} was not run: "{field}" takes entity ids such as "light.kitchen", '
             "or several in a list or separated by commas."
         )
-    ids = [identifier(part) for item in items for part in split_entity_ids(str(item))]
+    ids = [identifier(part) for item in items for part in split_entity_ids(item)]
     if not ids:
         raise ToolContractError(
             f'{tool} was not run: "{field}" is empty. Name the entity to act on, such as '
@@ -75,24 +75,22 @@ def _entity_text(tool: str, field: str, value: Any) -> str:
     return ",".join(dict.fromkeys(ids))
 
 
-def _domain(tool: str, value: str, example: dict[str, Any]) -> str:
+def _domain(tool: str, value: str) -> str:
     domain = identifier(value)
     if not IDENTIFIER_RE.match(domain):
         raise ToolContractError(
             f'{tool} was not run: domain "{value}" is not a Home Assistant domain name '
-            f"(lowercase letters, digits and underscores). Send it like {call_text(example)}; "
-            "find domains with ha_list_services {}."
+            "(lowercase letters, digits and underscores). Find domains with ha_list_services {}."
         )
     return domain
 
 
-def _service(tool: str, value: str, example: dict[str, Any]) -> str:
+def _service(tool: str, value: str) -> str:
     service = identifier(value)
     if not IDENTIFIER_RE.match(service):
         raise ToolContractError(
             f'{tool} was not run: service "{value}" is not a Home Assistant service name '
-            f"(lowercase letters, digits and underscores). Send it like {call_text(example)}; "
-            'find services with ha_list_services {"domain":"light"}.'
+            "(lowercase letters, digits and underscores). Find services with ha_list_services {}."
         )
     return service
 
@@ -117,6 +115,12 @@ def _qualified(tool: str, arguments: dict[str, Any], call: dict[str, Any]) -> No
     if isinstance(service, str) and "service" not in parts:
         services.add(identifier(service))
     if len(domains) > 1 or len(services) > 1:
+        if tool == "ha_call_service":
+            raise ToolContractError(
+                f"{tool} was not run: domain {json.dumps(domain)} and service "
+                f"{json.dumps(service)} name different services. Choose the intended "
+                "domain and service, keeping the target and data."
+            )
         options = " or ".join(
             call_text({**call, "domain": first, "service": second})
             for first in sorted(domains)
@@ -131,23 +135,33 @@ def _qualified(tool: str, arguments: dict[str, Any], call: dict[str, Any]) -> No
 
 def _lift_target(arguments: dict[str, Any]) -> None:
     """Read Home Assistant's ``target`` object: entities to entity_id, the rest to data."""
-    target = arguments.pop("target", None)
-    if target is None or target == "" or target == {}:
+    if "target" not in arguments:
         return
+    target = arguments.pop("target")
     if isinstance(target, str) and target.strip().startswith("{"):
-        with contextlib.suppress(ValueError):
-            target = json.loads(target)
+        try:
+            target = json_argument_decoder(allow_equal_duplicates=True).decode(target)
+        except (ToolContractError, ValueError) as error:
+            raise ToolContractError(
+                f"ha_call_service was not run: invalid target. {error} "
+                "Pass a target object with one intended value per field."
+            ) from error
+    if target in (None, "", {}, []):
+        raise ToolContractError(
+            "ha_call_service was not run: target is empty. Name the intended target, "
+            "or omit target for a service without one."
+        )
     if not isinstance(target, dict):
         target = {"entity_id": target}
-    unknown = sorted(set(target) - {"entity_id", *_TARGET_FIELDS})
+    unknown = sorted(set(target) - {"entity_id", *TARGET_FIELDS})
     if unknown:
         raise ToolContractError(
             f"ha_call_service was not run: target cannot hold {', '.join(unknown)}. "
-            f"A target holds entity_id, {', '.join(_TARGET_FIELDS)}."
+            f"A target holds entity_id, {', '.join(TARGET_FIELDS)}."
         )
     if "entity_id" in target:
         _merge_entities(arguments, target["entity_id"], "target.entity_id")
-    others = {field: target[field] for field in _TARGET_FIELDS if field in target}
+    others = {field: target[field] for field in TARGET_FIELDS if field in target}
     if not others:
         return
     if arguments.get("data") in (None, ""):
@@ -174,8 +188,7 @@ def _merge_entities(arguments: dict[str, Any], value: Any, source: str) -> None:
     if set(split_entity_ids(current)) != set(split_entity_ids(lifted)):
         raise ToolContractError(
             f'ha_call_service was not run: entity_id "{current}" and {source} "{lifted}" '
-            "name different entities. Put the entities to act on in entity_id only, "
-            f'such as "entity_id":"{current}" or "entity_id":"{current},{lifted}".'
+            "name different entities. Choose the intended target and pass it once in entity_id."
         )
     arguments["entity_id"] = current
 
@@ -190,7 +203,7 @@ def _repair_list_entities(arguments: dict[str, Any]) -> dict[str, Any]:
                 f'"{domain}". Read one entity with ha_get_state {call_text({"entity_id": entity})}'
                 f", or list its domain with {call_text({'domain': entity.partition('.')[0]})}."
             )
-        arguments["domain"] = _domain("ha_list_entities", domain, {"domain": "light"})
+        arguments["domain"] = _domain("ha_list_entities", domain)
     if isinstance(arguments.get("area"), str):
         arguments["area"] = arguments["area"].strip()
     return arguments
@@ -213,14 +226,14 @@ def _repair_list_services(arguments: dict[str, Any]) -> dict[str, Any]:
     example = {"domain": "light", "service": "turn_on"}
     _qualified("ha_list_services", arguments, {})
     if isinstance(arguments.get("domain"), str):
-        arguments["domain"] = _domain("ha_list_services", arguments["domain"], {"domain": "light"})
+        arguments["domain"] = _domain("ha_list_services", arguments["domain"])
     if isinstance(arguments.get("service"), str):
         if "domain" not in arguments:
             raise ToolContractError(
                 "ha_list_services was not run: service needs its domain, such as "
                 f"{call_text(example)}."
             )
-        arguments["service"] = _service("ha_list_services", arguments["service"], example)
+        arguments["service"] = _service("ha_list_services", arguments["service"])
     return arguments
 
 
@@ -229,13 +242,21 @@ def _repair_call_service(arguments: dict[str, Any]) -> dict[str, Any]:
     data = arguments.get("data")
     if isinstance(data, dict) and "entity_id" in data:
         _merge_entities(arguments, data.pop("entity_id"), "data.entity_id")
+    if isinstance(data, dict):
+        for field in TARGET_FIELDS:
+            if field in data:
+                ids = data[field] if isinstance(data[field], list) else [data[field]]
+                if not ids or not all(isinstance(item, str) and item.strip() for item in ids):
+                    raise ToolContractError(
+                        f"ha_call_service was not run: {field} needs a target id or a "
+                        "nonempty list of target ids. Name the intended target."
+                    )
     if "entity_id" in arguments:
         arguments["entity_id"] = _entity_text(
             "ha_call_service", "entity_id", arguments["entity_id"]
         )
     entity = arguments.get("entity_id")
     _qualified("ha_call_service", arguments, {"entity_id": entity} if entity else {})
-    example = {"domain": "light", "service": "turn_on", "entity_id": "light.kitchen"}
     if arguments.get("domain") is None and isinstance(arguments.get("service"), str):
         # A service named without its domain acts on its entities' domain.
         ids = split_entity_ids(entity or "")
@@ -254,12 +275,11 @@ def _repair_call_service(arguments: dict[str, Any]) -> dict[str, Any]:
         value = arguments.get(field)
         if value is None:
             raise ToolContractError(
-                f"ha_call_service was not run: {field} is missing. Send the service as domain "
-                f"and service, such as {call_text(example)}; find services with "
-                "ha_list_services {}."
+                f"ha_call_service was not run: {field} is missing. Find the intended "
+                "domain and service with ha_list_services {}."
             )
         if isinstance(value, str):
-            arguments[field] = read("ha_call_service", value, example)
+            arguments[field] = read("ha_call_service", value)
     response = arguments.get("return_response")
     if isinstance(response, str) and response.strip().lower() in {"true", "false"}:
         arguments["return_response"] = response.strip().lower() == "true"
@@ -304,9 +324,10 @@ def list_services_normalizer(name: str, schema: dict[str, Any]) -> Callable[[Any
 
 
 def call_service_normalizer(name: str, schema: dict[str, Any]) -> Callable[[Any], Any]:
+    repair_schema = {**schema, "properties": {**schema["properties"], "target": {}}}
     return _normalizer(
         name,
-        schema,
+        repair_schema,
         _repair_call_service,
         aliases=_CALL_SERVICE_ALIASES,
         omitted=("domain", "service", "data"),

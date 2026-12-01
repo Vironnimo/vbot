@@ -150,6 +150,21 @@ async def test_list_services_with_domain_shows_compact_fields() -> None:
     )
     assert weather["content"].endswith("Fields: type* (daily) Returns data.")
 
+    # Unsupported option metadata cannot supply a real list of choices.
+    fields = {
+        "mode": {"selector": {"select": {"options": 5}}},
+        "preset": {"selector": {"select": {"options": "home"}}},
+    }
+    respx.get(f"{HASS_URL}/api/services").mock(
+        return_value=httpx.Response(
+            200, json=[{"domain": "climate", "services": {"set": {"fields": fields}}}]
+        )
+    )
+    partial = assert_success_envelope(
+        await dispatch(tools, HA_LIST_SERVICES_NAME, {"domain": "climate"})
+    )
+    assert partial["content"] == "set Fields: mode (select), preset (select)"
+
 
 @respx.mock
 @pytest.mark.asyncio
@@ -363,13 +378,12 @@ async def test_call_service_reads_other_call_shapes_exactly(
     ("arguments", "fragment"),
     [
         (
-            {"domain": "switch", "service": "light.turn_on"},
-            'Send one of {"domain":"light","service":"turn_on"} or '
-            '{"domain":"switch","service":"turn_on"}.',
+            {"domain": "switch", "service": "light.turn_on", "target": {"area_id": "hall"}},
+            "keeping the target and data",
         ),
         (
             {"domain": "light.turn_on", "service": "turn_off"},
-            '{"domain":"light","service":"turn_off"} or {"domain":"light","service":"turn_on"}',
+            "name different services",
         ),
         (
             {
@@ -378,7 +392,7 @@ async def test_call_service_reads_other_call_shapes_exactly(
                 "entity_id": "light.living_room",
                 "data": {"entity_id": "light.kitchen"},
             },
-            '"entity_id":"light.living_room" or "entity_id":"light.living_room,light.kitchen"',
+            "Choose the intended target",
         ),
         (
             {
@@ -408,6 +422,18 @@ async def test_call_service_reads_other_call_shapes_exactly(
         ({"domain": "42", "service": "turn_on"}, "is not a Home Assistant domain name"),
         ({"domain": "light", "service": "turn/on"}, "is not a Home Assistant service name"),
         ({"action": "light.turn_on", "target": {"floor": "1"}}, "target cannot hold floor"),
+        ({"action": "light.turn_on", "target": ""}, "target is empty"),
+        ({"action": "light.turn_on", "target": {}}, "target is empty"),
+        (
+            {
+                "action": "light.turn_on",
+                "target": '{"entity_id":"light.one","entity_id":"light.two"}',
+            },
+            "one intended value per field",
+        ),
+        ({"action": "light.turn_on", "target": {"area_id": []}}, "area_id needs a target id"),
+        ({"action": "light.turn_on", "data": {"device_id": [""]}}, "device_id needs a target id"),
+        ({"action": "light.turn_on", "target": {"entity_id": [None]}}, "takes entity ids"),
         (
             {"domain": "light", "service": "turn_on", "data": {"entity_id": "light/../sensor"}},
             "Find ids with ha_list_entities {}.",
@@ -638,11 +664,18 @@ async def test_call_service_on_a_missing_entity_names_close_entities() -> None:
     )
 
     error = assert_failure_envelope(result, "entity_not_found")
-    assert error["message"] == (
-        "Home Assistant has no entity light.kitchn, so light.turn_on changed nothing. Home "
-        "Assistant has light.kitchen (Kitchen); if you mean it, call ha_call_service "
-        '{"domain":"light","service":"turn_on","entity_id":"light.kitchen"}.'
+    assert "accepted light.turn_on" in error["message"]
+    assert "Could not find light.kitchn" in error["message"]
+    assert 'ha_get_state {"entity_id":"light.kitchen"}' in error["message"]
+
+    mixed = assert_success_envelope(
+        await dispatch(
+            tools,
+            HA_CALL_SERVICE_NAME,
+            {"action": "light.turn_on", "target": {"entity_id": "light.kitchn", "area_id": "hall"}},
+        )
     )
+    assert mixed["changed"] == 0 and "light.kitchn" in mixed["note"]
 
 
 @respx.mock
@@ -664,10 +697,7 @@ async def test_call_service_with_one_missing_entity_of_several_reports_both() ->
 
     data = assert_success_envelope(result)
     assert data["changed"] == 1 and data["content"] == "light.kitchen: off (Kitchen)"
-    assert data["note"] == (
-        "Home Assistant has no entity light.hall, so light.turn_off did nothing for it. Find the "
-        'id with ha_list_entities {"domain":"light"}.'
-    )
+    assert "light.hall" in data["note"] and 'ha_list_entities {"domain":"light"}' in data["note"]
 
 
 @respx.mock
@@ -714,9 +744,10 @@ async def test_rejected_service_calls_name_the_next_call(
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_bare_bad_request_names_the_service_fields() -> None:
-    respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(
-        return_value=httpx.Response(400, text="400: Bad Request")
+@pytest.mark.parametrize("detail", ["Bad Request", "Unexpected return_response in device data"])
+async def test_bare_bad_request_names_the_service_fields(detail: str) -> None:
+    post = respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(
+        return_value=httpx.Response(400, text=f"400: {detail}")
     )
     _mock_services()
     tools = tools_with_token()
@@ -725,10 +756,11 @@ async def test_bare_bad_request_names_the_service_fields() -> None:
         tools, HA_CALL_SERVICE_NAME, {"domain": "light", "service": "turn_on", "data": {"x": 1}}
     )
 
-    assert assert_failure_envelope(result, "home_assistant_error")["message"] == (
-        "Home Assistant rejected light.turn_on (HTTP 400: Bad Request). Check its fields with "
-        'ha_list_services {"domain":"light","service":"turn_on"}.'
+    message = assert_failure_envelope(result, "home_assistant_error")["message"]
+    assert (
+        detail in message and 'ha_list_services {"domain":"light","service":"turn_on"}' in message
     )
+    assert post.call_count == 1
 
 
 @respx.mock
@@ -758,9 +790,39 @@ async def test_data_only_service_is_asked_for_its_response_once() -> None:
     assert data == {
         "service": "weather.get_forecasts",
         "changed": 0,
-        "note": "No entity state changed.",
+        "note": "Home Assistant reported no entity state changes.",
         "response": forecast,
     }
+
+    for explicitly_requested in (True, False):
+        missing = httpx.Response(200, json={"changed_states": []})
+        responses = (
+            [missing] if explicitly_requested else [httpx.Response(400, json=refusal), missing]
+        )
+        route.mock(side_effect=responses)
+        prior = route.call_count
+        data = assert_success_envelope(
+            await dispatch(
+                tools,
+                HA_CALL_SERVICE_NAME,
+                {"action": "weather.get_forecasts", "return_response": explicitly_requested},
+            )
+        )
+        assert route.call_count - prior == len(responses)
+        assert "omitted the requested service response" in data["response_note"]
+        assert "response" not in data
+
+    route.mock(
+        return_value=httpx.Response(200, json={"changed_states": [], "service_response": None})
+    )
+    data = assert_success_envelope(
+        await dispatch(
+            tools,
+            HA_CALL_SERVICE_NAME,
+            {"action": "weather.get_forecasts", "return_response": True},
+        )
+    )
+    assert data["response"] is None and "response_note" not in data
 
 
 @respx.mock
