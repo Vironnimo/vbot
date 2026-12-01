@@ -415,6 +415,14 @@
         disabled: busy,
         onSelect: () => editor.toggleJob(job),
       });
+    if (job.can_convert_to_reminder)
+      items.push({
+        id: 'reminder',
+        label: t('calendar.convert'),
+        group: 'job',
+        disabled: busy || Boolean(editor.mutatingJobId),
+        onSelect: () => editor.convertToReminder(job),
+      });
     items.push({
       id: 'delete',
       label: t('cron.menu.delete'),
@@ -642,6 +650,17 @@
                 {#if !editor.isCreating && editor.selectedJob}
                   <!-- The Enabled switch already says active or paused; the
                        chip only names states the switch cannot. -->
+                  {#if editor.selectedJob.can_convert_to_reminder}
+                    <Button
+                      variant="secondary"
+                      disabled={editor.submittingForm ||
+                        Boolean(editor.mutatingJobId)}
+                      onClick={() =>
+                        editor.convertToReminder(editor.selectedJob)}
+                    >
+                      {t('calendar.convert')}
+                    </Button>
+                  {/if}
                   {#if headerStatusVisible(editor.selectedJob)}
                     <StatusChip variant={statusChipVariant(editor.selectedJob)}>
                       {statusLabel(editor.selectedJob.status)}
@@ -702,6 +721,8 @@
             {:else}
               <div
                 role={editor.isCreating ? undefined : 'tabpanel'}
+                inert={editor.convertingSelected}
+                aria-busy={editor.convertingSelected}
                 id="cron-detail-panel-settings"
                 aria-labelledby={editor.isCreating
                   ? undefined

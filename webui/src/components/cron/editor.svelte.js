@@ -33,6 +33,7 @@ import {
   enableCronJob,
   retryCronDelivery,
   acknowledgeCronAlert,
+  convertCronToReminder,
   deleteCronJob,
   getCronWebhookSecret,
   rotateCronWebhookSecret,
@@ -65,6 +66,10 @@ export function createCronEditor(context) {
   // The id of the job whose enable/disable/delete mutation is in flight, so its
   // controls disable without freezing the whole pane.
   let mutatingJobId = $state('');
+  let convertingJobId = $state('');
+  let convertingSelected = $derived(
+    Boolean(convertingJobId) && convertingJobId === selectedJobId,
+  );
 
   // The cron job awaiting delete confirmation (null = dialog closed).
   let deleteConfirmJob = $state(null);
@@ -112,7 +117,7 @@ export function createCronEditor(context) {
   const unregisterAutosave = autosaveContext.register(autosave.participant);
 
   $effect(() => {
-    if (isCreating || !isDirty || submittingForm) return;
+    if (isCreating || !isDirty || submittingForm || convertingSelected) return;
     autosave.scheduleRun();
     return autosave.cancelPendingTimer;
   });
@@ -618,6 +623,32 @@ export function createCronEditor(context) {
     }
   }
 
+  function convertToReminder(job) {
+    if (!job?.can_convert_to_reminder || mutatingJobId) return;
+    return autosaveContext.requestTransition(async () => {
+      if (
+        mutatingJobId ||
+        !context.jobs.find((item) => item.id === job.id)
+          ?.can_convert_to_reminder
+      )
+        return;
+      mutatingJobId = job.id;
+      convertingJobId = job.id;
+      try {
+        const { job: converted } = await convertCronToReminder(job.id);
+        if (!context.destroyed && selectedJobId === job.id)
+          selectJobNow(converted);
+        await context.loadJobs({ silent: true, external: true });
+        context.showToast(t('calendar.converted'));
+      } catch (error) {
+        context.showToast(t('calendar.errors.convert'), 'error', error);
+      } finally {
+        convertingJobId = '';
+        mutatingJobId = '';
+      }
+    });
+  }
+
   function deleteJob(job) {
     if (!job?.id) {
       return;
@@ -654,6 +685,10 @@ export function createCronEditor(context) {
     }
   }
   return {
+    convertToReminder,
+    get convertingSelected() {
+      return convertingSelected;
+    },
     renameAgent,
     get selectedJobId() {
       return selectedJobId;

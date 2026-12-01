@@ -1,4 +1,4 @@
-"""The calendar Tool accepts the calendar dialects Models know; reminders get cron's call.
+"""The calendar Tool accepts familiar calendar dialects and creates reminders.
 
 Calls go through production dispatch; each accepted dialect must reach the same state as the
 canonical call, and each refusal names the corrected call.
@@ -248,39 +248,40 @@ def test_free_time_dialects_find_free_time(tool: CalendarTool, action: str) -> N
 
 
 @pytest.mark.parametrize(
-    ("call", "event_call", "schedule"),
+    ("call", "offsets", "kind"),
     [
+        ({"reminders": {"overrides": [{"method": "popup", "minutes": 30}]}}, [-30], "event"),
+        ({"minutes_before": 15}, [-15], "event"),
+        ({"reminder_minutes": [60, 0, 60]}, [-60, 0], "event"),
+        ({"kind": "reminder", "rrule": "FREQ=WEEKLY"}, [0], "reminder"),
+        ({"action": "create_reminder"}, [0], "reminder"),
         (
-            {"reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 30}]}},
-            '{"action":"create","title":"Call mom","start":"2030-01-11T18:00"}',
-            "start - 30m",
-        ),
-        (
-            {"minutes_before": 15},
-            '{"action":"create","title":"Call mom","start":"2030-01-11T18:00"}',
-            "start - 15m",
-        ),
-        (
-            {"action": "add_reminder", "prompt": "Remind me to call mom."},
-            '{"action":"create","title":"Call mom","start":"2030-01-11T18:00"}',
-            "<start or end, e.g. start - 30m>",
+            {
+                "kind": "reminder",
+                "start": "2030-01-07",
+                "timezone": "Europe/Berlin",
+                "rrule": "FREQ=WEEKLY;BYDAY=MO",
+            },
+            [0],
+            "reminder",
         ),
     ],
 )
-def test_a_reminder_is_refused_with_the_cron_call(
-    tool: CalendarTool, call: dict[str, Any], event_call: str, schedule: str
+def test_create_reminders_with_their_delivery_in_one_call(
+    tool: CalendarTool, call: dict[str, Any], offsets: list[int], kind: str
 ) -> None:
-    message = tool.refused(
+    text = tool.succeeded(
         {"action": "create", "title": "Call mom", "start": "2030-01-11T18:00", **call}
     )
-
-    prompt = call.get("prompt", "<instruction>")
-    assert message == (
-        "calendar was not run: the calendar has no reminders. cron runs an instruction before, at "
-        f"or after an event. Send: {event_call} Then send to cron: "
-        '{"action":"create","event_id":"<event id from the result>",'
-        f'"prompt":"{prompt}","schedule":"{schedule}"}}'
-    )
+    event = tool.only_event()
+    assert event.kind == kind
+    if "timezone" in call:
+        assert event.all_day and event.start == event.end == call["start"]
+    jobs = tool.cron.list_jobs(event_id=event.id)
+    assert sorted(
+        job.event_offset_minutes for job in jobs if job.event_offset_minutes is not None
+    ) == sorted(offsets)
+    assert all(job.delivery and job.delivery.kind == "app" and job.id in text for job in jobs)
 
 
 def test_a_reminder_on_an_occurrence_does_not_suggest_a_series_job(tool: CalendarTool) -> None:
@@ -294,6 +295,22 @@ def test_a_reminder_on_an_occurrence_does_not_suggest_a_series_job(tool: Calenda
 
     assert "event_id" not in message
     assert tool.cron.list_jobs() == []
+
+
+def test_date_only_reminder_with_another_timezone_keeps_intent_in_both_choices(
+    tool: CalendarTool,
+) -> None:
+    call = {
+        "action": "create",
+        "title": "Call",
+        "kind": "reminder",
+        "start": "2030-01-07",
+        "timezone": "America/New_York",
+        "rrule": "FREQ=WEEKLY;BYDAY=MO",
+    }
+    message = tool.refused(call)
+    assert message.count('"kind":"reminder"') == 2
+    assert '"start":"2030-01-07T00:00"' in message
 
 
 @pytest.mark.parametrize("action", ["update", "delete"])
@@ -340,10 +357,8 @@ def test_without_cron_a_reminder_is_refused_without_naming_it(tmp_path: Path) ->
         {"action": "create", "title": "Call mom", "start": "2030-01-11T18:00", "minutes_before": 30}
     )
 
-    assert message == (
-        "calendar was not run: the calendar has no reminders. Send: "
-        '{"action":"create","title":"Call mom","start":"2030-01-11T18:00"}'
-    )
+    assert "cannot schedule notifications" in message
+    assert tool.cron.list_jobs() == []
 
 
 @pytest.mark.parametrize(

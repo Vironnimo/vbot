@@ -5,13 +5,22 @@ from __future__ import annotations
 from typing import Any
 
 from core.automation import CronProjection
+from core.automation.cron import CronDelivery
+from core.automation.reminders import convert_to_reminder, create_with_reminders, reminder_offsets
 from core.calendar import CalendarProjection, CalendarService, parse_occurrence_id
 from core.utils.workers import BoundedWorkerPool
+from server.rpc._session_execution import is_ssh_operator
 from server.rpc.agent_refs import _agent_reference_lock
+from server.rpc.automation_methods import _cron_job_response, _mutation_actor
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
-from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
+from server.rpc.validation import (
+    _reject_unsupported,
+    _required_agent_address,
+    _required_string,
+    rpc_request_fields,
+)
 
 JsonObject = dict[str, Any]
 _CALENDAR_READS = BoundedWorkerPool(name="calendar-rpc", max_workers=2)
@@ -67,12 +76,31 @@ async def _calendar_create(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("calendar.create"), "calendar.create")
     service = _calendar_service(state)
     fields = _event_fields(params)
-    title = _required_string(params, "title")
-    start = _required_string(params, "start")
-    fields.pop("title")
-    fields.pop("start")
+    _required_string(params, "title")
+    _required_string(params, "start")
+    kind = _required_string(params, "kind") if "kind" in params else "event"
     try:
-        event = await service.create_event_async(title=title, start=start, actor="rpc", **fields)
+        minutes = reminder_offsets(kind, params.get("reminder_minutes", []))
+        if minutes:
+            agent_id, project_id = _required_agent_address(params, "target")
+            async with _agent_reference_lock(state):
+                event, _ = await create_with_reminders(
+                    service,
+                    state.runtime.cron_service,
+                    {**fields, "kind": kind},
+                    minutes,
+                    actor=_mutation_actor(),
+                    job_fields={
+                        "agent_id": agent_id,
+                        "project_id": project_id,
+                        "delivery": CronDelivery(kind="app"),
+                        "allowed_ssh_directory": "operator" if is_ssh_operator() else None,
+                    },
+                )
+        else:
+            if "target" in params:
+                raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.target requires a reminder")
+            event = await service.create_event_async(**fields, actor="rpc")
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {"event": _event_payload(event)}
@@ -129,7 +157,8 @@ async def _calendar_delete(state: Any, params: JsonObject) -> JsonObject:
                 "event": _event_payload(service.get_event(removed.event_id)),
             }
         else:
-            jobs = await service.delete_event(item_id, actor="rpc")
+            async with _agent_reference_lock(state):
+                jobs = await service.delete_event(item_id, actor="rpc")
             result = {
                 "id": item_id,
                 "deleted": True,
@@ -161,6 +190,7 @@ def _event_payload(event: Any) -> JsonObject:
     payload["overrides"] = {key: dict(value) for key, value in event.overrides.items()}
     if event.start_utc is not None:
         payload.update(start_utc=event.start_utc, end_utc=event.end_utc)
+    payload["kind"] = event.kind
     payload["all_day"] = event.all_day
     payload["recurring"] = event.recurring
     return payload
@@ -170,6 +200,7 @@ def _occurrence_payload(occurrence: Any) -> JsonObject:
     return {
         "id": occurrence.id,
         "event_id": occurrence.event_id,
+        "kind": occurrence.kind,
         "title": occurrence.title,
         "description": occurrence.description,
         "location": occurrence.location,
@@ -196,10 +227,31 @@ def _cron_occurrence_payload(occurrence: Any) -> JsonObject:
     }
 
 
+async def _convert_to_reminder(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(
+        params,
+        rpc_request_fields("automation.convert_to_reminder"),
+        "automation.convert_to_reminder",
+    )
+    job_id = _required_string(params, "id")
+    service = _calendar_service(state)
+    cron = state.runtime.cron_service
+    try:
+        async with _agent_reference_lock(state):
+            await service.load()
+            event, job = await convert_to_reminder(
+                service, cron, job_id, actor=_mutation_actor(), operator=is_ssh_operator()
+            )
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    return {"event": _event_payload(event), "job": _cron_job_response(cron, job)}
+
+
 def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return calendar RPC handlers."""
 
     return {
+        "automation.convert_to_reminder": _convert_to_reminder,
         "calendar.window": _calendar_window,
         "calendar.create": _calendar_create,
         "calendar.update": _calendar_update,

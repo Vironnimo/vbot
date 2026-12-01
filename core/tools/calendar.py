@@ -7,6 +7,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from core.automation.cron import CronServiceError
+from core.automation.reminders import create_with_reminders, reminder_offsets
 from core.calendar import (
     CalendarEventNotFoundError,
     CalendarServiceError,
@@ -37,6 +38,7 @@ from core.tools._calendar_arguments import (
 from core.tools._calendar_read import _CalendarRead, _not_a_time
 from core.tools._cron_arguments import render_call as render_cron_call
 from core.tools.contracts import ToolContract, compile_tool_contract
+from core.tools.cron import default_job_delivery
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -58,7 +60,10 @@ if TYPE_CHECKING:
     from core.calendar import CalendarService
 
 CALENDAR_TOOL_NAME = "calendar"
-CALENDAR_TOOL_DESCRIPTION = "Manage events in vBot's local calendar and find free time."
+CALENDAR_TOOL_DESCRIPTION = (
+    "Manage the user's appointments and personal reminders, and find free time. "
+    "A reminder asks the user to act. When the user asks you to do the work later, use cron."
+)
 
 CALENDAR_ACTIONS = frozenset(
     ("list", "get", "search", "create", "update", "delete", "find_free_time")
@@ -85,13 +90,32 @@ CALENDAR_TOOL_PARAMETERS: JsonObject = {
                 "an occurrence id targets only that occurrence."
             ),
         },
+        "kind": {
+            "type": "string",
+            "enum": ["event", "reminder"],
+            "description": (
+                "Use reminder for 'remind me to check it'. It notifies the user at start and "
+                "leaves the time free. For 'check it for me', schedule your work with cron. "
+                "Omit kind for appointments, including those with reminder_minutes."
+            ),
+        },
+        "reminder_minutes": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0},
+            "description": (
+                "For an appointment: minutes before its start to remind the user, e.g. [60, 10]. "
+                "Use [0] at the start."
+            ),
+        },
         "title": {"type": "string", "minLength": 1, "description": "Required for create."},
         "start": {
             "type": "string",
             "minLength": 1,
             "description": (
                 "Local date-time such as 2030-01-10T15:00, or a date such as 2030-01-10 for an "
-                "all-day event. Required for create."
+                "all-day event. With no requested clock time, pass only the date, including for "
+                "recurring reminders. Date-only reminders notify at local midnight. "
+                "Required for create."
             ),
         },
         "end": {
@@ -99,7 +123,8 @@ CALENDAR_TOOL_PARAMETERS: JsonObject = {
             "minLength": 1,
             "description": (
                 "Same form as start, exclusive: for an all-day event the day after the last day. "
-                "Omit on create for 1 hour or 1 day; on update to keep the length."
+                "Omit for a reminder. Appointments default to 1 hour or 1 day; "
+                "an update keeps the length."
             ),
         },
         "description": {
@@ -204,7 +229,7 @@ def register_calendar_tool(
 
     async def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         tool = _CalendarTool(calendar_service, cron_service)
-        if arguments.get("action") in _REFERENCE_ACTIONS:
+        if arguments.get("action") in {*_REFERENCE_ACTIONS, "create"}:
             async with reference_lock:
                 return await tool.run(context, arguments)
         return await tool.run(context, arguments)
@@ -214,7 +239,7 @@ def register_calendar_tool(
         CALENDAR_TOOL_DESCRIPTION,
         CALENDAR_TOOL_PARAMETERS,
         handler,
-        summary="Manage the user's calendar.",
+        summary="Manage appointments and reminders for the user to act.",
         open_input_schema=True,
         argument_normalizer=_normalize_calendar_arguments,
         unadvertised_parameters=UNADVERTISED_PARAMETERS,
@@ -283,6 +308,11 @@ class _CalendarTool(_CalendarRead):
                         text if job.status == "active" else f"{text}, {job.status}"
                     )
                 self._jobs = {key: "; ".join(values) for key, values in jobs.items()}
+            if action == "update" and ("reminder_minutes" in arguments or "kind" in arguments):
+                raise CalendarCallRefusedError(
+                    "calendar was not run: kind and reminder_minutes apply on create. "
+                    "Edit an existing reminder job by its id."
+                )
             if REMINDER_FIELD in arguments or ATTENDEES_FIELD in arguments:
                 raise CalendarCallRefusedError(
                     self._unsupported_refusal(arguments, context.offers("cron"))
@@ -300,7 +330,7 @@ class _CalendarTool(_CalendarRead):
                     arguments,
                 )
             if action == "create":
-                return await self._create(arguments)
+                return await self._create(context, arguments)
             if action == "update":
                 return await self._update(arguments)
             return await self._delete(arguments)
@@ -326,6 +356,10 @@ class _CalendarTool(_CalendarRead):
                     "calendar data."
                 )
             return tool_failure("calendar_storage_error", text)
+        except CronServiceError as error:
+            return tool_failure(
+                "cron_service_error", f"The reminder could not be scheduled: {error}"
+            )
         except CalendarServiceError as error:
             _LOGGER.warning("Calendar service error for action=%s: %s", action, error)
             text = f"The calendar could not complete the call: {str(error).rstrip('. ')}."
@@ -340,7 +374,7 @@ class _CalendarTool(_CalendarRead):
 
     # -- changing -------------------------------------------------------------------------
 
-    async def _create(self, arguments: JsonObject) -> JsonObject:
+    async def _create(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         missing = [name for name in ("title", "start") if name not in arguments]
         if missing:
             raise CalendarCallRefusedError(
@@ -351,16 +385,50 @@ class _CalendarTool(_CalendarRead):
                 )
             )
         _check_event_times(arguments)
-        event = await self._calendar.create_event_async(
-            title=arguments["title"],
-            start=arguments["start"],
-            end=arguments.get("end"),
-            description=arguments.get("description"),
-            location=arguments.get("location"),
-            rrule=arguments.get("rrule"),
-            timezone=arguments.get("timezone"),
-            actor="tool",
-        )
+        kind = arguments.get("kind", "event")
+        minutes = reminder_offsets(kind, arguments.get("reminder_minutes", []))
+        fields = {key: arguments[key] for key in CHANGE_FIELDS if key in arguments}
+        if kind == "reminder" and len(fields["start"]) == 10 and "timezone" in fields:
+            zone = self._calendar.system_timezone_name()
+            if fields["timezone"] != zone:
+                raise CalendarCallRefusedError(
+                    f"calendar was not run: date-only reminders use {zone}. "
+                    f"For midnight in {fields['timezone']}, send "
+                    f"{render_call(arguments, start=fields['start'] + 'T00:00')}. "
+                    f"For the calendar date in {zone}, send "
+                    f"{render_call(arguments, timezone=OMIT)}."
+                )
+            del fields["timezone"]
+        if minutes:
+            if self._cron is None or not context.can_call("cron"):
+                raise CalendarCallRefusedError(
+                    "calendar was not run: this Agent cannot schedule notifications. "
+                    "No entry was created."
+                )
+            delivery, note = default_job_delivery(context)
+            event, jobs = await create_with_reminders(
+                self._calendar,
+                self._cron,
+                {**fields, "kind": kind},
+                minutes,
+                actor="tool",
+                job_fields={
+                    "agent_id": context.agent_id,
+                    "project_id": context.project_id,
+                    "delivery": delivery.stored(),
+                    "permission_ceiling": context.permissions.to_ceiling_dict(source="cron"),
+                    "allowed_ssh_directory": None
+                    if context.permissions.restricted
+                    else context.ssh_directory,
+                },
+            )
+            self._jobs[event.id] = "; ".join(
+                f"{job.id} at {self._cron.format_schedule(job)}" for job in jobs
+            )
+            if note:
+                self._jobs[event.id] += f". {note}"
+        else:
+            event = await self._calendar.create_event_async(actor="tool", **fields)
         reader = _CalendarRead(self._calendar.projection(), self._jobs, self._now)
         return tool_success(await _CALENDAR_READS.run(reader._event_result, event))
 
@@ -477,7 +545,7 @@ class _CalendarTool(_CalendarRead):
                 event_call = render_call(call, description=description)
         reminder = arguments.get(REMINDER_FIELD)
         if reminder is not None:
-            texts.append(f"{'The' if texts else 'the'} calendar has no reminders.")
+            texts.append("The requested instruction needs an event job.")
             if cron_offered:
                 texts.append("cron runs an instruction before, at or after an event.")
             changes = call["action"] == "create" or any(name in call for name in CHANGE_FIELDS)

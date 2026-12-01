@@ -18,8 +18,10 @@ from core.calendar import (
     BoundJob,
     CalendarEventNotFoundError,
     CalendarStorageError,
+    CalendarValidationError,
     EventJobTargetMissingError,
 )
+from core.utils.file_status import exists_strict
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
@@ -31,6 +33,24 @@ if TYPE_CHECKING:
 class CronEventBinding:
     def __init__(self, owner: CronService) -> None:
         self._owner = owner
+
+    def has_persisted_event_binding(self, event_id: str) -> bool:
+        """Recover a pending Calendar record using committed jobs, never an in-flight edit."""
+        try:
+            if not exists_strict(self._owner._jobs_path):
+                raise CronStorageError("the Automation catalog is missing")
+            jobs, invalid = self._owner._load_jobs()
+        except (OSError, CronStorageError) as exc:
+            raise CalendarStorageError(
+                f"Cannot recover pending Calendar event {event_id}: {exc}"
+            ) from exc
+        if any(not isinstance(row, dict) or row.get("event_id") == event_id for row in invalid):
+            raise CalendarStorageError(
+                f"Repair the Automation catalog before recovering pending Calendar event {event_id}"
+            )
+        return any(
+            job.event_id == event_id and job.schedule_type == "event" for job in jobs.values()
+        )
 
     async def check_event_change(self, before: CalendarEvent, after: CalendarEvent) -> None:
         """Refuse an event change that would revive jobs into a target that is gone.
@@ -62,6 +82,12 @@ class CronEventBinding:
         ]
         if not revived:
             return
+        try:
+            self._owner._check_active_capacity(
+                sum(job.status == "active" for job in revived), system_owned=False
+            )
+        except CronJobValidationError as exc:
+            raise CalendarValidationError(str(exc)) from exc
         problems = (
             self._owner._missing_targets(revived)
             if self._owner._sessions is None
@@ -113,14 +139,26 @@ class CronEventBinding:
         previous = self._owner._calendar_changed
         self._owner._calendar_changed = asyncio.Event()
         previous.set()
-        if any(job.schedule_type == "event" for job in self._owner._jobs.values()):
+        bound = [job for job in self._owner._jobs.values() if job.schedule_type == "event"]
+        if bound:
+            if self._owner._started:
+                for job in bound:
+                    task = self._owner._job_tasks.get(job.id)
+                    if (
+                        job.status == "active"
+                        and (task is None or task.done())
+                        and self._owner.can_fire(job)
+                    ):
+                        self._owner._scheduler._start_job_task(job)
             self._owner._notify_changed()
 
-    def _event_of(self, job: CronJob) -> CalendarEvent | None:
+    def _event_of(self, job: CronJob, *, include_pending: bool = False) -> CalendarEvent | None:
         """The event of an event job; None when it is gone. Raises CalendarStorageError."""
         if self._owner._calendar is None or job.schedule_type != "event" or job.event_id is None:
             return None
         try:
+            if include_pending:
+                return self._owner._calendar.get_binding_event(job.event_id)
             return self._owner._calendar.get_event(job.event_id)
         except CalendarEventNotFoundError:
             return None
@@ -128,7 +166,7 @@ class CronEventBinding:
     def _bound_event(self, job: CronJob) -> CalendarEvent | None:
         """:meth:`_event_of`, with an unreadable calendar treated as no event."""
         try:
-            return self._event_of(job)
+            return self._event_of(job, include_pending=True)
         except CalendarStorageError:
             return None
 
@@ -151,7 +189,7 @@ class CronEventBinding:
         if self._owner._calendar is None:
             raise CronJobValidationError("Calendar events are not available for cron jobs")
         try:
-            self._owner._calendar.get_event(event_id)
+            self._owner._calendar.get_binding_event(event_id)
         except CalendarEventNotFoundError as error:
             raise CronJobValidationError(f"Calendar event not found: {event_id}") from error
         except CalendarStorageError as error:

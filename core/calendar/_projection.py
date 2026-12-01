@@ -121,7 +121,7 @@ class CalendarProjection:
         return occurrences, incomplete
 
     def iter_occurrences(self, event: CalendarEvent, after: datetime) -> Iterator[EventOccurrence]:
-        """Yield the occurrences of ``event`` that end after ``after``, in start order.
+        """Yield spans still ongoing and reminders due at or after ``after``, in start order.
 
         Lazy: a repeating event without an end yields without end, so callers stop
         when they have what they need.
@@ -139,8 +139,13 @@ class CalendarProjection:
         """Stream every overlapping occurrence in stable start order, without list caps."""
         start, end = _checked_window(window_start_utc, window_end_utc)
         self._ensure_events_loaded()
+        return self._ordered_occurrences(self._events.values(), start, end)
+
+    def _ordered_occurrences(
+        self, events: Iterable[CalendarEvent], start: datetime, end: datetime
+    ) -> Iterator[EventOccurrence]:
         return merge(
-            *(self._iter_event_window(event, start, end) for event in self._events.values()),
+            *(self._iter_event_window(event, start, end) for event in events),
             key=lambda item: (item.start_utc, item.event_id, item.id),
         )
 
@@ -195,7 +200,8 @@ class CalendarProjection:
         cursor = _round_up_to_minutes(max(window_start, reference_now), FIND_FREE_ROUNDING_MINUTES)
         if cursor is None or window_end - cursor < duration:
             return
-        for item in self.iter_window_occurrences(cursor, window_end):
+        busy_events = (event for event in self._events.values() if event.kind != "reminder")
+        for item in self._ordered_occurrences(busy_events, cursor, window_end):
             busy_start, busy_end = item.start_utc, min(item.end_utc, window_end)
             if busy_start - cursor >= duration:
                 yield FreeSlot(start_utc=cursor, end_utc=busy_start)

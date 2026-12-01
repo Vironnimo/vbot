@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -358,10 +358,11 @@ class CronScheduler:
                 else:
                     failed_admissions = 0
                 continue
+            if upcoming is None:
+                # A calendar edit can revive the job. Release its scheduler task until then.
+                return
             settled = now
-            reached = await _timing._sleep_until_utc(
-                _NO_DUE if upcoming is None else upcoming.due_at, wake_event=wake
-            )
+            reached = await _timing._sleep_until_utc(upcoming.due_at, wake_event=wake)
             if not reached:
                 settled = None
 
@@ -681,10 +682,6 @@ class CronScheduler:
 
 
 _ONCE_MAX_FIRE_ATTEMPTS = 5
-
-
-# An event job with no occurrence ahead waits for a calendar change.
-_NO_DUE = datetime.max.replace(tzinfo=UTC)
 
 
 _LOGGER = get_logger("automation.cron")

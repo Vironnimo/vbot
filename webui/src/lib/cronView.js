@@ -854,6 +854,7 @@ function normalizeCronJob(job, systemTimezone = 'UTC') {
   const lastChangedAt = optionalText(job?.last_changed_at);
   return {
     id: asText(job?.id),
+    can_convert_to_reminder: job?.can_convert_to_reminder === true,
     // The form pre-fill and save round-trip key on the full outside address so a
     // project job preselects its `agent@projekt` dropdown option and writes the
     // address back to `automation.create/update` (not the bare id, which would silently

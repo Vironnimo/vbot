@@ -83,9 +83,10 @@ SessionAncestors = Callable[[SessionAddress], Awaitable[list[SessionAddress]]]
 
 CRON_TOOL_NAME = "cron"
 CRON_TOOL_DESCRIPTION = (
-    "Schedule jobs that run an instruction later: once, repeatedly, before, at or after a "
-    "calendar event, when the job's webhook URL receives a request, or when an email Channel "
-    "receives a mail."
+    "Schedule work you will carry out for the user, even a single task on a given date. "
+    "Use calendar when the user asks to be reminded to act themselves. "
+    "Jobs can run once, repeatedly, around a calendar event, or on a webhook request "
+    "or incoming email."
 )
 
 CRON_ACTIONS = frozenset(("create", "list", "update", "delete", "enable", "disable"))
@@ -351,13 +352,13 @@ def register_cron_tool(
         CRON_TOOL_PARAMETERS,
         handler,
         summary=(
-            "Schedule an instruction to run later, around a calendar event, or on a webhook "
+            "Schedule work you will carry out later, around a calendar event, or on a webhook "
             "request or an incoming email."
         ),
         open_input_schema=True,
         argument_normalizer=_normalize_cron_arguments,
         unadvertised_parameters=UNADVERTISED_PARAMETERS,
-        announce_changes=("parameters.repeat",),
+        announce_changes=("description", "parameters.repeat"),
         result_schema={"type": "object"},
         display=ToolDisplay(
             parts_builder=_cron_display_parts,
@@ -846,6 +847,11 @@ def _session_id(
             )
         )
     return context.session_id
+
+
+def default_job_delivery(context: ToolContext) -> tuple[CronDelivery, str | None]:
+    """Deliver personal reminders to the same surface as a job created here."""
+    return _delivery(context, {}, context.agent_id, context.project_id)
 
 
 def _delivery(

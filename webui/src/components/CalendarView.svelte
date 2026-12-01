@@ -32,6 +32,7 @@
   import { tooltip } from '$lib/tooltip.js';
   import TabList from './ui/TabList.svelte';
   import Banner from './ui/Banner.svelte';
+  import Modal from './ui/Modal.svelte';
 
   import { untrack } from 'svelte';
   import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
@@ -71,6 +72,7 @@
 
   let lastRefreshToken = 0;
   let lastCronRefreshToken = 0;
+  let selectedRunDay = $state('');
 
   let locale = $derived(activeLocaleTag());
   let currentDayKey = $derived(todayKey(viewState.systemTimeZone));
@@ -79,20 +81,16 @@
   let heading = $derived(
     monthLabel(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth(), locale),
   );
-  let localCount = $derived(viewState.occurrences.length);
   let cronCount = $derived(viewState.cron.length);
-  let showIncompleteEvents = $derived(
-    viewState.showLocalLayer && viewState.eventsIncomplete,
+  let showIncompleteRuns = $derived(
+    viewState.showCronLayer && viewState.cronIncomplete,
   );
-
   let localByDay = $derived(
-    viewState.showLocalLayer
-      ? groupOccurrencesByDay(
-          viewState.occurrences,
-          viewState.systemTimeZone,
-          windowForView(viewState.view, viewState.anchorKey),
-        )
-      : {},
+    groupOccurrencesByDay(
+      viewState.occurrences,
+      viewState.systemTimeZone,
+      windowForView(viewState.view, viewState.anchorKey),
+    ),
   );
   let cronByDay = $derived(
     viewState.showCronLayer
@@ -125,14 +123,6 @@
       cursor = addDaysToKey(cursor, 1);
     }
     return days;
-  });
-
-  let monthDayEntries = $derived.by(() => {
-    const entries = {};
-    for (const day of gridDays) {
-      entries[day.key] = dayEntries(day.key);
-    }
-    return entries;
   });
 
   // Place -> shown period. A missing or unknown mode shows the month, a
@@ -183,7 +173,7 @@
     controller.load({ silent: true });
   });
 
-  function dayEntries(key) {
+  function dayEntries(key, includeRuns = true) {
     const local = (localByDay[key] ?? []).map((occurrence) => ({
       kind: 'event',
       all_day: occurrence.all_day,
@@ -193,10 +183,10 @@
       occurrence,
       event: eventById(viewState.events, occurrence.event_id),
     }));
-    const cron = (cronByDay[key] ?? []).map((item) => ({
+    const cron = (includeRuns ? (cronByDay[key] ?? []) : []).map((item) => ({
       kind: 'cron',
       all_day: false,
-      start_utc: '',
+      start_utc: item.fire_at,
       fire_at: item.fire_at,
       title: item.name,
       cron: item,
@@ -205,6 +195,15 @@
   }
 
   function occurrenceHeading(occurrence) {
+    if (occurrence.kind === 'reminder') {
+      return occurrence.all_day
+        ? t('calendar.form.reminder')
+        : formatTimeInZone(
+            occurrence.start_utc,
+            viewState.systemTimeZone,
+            locale,
+          );
+    }
     if (occurrence.all_day) {
       // A multi-day event names its first and last day.
       const first = String(occurrence.start).slice(0, 10);
@@ -342,26 +341,16 @@
 
   // A layer chip: what the layer holds, how many entries this view has, and
   // whether it is shown.
-  function layerDetails(layer) {
-    const shown =
-      layer === 'local' ? viewState.showLocalLayer : viewState.showCronLayer;
+  function layerDetails() {
     return {
-      title:
-        layer === 'local'
-          ? t('calendar.layer.local')
-          : t('calendar.layer.cron'),
-      text:
-        layer === 'local'
-          ? t('calendar.layer.localHint')
-          : t('calendar.layer.cronHint'),
+      title: t('calendar.layer.cron'),
+      text: t('calendar.layer.cronHint'),
       rows: [
+        { label: t('calendar.layer.inView'), value: String(cronCount) },
         {
-          label: t('calendar.layer.inView'),
-          value: String(layer === 'local' ? localCount : cronCount),
-        },
-        {
-          value: shown ? t('calendar.layer.shown') : t('calendar.layer.hidden'),
-          tone: shown ? undefined : 'muted',
+          value: viewState.showCronLayer
+            ? t('calendar.layer.shown')
+            : t('calendar.layer.hidden'),
         },
       ],
     };
@@ -378,6 +367,116 @@
         <path d="M6.5 1 2.5 7h3l-1 4 4-6h-3z" />
       </svg>{count}
     </span>
+  {/if}
+{/snippet}
+
+{#snippet calendarEntry(entry, agenda = false)}
+  {#if entry.kind === 'cron'}
+    <button
+      type="button"
+      class="calendar-entry calendar-entry--cron"
+      use:tooltip={() => entryDetails(entry)}
+      onclick={() => onOpenCronJob?.(entry.cron.job_id)}
+    >
+      <span class="calendar-entry-time">{cronTimeLabel(entry.cron)}</span>
+      <span class="calendar-entry-title">{entry.title}</span>
+    </button>
+  {:else}
+    <button
+      type="button"
+      class="calendar-entry"
+      class:calendar-entry--allday={entry.all_day &&
+        entry.occurrence.kind !== 'reminder'}
+      use:tooltip={() => entryDetails(entry)}
+      data-occurrence-id={entry.occurrence.id}
+      onclick={(event) =>
+        editor.openDetail(entry.occurrence, event.currentTarget)}
+    >
+      {#if entry.occurrence.kind === 'reminder'}
+        <svg
+          class="calendar-reminder-icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          role="img"
+          aria-label={t('calendar.form.reminder')}
+          ><path
+            d="M3 11h10l-1.5-2V6a3.5 3.5 0 0 0-7 0v3L3 11Zm3.5 2a1.75 1.75 0 0 0 3 0"
+            fill="none"
+            stroke="currentColor"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          /></svg
+        >
+      {/if}
+      {#if !entry.all_day}
+        <span class="calendar-entry-time"
+          >{formatTimeInZone(
+            entry.start_utc,
+            viewState.systemTimeZone,
+            locale,
+          )}</span
+        >
+      {:else if agenda && entry.occurrence.kind !== 'reminder'}
+        <span class="calendar-entry-time">{t('calendar.detail.allDay')}</span>
+      {/if}
+      <span class="calendar-entry-title">{entry.title}</span>
+      {#if !agenda && entry.occurrence.recurring}
+        <span class="calendar-entry-repeat" aria-hidden="true">↻</span>
+      {/if}
+      {@render jobMarker(entry.occurrence)}
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet runList(runs)}
+  <ul class="calendar-run-list">
+    {#each runs as run (`${run.job_id}/${run.fire_at}`)}
+      <li>
+        <button
+          type="button"
+          class="calendar-run-link"
+          onclick={() => {
+            selectedRunDay = '';
+            onOpenCronJob?.(run.job_id);
+          }}
+        >
+          <span class="calendar-entry-time">{cronTimeLabel(run)}</span>
+          <span>{run.name}</span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#snippet runsForDay(key)}
+  {@const runs = cronByDay[key] ?? []}
+  {#if runs.length}
+    {@const label =
+      runs.length === 1
+        ? t('calendar.dayRun')
+        : t('calendar.dayRuns', { count: runs.length })}
+    <details class="calendar-day-runs">
+      <summary>{label}</summary>
+      {@render runList(runs)}
+    </details>
+    {#if viewState.view === 'month'}
+      <button
+        type="button"
+        class="calendar-runs-phone"
+        aria-haspopup="dialog"
+        aria-label={label}
+        onclick={() => (selectedRunDay = key)}
+      >
+        <svg
+          width="10"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="currentColor"
+          aria-hidden="true"><path d="M6.5 1 2.5 7h3l-1 4 4-6h-3z" /></svg
+        >{runs.length}
+      </button>
+    {/if}
   {/if}
 {/snippet}
 
@@ -442,22 +541,11 @@
         <div class="calendar-layers">
           <button
             type="button"
-            class="calendar-chip calendar-chip--local"
-            class:is-off={!viewState.showLocalLayer}
-            aria-pressed={viewState.showLocalLayer}
-            onclick={() => controller.toggleLayer('local')}
-            use:tooltip={() => layerDetails('local')}
-          >
-            {t('calendar.layer.local')}
-            <span class="calendar-chip-count">{localCount}</span>
-          </button>
-          <button
-            type="button"
             class="calendar-chip calendar-chip--cron"
             class:is-off={!viewState.showCronLayer}
             aria-pressed={viewState.showCronLayer}
-            onclick={() => controller.toggleLayer('cron')}
-            use:tooltip={() => layerDetails('cron')}
+            onclick={() => controller.toggleJobs()}
+            use:tooltip={layerDetails}
           >
             {t('calendar.layer.cron')}
             <span class="calendar-chip-count">{cronCount}</span>
@@ -480,13 +568,13 @@
     />
   </div>
 
-  {#if viewState.cronIncomplete && !viewState.loading && !viewState.loadError && !serverUnavailable}
+  {#if showIncompleteRuns && !viewState.loading && !viewState.loadError && !serverUnavailable}
     <Banner variant="warn" class="calendar-preview-notice" role="status">
       {t('calendar.cronIncomplete')}
     </Banner>
   {/if}
 
-  {#if showIncompleteEvents && !viewState.loading && !viewState.loadError && !serverUnavailable}
+  {#if viewState.eventsIncomplete && !viewState.loading && !viewState.loadError && !serverUnavailable}
     <Banner variant="warn" class="calendar-preview-notice" role="status">
       {t('calendar.eventsIncomplete')}
     </Banner>
@@ -516,7 +604,7 @@
         {/each}
       </div>
       {#each gridDays as day (day.key)}
-        {@const dayEntriesList = monthDayEntries[day.key] ?? []}
+        {@const dayEntriesList = dayEntries(day.key, false)}
         <div
           class="calendar-cell"
           class:is-outside={!day.inMonth}
@@ -532,60 +620,19 @@
             <span class="calendar-cell-add" aria-hidden="true">＋</span>
           </button>
           <div class="calendar-cell-entries">
-            {#each dayEntriesList.slice(0, 4) as entry, index (index)}
-              {#if entry.kind === 'cron'}
-                <button
-                  type="button"
-                  class="calendar-entry calendar-entry--cron"
-                  use:tooltip={() => entryDetails(entry)}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    onOpenCronJob?.(entry.cron.job_id);
-                  }}
-                >
-                  <span class="calendar-entry-time"
-                    >{cronTimeLabel(entry.cron)}</span
-                  >
-                  <span class="calendar-entry-title">{entry.cron.name}</span>
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="calendar-entry"
-                  use:tooltip={() => entryDetails(entry)}
-                  class:calendar-entry--allday={entry.all_day}
-                  data-occurrence-id={entry.occurrence.id}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    editor.openDetail(entry.occurrence, event.currentTarget);
-                  }}
-                >
-                  {#if !entry.all_day}
-                    <span class="calendar-entry-time">
-                      {formatTimeInZone(
-                        entry.start_utc,
-                        viewState.systemTimeZone,
-                        locale,
-                      )}
-                    </span>
-                  {/if}
-                  <span class="calendar-entry-title">{entry.title}</span>
-                  {#if entry.occurrence?.recurring}
-                    <span class="calendar-entry-repeat" aria-hidden="true"
-                      >↻</span
-                    >
-                  {/if}
-                  {@render jobMarker(entry.occurrence)}
-                </button>
-              {/if}
+            {#each dayEntriesList.slice(0, 4) as entry (entry.occurrence.id)}
+              {@render calendarEntry(entry)}
             {/each}
             {#if dayEntriesList.length > 4}
-              <span
+              <button
+                type="button"
+                onclick={() => showPeriod('day', day.key)}
                 class="calendar-entry-more"
                 use:tooltip={() => moreDetails(dayEntriesList.slice(4))}
-                >+{dayEntriesList.length - 4}</span
+                >+{dayEntriesList.length - 4}</button
               >
             {/if}
+            {@render runsForDay(day.key)}
           </div>
         </div>
       {/each}
@@ -593,7 +640,7 @@
   {:else if viewState.view === 'week'}
     <div class="calendar-columns">
       {#each weekColumns as dayKey (dayKey)}
-        {@const entries = dayEntries(dayKey)}
+        {@const entries = dayEntries(dayKey, false)}
         {@const columnLabel = weekColumnLabel(dayKey, locale)}
         <section
           class="calendar-column"
@@ -607,47 +654,8 @@
             <span class="calendar-day-number">{columnLabel.dayOfMonth}</span>
           </h2>
           <div class="calendar-column-entries">
-            {#each entries as entry, index (index)}
-              {#if entry.kind === 'cron'}
-                <button
-                  type="button"
-                  class="calendar-entry calendar-entry--cron"
-                  use:tooltip={() => entryDetails(entry)}
-                  onclick={() => onOpenCronJob?.(entry.cron.job_id)}
-                >
-                  <span class="calendar-entry-time"
-                    >{cronTimeLabel(entry.cron)}</span
-                  >
-                  <span class="calendar-entry-title">{entry.cron.name}</span>
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="calendar-entry"
-                  use:tooltip={() => entryDetails(entry)}
-                  class:calendar-entry--allday={entry.all_day}
-                  data-occurrence-id={entry.occurrence.id}
-                  onclick={(event) =>
-                    editor.openDetail(entry.occurrence, event.currentTarget)}
-                >
-                  {#if !entry.all_day}
-                    <span class="calendar-entry-time">
-                      {formatTimeInZone(
-                        entry.start_utc,
-                        viewState.systemTimeZone,
-                        locale,
-                      )}
-                    </span>
-                  {/if}
-                  <span class="calendar-entry-title">{entry.title}</span>
-                  {#if entry.occurrence?.recurring}
-                    <span class="calendar-entry-repeat" aria-hidden="true"
-                      >↻</span
-                    >
-                  {/if}
-                  {@render jobMarker(entry.occurrence)}
-                </button>
-              {/if}
+            {#each entries as entry (entry.occurrence.id)}
+              {@render calendarEntry(entry)}
             {:else}
               <button
                 type="button"
@@ -657,6 +665,7 @@
                 {t('calendar.addOnDay')}
               </button>
             {/each}
+            {@render runsForDay(dayKey)}
           </div>
         </section>
       {/each}
@@ -669,45 +678,7 @@
       >
         <div class="calendar-column-entries">
           {#each dayEntries(viewState.anchorKey) as entry, index (index)}
-            {#if entry.kind === 'cron'}
-              <button
-                type="button"
-                class="calendar-entry calendar-entry--cron"
-                use:tooltip={() => entryDetails(entry)}
-                onclick={() => onOpenCronJob?.(entry.cron.job_id)}
-              >
-                <span class="calendar-entry-time"
-                  >{cronTimeLabel(entry.cron)}</span
-                >
-                <span class="calendar-entry-title">{entry.cron.name}</span>
-              </button>
-            {:else}
-              <button
-                type="button"
-                class="calendar-entry"
-                use:tooltip={() => entryDetails(entry)}
-                class:calendar-entry--allday={entry.all_day}
-                data-occurrence-id={entry.occurrence.id}
-                onclick={(event) =>
-                  editor.openDetail(entry.occurrence, event.currentTarget)}
-              >
-                {#if !entry.all_day}
-                  <span class="calendar-entry-time">
-                    {formatTimeInZone(
-                      entry.start_utc,
-                      viewState.systemTimeZone,
-                      locale,
-                    )}
-                  </span>
-                {/if}
-                <span class="calendar-entry-title">{entry.title}</span>
-                {#if entry.occurrence?.recurring}
-                  <span class="calendar-entry-repeat" aria-hidden="true">↻</span
-                  >
-                {/if}
-                {@render jobMarker(entry.occurrence)}
-              </button>
-            {/if}
+            {@render calendarEntry(entry)}
           {:else}
             <button
               type="button"
@@ -734,59 +705,14 @@
             </h2>
             {#if entries.length === 0}
               <p class="calendar-agenda-free">
-                {viewState.cronIncomplete || showIncompleteEvents
+                {showIncompleteRuns || viewState.eventsIncomplete
                   ? t('calendar.previewEmpty')
                   : t('calendar.freeDay')}
               </p>
             {:else}
               <ul class="calendar-agenda-list">
                 {#each entries as entry, index (index)}
-                  <li>
-                    {#if entry.kind === 'cron'}
-                      <button
-                        type="button"
-                        class="calendar-entry calendar-entry--cron"
-                        use:tooltip={() => entryDetails(entry)}
-                        onclick={() => onOpenCronJob?.(entry.cron.job_id)}
-                      >
-                        <span class="calendar-entry-time"
-                          >{cronTimeLabel(entry.cron)}</span
-                        >
-                        <span class="calendar-entry-title"
-                          >{entry.cron.name}</span
-                        >
-                      </button>
-                    {:else}
-                      <button
-                        type="button"
-                        class="calendar-entry"
-                        use:tooltip={() => entryDetails(entry)}
-                        class:calendar-entry--allday={entry.all_day}
-                        data-occurrence-id={entry.occurrence.id}
-                        onclick={(event) =>
-                          editor.openDetail(
-                            entry.occurrence,
-                            event.currentTarget,
-                          )}
-                      >
-                        {#if !entry.all_day}
-                          <span class="calendar-entry-time">
-                            {formatTimeInZone(
-                              entry.start_utc,
-                              viewState.systemTimeZone,
-                              locale,
-                            )}
-                          </span>
-                        {:else}
-                          <span class="calendar-entry-time"
-                            >{t('calendar.detail.allDay')}</span
-                          >
-                        {/if}
-                        <span class="calendar-entry-title">{entry.title}</span>
-                        {@render jobMarker(entry.occurrence)}
-                      </button>
-                    {/if}
-                  </li>
+                  <li>{@render calendarEntry(entry, true)}</li>
                 {/each}
               </ul>
             {/if}
@@ -796,6 +722,20 @@
     </div>
   {/if}
 </div>
+
+{#if selectedRunDay}
+  <Modal
+    title={dayHeadingLabel(selectedRunDay, locale)}
+    description={t('calendar.layer.cron')}
+    onClose={() => (selectedRunDay = '')}
+  >
+    {#snippet body()}
+      <div class="modal-body">
+        {@render runList(cronByDay[selectedRunDay] ?? [])}
+      </div>
+    {/snippet}
+  </Modal>
+{/if}
 
 <CalendarEventDialogs
   {editor}

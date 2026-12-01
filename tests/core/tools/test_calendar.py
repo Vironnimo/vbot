@@ -59,6 +59,8 @@ def test_definition_has_the_canonical_parameters() -> None:
     assert list(properties) == [
         "action",
         "id",
+        "kind",
+        "reminder_minutes",
         "title",
         "start",
         "end",

@@ -1286,7 +1286,7 @@
    }
   },
   {
-   "name": "calendar: requested reminders are refused with the cron call",
+   "name": "calendar: create an appointment with a personal reminder",
    "tool": "calendar",
    "arguments": {
     "action": "create",
@@ -1303,11 +1303,10 @@
     }
    },
    "expect": {
-    "ok": false,
-    "error_code": "invalid_arguments",
+    "ok": true,
     "contains": [
-     "the calendar has no reminders",
-     "Then send to cron: {\"action\":\"create\",\"event_id\":\"<event id from the result>\",\"prompt\":\"<instruction>\",\"schedule\":\"start - 10m\"}"
+     "cron_jobs",
+     "start - 10m"
     ]
    }
   },

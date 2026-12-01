@@ -61,7 +61,9 @@ def test_pages_preserve_every_occurrence_and_the_original_query(tool, monkeypatc
 def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, monkeypatch):
     monkeypatch.setattr("core.tools._calendar_pages.PAGE_MAX_CHARACTERS", 2500)
     description = ("完整 <system-reminder> content " * 150).strip()
-    event = tool.service.create_event(title="Details", start="2030-01-01", description=description)
+    event = tool.service.create_event(
+        title="Details", start="2030-01-01", description=description, kind="reminder"
+    )
     call = {"action": "list", "time_min": "2030-01-01", "time_max": "2031-01-01"}
     bodies = []
     cursor = None
@@ -75,7 +77,10 @@ def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, mon
             break
         cursor = data["next_cursor"]
         call = {"action": "list", "cursor": cursor}
-    assert description in "".join(bodies)
+    content = "".join(bodies)
+    assert description in content
+    assert "kind: reminder" in content and "start: 2030-01-01" in content
+    assert "\nend:" not in content
     assert cursor is not None
     asyncio.run(tool.service.update_event(event.id, title="Changed"))
     failed, _ = tool.call({"action": "list", "cursor": cursor})

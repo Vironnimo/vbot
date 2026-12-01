@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, time, timedelta, tzinfo
 from pathlib import Path
 from time import monotonic
@@ -56,6 +56,7 @@ from core.calendar._time import (
 )
 from core.calendar.errors import (
     CalendarEventNotFoundError,
+    CalendarServiceError,
     CalendarStorageError,
     CalendarValidationError,
 )
@@ -138,6 +139,8 @@ class CalendarService(CalendarProjection):
         self._replace_legacy_document = False
         self._changed_callbacks: set[Callable[[], None]] = set()
         self._event_jobs: EventJobs | None = None
+        self._binding: CalendarEvent | None = None
+        self._recovery_to_announce = False
         self._edits = asyncio.Lock()
         self._load_lock = asyncio.Lock()
 
@@ -174,14 +177,15 @@ class CalendarService(CalendarProjection):
         location: str | None = None,
         rrule: str | None = None,
         timezone: str | None = None,
+        kind: str = "event",
         actor: str = _DEFAULT_ACTOR,
     ) -> CalendarEvent:
         """Create and persist a new event.
 
         ``start`` is a date (an all-day event) or a time; ``end`` has the same
         form and is exclusive, one hour or one day after the start when omitted.
-        An all-day end on the start day means that one day. ``rrule`` is an
-        RFC 5545 RRULE.
+        An all-day end on the start day means that one day. A reminder instead
+        uses its start as a single point and occupies no time. ``rrule`` is an RFC 5545 RRULE.
         """
         if self._edits.locked():
             raise RuntimeError("Use create_event_async while Calendar mutations are active")
@@ -193,6 +197,7 @@ class CalendarService(CalendarProjection):
             location=location,
             rrule=rrule,
             timezone=timezone,
+            kind=kind,
             actor=actor,
         )
         self._store(event, None)
@@ -214,10 +219,13 @@ class CalendarService(CalendarProjection):
         location: str | None = None,
         rrule: str | None = None,
         timezone: str | None = None,
+        kind: str = "event",
         actor: str = _DEFAULT_ACTOR,
     ) -> CalendarEvent:
         """Build and validate an event against the current committed catalog."""
         self._ensure_events_loaded()
+        if kind not in ("event", "reminder"):
+            raise CalendarValidationError("kind must be event or reminder")
         if len(self._events) >= MAX_CALENDAR_EVENTS:
             raise CalendarValidationError(
                 f"The calendar stores at most {MAX_CALENDAR_EVENTS} events; delete old ones first"
@@ -227,7 +235,9 @@ class CalendarService(CalendarProjection):
             fields["end"] = end
         if timezone is not None:
             fields["timezone"] = timezone
-        start_text, end_text, tz_name, start_utc, end_utc = self._event_times(fields, None)
+        start_text, end_text, tz_name, start_utc, end_utc = self._event_times(
+            fields, None, point=kind == "reminder"
+        )
         now = _utc_now_iso()
         event = CalendarEvent(
             id=new_id(
@@ -238,6 +248,7 @@ class CalendarService(CalendarProjection):
                 ),
             ),
             title=_required_text(title, "title", MAX_TITLE_LENGTH),
+            kind=kind,
             description=_optional_text(description, "description", MAX_DESCRIPTION_LENGTH),
             location=_optional_text(location, "location", MAX_LOCATION_LENGTH),
             start=start_text,
@@ -257,6 +268,7 @@ class CalendarService(CalendarProjection):
             retry = self._storage_load_error is not None and monotonic() >= self._retry_load_after
             if not self._events_loaded or retry:
                 await _CALENDAR_WORKERS.run(self._load_catalog, allow_degraded=allow_degraded)
+                self._announce_recovery()
             else:
                 self._ensure_events_loaded(allow_degraded=allow_degraded)
 
@@ -280,6 +292,76 @@ class CalendarService(CalendarProjection):
             fields.get("actor", _DEFAULT_ACTOR),
         )
         return _clone_event(event)
+
+    async def create_bound_event[T](
+        self, bind: Callable[[CalendarEvent], Awaitable[T]], **fields: Any
+    ) -> tuple[CalendarEvent, T]:
+        """Publish an event only after its new jobs or converted job are durable.
+
+        The pending record reserves the complete event across process loss. The
+        binding operation can validate its target while ordinary reads and the
+        scheduler still see only committed events.
+        """
+        await self.load()
+        async with self._edits:
+            event = await _CALENDAR_WORKERS.run(self._new_event, **fields)
+
+            async def commit() -> T:
+                await _CALENDAR_WORKERS.run(
+                    self._write_events,
+                    self._events_payload(self._events),
+                    self._replace_legacy_document,
+                    pending_event=event.to_dict(),
+                )
+                self._replace_legacy_document = False
+                self._binding = event
+                try:
+                    try:
+                        result = await bind(_clone_event(event))
+                    except Exception as error:
+                        if await self._recover_bound_event(event.id):
+                            raise CalendarServiceError(
+                                f"Calendar entry {event.id} and its jobs were saved. "
+                                "Check the entry before retrying."
+                            ) from error
+                        raise
+                    try:
+                        await self._commit_events({**self._events, event.id: event})
+                    except CalendarStorageError:
+                        if not await self._recover_bound_event(event.id):
+                            raise
+                    return result
+                finally:
+                    self._binding = None
+
+            bound = await settle_before_cancelling(commit())
+        _LOGGER.info(
+            "Calendar event created (event=%s recurring=%s actor=%s)",
+            event.id,
+            event.recurring,
+            fields.get("actor", _DEFAULT_ACTOR),
+        )
+        return _clone_event(event), bound
+
+    async def _recover_bound_event(self, event_id: str) -> bool:
+        try:
+            await _CALENDAR_WORKERS.run(self._load_catalog, allow_degraded=False)
+        except CalendarStorageError as error:
+            # A new job may already have exhausted its task while its event was hidden.
+            # Wake it into the scheduler's bounded retry path for unavailable calendars.
+            self._notify_changed()
+            raise CalendarServiceError(
+                f"Cannot confirm whether calendar entry {event_id} and its jobs were saved. "
+                "Check that entry after storage recovers before retrying."
+            ) from error
+        self._announce_recovery()
+        return event_id in self._events
+
+    def get_binding_event(self, event_id: str) -> CalendarEvent:
+        """The target Cron validates or counts towards capacity, including the pending binding."""
+        if self._binding is not None and self._binding.id == event_id:
+            return _clone_event(self._binding)
+        return self.get_event(event_id)
 
     async def update_event(
         self, event_id: str, *, actor: str = _DEFAULT_ACTOR, **fields: Any
@@ -466,7 +548,7 @@ class CalendarService(CalendarProjection):
                 candidate.tz_name,
                 candidate.start_utc,
                 candidate.end_utc,
-            ) = self._event_times(fields, event)
+            ) = self._event_times(fields, event, point=event.kind == "reminder")
         if "rrule" in fields:
             candidate.rrule = _event_rule(
                 fields["rrule"],
@@ -500,7 +582,7 @@ class CalendarService(CalendarProjection):
         return candidate
 
     def _event_times(
-        self, fields: dict[str, Any], event: CalendarEvent | None
+        self, fields: dict[str, Any], event: CalendarEvent | None, *, point: bool
     ) -> tuple[str, str, str | None, str | None, str | None]:
         """Read an event's local anchor, named zone and exact anchor endpoints."""
         system_zone = self._timezone
@@ -529,6 +611,8 @@ class CalendarService(CalendarProjection):
                 raise CalendarValidationError(
                     "end must have the same date or date-time form as start"
                 )
+        elif point:
+            end = start
         elif event is not None and event.all_day == all_day:
             if "start" not in fields:
                 end = local_time(event.end)
@@ -541,7 +625,7 @@ class CalendarService(CalendarProjection):
                 ).replace(fold=start.fold)
         else:
             end = (start + (_DEFAULT_DAYS if all_day else _DEFAULT_LENGTH)).replace(fold=start.fold)
-        if all_day and end == start:
+        if all_day and end == start and not point:
             end = start + _ONE_DAY
         first, last = self._span_instants(start, end, own_zone, fields)
         if (
@@ -556,7 +640,7 @@ class CalendarService(CalendarProjection):
                 last = event.end_utc
         if first is not None and last is not None and end <= start:
             end = start + (datetime.fromisoformat(last) - datetime.fromisoformat(first))
-        _check_stored_span(start, end, first, last, all_day=all_day)
+        _check_stored_span(start, end, first, last, all_day=all_day, point=point)
         return (
             occurrence_key(start, all_day=all_day),
             occurrence_key(end, all_day=all_day),
@@ -601,12 +685,13 @@ class CalendarService(CalendarProjection):
                 current.end_utc.isoformat(),
             )
             end = (start + length).replace(fold=start.fold)
-        if event.all_day and end == start:
+        point = event.kind == "reminder"
+        if event.all_day and end == start and not point:
             end = start + _ONE_DAY
         first, last = self._span_instants(start, end, zone, fields)
         if first is not None and last is not None and end <= start:
             end = start + (datetime.fromisoformat(last) - datetime.fromisoformat(first))
-        _check_stored_span(start, end, first, last, all_day=event.all_day)
+        _check_stored_span(start, end, first, last, all_day=event.all_day, point=point)
         return (
             occurrence_key(start, all_day=event.all_day),
             occurrence_key(end, all_day=event.all_day),
@@ -692,7 +777,7 @@ class CalendarService(CalendarProjection):
             raise
         self._notify_changed()
 
-    def _load_events(self) -> dict[str, CalendarEvent]:
+    def _load_events(self) -> tuple[dict[str, CalendarEvent], dict[str, Any] | None]:
         self._ensure_storage_exists()
         document = _load_events_document(self._events_path) or {"events": []}
         self._invalid_event_entries = []
@@ -704,7 +789,7 @@ class CalendarService(CalendarProjection):
                 len(ignored) if isinstance(ignored, list) else 0,
             )
             self._replace_legacy_document = True
-            return {}
+            return {}, None
         events: dict[str, CalendarEvent] = {}
         for index, item in enumerate(document["events"]):
             diagnostics: list[JsonDiagnostic] = []
@@ -725,7 +810,12 @@ class CalendarService(CalendarProjection):
                 self._invalid_event_entries.append(item)
                 continue
             events[event.id] = event
-        return events
+        pending = document.get("pending_event")
+        if "pending_event" in document and not isinstance(pending, dict):
+            raise CalendarStorageError(
+                "Invalid pending Calendar event; repair the Calendar catalog"
+            )
+        return events, pending
 
     def _events_payload(self, events: dict[str, CalendarEvent]) -> list[Any]:
         return [
@@ -735,18 +825,30 @@ class CalendarService(CalendarProjection):
 
     async def _commit_events(self, events: dict[str, CalendarEvent]) -> None:
         """Persist a detached catalog before exposing it or notifying loop-owned consumers."""
+        # A queued edit can have passed its initial load before another edit's
+        # recovery found an unavailable catalog.
+        self._ensure_events_loaded()
         payload = self._events_payload(events)
         await _CALENDAR_WORKERS.run(self._write_events, payload, self._replace_legacy_document)
         self._replace_legacy_document = False
         self._events = events
         self._notify_changed()
 
-    def _write_events(self, events: list[Any], replace_legacy: bool) -> None:
+    def _write_events(
+        self,
+        events: list[Any],
+        replace_legacy: bool,
+        *,
+        pending_event: dict[str, Any] | None = None,
+    ) -> None:
         self._ensure_storage_exists()
         try:
             write_json_document(
                 self._events_path,
-                {"events": events},
+                {
+                    "events": events,
+                    **({"pending_event": pending_event} if pending_event is not None else {}),
+                },
                 CALENDAR_EVENTS_FORMAT,
                 reset=replace_legacy,
             )
@@ -791,18 +893,61 @@ class CalendarService(CalendarProjection):
     def _ensure_events_loaded(self, *, allow_degraded: bool = False) -> None:
         if self._events_loaded:
             super()._ensure_events_loaded(allow_degraded=allow_degraded)
-            return
-        self._load_catalog(allow_degraded=allow_degraded)
+        else:
+            self._load_catalog(allow_degraded=allow_degraded)
+        self._announce_recovery()
+
+    def _announce_recovery(self) -> None:
+        if self._recovery_to_announce:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                # A synchronous worker read leaves the notification for its loop consumer.
+                return
+            self._recovery_to_announce = False
+            self._notify_changed()
 
     def _load_catalog(self, *, allow_degraded: bool) -> None:
+        retained: dict[str, CalendarEvent] | None = None
         try:
-            self._events = self._load_events()
+            events, pending = self._load_events()
+            # The final atomic write may already have replaced the file before reporting failure.
+            recovered = self._binding is not None and self._binding.id in events
+            if pending is not None:
+                retained = events
+                event = _read_event([], "$.pending_event", pending)
+                if (
+                    event is None
+                    or event.id in events
+                    or has_retained_id(self._invalid_event_entries, event.id)
+                ):
+                    raise CalendarStorageError(
+                        "Invalid pending Calendar event; repair the Calendar catalog"
+                    )
+                if self._event_jobs is None:
+                    raise CalendarStorageError(
+                        "Cannot recover the pending Calendar event until Automations are available"
+                    )
+                bound = self._event_jobs.has_persisted_event_binding(event.id)
+                payload = self._events_payload(events)
+                if bound:
+                    # Keep unknown fields when the prepared event moves into the catalog.
+                    payload.append(pending)
+                self._write_events(payload, False)
+                if bound:
+                    events[event.id] = event
+                    recovered = True
+            self._events = events
             self._storage_load_error = None
             self._events_loaded = True
+            if recovered:
+                self._recovery_to_announce = True
         except CalendarStorageError as error:
             self._degrade_invalid_storage(error)
+            if retained is not None:
+                self._events = retained
             if not allow_degraded:
-                raise CalendarStorageError(str(error)) from error
+                raise
 
     def _degrade_invalid_storage(self, error: CalendarStorageError) -> None:
         """Keep the runtime available while preventing writes over unreadable data."""

@@ -67,6 +67,7 @@ OVERRIDE_FIELDS = frozenset(
 _EVENT_FIELDS = frozenset(
     (
         "id",
+        "kind",
         "title",
         "description",
         "location",
@@ -95,7 +96,11 @@ CALENDAR_EVENT_SHAPE = json_object(
     },
 )
 CALENDAR_EVENTS_SHAPE = json_document(
-    {"events"}, {"events": json_list(CALENDAR_EVENT_SHAPE, key="id", retains_rejected=True)}
+    {"events", "pending_event"},
+    {
+        "events": json_list(CALENDAR_EVENT_SHAPE, key="id", retains_rejected=True),
+        "pending_event": CALENDAR_EVENT_SHAPE,
+    },
 )
 
 # ``<event id>_YYYYMMDD`` for an all-day occurrence, ``<event id>_YYYYMMDDTHHMM[SS]``
@@ -129,6 +134,7 @@ class EventOccurrence:
     original_start: str | None
     overridden: bool
     timezone: str | None = None
+    kind: str = "event"
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +168,7 @@ class CalendarEvent:
     updated_at: str = ""
     start_utc: str | None = None
     end_utc: str | None = None
+    kind: str = "event"
 
     @property
     def all_day(self) -> bool:
@@ -189,6 +196,8 @@ class CalendarEvent:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if self.kind != "event":
+            data["kind"] = self.kind
         data["overrides"] = {
             key: _encode_endpoints(dict(value), self.tz_name)
             for key, value in self.overrides.items()
@@ -203,6 +212,7 @@ class CalendarEvent:
         created_at = str(payload.get("created_at") or _utc_now_iso())
         return cls(
             id=str(payload["id"]),
+            kind=payload.get("kind", "event"),
             title=str(payload["title"]),
             description=payload.get("description"),
             location=payload.get("location"),
@@ -291,8 +301,10 @@ def validate_calendar_events_data(data: Any) -> list[JsonDiagnostic]:
     diagnostics: list[JsonDiagnostic] = []
     entries = _validate_events_root(diagnostics, data)
     validate_unique_ids(diagnostics, entries or [], "$.events")
-    for index, item in enumerate(entries or []):
-        path = f"$.events[{index}]"
+    records = [(f"$.events[{index}]", item) for index, item in enumerate(entries or [])]
+    if isinstance(data, dict) and "pending_event" in data:
+        records.append(("$.pending_event", data["pending_event"]))
+    for path, item in records:
         try:
             _read_event(diagnostics, path, item)
         except CalendarStorageError as error:
@@ -433,14 +445,17 @@ def _check_event(event: CalendarEvent) -> None:
     _required_text(event.title, "title", MAX_TITLE_LENGTH)
     _optional_text(event.description, "description", MAX_DESCRIPTION_LENGTH)
     _optional_text(event.location, "location", MAX_LOCATION_LENGTH)
+    if event.kind not in ("event", "reminder"):
+        raise CalendarValidationError("kind must be event or reminder")
+    point = event.kind == "reminder"
     all_day = event.tz_name is None
     zone = None if event.tz_name is None else _resolve_zone(event.tz_name)
     start = _stored_time(event.start, "start", all_day=all_day)
     end = _stored_time(event.end, "end", all_day=all_day)
     _check_year(start.year, "start")
-    _check_stored_span(start, end, event.start_utc, event.end_utc, all_day=all_day, zone=zone)
-    if all_day and end == start:
-        raise CalendarValidationError("end must be after start")
+    _check_stored_span(
+        start, end, event.start_utc, event.end_utc, all_day=all_day, zone=zone, point=point
+    )
     if event.rrule is None:
         if event.exdates or event.overrides:
             raise CalendarValidationError(
@@ -461,10 +476,12 @@ def _check_event(event: CalendarEvent) -> None:
         _stored_time(key, "exdate", all_day=all_day)
     for key, override in event.overrides.items():
         _stored_time(key, "changed occurrence", all_day=all_day)
-        _check_override(override, all_day=all_day, zone=zone)
+        _check_override(override, all_day=all_day, zone=zone, point=point)
 
 
-def _check_override(override: dict[str, Any], *, all_day: bool, zone: tzinfo | None = None) -> None:
+def _check_override(
+    override: dict[str, Any], *, all_day: bool, zone: tzinfo | None, point: bool
+) -> None:
     unknown = sorted(set(override) - OVERRIDE_FIELDS)
     if unknown:
         raise CalendarValidationError(f"unknown occurrence fields: {', '.join(unknown)}")
@@ -487,9 +504,8 @@ def _check_override(override: dict[str, Any], *, all_day: bool, zone: tzinfo | N
             override.get("end_utc"),
             all_day=all_day,
             zone=zone,
+            point=point,
         )
-        if all_day and end == start:
-            raise CalendarValidationError("end must be after start")
 
 
 def _stored_time(value: object, field_name: str, *, all_day: bool) -> datetime:
@@ -508,10 +524,16 @@ def _stored_time(value: object, field_name: str, *, all_day: bool) -> datetime:
     return moment
 
 
-def _check_span(start: datetime, end: datetime, *, all_day: bool) -> None:
+def _check_span(start: datetime, end: datetime, *, all_day: bool, point: bool) -> None:
+    if point:
+        if end != start:
+            raise CalendarValidationError("a standalone reminder has a start only; omit end")
+        return
     if all_day:
         if end < start:
             raise CalendarValidationError("end must not be before start")
+        if end == start:
+            raise CalendarValidationError("end must be after start")
         if end - start > timedelta(days=MAX_DURATION_DAYS):
             raise CalendarValidationError(
                 f"an all-day event lasts at most {MAX_DURATION_DAYS} days"
@@ -540,7 +562,10 @@ def _check_stored_span(
     *,
     all_day: bool,
     zone: tzinfo | None = None,
+    point: bool = False,
 ) -> None:
+    if point and start != end:
+        raise CalendarValidationError("a standalone reminder has a start only; omit end")
     if (start_utc is None) != (end_utc is None):
         raise CalendarValidationError("start_utc and end_utc must be supplied together")
     if start_utc is not None and end_utc is not None:
@@ -552,7 +577,7 @@ def _check_stored_span(
             raise CalendarValidationError("UTC endpoints must be ISO 8601 timestamps") from error
         if first.utcoffset() != timedelta(0) or last.utcoffset() != timedelta(0):
             raise CalendarValidationError("UTC endpoints must carry the UTC offset")
-        _check_span(first, last, all_day=False)
+        _check_span(first, last, all_day=False, point=point)
         if zone is not None:
 
             def wall(moment: datetime) -> datetime:
@@ -572,7 +597,7 @@ def _check_stored_span(
                     "UTC endpoints disagree with the event's local times and timezone"
                 )
     else:
-        _check_span(start, end, all_day=all_day)
+        _check_span(start, end, all_day=all_day, point=point)
 
 
 def _required_text(value: object, field_name: str, max_length: int) -> str:

@@ -16,6 +16,7 @@
   import Toggle from '../ui/Toggle.svelte';
   import TextArea from '../ui/TextArea.svelte';
   import Dropdown from '../Dropdown.svelte';
+  import CalendarReminderDelivery from './CalendarReminderDelivery.svelte';
   import CalendarEventJobs from '../CalendarEventJobs.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import CalendarEventCard from './CalendarEventCard.svelte';
@@ -82,6 +83,10 @@
     { value: 'count', label: t('calendar.form.endsCount') },
     { value: 'until', label: t('calendar.form.endsUntil') },
   ]);
+  const entryKinds = [
+    { value: 'event', label: t('calendar.form.appointment') },
+    { value: 'reminder', label: t('calendar.form.reminder') },
+  ];
   let editScopes = $derived([
     { value: 'series', label: t('calendar.form.editSeries') },
     { value: 'occurrence', label: t('calendar.form.editOccurrence') },
@@ -114,7 +119,9 @@
   {@const repetition = values.freq !== 'none' && values.freq !== 'custom'}
   <Modal
     title={editor.formMode === 'edit'
-      ? t('calendar.form.editTitle')
+      ? values.kind === 'reminder'
+        ? t('calendar.form.editReminder')
+        : t('calendar.form.editTitle')
       : t('calendar.form.createTitle')}
     labelledById="calendar-form-title"
     size="md"
@@ -130,6 +137,28 @@
         }}
       >
         <div class="modal-body">
+          {#if editor.formMode === 'create'}
+            <div
+              class="calendar-segmented calendar-edit-scope"
+              role="radiogroup"
+              aria-label={t('calendar.form.entryKind')}
+            >
+              {#each entryKinds as kind (kind.value)}
+                <label
+                  class="calendar-segmented__option"
+                  class:is-active={values.kind === kind.value}
+                >
+                  <input
+                    type="radio"
+                    name="calendar-entry-kind"
+                    value={kind.value}
+                    bind:group={values.kind}
+                  />
+                  {kind.label}
+                </label>
+              {/each}
+            </div>
+          {/if}
           {#if editor.canEditOccurrence}
             <div
               class="calendar-segmented calendar-edit-scope"
@@ -160,7 +189,9 @@
               id="calendar-form-title-input"
               value={values.title}
               onInput={(next) => (values.title = next)}
-              placeholder={t('calendar.form.titlePlaceholder')}
+              placeholder={values.kind === 'reminder'
+                ? t('calendar.form.reminderPlaceholder')
+                : t('calendar.form.titlePlaceholder')}
             />
           </FormField>
           {#if !values.all_day}
@@ -197,39 +228,43 @@
                 />
               </FormField>
             {/if}
-            <FormField
-              label={values.all_day
-                ? t('calendar.form.lastDay')
-                : t('calendar.form.endDate')}
-              controlId="calendar-form-end-date"
-            >
-              <DateField
-                id="calendar-form-end-date"
-                value={values.end_date}
-                min={values.start_date}
-                required
-                onChange={(next) => (values.end_date = next)}
-              />
-            </FormField>
-            {#if !values.all_day}
+            {#if values.kind !== 'reminder'}
               <FormField
-                label={t('calendar.form.endTime')}
-                controlId="calendar-form-end-time"
+                label={values.all_day
+                  ? t('calendar.form.lastDay')
+                  : t('calendar.form.endDate')}
+                controlId="calendar-form-end-date"
               >
-                <TimeField
-                  id="calendar-form-end-time"
-                  value={values.end_time}
+                <DateField
+                  id="calendar-form-end-date"
+                  value={values.end_date}
+                  min={values.start_date}
                   required
-                  onChange={(next) => (values.end_time = next)}
+                  onChange={(next) => (values.end_date = next)}
                 />
               </FormField>
+              {#if !values.all_day}
+                <FormField
+                  label={t('calendar.form.endTime')}
+                  controlId="calendar-form-end-time"
+                >
+                  <TimeField
+                    id="calendar-form-end-time"
+                    value={values.end_time}
+                    required
+                    onChange={(next) => (values.end_time = next)}
+                  />
+                </FormField>
+              {/if}
             {/if}
           </div>
           <!-- One occurrence keeps the event's kind, timed or all-day. -->
           {#if repeats}
             <FormField
               class="calendar-form-toggle"
-              label={t('calendar.form.allDay')}
+              label={values.kind === 'reminder'
+                ? t('calendar.form.startOfDay')
+                : t('calendar.form.allDay')}
               controlId="calendar-form-all-day"
             >
               <Toggle
@@ -361,6 +396,29 @@
               </FormField>
             {/if}
           {/if}
+          {#if editor.formMode === 'create'}
+            {#if values.kind !== 'reminder'}
+              <FormField
+                class="calendar-form-toggle"
+                label={t('calendar.form.remindMe')}
+                controlId="calendar-form-notify"
+              >
+                <Toggle
+                  id="calendar-form-notify"
+                  checked={values.notify}
+                  onChange={(next) => (values.notify = next)}
+                  size="sm"
+                />
+              </FormField>
+            {/if}
+            {#if values.kind === 'reminder' || values.notify}
+              <CalendarReminderDelivery
+                {values}
+                onTarget={(next) => (values.target = next)}
+                onOffset={(next) => (values.minutes_before = next)}
+              />
+            {/if}
+          {/if}
           <FormField
             label={t('calendar.form.location')}
             controlId="calendar-form-location"
@@ -395,7 +453,9 @@
           <Button variant="primary" type="submit" loading={editor.submitting}>
             {editor.formMode === 'edit'
               ? t('common.save')
-              : t('calendar.form.create')}
+              : values.kind === 'reminder'
+                ? t('calendar.form.createReminder')
+                : t('calendar.form.create')}
           </Button>
         </div>
       </form>

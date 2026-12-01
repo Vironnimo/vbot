@@ -139,6 +139,24 @@ describe('day keys and the month grid', () => {
 describe('server timezone rendering', () => {
   it.each([
     [
+      {
+        kind: 'reminder',
+        all_day: true,
+        start: '2026-10-21',
+        end: '2026-10-21',
+      },
+      ['2026-10-21'],
+    ],
+    [
+      {
+        kind: 'reminder',
+        all_day: false,
+        start_utc: '2026-10-20T22:00:00Z',
+        end_utc: '2026-10-20T22:00:00Z',
+      },
+      ['2026-10-21'],
+    ],
+    [
       { all_day: true, start: '2026-10-20', end: '2026-10-23' },
       ['2026-10-21', '2026-10-22'],
     ],
@@ -215,7 +233,7 @@ describe('server timezone rendering', () => {
     ).toBe('09:00');
   });
 
-  it('lists all-day entries first, then cron, then by time', () => {
+  it('lists all-day entries first, then all timed entries in chronological order', () => {
     const sorted = sortDayEntries([
       {
         all_day: false,
@@ -227,7 +245,7 @@ describe('server timezone rendering', () => {
       {
         all_day: false,
         start_utc: '',
-        fire_at: '2026-09-02T07:00:00+00:00',
+        fire_at: '2026-09-02T09:00:00+00:00',
         title: 'cron',
       },
       {
@@ -239,8 +257,8 @@ describe('server timezone rendering', () => {
     ]);
     expect(sorted.map((entry) => entry.title)).toEqual([
       'allday',
-      'cron',
       'early',
+      'cron',
       'late',
     ]);
   });
@@ -414,14 +432,13 @@ describe('controller', () => {
     },
   );
 
-  it('toggles layers', () => {
+  it('shows Agent jobs only while their layer is switched on', () => {
     const state = createCalendarViewState();
     const controller = createCalendarController({ state });
-    controller.toggleLayer('local');
-    expect(state.showLocalLayer).toBe(false);
-    controller.toggleLayer('cron');
     expect(state.showCronLayer).toBe(false);
-    controller.toggleLayer('local');
-    expect(state.showLocalLayer).toBe(true);
+    controller.toggleJobs();
+    expect(state.showCronLayer).toBe(true);
+    controller.toggleJobs();
+    expect(state.showCronLayer).toBe(false);
   });
 });

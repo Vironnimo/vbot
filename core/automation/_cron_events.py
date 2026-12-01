@@ -62,6 +62,10 @@ class EventCalendarRead(Protocol):
 class EventCalendar(EventCalendarRead, Protocol):
     """Live event catalog with change subscriptions."""
 
+    def get_binding_event(self, event_id: str) -> CalendarEvent:
+        """The target for admission checks, including one still being set up."""
+        ...
+
     async def load(self, *, allow_degraded: bool = False) -> None:
         """Load or recover the live event catalog off the Event Loop."""
         ...
@@ -301,6 +305,8 @@ def _event_due(
 
 
 def _event_time_text(occurrence: EventOccurrence) -> str:
+    if occurrence.kind == "reminder":
+        return _minutes(occurrence.start)
     if occurrence.all_day:
         last_day = date.fromisoformat(occurrence.end) - _ONE_DAY
         if last_day.isoformat() == occurrence.start:
