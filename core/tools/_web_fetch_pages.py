@@ -27,7 +27,7 @@ MAX_CONTENT_TOKENS = 4_000
 MAX_SAVED_CHARS = 2_000_000
 _REF_BODY = r"tmp_[0-9a-hjkmnp-tv-z]{12}"
 _REF = re.compile(rf"({_REF_BODY})(?:\.([mp])\.([0-9]{{1,7}}))?")
-# A ref inside copied text, such as a find passage's read-on call.
+# The ref in a copied continuation or ref label.
 REF_IN_TEXT = re.compile(rf"{_REF_BODY}(?:\.[mp]\.[0-9]{{1,7}})?")
 _CATEGORY = "web_fetch"
 _RETENTION_HOURS = int(TEMPORARY_FILE_RETENTION[_CATEGORY].total_seconds() // 3600)
@@ -600,7 +600,11 @@ def read_page(
         if isinstance(snapshot.get(key), str) and snapshot[key]
     }
     data["ref"] = snapshot["ref"]
-    if isinstance(find, list):
+    if not text and snapshot.get("source") == "document":
+        data["content"] = (
+            "This document has no extractable text. Use a version with selectable text."
+        )
+    elif isinstance(find, list):
         data.update(_find_terms(snapshot, text, scope, offset, find, max_chars, max_tokens))
     elif find:
         data.update(_find_text(snapshot, text, scope, offset, find, max_chars, max_tokens))

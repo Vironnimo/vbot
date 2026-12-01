@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.tools import _web_fetch_pages as pages
+from core.tools.contracts import ToolContractError
 from core.utils.tokens import estimate_json_tokens, estimate_tokens
 from tests.core.tools.web_fetch_test_support import (
     fetch,
@@ -253,6 +254,9 @@ async def test_multi_term_budget_keeps_matches_fairly_and_reports_every_omission
     assert len(data["content"]) <= pages.DEFAULT_MAX_CHARS
     assert estimate_tokens(data["content"])[0] <= pages.MAX_CONTENT_TOKENS / factor
     calls = [json.loads(line) for line in data.get("more", "").splitlines() if line.startswith("{")]
+    if len(calls) > 1:
+        with pytest.raises(ToolContractError):
+            await tool.dispatch(context, {"more": data["more"]})
     follow_ups = {call["find"]: call for call in calls}
     visible = {}
     for term, count in counts.items():
@@ -454,11 +458,12 @@ async def test_search_continuations_recover_all_matches_without_fetching(
         if "more" not in data:
             break
         assert data["more"].startswith("More matches. Continue with ")
+        assert "4,000 tokens" not in data.get("note", "")
         follow_up = continuation(data)
         assert set(follow_up) == {"ref", "find"}
         assert follow_up["ref"] not in cursors
         cursors.add(follow_up["ref"])
-        response = await tool.dispatch(context, follow_up)
+        response = await tool.dispatch(context, {"more": data["more"]})
     assert found == {f"Needle{i:02d}" for i in range(30)}
     network.assert_awaited_once()
 

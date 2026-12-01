@@ -152,33 +152,57 @@ def _clean_ref(value: Any) -> Any:
     text = value.strip()
     while len(text) >= 2 and (text[0], text[-1]) in _WRAPPERS:
         text = text[1:-1].strip()
-    if _WEB_URL.fullmatch(text):
-        return text
-    found = REF_IN_TEXT.search(text)
-    return found[0] if found is not None else text
+    if text.startswith("[ref ") and text.endswith("]"):
+        return text[5:-1].strip()
+    return text
 
 
 def _output_value(value: Any) -> Any:
     return _OUTPUT_VALUES.get(spelling(value), value) if isinstance(value, str) else value
 
 
+def _copied_continuation(text: str) -> Any:
+    """Recover the complete call in a result's continuation, including its search."""
+    start = text.find("{")
+    if start < 0:
+        ref = _clean_ref(text)
+        return {"ref": ref} if REF_IN_TEXT.fullmatch(ref) else None
+    try:
+        call, end = json.JSONDecoder().raw_decode(text, start)
+    except ValueError:
+        return None
+    if not isinstance(call, dict):
+        return None
+    rest = text[end:].strip()
+    if rest in {"", "."}:
+        return call
+    base_ref = str(call.get("ref", "")).partition(".")[0]
+    example = json.dumps({"ref": base_ref, "find": "..."})
+    if rest == f", or search the page with {example}.":
+        return call
+    raise ToolContractError(
+        "Pass one complete continuation call from the result, including find when shown."
+    )
+
+
 def _lift_next(arguments: dict[str, Any]) -> dict[str, Any]:
     """Accept the continuation object of a result as the call's own fields."""
-    keys = [key for key in arguments if spelling(key) in _NEXT_KEYS]
+    keys = [
+        key
+        for key, value in arguments.items()
+        if spelling(key) in _NEXT_KEYS
+        or (
+            FIELD_ALIASES.get(key, spelling(key)) == "ref"
+            and isinstance(value, str)
+            and value.lstrip().startswith(("Read on with {", "More matches. Continue with {"))
+        )
+    ]
     lifted = {key: value for key, value in arguments.items() if key not in keys}
     sources = {key: (key, value) for key, value in lifted.items()}
     for key in keys:
         value = arguments[key]
         if isinstance(value, str):
-            try:
-                decoded = json.loads(value)
-            except ValueError:
-                decoded = None
-            if isinstance(decoded, dict):
-                value = decoded
-            else:
-                found = REF_IN_TEXT.search(value)
-                value = {"ref": found[0]} if found is not None else None
+            value = _copied_continuation(value)
         if not isinstance(value, dict):
             raise ToolContractError(
                 f'{key} must be the object a web_fetch result offers, such as {{"ref": '

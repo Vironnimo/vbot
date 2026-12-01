@@ -340,7 +340,6 @@ async def test_html_becomes_readable_text(
             "application/pdf",
             _minimal_pdf(["Hello PDF"]),
             [
-                "[Extracted text from https://example.com/report.pdf (PDF document)]",
                 "# Page 1",
                 "Hello PDF",
             ],
@@ -351,14 +350,14 @@ async def test_html_becomes_readable_text(
             "https://example.com/download",
             "application/octet-stream",
             _minimal_docx("Web doc body"),
-            ["[Extracted text from https://example.com/download (Word document)]", "Web doc body"],
+            ["Web doc body"],
             [],
         ),
         (
             "https://example.com/scan.pdf",
             "application/pdf",
             _minimal_pdf([]),
-            ["(no extractable text)"],
+            ["no extractable text"],
             [],
         ),
         (
@@ -426,6 +425,11 @@ async def test_non_html_responses_become_text_or_a_binary_notice(
     for text in absent:
         assert text not in data["content"]
 
+    if "ref" in data:
+        # The address and extraction notices cannot establish a match in the document.
+        found = await fetch(tmp_path, {"ref": data["ref"], "find": "example.com"})
+        assert found["ok"] and "shown" not in found["data"]
+
 
 @pytest.mark.asyncio
 async def test_text_output_of_markdown_keeps_link_text_without_urls(
@@ -468,7 +472,7 @@ async def test_notebook_is_recognized_by_the_final_url_after_a_redirect(
 
     data = assert_success_envelope(await fetch(tmp_path, {"url": start_url}))
 
-    assert f"[Extracted text from {final_url} (Jupyter notebook)]" in data["content"]
+    assert data["url"] == final_url
     assert "print('hello')" in data["content"]
     assert "# Title" in data["content"]
 
@@ -510,19 +514,19 @@ async def test_documents_whose_text_cannot_be_extracted_fail(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("output", [None, "raw"])
+@pytest.mark.parametrize("options", [{}, {"output": "raw"}, {"find": ["caption"]}])
 async def test_images_are_stored_and_shown_whatever_the_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: dict[str, object]
 ) -> None:
     url = "https://example.com/photo.png"
     store = _FakeAttachmentStore()
     _serve(monkeypatch, content_type="image/png", content=_PNG_BYTES)
-    arguments = {"url": url} if output is None else {"url": url, "output": output}
-
-    result = await fetch(tmp_path, arguments, attachment_store=store)
+    result = await fetch(tmp_path, {"url": url, **options}, attachment_store=store)
 
     assert result["ok"] is True
-    assert result["data"] == {"content": f"Fetched image photo.png (image/png) from {url}."}
+    assert result["data"]["content"] == f"Fetched image photo.png (image/png) from {url}."
+    if "find" in options:
+        assert "find" in result["data"]["note"] and "text" in result["data"]["note"]
     assert result["artifacts"] == [
         {
             "kind": "read_media",
@@ -545,7 +549,8 @@ async def test_image_rejected_by_the_attachment_store_is_a_failure(
     result = await fetch(tmp_path, {"url": "https://example.com/huge.png"}, attachment_store=store)
 
     error = assert_failure_envelope(result, "attachment_error")
-    assert error["message"] == "Attachment size 99 exceeds 4"
+    assert "99" in error["message"] and "4" in error["message"]
+    assert "smaller" in error["message"]
     assert error["retryable"] is False
 
 
@@ -556,11 +561,8 @@ async def test_image_without_an_attachment_store_says_it_could_not_be_loaded(
     url = "https://example.com/photo.png"
     _serve(monkeypatch, content_type="image/png", content=_PNG_BYTES)
 
-    data = assert_success_envelope(await fetch(tmp_path, {"url": url}))
-
-    assert data["content"] == (
-        f"[Image at {url} could not be loaded (no attachment store available).]"
-    )
+    error = assert_failure_envelope(await fetch(tmp_path, {"url": url}), "attachment_error")
+    assert url in error["message"] and "attach" in error["message"]
 
 
 @pytest.mark.asyncio
