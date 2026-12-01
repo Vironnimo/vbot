@@ -403,7 +403,19 @@ class GoalService:
             if goal["status"] == status:
                 outcome["changed"] = False
                 return
+            if goal["status"] == "complete":
+                raise GoalOperationError(
+                    "goal_complete",
+                    "Nothing was changed. This goal is already complete. "
+                    "The user can reopen it with /goal resume.",
+                )
             if status == "blocked":
+                if goal["status"] == "paused":
+                    raise GoalOperationError(
+                        "goal_paused",
+                        "Nothing was changed. This goal is paused. It stays paused until "
+                        "the user resumes it with /goal resume.",
+                    )
                 if int(goal.get("turns", 0)) < MIN_BLOCKED_GOAL_TURNS:
                     raise GoalOperationError(
                         "goal_blocked_too_early",

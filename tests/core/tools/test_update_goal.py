@@ -104,6 +104,10 @@ def _goal(status: str = "active", *, max_turns: int = 30) -> dict[str, Any]:
             "blocked",
         ),
         (
+            {"arguments": {"status": "BLOCK", "blockedReason": "Needs deployment credentials"}},
+            "blocked",
+        ),
+        (
             {"status": "stop", "summary": "Tests pass"},
             "paused",
         ),
@@ -125,13 +129,13 @@ async def test_update_goal_sets_the_status_the_agent_means(
         assert "summary" in text
 
 
-async def test_the_same_status_changes_nothing(tmp_path: Path) -> None:
-    tool = _Tool(tmp_path, goal=_goal("blocked"))
+@pytest.mark.parametrize("status", ["blocked", "complete"])
+async def test_the_same_status_changes_nothing(tmp_path: Path, status: str) -> None:
+    tool = _Tool(tmp_path, goal=_goal(status))
 
-    assert await tool.call({"status": "blocked"}) == (
-        True,
-        "The goal is already blocked; nothing changed.",
-    )
+    ok, text = await tool.call({"status": status})
+    assert ok and f"already {status}" in text
+    assert tool.sessions.metadata_value(_ADDRESS, SESSION_GOAL_META_KEY) == _goal(status)
 
 
 @pytest.mark.parametrize(
@@ -154,6 +158,21 @@ async def test_the_same_status_changes_nothing(tmp_path: Path) -> None:
         ),
         (_goal(), {"status": "blocked"}, "invalid_arguments"),
         (_goal(), {"status": "blocked", "blocked_reason": " "}, "invalid_arguments"),
+        (_goal(), {"status": "complete", "dryRun": True}, "invalid_arguments"),
+        (_goal(), {"status": "complete", "session_id": "another"}, "invalid_arguments"),
+        (_goal(), {"status": "complete", "objective": "Another task"}, "invalid_arguments"),
+        (_goal(), {"status": "done", "request": "{"}, "invalid_arguments"),
+        (
+            _goal(),
+            {"status": "complete", "request": {"status": "paused"}},
+            "invalid_arguments",
+        ),
+        (_goal("complete"), {"status": "paused"}, "goal_complete"),
+        (
+            {**_goal("paused"), "pause_reason": "user"},
+            {"status": "blocked", "blocked_reason": "Missing approval"},
+            "goal_paused",
+        ),
     ],
 )
 async def test_update_goal_refuses_with_what_to_do(
@@ -166,7 +185,7 @@ async def test_update_goal_refuses_with_what_to_do(
     assert not result["ok"]
     assert result["error"]["code"] == code
     if goal is not None:
-        assert tool.status() == "active"
+        assert tool.status() == goal["status"]
 
 
 @pytest.mark.parametrize(

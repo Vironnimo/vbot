@@ -41,6 +41,11 @@ live accessors reload the new divider as well as the goal bar.
 | `paused` | Stopped until `/goal resume`; `pause_reason` says why. | `/goal resume` (`turns` 0) |
 | `complete` | The Agent reported it done. | `/goal resume`, a new `/goal <objective>` |
 
+A stale `update_goal` call cannot change a completed goal to paused or blocked.
+Repeating completion still succeeds without another change. A paused goal
+cannot become blocked through the Tool: a later user reply would otherwise
+restart automatic turns without an explicit resume.
+
 Pause reasons: `user` (`/goal pause`), `agent` (`update_goal` `paused`), and the
 kernel's `stop`, `run_failed`, `limit`, `restart`, `takeover`.
 A kernel pause writes one note (`The goal was paused because <reason>. The user

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, cast
 
 from core.sessions import SessionAddress
 from core.tools.availability import TOOL_ACTIVATION_SESSION_GRANT, UPDATE_GOAL_TOOL_NAME
+from core.tools.call_syntax import normalize_call_arguments, spelling
+from core.tools.contracts import compile_tool_contract
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -32,8 +35,8 @@ UPDATE_GOAL_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": ["complete", "blocked", "paused"],
             "description": (
-                "complete: verify every part of the objective against the current result "
-                "before marking it complete. blocked: the same condition has prevented "
+                "complete: verify that the entire objective is achieved. "
+                "blocked: the same condition has prevented "
                 "progress for at least 3 consecutive automatic turns, and no useful step "
                 "remains without user input or an external change. Difficulty or uncertainty "
                 "alone is not a blocker. paused: only when the user asks you to stop or "
@@ -42,13 +45,14 @@ UPDATE_GOAL_TOOL_PARAMETERS: JsonObject = {
         },
         "blocked_reason": {
             "type": "string",
-            "description": (
-                "The condition preventing further progress. Required for blocked; omit otherwise."
-            ),
+            "description": "For blocked, give the condition preventing further progress.",
         },
     },
     "required": ["status"],
 }
+_CONTRACT = compile_tool_contract(
+    name=UPDATE_GOAL_TOOL_NAME, input_schema=UPDATE_GOAL_TOOL_PARAMETERS, require_closed_input=False
+)
 _RESULTS: dict[str, str] = {
     "complete": (
         "Goal marked complete; no further automatic turns. Tell the user what was "
@@ -98,7 +102,8 @@ def register_update_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
         UPDATE_GOAL_TOOL_PARAMETERS,
         update_goal,
         open_input_schema=True,
-        handler_validates_arguments=True,
+        argument_normalizer=_normalize,
+        unadvertised_parameters={"summary": {"type": "string"}},
         catalog_visible=False,
         session_scoped=True,
         activation=TOOL_ACTIVATION_SESSION_GRANT,
@@ -108,18 +113,36 @@ def register_update_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
     )
 
 
-def _status(arguments: Any) -> str | None:
-    if not isinstance(arguments, dict):
-        return None
-    value = arguments.get("status")
-    if not isinstance(value, str):
-        return None
-    return _STATUS_ALIASES.get(value.strip().casefold())
+def _canonical_status(value: Any) -> Any:
+    return _STATUS_ALIASES.get(value.strip().casefold(), value) if isinstance(value, str) else value
+
+
+def _normalize(arguments: Any) -> Any:
+    object_required = "Nothing was changed. Send the goal update in one JSON argument object."
+    try:
+        fields = normalize_call_arguments(
+            _CONTRACT, arguments, field_normalizers={"status": _canonical_status}
+        )
+    except json.JSONDecodeError as error:
+        raise ValueError(object_required) from error
+    if isinstance(fields, dict):
+        for key in fields:
+            name = spelling(key)
+            if name in {"request", "arguments"}:
+                raise ValueError(object_required)
+            if name in {"goal", "objective", "goalobjective", "maxturns"}:
+                raise ValueError(
+                    f"Nothing was changed. update_goal cannot apply {key!r}. "
+                    "It changes only the status of the current Session goal."
+                )
+        if fields.get("status") != "blocked":
+            fields.pop("blocked_reason", None)
+    return fields
 
 
 def _summary(arguments: JsonObject) -> str | None:
-    status = _status(arguments)
-    return _DISPLAY.get(status) if status is not None else None
+    value = arguments.get("status")
+    return _DISPLAY.get(_canonical_status(value)) if isinstance(value, str) else None
 
 
 async def _update_goal(
@@ -127,20 +150,12 @@ async def _update_goal(
 ) -> JsonObject:
     from core.automation.goals import GoalOperationError, NoGoalError
 
-    status = _status(arguments)
-    if status is None:
-        received = arguments.get("status") if isinstance(arguments, dict) else None
-        shown = received if isinstance(received, str) else ""
-        return tool_failure(
-            "invalid_arguments",
-            f'Nothing was changed. Unknown status "{shown}". '
-            "Use one of: complete, blocked, paused.",
-        )
+    status = cast("AgentGoalStatus", arguments["status"])
     address = SessionAddress(context.project_id, context.agent_id, context.session_id)
     try:
         update = await goals.update_from_agent(
             address,
-            cast("AgentGoalStatus", status),
+            status,
             run_id=context.run_id,
             blocked_reason=arguments.get("blocked_reason"),
         )
@@ -157,17 +172,12 @@ async def _update_goal(
         )
         return tool_failure(
             "goal_update_failed",
-            "Nothing was changed. The goal could not be updated: vBot could not save the "
-            "session. Try the call again once; if it fails again, tell the user.",
+            "Could not confirm whether the goal status changed. Tell the user they can "
+            "check its current status with /goal.",
         )
     text = _RESULTS[status] if update.changed else f"The goal is already {status}; nothing changed."
-    extra = (
-        [key for key in arguments if key not in ("status", "blocked_reason")]
-        if isinstance(arguments, dict)
-        else []
-    )
-    for key in extra:
-        text += f" {key} has no effect; tell the user in your reply."
+    if "summary" in arguments:
+        text += " summary has no effect; tell the user in your reply."
     return tool_success({"content": text})
 
 
