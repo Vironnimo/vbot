@@ -76,8 +76,24 @@ _GENERATE_SPEECH_CONTRACT = compile_tool_contract(
 _FIELD_ALIASES = SpellingAliases(
     {
         "text": ("input", "content", "transcript"),
-        "autoplay": ("play", "play_audio", "playback"),
-        "silent": ("mute", "muted", "no_autoplay"),
+        "autoplay": ("play", "play_audio", "playback", "enable_autoplay", "enable_playback"),
+        "silent": (
+            "mute",
+            "muted",
+            "mute_audio",
+            "no_autoplay",
+            "no_playback",
+            "disable_autoplay",
+            "disable_playback",
+            "suppress_playback",
+        ),
+        "volume": (
+            "audio_volume",
+            "playback_volume",
+            "output_volume",
+            "volume_percent",
+            "volume_range",
+        ),
     }
 )
 _SPEECH_OPTIONS = frozenset(
@@ -112,6 +128,12 @@ def _normalize_generate_speech_arguments(arguments: Any) -> Any:
                 "No speech was generated. The web chat plays generated speech automatically. "
                 "Only repeat the call if the user wants playback."
             )
+    volume = normalized.pop("volume", None)
+    if volume is not None and not (isinstance(volume, str) and not volume.strip()):
+        raise ToolContractError(
+            "No speech was generated. This call cannot set the playback volume. "
+            "The web chat plays speech at the user's current volume."
+        )
     unsupported = [name for name in normalized if spelling(name) in _SPEECH_OPTIONS]
     if unsupported:
         raise ToolContractError(
@@ -130,8 +152,8 @@ def _speech_failure(
         code = error.code
         message = (
             "No complete recording was returned. The provider could have completed or billed "
-            f"the request (operation key {error.operation_key}). Tell the user before repeating "
-            "the call, which could generate and bill the speech again."
+            f"the request (operation key {error.operation_key}). Ask the user whether to "
+            "generate the speech again at possible additional cost."
         )
     elif isinstance(error, OutputWriteError):
         code = error.code
@@ -140,10 +162,7 @@ def _speech_failure(
             "Tell the user to fix audio storage before generating it again."
         )
     elif playback_announced:
-        message = (
-            f"No complete recording was returned ({provider_detail(error)}). "
-            "Tell the user before starting the speech again."
-        )
+        message = f"No complete recording was returned ({provider_detail(error)})."
     elif isinstance(error.__cause__, ProviderContentRefusedError):
         message = (
             f"No audio was generated. {provider_detail(error.__cause__).rstrip('.!?')}. "
@@ -157,6 +176,8 @@ def _speech_failure(
         message = str(error)
     if playback_announced:
         message += " The web chat could already have played part of the speech."
+        if not isinstance(error, SpeechOutcomeUnknownError):
+            message += " Ask the user whether to start the speech again."
     retryable = (
         not playback_announced
         and not isinstance(error, SpeechOutcomeUnknownError)

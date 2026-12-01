@@ -348,7 +348,14 @@ async def test_music_failures_report_what_happened_and_how_to_continue(tmp_path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("choices", [{"lyrics": "Hello"}, {"instrumental": False, "duration": 30}])
+@pytest.mark.parametrize(
+    "choices",
+    [
+        {"lyrics": "Hello"},
+        {"instrumental": False, "duration": 30},
+        {"voice": "baritone", "production": "lo-fi", "length_seconds": 45},
+    ],
+)
 async def test_music_does_not_generate_without_requested_track_choices(
     tmp_path: Path, choices: dict[str, object]
 ) -> None:

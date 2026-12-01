@@ -201,7 +201,11 @@ async def test_interrupted_speech_terminates_playback_without_a_completed_artifa
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "options"),
-    [("input", {}), ("content", {"autoPlay": "true"}), ("Transcript", {"muted": False})],
+    [
+        ("input", {"volume": None}),
+        ("content", {"autoPlay": "true", "volume": ""}),
+        ("Transcript", {"muted": False, "disableAutoplay": False}),
+    ],
 )
 async def test_other_names_for_the_text_are_spoken(
     tmp_path: Path, field: str, options: dict[str, Any]
@@ -250,6 +254,24 @@ def _provider_failure(cause: Exception) -> SpeechExecutionError:
             None,
             {"code": "invalid_arguments", "message": ["automatically", "playback"]},
             id="silent-recording",
+        ),
+        pytest.param(
+            {"text": "hello", "disable_autoplay": True},
+            None,
+            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
+            id="disable-autoplay",
+        ),
+        pytest.param(
+            {"text": "hello", "volume": 0},
+            None,
+            {"code": "invalid_arguments", "message": ["volume"]},
+            id="zero-volume",
+        ),
+        pytest.param(
+            {"text": "hello", "playbackVolume": "10%"},
+            None,
+            {"code": "invalid_arguments", "message": ["volume"]},
+            id="requested-volume",
         ),
         pytest.param(
             {"text": "Hello", "input": "Goodbye"},

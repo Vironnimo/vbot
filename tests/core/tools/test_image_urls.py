@@ -400,15 +400,17 @@ async def test_download_failures_say_what_went_wrong(
     ("content_type", "body", "message"),
     [
         (
-            "text/html; charset=utf-8",
-            b"<!DOCTYPE html><html><body><svg></svg><img src='/cat.png'></body></html>",
+            "image/svg+xml",
+            b"<!DOCTYPE html><!-- <svg/> --><html><body><svg></svg></body></html>",
             "https://example.com/cat returned a web page, not an image. Pass the address of "
             "the image file itself, not of a page that shows it; the site may also show an "
             "access check instead of the image.",
         ),
         (
             "text/html",
-            b"<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+            b"<?xml version='1.0'?><!-- <html/> --><svg xmlns='http://www.w3.org/2000/svg'>"
+            b"<foreignObject><body xmlns='http://www.w3.org/1999/xhtml'>note</body>"
+            b"</foreignObject></svg>",
             "https://example.com/cat is an SVG drawing, which cannot be analyzed. Pass a PNG, "
             "JPEG, GIF or WebP image instead.",
         ),

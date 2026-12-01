@@ -67,12 +67,16 @@ _MUSIC_PROMPT_FIELDS = frozenset(
         "instrumental",
         "instruments",
         "language",
+        "length",
+        "lengthseconds",
         "lyrics",
         "mood",
+        "production",
         "structure",
         "style",
         "tempo",
         "vocals",
+        "voice",
     }
 )
 

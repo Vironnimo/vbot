@@ -14,8 +14,9 @@ import base64
 import binascii
 import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from urllib.parse import unquote, unquote_to_bytes, urlparse
 
 from core.attachments import AttachmentError, sniff_media_type
@@ -122,9 +123,15 @@ def _decode_data_url(address: str, max_bytes: int) -> tuple[bytes, str]:
     return data, declared
 
 
-def _looks_like(data: bytes, *markers: bytes) -> bool:
-    head = data[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-    return any(head.startswith(marker) or marker in head[:300] for marker in markers)
+class _MarkupRoot(HTMLParser):
+    """Read the first element, skipping comments, XML declarations and doctypes."""
+
+    tag: str = ""
+
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if not self.tag:
+            self.tag = tag.rsplit(":", 1)[-1]
 
 
 def _not_an_image(url: str | None, declared: str, sniffed: str, data: bytes) -> str:
@@ -137,11 +144,17 @@ def _not_an_image(url: str | None, declared: str, sniffed: str, data: bytes) -> 
             f"{_DATA_URL_SUBJECT} holds no data. "
             "Pass the complete data: URL or an image file's path."
         )
-    markup_possible = sniffed in {"text/plain", "application/octet-stream"}
-    svg = markup_possible and _looks_like(data, b"<svg")
-    if markup_possible and (
-        _looks_like(data, b"<!doctype html", b"<html", b"<body") or ("html" in declared and not svg)
-    ):
+    markup_type = ""
+    if sniffed in {"text/plain", "application/octet-stream"}:
+        root = _MarkupRoot()
+        root.feed(data[:4096].decode("utf-8-sig", errors="replace"))
+        if root.tag == "svg":
+            markup_type = "image/svg+xml"
+        elif root.tag in {"html", "head", "body"}:
+            markup_type = "text/html"
+        else:
+            markup_type = declared
+    if markup_type in {"text/html", "application/xhtml+xml"}:
         if not url:
             return (
                 f"{_DATA_URL_SUBJECT} holds a web page, not an image. "
@@ -152,7 +165,7 @@ def _not_an_image(url: str | None, declared: str, sniffed: str, data: bytes) -> 
             "itself, not of a page that shows it; the site may also show an access check "
             "instead of the image."
         )
-    if svg or (markup_possible and "svg" in declared):
+    if markup_type == "image/svg+xml":
         subject = f"{url} is" if url else f"{_DATA_URL_SUBJECT} holds"
         return (
             f"{subject} an SVG drawing, which cannot be analyzed. Pass a {_FORMATS} image instead."
