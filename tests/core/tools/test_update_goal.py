@@ -203,6 +203,29 @@ async def test_update_goal_refuses_with_what_to_do(
             {"objective": "Audit", "arguments": json.dumps({"max_turns": 1})},
             "invalid_arguments",
         ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "arguments": json.dumps(json.dumps({"max_turns": 1}))},
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "request": json.dumps(json.dumps({"max_iterations": 1}))},
+            "invalid_arguments",
+        ),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_steps": 2}, "invalid_arguments"),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "deadline_at": "Monday"},
+            "invalid_arguments",
+        ),
+        (RunKind.USER, False, None, {"objective": "Audit", "request": [2]}, "invalid_arguments"),
         (RunKind.USER, False, None, {"objective": "Audit", "tokenBudget": 90}, "invalid_arguments"),
         (
             RunKind.USER,
@@ -211,7 +234,13 @@ async def test_update_goal_refuses_with_what_to_do(
             {"objective": "Audit", "deadline": "Monday"},
             "invalid_arguments",
         ),
-        (RunKind.USER, False, None, {"objective": "Audit", "budget_label": "release"}, None),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "request": json.dumps(json.dumps({"budget_label": "release"}))},
+            None,
+        ),
         (RunKind.CRON, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
         (RunKind.SYSTEM, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
         (
@@ -251,5 +280,5 @@ async def test_create_goal_starts_only_an_authorized_new_objective(
         assert stored["status"] == "active" and stored["turns"] == 0
         assert stored["max_turns"] == 30
         assert events == ["set"]
-        if "budget_label" in arguments:
+        if "request" in arguments:
             assert "budget_label" in result["data"]["note"]

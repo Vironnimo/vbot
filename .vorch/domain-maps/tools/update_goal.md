@@ -37,9 +37,9 @@ Creation returns `Goal started.` and records the goal-set note and visible
 goal row. Repeating the same active objective succeeds without resetting its
 allowance or recording another goal row. `goal_exists` preserves a different
 open goal or a paused or blocked goal. `invalid_arguments` refuses an empty
-objective or an explicit unsupported limit on runs, tokens, cost or time
-before starting automatic turns. The same checks apply inside JSON-encoded
-arguments and call wrappers. Incidental labels such as `budget_label` follow
+objective or an explicit unsupported limit on runs, steps, iterations, tokens,
+cost or time before starting automatic turns. JSON encoding at any recognized
+`arguments` or `request` wrapper preserves that check. Incidental labels such as `budget_label` follow
 shared dispatch policy. `goal_creation_not_allowed` identifies non-user scope.
 An unexpected failure is `goal_creation_failed`.
 
@@ -75,6 +75,7 @@ Tool or broadening of shared Agent policy is needed.
 | `Goal started.` | Confirms the effect without repeating the goal-set note or submitted objective. |
 | `This goal is already active.` | A repeat after an uncertain outcome leaves progress and remaining automatic turns intact. |
 | `create_goal cannot apply ...` / `It allows up to ...` | Prevents starting the default number of automatic turns after an explicitly requested budget or deadline would have been dropped. |
+| `Send the goal in one JSON argument object.` | An unreadable or too deeply nested request can contain a limit; refusing it preserves the requested scope. |
 | `The user can set a turn limit with /goal ...` / `Continue the task within the requested limit without creating a goal.` | Shows the supported recovery for a turn cap and avoids promising a time or token cap. |
 | `Could not confirm whether the goal started.` / `Continue the current task.` / `The user can check the goal with /goal before retrying.` | An unexpected error does not prove whether creation took effect. Check the stored state before another start. |
 | `Mark the Session goal complete, blocked or paused, stopping its automatic turns.` | Identifies terminal control rather than a progress log. |

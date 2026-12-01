@@ -47,11 +47,12 @@ _TURN_LIMIT = re.compile(
     r"max|(?:max(?:imum)?)?(?:auto(?:matic)?|followup)?(?:turns?|runs?)(?:limit|budget|cap|count)?"
 )
 _OTHER_LIMIT = re.compile(
-    r"(?:limit|budget|cap|deadline|until|timeout|duration|tokens"
-    r"|max(?:imum)?(?:tokens?|cost|time|runtime|duration)"
+    r"(?:limit|budget|cap|deadline(?:at)?|until|timeout|duration|tokens"
+    r"|max(?:imum)?(?:iterations?|steps?|tokens?|cost|time|runtime|duration)"
     r"|(?:tokens?|cost|time|runtime|duration)(?:limit|budget|cap))"
     r"(?:milliseconds?|seconds?|minutes?|hours?|days?|ms|usd)?"
 )
+_ARGUMENT_OBJECT_REQUIRED = "Nothing was changed. Send the goal in one JSON argument object."
 
 
 @cache
@@ -61,32 +62,42 @@ def _contract() -> ToolContract:
     )
 
 
+def _decode_goal_arguments(arguments: Any, *, depth: int = 0) -> JsonObject:
+    """Decode the call and its reserved wrappers. Nothing else carries nested arguments."""
+    if depth > 8:
+        raise ValueError(_ARGUMENT_OBJECT_REQUIRED)
+    while isinstance(arguments, str):
+        try:
+            arguments = decode_json_argument(arguments, CREATE_GOAL_TOOL_PARAMETERS)
+        except json.JSONDecodeError as error:
+            raise ValueError(_ARGUMENT_OBJECT_REQUIRED) from error
+    if not isinstance(arguments, dict):
+        raise ValueError(_ARGUMENT_OBJECT_REQUIRED)
+    for field, value in arguments.items():
+        if spelling(field) in {"request", "arguments"} and value not in (None, "", [], {}):
+            arguments[field] = _decode_goal_arguments(value, depth=depth + 1)
+    return arguments
+
+
 def _check_goal_limits(arguments: Any) -> Any:
     """An explicit limit cannot be discarded as an incidental call label."""
     from core.automation.goals import DEFAULT_GOAL_TURN_LIMIT
 
-    while isinstance(arguments, str):
-        try:
-            arguments = decode_json_argument(arguments, CREATE_GOAL_TOOL_PARAMETERS)
-        except json.JSONDecodeError:
-            # Leave malformed calls to the shared contract's validation message.
-            return arguments
-    arguments = normalize_call_arguments(_contract(), arguments)
-    if isinstance(arguments, dict):
-        for field, value in arguments.items():
-            if not isinstance(field, str) or value in (None, "", [], {}):
-                continue
-            name = spelling(field)
-            if _TURN_LIMIT.fullmatch(name):
-                recovery = "The user can set a turn limit with /goal <objective> --max N."
-            elif _OTHER_LIMIT.fullmatch(name):
-                recovery = "Continue the task within the requested limit without creating a goal."
-            else:
-                continue
-            raise ValueError(
-                f"Nothing was changed. create_goal cannot apply {field!r}. "
-                f"It allows up to {DEFAULT_GOAL_TURN_LIMIT} automatic turns. {recovery}"
-            )
+    arguments = normalize_call_arguments(_contract(), _decode_goal_arguments(arguments))
+    for field, value in arguments.items():
+        if value in (None, "", [], {}):
+            continue
+        name = spelling(field)
+        if _TURN_LIMIT.fullmatch(name):
+            recovery = "The user can set a turn limit with /goal <objective> --max N."
+        elif _OTHER_LIMIT.fullmatch(name):
+            recovery = "Continue the task within the requested limit without creating a goal."
+        else:
+            continue
+        raise ValueError(
+            f"Nothing was changed. create_goal cannot apply {field!r}. "
+            f"It allows up to {DEFAULT_GOAL_TURN_LIMIT} automatic turns. {recovery}"
+        )
     return arguments
 
 
