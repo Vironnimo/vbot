@@ -138,7 +138,7 @@ async def send(
     if message is None:
         normalized_message = None
     elif isinstance(message, str) and message.strip():
-        normalized_message = message.strip()
+        normalized_message = message
     else:
         raise ChannelConfigError("message must be a non-empty string when provided")
 

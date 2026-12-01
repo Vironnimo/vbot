@@ -13,7 +13,7 @@ from core.channels import (
 )
 from core.channels.adapter import FileData
 from core.extensions import InteractionButton
-from core.sessions import SessionAddress
+from core.sessions import SessionAddress, SessionNotFoundError
 from core.tools._channel_send_arguments import (
     ACTION_FIELD,
     CHANNEL_FIELD,
@@ -260,13 +260,7 @@ async def _list_targets(
             f"{render_call(_canonical(arguments))}"
         )
     owned = _owned_channels(channel_service, context.agent_id)
-    metadata = await chat_sessions.get_metadata_async(
-        SessionAddress(
-            project_id=context.project_id,
-            agent_id=context.agent_id,
-            session_id=context.session_id,
-        )
-    )
+    metadata = await _route_metadata(chat_sessions, context)
     blocks: list[str] = []
     for config in owned:
         lines = [f"{config.id} ({_platform_name(config.platform)})"]
@@ -318,10 +312,7 @@ async def _resolve_send_target(
             requested_thread_id if requested_thread_id is not None else thread_id,
         )
 
-    address = SessionAddress(
-        project_id=context.project_id, agent_id=context.agent_id, session_id=context.session_id
-    )
-    metadata = await chat_sessions.get_metadata_async(address)
+    metadata = await _route_metadata(chat_sessions, context)
     metadata_target = _send_target_from_session_metadata(metadata, prepared.channel_id)
     if metadata_target is not None:
         metadata_platform_target, metadata_thread_id = metadata_target
@@ -334,6 +325,24 @@ async def _resolve_send_target(
         return config_platform_target, requested_thread_id
 
     raise ChannelSendRefusedError(_missing_target(prepared))
+
+
+async def _route_metadata(chat_sessions: ChatSessionManager, context: ToolContext) -> JsonObject:
+    address = SessionAddress(
+        project_id=context.project_id, agent_id=context.agent_id, session_id=context.session_id
+    )
+    if context.session_generation_id is None:
+        return await chat_sessions.get_metadata_async(address)
+    try:
+        return await chat_sessions.run_async(
+            chat_sessions.get_metadata,
+            address,
+            expected_generation_id=context.session_generation_id,
+        )
+    except SessionNotFoundError as error:
+        raise ChannelSendRefusedError(
+            "This Session ended. Its default destination is no longer available. Nothing was sent."
+        ) from error
 
 
 def _send_target_from_run(context: ToolContext, channel_id: str) -> tuple[str, str | None] | None:

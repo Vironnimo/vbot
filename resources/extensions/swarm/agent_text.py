@@ -61,9 +61,7 @@ STATE_PARAMETERS: dict[str, Any] = {
         "limit": {
             "type": "integer",
             "minimum": 1,
-            "description": (
-                f"Maximum participants to list, at most 100. Omit to list up to {STATE_LIMIT}."
-            ),
+            "description": (f"Maximum participants to list. Omit for {STATE_LIMIT}."),
         },
     },
     "required": [],
@@ -204,13 +202,13 @@ ERRORS = {
 
 # Calls that reach the wrong Swarm Tool.
 BOARD_FOREIGN_ACTIONS = {
-    "swarm_state": "swarm_board has no {action} action. Use swarm_state to see participants, "
-    "their Run activity, and your pending message count.",
+    "swarm_state": "swarm_board has no {action} action. If swarm_state is available, use it to "
+    "see participants, their Run activity, and your pending message count.",
     "swarm_inbox": 'swarm_board has no {action} action. Use {{"action": "read"}} to read the '
     "newest posts of the main discussion. If swarm_inbox is among your Tools, it receives all "
     "your pending Board messages.",
-    "swarm_wiki": "swarm_board has no {action} action. Use swarm_wiki to create, find, and edit "
-    "shared pages.",
+    "swarm_wiki": "swarm_board has no {action} action. If swarm_wiki is available, use it to "
+    "create, find, and edit shared pages.",
 }
 # An unknown action that may name one of the Agent's other Tools.
 BOARD_OTHER_TOOL = (
@@ -236,11 +234,15 @@ INBOX_ONLY_RECEIVE = (
     "swarm_inbox has no {action} action; it only receives your pending Board messages. Call it "
     "without arguments, or with limit."
 )
+INBOX_WOULD_RECEIVE = (
+    "No messages were received. swarm_inbox marks the messages it returns as received. "
+    "Leave them pending, or call it without a preview or read-status flag to receive them."
+)
 STATE_ONLY_STATUS = (
     "swarm_state has no {action} action; it only shows the participants, their Run activity, "
-    "your pending messages, and how Board messages reach you. Share progress, results, or "
-    "requests for help on the Board with swarm_board, and end your turn when your task needs "
-    "no further work now."
+    "your pending messages, and how Board messages reach you. If swarm_board is available, "
+    "use it to share progress or ask for help. End your turn when your task needs no further "
+    "work now."
 )
 
 # Delivered messages: Inbox results and automatic delivery.
@@ -298,8 +300,9 @@ STATE_ROUTES = {
 STATE_DELIVERY = {
     "automatic": "{routes} reach you automatically, also while you are running.",
     "when_idle": "{routes} reach you automatically when you are idle.",
-    "on_request": "{routes} reach you only through swarm_inbox.",
+    "on_request": "{routes} stay pending until requested. Use swarm_inbox to receive them.",
     "on_request_no_inbox": "{routes} reach you only when you read them with swarm_board.",
+    "on_request_no_reader": "{routes} stay pending. This Run has no Tool to receive them.",
 }
 STATE_WAKE = "{routes} start a Run when you are idle."
 STATE_NO_WAKE = "New messages do not start a Run when you are idle."

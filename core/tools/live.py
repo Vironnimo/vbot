@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from core.tools._argument_repair import load_json_value
 from core.tools._tool_results import tool_failure
 from core.tools.availability import TOOL_CONSTRAINT_LIVE_CALL
 from core.tools.tools import ToolContext, ToolDisplay, ToolDisplayField, ToolRegistry
@@ -196,9 +197,40 @@ def _vbot_request_handler(hosts: LiveToolHosts) -> Callable[..., Any]:
         host = hosts.get(context.session_id or "")
         if host is None:
             return tool_failure("no_live_call", _NO_CALL)
-        request = arguments.get("request") if isinstance(arguments, dict) else arguments
-        text = request.strip() if isinstance(request, str) else ""
-        return await host.vbot_request(text or None)
+        if isinstance(arguments, str):
+            if arguments.lstrip().startswith(("{", "[")):
+                try:
+                    arguments = load_json_value(arguments)
+                except ValueError:
+                    arguments = None
+            else:
+                arguments = {"request": arguments}
+        if arguments == {}:
+            # Native voice delegations can hand on the conversation without explicit wording.
+            return await host.vbot_request(None)
+        if (
+            not isinstance(arguments, dict)
+            or set(arguments) != {"request"}
+            or not isinstance(arguments["request"], str)
+        ):
+            return tool_failure(
+                "invalid_arguments",
+                'Nothing was handed on. Send {"request":"<the request>"} '
+                "with the exact names and wording.",
+            )
+        text = arguments["request"]
+        if not text.strip():
+            return tool_failure(
+                "invalid_arguments",
+                "Nothing was handed on. The request is blank. Send the user's exact wording.",
+            )
+        if len(text) > MAX_LIVE_TEXT_CHARS:
+            return tool_failure(
+                "invalid_arguments",
+                "Nothing was handed on. Send one request of at most "
+                f"{MAX_LIVE_TEXT_CHARS} characters.",
+            )
+        return await host.vbot_request(text)
 
     return handle
 
@@ -214,12 +246,10 @@ def vbot_request_definition() -> JsonObject:
     return {
         "name": TOOL_VBOT_REQUEST,
         "description": (
-            "Hand one request to vBot, which operates the app for the user: starting Agents or "
-            "coding agents on tasks, sending messages and answers, reading or summarizing "
-            "Sessions and Terminals, stopping work, and showing things in the app. The result "
-            "arrives later as this Tool's output and ends with what vBot changed for the "
-            "request; keep talking with the user meanwhile and do not claim success before it "
-            "arrives. Requests run one after another."
+            "Hand a request to vBot to start or steer Agents and coding Terminals, send messages, "
+            "read or summarize Sessions and Terminals, stop work, or show things in the app. "
+            "Keep talking with the user while you wait. Follow-up requests can steer ongoing work "
+            "and share its result. Report changes only when the result confirms them."
         ),
         "parameters": _object(
             {
@@ -240,11 +270,9 @@ def live_tool_definitions() -> list[JsonObject]:
         {
             "name": TOOL_OVERVIEW,
             "description": (
-                "Show what is going on in vBot: what the app shows, the Agents and Projects you "
-                "can use, which Sessions are running or recently finished (with the question or "
-                "result they ended on), and the coding Terminals. Every Session and Terminal has "
-                "a short ref such as s1 or t1; use it to name that Session or Terminal in other "
-                "calls."
+                "Show the app's selection, available Agents and Projects, running or recently "
+                "finished Sessions, and coding Terminals. Use the returned Session and Terminal "
+                "refs in other calls."
             ),
             "parameters": _object(
                 {
@@ -258,17 +286,15 @@ def live_tool_definitions() -> list[JsonObject]:
         {
             "name": TOOL_START_AGENT_SESSION,
             "description": (
-                "Start new Chat Sessions at a vBot Agent, each with the same task. The Sessions "
-                "work in the background and appear in the app's sidebar; an update follows when "
-                "each one finishes. Use count to send the same Agent several times, for example "
-                "to compare results. Codex and Claude Code are not Agents; this Tool cannot "
-                "start them."
+                "Start background Chat Sessions at a vBot Agent, all with the same task. Each "
+                "appears in the sidebar and sends an update when its Run finishes. Codex and "
+                "Claude Code run in coding Terminals."
             ),
             "parameters": _object(
                 {
                     "agent": _text("The Agent's name, as overview lists it.", minLength=1),
                     "task": _text(
-                        "The task, in the user's words.",
+                        "The task in the user's words. Recognized slash commands execute directly.",
                         minLength=1,
                         maxLength=MAX_LIVE_TEXT_CHARS,
                     ),
@@ -285,8 +311,7 @@ def live_tool_definitions() -> list[JsonObject]:
             "name": TOOL_START_CODING_TERMINAL,
             "description": (
                 "Start the coding agent Codex or Claude Code in new Terminals and type the task "
-                "into each once it is ready. The Terminals appear in the app's Terminals view. "
-                "Only these two programs run here; a vBot Agent never runs in a Terminal."
+                "into each once it is ready. vBot Agents run in Sessions."
             ),
             "parameters": _object(
                 {
@@ -299,7 +324,7 @@ def live_tool_definitions() -> list[JsonObject]:
                         maxLength=MAX_LIVE_TEXT_CHARS,
                     ),
                     "folder": _text(
-                        "Where to work: a Project name or a folder path. Omit it to use the "
+                        "A Project name or an existing absolute folder path. Omit it to use the "
                         "selected Project's folder."
                     ),
                     "count": _count("How many Terminals to start with this task."),
@@ -310,11 +335,9 @@ def live_tool_definitions() -> list[JsonObject]:
         {
             "name": TOOL_SEND_MESSAGE,
             "description": (
-                "Send a message to an existing Session or coding Terminal, for example the "
-                "user's answer to an Agent's question or a follow-up task. A Session that is "
-                "still working queues the message. In a Terminal, the text is typed into Codex "
-                "or Claude Code running there, never into the command line; to reach an Agent, "
-                "send to its Session."
+                "Send the user's answer or follow-up to an existing Session or coding Terminal. "
+                "A Session can queue the message or handle a slash command. A Terminal sends "
+                "the text to the running Codex or Claude Code program."
             ),
             "parameters": _object(
                 {
@@ -331,8 +354,8 @@ def live_tool_definitions() -> list[JsonObject]:
         {
             "name": TOOL_READ_OUTPUT,
             "description": (
-                "Read the latest messages of a Session or the screen of a coding Terminal, for "
-                "example to summarize a result or find out what an Agent asks."
+                "Read the latest messages of a Session or the screen of a coding Terminal. "
+                "With an Agent name and no running or recent Session, read its latest Session."
             ),
             "parameters": _object(
                 {"target": _text(_TARGET_DESCRIPTION, minLength=1)}, required=["target"]
@@ -341,8 +364,8 @@ def live_tool_definitions() -> list[JsonObject]:
         {
             "name": TOOL_STOP,
             "description": (
-                "Stop what a Session or coding Terminal is doing right now. The Session or "
-                "Terminal stays open and can get new messages."
+                "Cancel a Session's active Run or interrupt a coding Terminal. The Session or "
+                "Terminal stays open for new messages."
             ),
             "parameters": _object(
                 {"target": _text(_TARGET_DESCRIPTION, minLength=1)}, required=["target"]
@@ -358,7 +381,7 @@ def live_tool_definitions() -> list[JsonObject]:
                 {
                     "target": _text(
                         "What to show: a Session or Terminal ref, a Terminal group name, an "
-                        "Agent name (opens its latest Session in the chat), or a Project name. "
+                        "Agent name (opens its latest Session if it has one), or a Project name. "
                         "Omit it to open a view."
                     ),
                     "view": _text(
@@ -375,21 +398,22 @@ def live_tool_definitions() -> list[JsonObject]:
         {
             "name": TOOL_MANAGE_TERMINALS,
             "description": (
-                "Arrange or close coding Terminals. maximize shows one Terminal alone and "
-                "restore returns to the group layout. key presses one key in a Terminal, for "
-                "example to answer a menu. close stops a Terminal and removes it; use it only "
-                "when the user asks to close that Terminal. reorder sets the order of the "
-                "Terminals in a group. create_group, rename_group and delete_group manage the "
-                "user's own Terminal groups; delete_group stops no Terminal."
+                "Arrange Terminals and their groups, close a Terminal, or press a key in Codex "
+                "or Claude Code."
             ),
             "parameters": _object(
                 {
-                    "action": _text("What to do.", enum=list(LIVE_TERMINAL_ACTIONS)),
+                    "action": _text(
+                        "maximize shows one Terminal alone; restore returns to the group layout. "
+                        "close stops and removes the Terminal; use it only when the user asks "
+                        "to close it. Group actions manage the user's own groups; delete_group "
+                        "keeps their Terminals.",
+                        enum=list(LIVE_TERMINAL_ACTIONS),
+                    ),
                     "target": _text(
                         "For maximize, key and close: the Terminal ref (such as t1). For "
-                        "rename_group and delete_group: the group name. For reorder: the group "
-                        "name, needed only when the Terminals are in different groups. Omit it "
-                        "for restore and create_group."
+                        "rename_group and delete_group: the group name. For reorder, omit it "
+                        "to use the listed Terminals' group."
                     ),
                     "key": _text(
                         "Required for key: the key to press.",
@@ -421,7 +445,7 @@ def live_tool_definitions() -> list[JsonObject]:
             "name": TOOL_END_CALL,
             "description": (
                 "End this voice call when the user says goodbye, asks to hang up, or tells you "
-                "to go to sleep or be quiet. It closes and stops nothing; running work goes on."
+                "to go to sleep or be quiet. Running Sessions and Terminals continue."
             ),
             "parameters": _object({}),
         },

@@ -25,7 +25,6 @@ from core.tools._channel_send_arguments import (
     UNADVERTISED_PARAMETERS,
     normalize_channel_send_arguments,
     refusal,
-    render_call,
     stand_in_message_refusal,
 )
 from core.tools._permission_preflight import authorize_paths
@@ -508,7 +507,7 @@ def _prepare_channel_send(
         raise ChannelSendRefusedError(stand_in)
     _validate_platform_arguments(call, channel_config)
 
-    message = optional_string(arguments.get("message"), field_name="message")
+    message = arguments.get("message")
     files = _build_file_data(
         arguments.get("file_paths"),
         context=context,
@@ -527,11 +526,9 @@ def _prepare_channel_send(
     keyboard_fields = [name for name in ("buttons", "checklist") if name in call]
     if keyboard_fields and files:
         names = " and ".join(keyboard_fields)
-        without_keyboard = render_call(call, **dict.fromkeys([*keyboard_fields, "done_label"]))
-        keyboard_only = render_call(call, file_paths=None, message=call.get("message", "<text>"))
         raise ChannelSendRefusedError(
-            f"{REFUSAL_PREFIX}{names} cannot go with files in one message. Send the files "
-            f"first, then the {names}, in two calls: {without_keyboard} then {keyboard_only}"
+            f"{REFUSAL_PREFIX}Nothing was sent. Send the files alone first. Then send "
+            f"the intended message with the {names} to the same destination in a second call."
         )
     if checklist is not None:
         done_label = optional_string(arguments.get("done_label"), field_name="done_label")

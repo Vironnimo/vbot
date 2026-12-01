@@ -69,7 +69,7 @@ def _workspace_files(workspace: Path) -> None:
         ),
         pytest.param(
             lambda _workspace: {"message": "Here it is\nMEDIA:chart.png"},
-            "Here it is",
+            "Here it is\n",
             [("chart.png", "image/png")],
             id="media-marker",
         ),

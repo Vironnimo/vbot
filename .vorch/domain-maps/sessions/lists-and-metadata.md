@@ -13,6 +13,8 @@ Task-gated detail for `sessions.md`: Session creation and lookup APIs, Session l
 
 ## Metadata facade
 
+`get_metadata(address, expected_generation_id=...)` reads metadata only from the requested live generation. A missing or replaced generation raises `SessionNotFoundError` in the same snapshot.
+
 The optional open metadata key `app_chat_launch_id` identifies the specialist Session created for a caller's retryable launch (`server/chat-rpcs.md`). Forks strip it.
 
 - `mutate_metadata` and `mutate_metadata_with_previous` perform one transactional read-modify-write. Domain code must use them for partial updates; `set_metadata` is reserved for complete replacement and exact compensation snapshots. A metadata mutation whose persisted form is unchanged issues no `UPDATE`, so it neither fsyncs nor bumps `state_revision`; that column only feeds the snapshot manifest's `latest_state_revision` watermark and is not a per-change signal (`test_sessions_metadata.py`). The process-local `metadata_revision` (`SessionStore`, exposed by the manager) is: it advances once any write transaction that rewrote some Session's metadata storage (`_write_metadata_storage`) ends, so an unchanged value proves no metadata write of this process happened meanwhile; read it before the metadata it validates (Compaction keys its per-Run settings cache on it, `compaction.md` -> Policy Resolution).

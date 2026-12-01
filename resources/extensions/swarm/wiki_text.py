@@ -221,6 +221,10 @@ WIKI_PAGE_NOT_FOUND = "No page {value} exists in your group's Wiki."
 WIKI_PAGE_SUGGESTION = 'The closest page is "{title}" ({page_id}).'
 WIKI_PAGE_RETRY = 'Repeat the call with page_id "{page_id}" if you meant it.'
 WIKI_PAGE_FIND = 'Find pages with swarm_wiki {"action": "list"}.'
+WIKI_LOCAL_REFERENCE = (
+    "Use a page ID or link from this Swarm, such as w1 or #wiki/w1. "
+    'Find pages with swarm_wiki {"action": "list"}.'
+)
 WIKI_PAGES_HOLD_TEXT = (
     "update needs page_id. old_text occurs in {pages}; repeat the call with the page_id "
     "of the page you mean."

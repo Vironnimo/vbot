@@ -25,9 +25,7 @@ JOB_STATUS_TOOL_NAME = "factory_job_status"
 LEADER_JOBS_TOOL_NAME = "factory_jobs"
 
 _JOB_STATUS_DESCRIPTION = (
-    "Report this job run's status when you need user input (needs_attention), "
-    "cannot complete the job (failed), or want to set a dashboard summary (done). "
-    "Finishing normally without calling this tool completes the job as done."
+    "Report this Job Run's status and end the turn. Finishing normally marks the Job Run done."
 )
 
 _JOB_STATUS_PARAMETERS: Json = {
@@ -99,7 +97,7 @@ _LEADER_JOBS_PARAMETERS: Json = {
             "type": "string",
             "description": (
                 "Required for create. Exact job name can identify a job for get, delete, or "
-                "trigger when job_id is omitted."
+                "trigger or runs when job_id is omitted."
             ),
         },
         "prompt": {
@@ -108,9 +106,7 @@ _LEADER_JOBS_PARAMETERS: Json = {
         },
         "description": {
             "type": "string",
-            "description": (
-                "When to use this job (shown in your job catalog). Omit to leave empty."
-            ),
+            "description": ("When to use this job (shown in your job catalog)."),
         },
         "agent_member_id": {
             "type": "string",
@@ -130,13 +126,14 @@ _LEADER_JOBS_PARAMETERS: Json = {
             "items": TRIGGER_SCHEMA,
             "description": (
                 "Schedule (5-field cron, every <duration>, in <duration>, or ISO timestamp) "
-                "or webhook triggers for this job. Omit for no triggers."
+                "or webhook triggers. On update, [] removes all triggers."
             ),
         },
         "enabled": {
             "type": "boolean",
             "description": (
-                "Whether the job and its triggers are active. Omit for true on create."
+                "Enable automatic triggers (default on create). A manual trigger can still run "
+                "a disabled Job."
             ),
         },
         "input_note": {

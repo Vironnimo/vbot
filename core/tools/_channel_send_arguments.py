@@ -124,23 +124,23 @@ def normalize_channel_send_arguments(contract: ToolContract, arguments: Any) -> 
         enum_fields=(ACTION_FIELD,),
         field_aliases=_FIELD_ALIASES,
         field_normalizers={ACTION_FIELD: _action_word, "file_paths": _file_list},
-        empty_as_omitted=(
-            "channel_id",
-            "message",
-            "platform_target",
-            "thread_id",
-            "done_label",
-            CHANNEL_FIELD,
-            TARGET_FIELD,
-        ),
     )
     if not isinstance(normalized, dict):
         return normalized
-    for name in ("channel_id", "platform_target", "thread_id", CHANNEL_FIELD, TARGET_FIELD):
-        item = normalized.get(name)
-        if isinstance(item, str) and not item.strip():
-            del normalized[name]
+    destinations = ("channel_id", "platform_target", "thread_id", CHANNEL_FIELD, TARGET_FIELD)
+    for name in (*destinations, "message", "done_label"):
+        if name not in normalized:
             continue
+        item = normalized[name]
+        if item is None or (isinstance(item, str) and not item.strip()):
+            del normalized[name]
+    for name in destinations:
+        item = normalized.get(name)
+        if isinstance(item, (list, dict)):
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}Nothing was sent. Supply {name} as one destination, "
+                "or omit it only if the default destination is intended."
+            )
         if isinstance(item, str) and (is_placeholder(item) or _TEMPLATE.match(item)):
             raise ToolContractError(
                 f'{REFUSAL_PREFIX}{name} "{item}" is a stand-in, not a destination. '
@@ -226,7 +226,7 @@ def choice(text: str, calls: list[str]) -> str:
 
 def _action_word(value: Any) -> Any:
     if not isinstance(value, str):
-        return value
+        raise ToolContractError(f"{REFUSAL_PREFIX}Nothing was sent. Set action to send or list.")
     return _ACTION_WORDS.get(value, value)
 
 

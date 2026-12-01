@@ -397,8 +397,10 @@ whole-content update gave a page a new opening heading for a new purpose, while
 lists and links kept the old title through its last 3 revisions (Swarm run
 2026-10-20). A title that never matched its heading gets no note.
 Repairs that cannot change the effect run with a
-note: `read` without `page_id` lists pages, a pasted link or quoted ID yields its
-page reference, read-only calls resolve a page title or a unique close stored id
+note: `read` without `page_id` lists pages. A complete local fragment or Markdown
+link to it, or an ID in paired delimiters, yields the exact page reference.
+Foreign URLs and malformed links cannot select a local page by its number.
+Read-only calls resolve a literal page title, including `TBD`, or a unique close stored id
 (`wpg_...`), create
 ignores an unknown `page_id` and takes a missing title from the first Markdown
 heading, `limit` above the action maximum is lowered, `expected_revision` is
@@ -529,13 +531,15 @@ Coverage: `test_swarm_board_tool.py` and the production `swarm_tool` probe.
 Swarm Tool calls follow the Tool error-tolerance rules (`../tools.md`). Owners:
 - `_tool_calls.py` repairs call syntax for all four Tools before validation:
   wrapper objects, other harnesses' field and action names, an action implied by
-  the supplied fields, placeholder values in optional fields, and echoed
+  the supplied fields, placeholders in optional controls, and echoed
   idempotency keys the handler derives. A `recipient_name`, `action` or `operation`
   that holds the called Tool's own name (also as `functions.swarm_board`) is a label
   that requests nothing, so the wrapped call's action, or the one its fields imply,
   applies; 2 calls of one
   Agent sent such labels and were refused (Swarm run 2026-10-12). Two different values
   for one field, across wrapper levels, fail naming both by the path they were sent at.
+  Nonempty Board post and discussion references stay literal. Treating an explicit
+  destination such as `TBD` as omitted would publish the post in the main discussion.
   A canonical Board action with one trailing double quote runs as that action;
   a value containing recognizable collapsed parameter markup remains refused,
   with the action and embedded field named separately instead of only the enum
@@ -1391,6 +1395,9 @@ to 12 independent passages from the same observed revision without lost changes
 Rows cover the Board delivery sentences; older Swarm wording has no recorded
 reasons yet. Evidence comes from eight analyzed Runs (Sessions, 2026-09); counts only.
 Failure modes F1-F6: `tools/agent-facing-text.md` -> Failure modes.
+
+- Inbox: `No messages were received. swarm_inbox marks the messages it returns as received.` A preview or an explicit false receipt flag (`mark_read`, `ack`, `consume`) would otherwise prepare a receipt, hiding those messages from future delivery. An affirmative receive flag or false preview flag permits normal delivery.
+- State: `{routes} stay pending. This Run has no Tool to receive them.` On-request routes give the next step permitted by both the Session binding and the Run. `Maximum participants to list. Omit for 100.` states the default. Wrong-action hints from State and Board condition references to other Tools on their availability.
 
 | Text | Reason |
 |---|---|

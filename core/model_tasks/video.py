@@ -27,6 +27,7 @@ from core.model_tasks.image_profile import (
     match_choice,
     missing_choice_message,
     unoffered_choice_message,
+    unsupported_reference_message,
 )
 from core.model_tasks.model_tasks import TaskModelTargetRef, model_supports_task
 from core.model_tasks.task_execution import (
@@ -37,7 +38,12 @@ from core.model_tasks.task_execution import (
     TaskUsageContext,
     task_debug_context,
 )
-from core.model_tasks.video_providers import ProviderVideoClient, VideoJobUnfinishedError
+from core.model_tasks.video_providers import (
+    GOOGLE_FRAME_PAIR_MAX_SECONDS,
+    ProviderVideoClient,
+    VideoJobUnfinishedError,
+    google_frame_problem,
+)
 from core.model_tasks.video_recovery import (
     VideoDelivery,
     VideoDestinationChangedError,
@@ -138,6 +144,8 @@ class VideoProfile:
     call_choices: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     generate_audio: bool = False
     frame_images: tuple[str, ...] = ()
+    # When set, an end frame requires a start frame and the pair has this duration limit.
+    paired_frame_max_seconds: int | None = None
 
     def validated_options(self, call_options: Mapping[str, Any]) -> JsonObject:
         """Return the wire form of per-call options, or raise :class:`VideoOptionError`."""
@@ -161,7 +169,7 @@ class VideoProfile:
         return validated
 
 
-def build_video_profile(model: Any | None) -> VideoProfile:
+def build_video_profile(model: Any | None, *, provider_id: str | None = None) -> VideoProfile:
     """Read one Model's published video facts into its per-call profile."""
 
     facts = _video_task_options(model)
@@ -188,6 +196,11 @@ def build_video_profile(model: Any | None) -> VideoProfile:
         call_choices=call_choices,
         generate_audio="generate_audio" in parameters,
         frame_images=frames,
+        paired_frame_max_seconds=(
+            GOOGLE_FRAME_PAIR_MAX_SECONDS
+            if provider_id == "google" and "last_frame" in frames
+            else None
+        ),
     )
 
 
@@ -233,7 +246,9 @@ class VideoService:
             return VideoProfile()
         if target_ref.kind != "provider" or target_ref.provider_id not in VIDEO_PROVIDERS:
             return VideoProfile()
-        return build_video_profile(self._model_tasks.model_for_target(target_ref))
+        return build_video_profile(
+            self._model_tasks.model_for_target(target_ref), provider_id=target_ref.provider_id
+        )
 
     async def generate(
         self,
@@ -259,9 +274,15 @@ class VideoService:
 
             try:
                 model = self._validated_model(target_ref)
-                profile = build_video_profile(model)
+                profile = build_video_profile(model, provider_id=target_ref.provider_id)
                 requested = profile.validated_options(call_options or {})
                 merged_options = {**_shape_options(options, requested, profile), **requested}
+                if profile.paired_frame_max_seconds is not None and (
+                    problem := google_frame_problem(
+                        frame_paths or {}, merged_options.get("duration")
+                    )
+                ):
+                    raise VideoOptionError(f"Nothing was generated. {problem}")
                 frames = await self._load_frames(profile, frame_paths or {})
 
             except (VideoConfigurationError, VideoOptionError) as exc:
@@ -443,10 +464,7 @@ class VideoService:
             return ()
         for frame_type in frame_paths:
             if frame_type not in profile.frame_images:
-                raise VideoOptionError(
-                    f"Nothing was generated. The configured video model does not accept "
-                    f"{frame_type}. Repeat the call without {frame_type}."
-                )
+                raise VideoOptionError(unsupported_reference_message("video", frame_type))
         ordered = [
             (frame_type, frame_paths[frame_type])
             for frame_type in FRAME_IMAGE_TYPES

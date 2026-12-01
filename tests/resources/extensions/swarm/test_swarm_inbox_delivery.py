@@ -190,6 +190,22 @@ async def test_inbox_rejects_invalid_arguments_without_a_receipt(board):
         result = await board.tools.get("swarm_inbox").handler(context, arguments)
         assert not result["ok"], arguments
         assert context._delivery_receipts == [], arguments
+    await board.store.post(
+        board.swarm["id"], board.bindings[1].participant_id, text="unread", request_id="unread"
+    )
+    for flags in (
+        {"peek": True},
+        {"markAsRead": "false"},
+        {"action": "preview"},
+        {"ack": False},
+        {"consume": False},
+    ):
+        refused, context = await dispatch(board, flags, name="swarm_inbox")
+        assert not refused["ok"] and "No messages were received." in visible(refused)
+        assert not context._delivery_receipts
+    result, context = await dispatch(board, {"peek": False, "mark_read": True}, name="swarm_inbox")
+    assert [message.text for message in received(result["data"]["content"])] == ["unread"]
+    assert len(context._delivery_receipts) == 1
 
 
 @pytest.mark.asyncio
@@ -216,9 +232,9 @@ async def test_inbox_lowers_a_large_limit_with_a_note(board):
             "swarm_state",
             {"action": "done", "summary": "Finished"},
             "swarm_state has no done action; it only shows the participants, their Run "
-            "activity, your pending messages, and how Board messages reach you. Share progress, "
-            "results, or requests for help on the Board with swarm_board, and end your turn "
-            "when your task needs no further work now.",
+            "activity, your pending messages, and how Board messages reach you. If swarm_board "
+            "is available, use it to share progress or ask for help. End your turn when your "
+            "task needs no further work now.",
         ),
     ],
 )

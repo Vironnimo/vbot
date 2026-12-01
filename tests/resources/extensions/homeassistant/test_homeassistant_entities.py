@@ -119,10 +119,12 @@ async def test_long_unfiltered_list_returns_counts_per_domain_and_a_page_per_dom
         await dispatch(tools, HA_LIST_ENTITIES_NAME, {"domain": "light"})
     )
     assert page["count"] == 110 and len(page["content"].splitlines()) == 100
-    assert page["note"] == (
-        "Showing the first 100 of 110 entities. Narrow with area text, such as "
-        '{"domain":"light","area":"kitchen"}.'
+    assert 'ha_list_entities {"domain":"light","after":"light.item_049"}' in page["note"]
+    last = assert_success_envelope(
+        await dispatch(tools, HA_LIST_ENTITIES_NAME, {"domain": "light", "after": "light.item_049"})
     )
+    assert last["count"] == 110 and "note" not in last
+    assert last["content"].splitlines() == [f"light.item_{i:03d}: on" for i in range(50, 60)]
 
 
 @respx.mock

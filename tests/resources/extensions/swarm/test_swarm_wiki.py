@@ -1057,12 +1057,22 @@ async def test_wiki_read_since_a_revision_shows_what_changed_and_who_changed_it(
 @pytest.mark.asyncio
 async def test_wiki_page_references_resolve_only_for_reading(board):
     # Pages are numbered in creation order; a number names its page exactly.
-    assert (await create(board, "Body", "Release plan"), await create(board, "x", "B")) == (
+    assert (await create(board, "Body", "Release plan"), await create(board, "x", "TBD")) == (
         "w1",
         "w2",
     )
     stored_id = next(page["page_id"] for page in await pages(board) if page["number"] == 1)
-    for reference in ("w1", "1", "W1", stored_id, "[Release plan](#wiki/w1)", f"#wiki/{stored_id}"):
+    for reference in (
+        "w1",
+        "1",
+        "W1",
+        stored_id,
+        "[Release plan](#wiki/w1)",
+        f"#wiki/{stored_id}",
+        "[[w1]]",
+        "<#wiki/w1>",
+        '"w1"',
+    ):
         exact = await invoke(board, {"action": "read", "page_id": reference})
         assert (exact["data"]["page_id"], exact["data"]["content"]) == ("w1", "Body")
         assert "note" not in exact["data"]
@@ -1070,6 +1080,20 @@ async def test_wiki_page_references_resolve_only_for_reading(board):
     by_title = await invoke(board, {"action": "read", "page_id": "release plan"})
     assert by_title["data"]["content"] == "Body"
     assert by_title["data"]["note"] == "page_id release plan is a page title; used w1."
+    literal = await invoke(board, {"action": "read", "page_id": "TBD"})
+    assert literal["data"]["page_id"] == "w2"
+    for invalid in (
+        "#wiki/w1-archive",
+        f"{stored_id} or w2",
+        "[a](#wiki/w2) [b](#wiki/w1)",
+        "https://example.invalid/swarm/other#wiki/w1",
+        "[other](https://example.invalid/#wiki/w1)",
+        "[[w1",
+        "w1>",
+        "'w1",
+    ):
+        refused = await invoke(board, {"action": "update", "page_id": invalid, "content": "wrong"})
+        assert not refused["ok"] and refused["error"]["code"] == "wiki_page_not_found"
     typo = stored_id[:-1] + ("x" if stored_id[-1] != "x" else "y")
     by_close_id = await invoke(board, {"action": "read", "page_id": typo})
     assert by_close_id["data"]["note"] == (
@@ -1102,7 +1126,7 @@ async def test_wiki_page_references_resolve_only_for_reading(board):
     for old_text, named in (
         (
             "o",
-            'old_text occurs in w1 ("Release plan") and w2 ("B"); repeat the call with the '
+            'old_text occurs in w1 ("Release plan") and w2 ("TBD"); repeat the call with the '
             "page_id of the page you mean.",
         ),
         ("Missing", 'Find pages with swarm_wiki {"action": "list"}.'),

@@ -118,8 +118,8 @@ async def test_overview_without_an_app_window_report_leaves_out_the_selection(
 @pytest.mark.asyncio
 async def test_overview_for_one_agent_lists_its_sessions(fx: Fixture) -> None:
     fx.app.sessions = [
+        *(session_row(f"writer_{i}", "writer", last_active_at=AFTER) for i in range(100)),
         session_row("ses_1", "coder", title="Old one"),
-        session_row("ses_2", "writer", title="Other agent"),
     ]
     text = await fx.ok("overview", agent="coder")
     assert text == 'Sessions of Coder, most recent first:\n- s1 Coder "Old one": finished'
@@ -206,7 +206,7 @@ async def test_reports_started_sessions_when_a_later_start_fails_without_retryin
         pytest.param(
             "x",
             RuntimeError("socket closed"),
-            "Starting Session 1 of 1 failed: It failed. Nothing was retried. "
+            "Starting Session 1 of 1 was not confirmed: It failed. Nothing was retried. "
             "It may or may not have been delivered; do not send it again.",
             id="unknown-delivery",
         ),
@@ -230,6 +230,44 @@ async def test_reports_a_start_whose_task_started_no_known_session(
     assert message == expected
 
 
+@pytest.mark.asyncio
+async def test_a_command_that_created_a_session_stops_before_the_next_copy(
+    fx: Fixture, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        fx.app, "_chat_stream", lambda _params: {"command_handled": True, "session_id": "ses_new"}
+    )
+    code, message = await fx.failed("start_agent_session", agent="Coder", task="/new", count=3)
+    assert code == "partial"
+    assert "s1" in message and "No task Run" in message
+    assert fx.app.count("chat.stream") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments", "rpc_code"),
+    [
+        ("start_agent_session", {"agent": "Coder", "task": "Review", "count": 3}, "domain_error"),
+        ("send_message", {"target": "ses_1", "text": "Continue"}, "internal_error"),
+    ],
+)
+async def test_lost_receipt_after_submission_reports_uncertainty(
+    fx: Fixture, monkeypatch, name, arguments, rpc_code
+) -> None:
+    fx.app.sessions = [session_row("ses_1", "coder")]
+    submit = fx.app._chat_stream
+
+    def fail_after_submission(params):
+        submit(params)
+        raise RpcError(rpc_code, "Could not read the receipt.")
+
+    monkeypatch.setattr(fx.app, "_chat_stream", fail_after_submission)
+    _code, message = await fx.failed(name, **arguments)
+    assert "may or may not have been delivered" in message and "Nothing was sent" not in message
+    assert fx.app.count("chat.stream") == 1
+    assert any(row["has_active_run"] for row in fx.app.sessions)
+
+
 # -- send_message to Sessions ------------------------------------------------------------
 
 
@@ -242,6 +280,11 @@ async def test_sends_to_a_session_by_ref_in_tolerant_spellings(fx: Fixture) -> N
         assert text == "Sent to s1 (Coder). An update follows when it finishes."
     assert {params["session_id"] for params in fx.app.params("chat.stream")} == {"ses_1"}
     assert fx.app.params("chat.stream")[0]["input_origin"] == "live_voice"
+    message = "  Keep indentation\n"
+    await fx.ok("send_message", target="s1", text=message)
+    assert fx.app.params("chat.stream")[-1]["content"] == message
+    command = await fx.ok("send_message", target="s1", text="/help")
+    assert "Slash Command" in command and "/help" in command and "update" not in command
 
 
 @pytest.mark.asyncio
@@ -249,9 +292,7 @@ async def test_a_working_session_queues_the_message(fx: Fixture) -> None:
     fx.app.sessions = [session_row("ses_1", "coder", has_active_run=True)]
     fx.app.queued = True
     text = await fx.ok("send_message", target="ses_1", text="and add tests")
-    assert text == (
-        "Sent to s1 (Coder). It is still working, so the message waits in its Queue and runs next."
-    )
+    assert "Queued" in text and "s1 (Coder)" in text
 
 
 @pytest.mark.asyncio
@@ -366,7 +407,13 @@ async def test_reads_a_session_as_quoted_text_within_the_budget(fx: Fixture) -> 
         "messages": [
             {"role": "user", "content": "old " * 3000},
             {"role": "tool", "content": "hidden"},
-            {"role": "user", "content": "Fix it"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "text": "hidden media"},
+                    {"type": "text", "text": "Fix it"},
+                ],
+            },
             {"role": "assistant", "content": "Done.\nShould I push?"},
         ],
         "active_run": None,
@@ -384,19 +431,30 @@ async def test_reads_the_latest_session_of_an_agent_without_a_recent_one(fx: Fix
     fx.app.sessions = [session_row("ses_1", "writer")]
     text = await fx.ok("read_output", target="Writer")
     assert text == "s1 at Writer (not working) has no messages yet."
+    fx.app.histories["ses_1"] = {
+        "messages": [{"role": "tool", "content": "result"}],
+        "has_more": True,
+    }
+    text = await fx.ok("read_output", target="Writer")
+    assert "latest history page" in text and "no messages yet" not in text
 
 
 @pytest.mark.asyncio
-async def test_stops_the_active_run_of_a_session_or_says_nothing_changed(fx: Fixture) -> None:
+async def test_stops_the_active_run_of_a_session_or_says_nothing_changed(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fx.app.sessions = [session_row("ses_1", "coder", has_active_run=True)]
     fx.app.histories["ses_1"] = {"messages": [], "active_run": {"run_id": "run_9"}}
     text = await fx.ok("stop", target="coder")
     assert text == "Stopped the current work of s1 (Coder). It stays open for new messages."
     assert fx.app.params("chat.cancel") == [{"run_id": "run_9"}]
+    monkeypatch.setattr(fx.app, "_chat_cancel", lambda _: {"status": "completed"})
+    text = await fx.ok("stop", target="s1")
+    assert "completed" in text and "nothing left to stop" in text
     fx.app.histories["ses_1"] = {"messages": [], "active_run": None}
     text = await fx.ok("stop", target="s1")
-    assert text == "s1 (Coder) is not working on anything; nothing changed."
-    assert fx.app.count("chat.cancel") == 1
+    assert "no active Run" in text
+    assert fx.app.count("chat.cancel") == 2
 
 
 # -- open --------------------------------------------------------------------------------
@@ -502,8 +560,14 @@ async def test_open_reports_navigation_that_did_not_happen(fx: Fixture) -> None:
 
 @pytest.mark.asyncio
 async def test_end_call_asks_the_call_to_end_after_a_goodbye(fx: Fixture) -> None:
-    text = await fx.ok("end_call")
-    assert text == "The call is ending now; running work goes on."
+    refused = await fx.executor.run("end_call", {"dryRun": True})
+    assert not refused["ok"] and fx.ended == 0
+    assert "user wants to end" in refused["error"]["message"]
+    result = await fx.executor.run("end_call", {})
+    assert (
+        result["ok"]
+        and result["data"]["content"] == "The call is ending now; running work goes on."
+    )
     assert fx.ended == 1
     assert fx.app.effects() == []
 

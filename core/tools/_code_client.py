@@ -52,6 +52,18 @@ def _json_form(value: Any) -> Any:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def _same_argument(left: Any, right: Any) -> bool:
+    # Compare the wire values after converting Paths and other Python values.
+    # Tag each number with a tuple: JSON arrays decode to lists, and True must
+    # differ from 1 even inside an object, while 1 and 1.0 agree.
+    pair: list[object] = json.loads(
+        json.dumps([left, right], default=_json_form, allow_nan=False),
+        parse_int=lambda text: (int(text),),
+        parse_float=lambda text: (float(text),),
+    )
+    return pair[0] == pair[1]
+
+
 class _Tools:
     def __init__(self, port: int, token: str, timeout: float) -> None:
         self._port = port
@@ -105,7 +117,16 @@ class _Tools:
         if len(values) == 1 and isinstance(values[0], Mapping):
             inputs, values = dict(values[0]), ()
         for key, value in kwargs.items():
-            if key in inputs and inputs[key] != value:
+            if key not in inputs:
+                inputs[key] = value
+                continue
+            try:
+                matches = _same_argument(inputs[key], value)
+            except (TypeError, ValueError) as error:
+                raise ToolError(
+                    name, _failure("invalid_arguments", f"Nothing was sent: {error}")
+                ) from None
+            if not matches:
                 raise ToolError(
                     name,
                     _failure(
@@ -114,7 +135,6 @@ class _Tools:
                         "in the dictionary and as a keyword. Pass it once.",
                     ),
                 )
-            inputs[key] = value
         request: dict[str, Any] = {"operation": "call", "name": name, "arguments": inputs}
         if values:
             # The host knows the Tool's parameters and their order.

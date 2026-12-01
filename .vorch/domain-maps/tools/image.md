@@ -6,6 +6,8 @@ Built-in `analyze_image` and `generate_image` Tools for isolated visual analysis
 
 ## Interfaces
 
+The shared image-list argument repair accepts stringified JSON lists. If a reference object repeats a field with different values, it refuses the call before reading or submitting either image.
+
 Local input images and a generated image's output directory are preflighted as one call before downloads or generation. `analyze_image` batches its explicit local paths and URLs; a URL approval covers only that address, so a redirect is independently checked without another prompt.
 
 ### `analyze_image`
@@ -108,8 +110,10 @@ Tool description and parameter texts of `generate_image` (`core/tools/image.py`)
 | `Detailed prompts produce markedly better images than short vague ones.` | Gives the reason that makes Agents spend the extra words; kept by the user's decision (2026-10-04). |
 | `source_images`: `Local images to edit or to use as references. Relative paths start at the working directory.` | Role and path base; the schema carries `maxItems`. |
 | `Omit to generate from the prompt alone.` (`source_images`) | Weak Models fill every field; same omit rule as the music Tool. |
-| `output_dir`: `Folder for the generated images, created if missing; relative paths start at the working directory. Omit to use the default image-gen folder.` | Weak Models fill `output_dir`; the sentence says omission is fine and where files go. The result carries each saved path. |
-| `Nothing was generated. The configured image model does not accept source_images. Repeat the call without source_images.` | The text-only profile hides `source_images`; an Agent that passes it anyway needs the corrected call. Same wording as the music refusal. |
+| `output_dir`: `Destination folder, created if missing. Relative paths start at the working directory. Omit for image-gen in your Workspace, or in the working directory for a Project Agent.` | An Identity Agent working in a Project has different bases for a relative path and for the default. The result carries each saved path. |
+| `If the reference is required, ask the user to choose a model that accepts it.` / `Omit source_images only if the request can be fulfilled without it.` | A prompt-only generation cannot fulfill a request to edit an existing image. Works with both projected and unprofiled dispatch. |
+| `Include the requested <field> in prompt` / `cannot set '<field>' per call` | A separate style or rendering option such as image count, seed or mask could otherwise be ignored after starting a paid request. Incidental labels still follow shared dispatch. |
+| `Nothing was generated. Send one JSON argument object.` | An unreadable nested request can conceal rendering instructions. |
 | `aspect_ratio`: `Aspect ratio, width:height. Omit to use the default.` | The `enum` lists the offered values; `width:height` tells landscape from portrait. Agents choose it from the task: it was set in 17 of 17 real calls, `resolution` in 2 (Sessions up to 2026-10-04, under the earlier text), so neither needs an `Omit unless` rule. |
 | `resolution`: `Output resolution. Omit to use the default.` | The `enum` carries the values; the sentence only says what omission does. `the default` is the Settings value or, without one, the Model's own; `configured default` was false when Settings hold none. |
 | `background`: `transparent for a cutout with an alpha channel, opaque for a filled background. Omit to use the default.` | Without the choice a cutout can only be asked for in the prompt, which the Model does not honor; the text names what each value produces. |

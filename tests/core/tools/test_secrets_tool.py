@@ -18,7 +18,8 @@ from core.runs import RunKind
 from core.secrets.agent_secrets import AgentSecrets, SourceBinding
 from core.secrets.requests import SecretRequests
 from core.secrets.sources import SourceStatus
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress
+from core.storage import initialize_data_directory
 from core.tools.secrets import register_secrets_tool
 from core.tools.tools import ToolContext, ToolRegistry
 from tests.core.secrets.secrets_test_support import data_directory, open_store
@@ -28,6 +29,7 @@ from tests.core.tools.tools_test_support import dispatch_as_executor
 pytestmark = pytest.mark.asyncio
 
 PASSWORD = "hunter2-very-secret"
+_ADDRESS = SessionAddress(None, "main", "s1")
 
 
 class _Tool:
@@ -46,12 +48,16 @@ class _Tool:
         arguments: dict[str, object],
         *,
         surface: ReplySurface | None = None,
-        project_id: str | None = None,
+        address: SessionAddress = _ADDRESS,
+        subagent_session: bool = False,
+        generation_id: str | None = None,
     ) -> tuple[bool, str]:
         context = ToolContext(
-            agent_id="main",
-            project_id=project_id,
-            session_id="s1",
+            agent_id=address.agent_id,
+            project_id=address.project_id,
+            session_id=address.session_id,
+            session_generation_id=generation_id,
+            subagent_session=subagent_session,
             run_id="run-1",
             tool_call_id="call",
             tool_name="secrets",
@@ -121,7 +127,10 @@ async def test_a_requested_secret_reaches_the_agent_only_as_a_reference(tmp_path
     )
     pending = await tool.pending()
     other_call = asyncio.create_task(
-        tool.call({"action": "request", "name": "github", "kind": "login"}, project_id="alpha")
+        tool.call(
+            {"action": "request", "name": "github", "kind": "login"},
+            address=SessionAddress("alpha", "main", "s1"),
+        )
     )
     other = await tool.pending("alpha")
     assert len(tool.requests.list()) == 2
@@ -202,7 +211,69 @@ async def test_generate_stores_a_password_the_agent_never_sees(tmp_path: Path) -
     assert len(password) == 12 and password.isalnum()
     assert "context_label" in text
     assert secret.lifetime == "permanent" and secret.agents == ("main",)
+    tool.secrets.remove_session(SessionAddress(None, "main", "s1"))
+    assert tool.secrets.lookup(SessionAddress(None, "main", "s2"), "SHOP") is not None
     assert not again_ok and "already exists" in again
+
+
+async def test_generated_session_login_follows_only_its_live_session_and_grants(
+    tmp_path: Path,
+) -> None:
+    root = initialize_data_directory(tmp_path / "data").layout.root
+    sessions = ChatSessionManager(root)
+    try:
+        owner = sessions.create("main", session_id="same", project_id="alpha")
+        child = sessions.create("main", session_id="child", project_id="alpha").address
+        namesake = sessions.create("main", session_id="same", project_id="beta").address
+        other_agent = sessions.create("other", session_id="same", project_id="alpha").address
+        tool = _Tool(tmp_path)
+        tool.secrets.bind_session_generations(sessions.live_generations())
+        args: dict[str, object] = {"action": "generate", "name": "SHOP", "lifetime": "session"}
+        ok, receipt = await tool.call(
+            args, address=owner.address, subagent_session=True, generation_id=owner.generation_id
+        )
+        assert ok and "SHOP (login, this session)" in receipt
+        (login,) = tool.secrets.usable(owner.address, passed_only=True)
+        reference = "{{secret:SHOP}}"
+        password, _ = tool.secrets.substitute(
+            owner.address, reference, "terminal", passed_only=True
+        )
+        assert password and password not in receipt and reference in receipt
+        for address in (child, namesake, other_agent):
+            assert tool.secrets.lookup(address, login.name) is None
+        assert (await tool.call(args, address=namesake))[0]
+        tool.secrets.pass_to_session(owner.address, [login.name], child, passed_only=True)
+
+        restarted = _Tool(tmp_path)
+        restarted.secrets.bind_session_generations(sessions.live_generations())
+        ok, listed = await restarted.call({"action": "list"}, address=child, subagent_session=True)
+        assert ok and reference in listed
+        inherited = restarted.secrets.substitute(child, reference, "terminal", passed_only=True)[0]
+        assert inherited == password
+        ok, refusal = await restarted.call(args, address=child, subagent_session=True)
+        assert not ok and "already exists" in refusal
+
+        archived = await sessions.archive(owner.address)
+        assert owner.generation_id is not None
+        assert restarted.secrets.remove_archived_sessions(
+            archived.entry_id, (owner.address,), frozenset((owner.generation_id,))
+        )
+        restarted.secrets.reload()
+        assert restarted.secrets.get(login.id) is None
+        ok, listed = await restarted.call({"action": "list"}, address=child, subagent_session=True)
+        assert ok and "SHOP" not in listed
+        assert restarted.secrets.lookup(namesake, login.name) is not None
+        replacement = sessions.create("main", session_id="same", project_id="alpha")
+        assert replacement.generation_id != owner.generation_id
+        before = restarted.secrets.all()
+        ok, refusal = await restarted.call(
+            args, address=owner.address, subagent_session=True, generation_id=owner.generation_id
+        )
+        assert not ok and "Session" in refusal
+        assert restarted.secrets.all() == before
+        assert restarted.secrets.lookup(replacement.address, login.name) is None
+    finally:
+        sessions.close()
 
 
 @pytest.mark.parametrize(

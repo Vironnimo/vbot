@@ -822,7 +822,7 @@ def _normalize_optional_message(message: str | None) -> str | None:
         return None
     if not isinstance(message, str) or not message.strip():
         raise ChannelConfigError("message must be a non-empty string when provided")
-    return message.strip()
+    return message
 
 
 def _message_content(message: Any) -> str | None:

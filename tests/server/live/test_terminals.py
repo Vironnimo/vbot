@@ -51,7 +51,11 @@ def fx() -> Fixture:
 @pytest.mark.asyncio
 async def test_starts_codex_and_types_the_task_once_it_is_ready(fx: Fixture) -> None:
     fx.app.screens["term_start1"] = [SHELL, CODEX_LOADING, CODEX_READY]
-    text = await fx.ok("start_coding_terminal", program="codex", task='Fix "a" & 100%')
+    result = await fx.executor.run(
+        "start_coding_terminal", {"cli": "Codex", "goal": '  Fix "a" & 100% '}
+    )
+    assert result["ok"]
+    text = result["data"]["content"]
     assert f"in {PROJECT_FOLDER_SHOWN}: t1." in text
     assert "Typed the task into t1 and sent it." in text
     start = fx.app.params("terminal.start")
@@ -60,7 +64,7 @@ async def test_starts_codex_and_types_the_task_once_it_is_ready(fx: Fixture) -> 
     assert start == [{"command": "codex", "workdir": PROJECT_FOLDER}]
     assert fx.app.count("terminal.group.create") == 0
     assert [(data, revision) for _id, data, revision in fx.app.inputs] == [
-        ('\x1b[200~Fix "a" & 100%\x1b[201~', 5),
+        ('\x1b[200~  Fix "a" & 100% \x1b[201~', 5),
         ("\r", 6),
     ]
     assert fx.ui.of("terminal_view")[0] == {"op": "show", "terminal_id": "term_start1"}
@@ -126,7 +130,12 @@ async def test_resolves_the_folder_from_a_project_or_an_existing_path(
         "start_coding_terminal", program="codex", folder=str(tmp_path / "missing")
     )
     assert code == "folder_not_found"
-    assert "Projects: vBot, Site. Ask the user which Project or folder to use" in message
+    assert "existing absolute folder path" in message
+    fx.app.projects.append({"project_id": "website", "display_name": "S-ite", "cwd": "other-dir"})
+    code, message = await fx.failed("start_coding_terminal", program="codex", folder="s i t e")
+    assert code == "ambiguous_folder" and "website" in message
+    await fx.ok("start_coding_terminal", program="codex", folder="site")
+    assert fx.app.params("terminal.start")[-1]["workdir"] == "C:\\work\\site"
 
 
 @pytest.mark.asyncio
@@ -135,7 +144,7 @@ async def test_asks_for_a_folder_when_no_project_is_selected(fx: Fixture) -> Non
     fx.context["selected_project_id"] = None
     code, message = await fx.failed("start_coding_terminal", program="claude", task="Fix it")
     assert code == "folder_missing"
-    assert message.startswith("No folder was given and no Project is selected in the app.")
+    assert "no selected Project with a folder" in message
     assert fx.app.effects() == []
 
 
@@ -148,6 +157,10 @@ async def test_reports_started_terminals_when_a_later_start_fails(fx: Fixture) -
         "Started Codex in t1; starting Terminal 2 of 3 failed: Too many Terminals. Nothing was "
         "retried and no task was typed."
     )
+    fx.app.fail("terminal.start", RpcError("internal_error", "No acknowledgement"))
+    code, message = await fx.failed("start_coding_terminal", program="codex", task="Go")
+    assert code == "start_failed" and "Could not confirm whether Terminal 1 of 1 started" in message
+    assert "overview" in message
     assert fx.app.inputs == []
 
 
@@ -277,7 +290,10 @@ async def test_arranges_terminals_and_presses_keys(fx: Fixture) -> None:
     assert fx.app.inputs == [("term_a", "\r", 5)]
     code, message = await fx.failed("manage_terminals", action="key", target="t1")
     assert code == "missing_key"
-    assert '{"action": "key", "target": "t1", "key": "enter"}' in message
+    assert "intended key" in message and "{" not in message
+    code, message = await fx.failed("manage_terminals", action="close")
+    assert code == "missing_target" and "t1" not in message
+    assert fx.app.inputs == [("term_a", "\r", 5)]
 
 
 @pytest.mark.asyncio

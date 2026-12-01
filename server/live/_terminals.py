@@ -17,6 +17,7 @@ names is selected.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -275,24 +276,26 @@ class LiveTerminals:
     ) -> JsonObject:
         if isinstance(exc, LiveToolError | RpcError):
             reason = exc.message
-            uncertain = False
+            uncertain = isinstance(exc, RpcError) and exc.code == "internal_error"
         else:
             _LOGGER.exception("Live Terminal start failed unexpectedly")
             reason = "The start failed unexpectedly."
             uncertain = True
         title = terminal_title({"launch_command": program.command})
         refs = [self._refs.terminal(terminal_id, title) for terminal_id in started]
-        done = (
-            f"Started {program.label} in {join_words(refs)}; "
-            if refs
-            else "No Terminal was started; "
-        )
+        done = f"Started {program.label} in {join_words(refs)}; " if refs else ""
+        if uncertain:
+            return live_failure(
+                "partial" if refs else "start_failed",
+                f"{done}Could not confirm whether Terminal {len(refs) + 1} of {count} started. "
+                "No task was typed. Check overview before starting another Terminal.",
+            )
+        if not done:
+            done = "No Terminal was started; "
         message = (
             f"{done}starting Terminal {len(refs) + 1} of {count} failed: {reason} Nothing was "
             "retried and no task was typed."
         )
-        if uncertain:
-            message += f" {UNCERTAIN_DELIVERY}"
         return live_failure("partial" if refs else "start_failed", message)
 
     async def _start_task(self, terminal_id: str, program: CodingProgram, task: str) -> _Outcome:
@@ -332,10 +335,28 @@ class LiveTerminals:
             await self._sleep(timings.poll_seconds)
 
     async def _workdir(self, folder: str, catalog: LiveCatalog) -> str:
-        projects = await catalog.projects()
         if folder:
+            path = Path(folder)
+            # A tilde can also be part of a Project name without a matching home directory.
+            with contextlib.suppress(RuntimeError):
+                path = path.expanduser()
+            if path.is_absolute():
+                if await _WORKDIR_WORKERS.for_owner(path).run(path.is_dir):
+                    return str(path)
+                raise LiveToolError(
+                    "folder_not_found",
+                    f'No Terminal was started. The folder "{folder}" is not an existing '
+                    "directory. Pass an existing absolute folder path or the intended Project.",
+                )
             key = spelling(folder)
-            matches = [
+            projects = await catalog.projects()
+            exact = [
+                project
+                for project in projects
+                if project.folder
+                and folder.casefold() in {project.name.casefold(), project.project_id.casefold()}
+            ]
+            matches = exact or [
                 project
                 for project in projects
                 if project.folder
@@ -344,9 +365,13 @@ class LiveTerminals:
             ]
             if len(matches) == 1:
                 return matches[0].folder
-            path = Path(folder).expanduser()
-            if path.is_absolute() and await _WORKDIR_WORKERS.for_owner(path).run(path.is_dir):
-                return str(path)
+            if len(matches) > 1:
+                choices = ", ".join(f"{p.name} ({p.project_id})" for p in matches)
+                raise LiveToolError(
+                    "ambiguous_folder",
+                    f'No Terminal was started. "{folder}" matches several Projects: {choices}. '
+                    "Pass the intended Project id or an existing absolute folder path.",
+                )
             names = ", ".join(project.name for project in projects[:12])
             listed = f" Projects: {names}." if names else ""
             raise LiveToolError(
@@ -360,8 +385,8 @@ class LiveTerminals:
             return project.folder
         raise LiveToolError(
             "folder_missing",
-            "No folder was given and no Project is selected in the app. Ask the user which "
-            "Project or folder to work in, then call start_coding_terminal again with folder.",
+            "No Terminal was started. The app has no selected Project with a folder. "
+            "Pass a Project name or an existing absolute folder path as folder.",
         )
 
     # -- send_message, read, stop ------------------------------------------
@@ -425,8 +450,7 @@ class LiveTerminals:
         if key not in KEY_SEQUENCES:
             raise LiveToolError(
                 "missing_key",
-                f"key must be one of {', '.join(KEY_SEQUENCES)}. Call manage_terminals again with "
-                f'{{"action": "key", "target": "{ref}", "key": "enter"}}.',
+                f"No key was pressed in {ref}. Pass the intended key: {', '.join(KEY_SEQUENCES)}.",
             )
         ref, program = self._writable(terminal, TOOL_MANAGE_TERMINALS)
         return await self._press(terminal, ref, program, key, tool=TOOL_MANAGE_TERMINALS)

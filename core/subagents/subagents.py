@@ -42,6 +42,7 @@ from core.subagents._constants import (
     MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE,
     MESSAGE_PARENT_PARENT_GONE_MESSAGE,
     MESSAGE_PARENT_QUEUED_NOTE,
+    MESSAGE_PARENT_REPLY_TARGET_UNCONFIRMED_NOTE,
     PARENT_MESSAGE_SECTION_TEMPLATE,
     SUBAGENT_ACTIVE_LIMIT_MESSAGE_TEMPLATE,
     SUBAGENT_ACTIVITY_NOTE_TEMPLATE,
@@ -354,7 +355,7 @@ class SubAgentCoordinator:
 
     async def message_parent(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         """Handle one ``message_parent`` call from a Sub-Agent."""
-        if not has_text(arguments, "content"):
+        if not has_message(arguments):
             return tool_failure(
                 "invalid_arguments", '"content" must carry the message for your Parent Agent.'
             )
@@ -362,6 +363,13 @@ class SubAgentCoordinator:
         link = await sessions.run_async(read_link, sessions, _caller(context))
         if link is None:
             return tool_failure("not_a_subagent", MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE)
+        if (
+            context.session_generation_id is not None
+            and context.session_generation_id != link.generation_id
+        ):
+            return tool_failure(
+                "session_changed", "This Sub-Agent Session ended. Nothing was sent."
+            )
         if not await sessions.run_async(sessions.exists, link.parent):
             return tool_failure("parent_not_found", MESSAGE_PARENT_PARENT_GONE_MESSAGE)
         parent = link.parent
@@ -369,7 +377,7 @@ class SubAgentCoordinator:
             _caller(context), link.generation_id, parent=parent
         )
         delivery_id = new_id("subagent-message")
-        content = cast(str, arguments["content"]).strip()
+        content = cast(str, arguments["content"])
         caller = _caller(context)
         delivery = self._trigger_service.submit_completion(
             parent,
@@ -402,16 +410,35 @@ class SubAgentCoordinator:
             return tool_failure("delivery_unavailable", MESSAGE_PARENT_DELIVERY_UNAVAILABLE_MESSAGE)
         # Once accepted, cancellation must not leave the message sent but its answer
         # still addressed to the user. The Session lock orders this with steering.
-        await finish_despite_cancel(self._resume_parent_replies(_caller(context)))
-        return tool_success(
-            {"status": "queued", "delivery_id": delivery_id, "note": MESSAGE_PARENT_QUEUED_NOTE}
+        try:
+            confirmed = await finish_despite_cancel(
+                self._resume_parent_replies(caller, link.generation_id)
+            )
+        except Exception:
+            _LOGGER.exception(
+                "Could not confirm the reply target after queueing Parent message %s", delivery_id
+            )
+            confirmed = False
+        note = (
+            MESSAGE_PARENT_QUEUED_NOTE
+            if confirmed
+            else MESSAGE_PARENT_REPLY_TARGET_UNCONFIRMED_NOTE
         )
+        return tool_success({"status": "queued", "delivery_id": delivery_id, "note": note})
 
-    async def _resume_parent_replies(self, address: SessionAddress) -> None:
+    async def _resume_parent_replies(
+        self, address: SessionAddress, generation_id: str | None
+    ) -> bool:
         sessions = self._runtime.chat_sessions
         async with sessions.write_lock(address):
-            session = await sessions.get_async(address)
-            await session.append_many_async([], subagent_reply_target="parent")
+            try:
+                session = await sessions.get_async(address)
+                if session.generation_id != generation_id:
+                    return False
+                await session.append_many_async([], subagent_reply_target="parent")
+            except SessionNotFoundError:
+                return False
+            return True
 
     async def inspect(
         self, agent_id: str, session_id: str, subagent_id: str, *, project_id: str | None = None

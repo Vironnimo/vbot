@@ -202,6 +202,10 @@ MESSAGE_PARENT_QUEUED_NOTE = (
     "idle. Your final answers now go to your Parent Agent until the user writes again. "
     "Continue your work."
 )
+MESSAGE_PARENT_REPLY_TARGET_UNCONFIRMED_NOTE = (
+    "Queued for delivery. Do not resend this message. "
+    "vBot could not confirm where your final answer will go. Continue your work."
+)
 MESSAGE_PARENT_DELIVERY_UNAVAILABLE_MESSAGE = (
     "message_parent was not queued: delivery to the Parent Session is unavailable. "
     "Keep the message in your final answer."

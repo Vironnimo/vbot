@@ -9,6 +9,8 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, override
 
+from jsonschema import Draft202012Validator
+
 from core.chat._skill_activation import _active_skill_env_keys
 from core.chat._step_outcomes import tool_result_facts
 from core.chat._tool_context import ToolDispatchContext
@@ -271,7 +273,9 @@ def _named_arguments(
         )
     named = dict(arguments)
     for parameter, value in zip(parameters, values, strict=False):
-        if parameter in named and named[parameter] != value:
+        if parameter in named and not Draft202012Validator({"const": named[parameter]}).is_valid(
+            value
+        ):
             raise ValueError(
                 f"Nothing was sent: {tool} received {parameter} twice with different values, "
                 "by position and by name. Pass it once."

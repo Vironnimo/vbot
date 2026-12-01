@@ -341,12 +341,19 @@ def test_call_choices_are_checked_against_the_profile(
 
 
 class _ModelTasks:
-    def __init__(self, options: dict[str, Any], facts: dict[str, Any] = _FACTS) -> None:
+    def __init__(
+        self,
+        options: dict[str, Any],
+        facts: dict[str, Any] = _FACTS,
+        *,
+        target: str = "openrouter/v/m::api-key",
+    ) -> None:
         self._options = options
         self._facts = facts
+        self._target = target
 
     def binding_for(self, task_type: str) -> object:
-        return SimpleNamespace(task_type=task_type, target="openrouter/v/m::api-key", options={})
+        return SimpleNamespace(task_type=task_type, target=self._target, options={})
 
     validate_execution_target = staticmethod(configured_task_target)
 
@@ -355,6 +362,25 @@ class _ModelTasks:
 
     def model_for_target(self, _target_ref: object) -> Any:
         return _model(self._facts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frames", "duration", "hint"),
+    [
+        ({"last_frame": "end.png"}, 4, "first_frame"),
+        ({"first_frame": "start.png", "last_frame": "end.png"}, 15, "10 seconds"),
+    ],
+)
+async def test_google_frame_constraints_precede_loading_and_generation(
+    frames: dict[str, str], duration: int, hint: str
+) -> None:
+    service = VideoService(
+        _ModelTasks({"duration": duration}, target="google/omni::api-key"), cast(Any, None)
+    )
+    assert service.generation_profile().paired_frame_max_seconds == 10
+    with pytest.raises(VideoOptionError, match=hint):
+        await service.generate("A river", frame_paths=frames)
 
 
 class _Client:

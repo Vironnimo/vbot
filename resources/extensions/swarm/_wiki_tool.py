@@ -45,9 +45,9 @@ _ACTION_FIELDS = {**_FIELDS, "read": _FIELDS["read"] | _READ_OPTIONS}
 _MAX_LIMIT = {"read": 20000, "list": 100, "history": 100}
 # Preconditions request nothing an action that changes nothing could check.
 _PRECONDITIONS = ("expected_revision",)
-# A page link ends in "#wiki/w3"; a quoted stored page ID starts with "wpg_".
+# Page numbers belong to the current Swarm, as do its fragment-only links.
 _LINKED_PAGE = re.compile(r"#wiki/([A-Za-z0-9_]+)")
-_PAGE_ID = re.compile(r"wpg_[A-Za-z0-9]+")
+_MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\(([^()\s]+)\)")
 # A wiki-style "[[target]]" link, or a "#wiki/<page>" link target; only page numbers and
 # stored page IDs open a page.
 _LINK_TARGET = re.compile(r"\[\[([^\[\]\n]+)\]\]|#wiki/([^\s)\]>\"'`]+)")
@@ -187,11 +187,24 @@ class WikiCall:
             raise SwarmStoreError("invalid_arguments", field="action")
         page_id = arguments.get("page_id")
         if isinstance(page_id, str):
-            # A pasted link or quoted ID still names exactly one page.
-            found = set(_LINKED_PAGE.findall(page_id)) or set(_PAGE_ID.findall(page_id))
-            arguments["page_id"] = (
-                found.pop() if len(found) == 1 else page_id.strip().strip("\"'`[]<>").strip()
-            )
+            reference = page_id.strip()
+            if len(reference) > 2 and reference[0] == reference[-1] and reference[0] in "\"'`":
+                reference = reference[1:-1].strip() or reference
+            link = _MARKDOWN_LINK.fullmatch(reference)
+            target = link[1] if link else reference
+            if not link:
+                for left, right in (("[[", "]]"), ("[", "]"), ("<", ">")):
+                    if target.startswith(left) and target.endswith(right):
+                        target = target[len(left) : -len(right)].strip() or target
+                        break
+            if local := _LINKED_PAGE.fullmatch(target):
+                arguments["page_id"] = local[1]
+            elif action in MUTATIONS and (link or "://" in target or "#wiki/" in target):
+                raise AgentCallError(
+                    "wiki_page_not_found", _nothing_changed(text.WIKI_LOCAL_REFERENCE)
+                )
+            else:
+                arguments["page_id"] = reference if link else target
         if action == "read" and "page_id" not in arguments:
             action = arguments["action"] = "list"
             self.notes.append(text.WIKI_LISTED_INSTEAD)

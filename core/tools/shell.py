@@ -24,6 +24,7 @@ from core.secrets.agent_secrets import (
     describe_uses,
 )
 from core.sessions import SessionAddress
+from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
 from core.tools._permission_preflight import authorize_command
 from core.tools._powershell import (
     PowerShellRequest,
@@ -1006,7 +1007,8 @@ def _result(
         )
         if not report.ended:
             data["next"] = (
-                f"The command continues as {report.command_id}.{running_output_note(report)} "
+                f"The command continues as {report.command_id}."
+                f"{running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))} "
                 f"If you no longer need it, {stop_action(report, names)}."
             ).rstrip()
     return tool_success(data)
@@ -1023,7 +1025,7 @@ def _running_next(
     were idle over the end of the wait (``CommandManager.wait``).
     """
     command_id = report.command_id
-    log = running_output_note(report)
+    log = running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))
     silence = silence_note(report)
     stop = stop_action(report, names)
     if reason == "background":

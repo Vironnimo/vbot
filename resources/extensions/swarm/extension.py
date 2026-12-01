@@ -105,6 +105,11 @@ UNADVERTISED_PARAMETERS: dict[str, Json] = {
             else {}
         ),
         **({"edits": {"type": "array"}} if name == "swarm_wiki" else {}),
+        **(
+            {field: {"type": "boolean"} for field in ("peek", "mark_read")}
+            if name == "swarm_inbox"
+            else {}
+        ),
     }
     for name, _parameters, action in _TOOL_PARAMETERS
 }
@@ -412,7 +417,9 @@ class SwarmExtension:
             data = status_data(
                 status,
                 Roster.of(swarm, binding.participant_id),
-                inbox=_inbox_available(binding),
+                inbox=_inbox_available(binding) and context.can_call("swarm_inbox"),
+                board="swarm_board" not in binding.config["tool_access"].get("denied", [])
+                and context.can_call("swarm_board"),
             )
             if status["has_more"]:
                 continuation = {**arguments, "cursor": status["cursor"]}

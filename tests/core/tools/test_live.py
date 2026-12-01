@@ -11,8 +11,12 @@ import pytest
 from core.permissions import PermissionBoundary
 from core.tools import ToolCall, ToolExecutor, ToolRegistry, tool_success
 from core.tools._tool_context import ToolContext
-from core.tools.live import LIVE_TOOL_NAMES, LiveToolHosts, register_live_tools
-from tests.core.tools.tools_test_support import make_execution_config
+from core.tools.live import LIVE_TOOL_NAMES, MAX_LIVE_TEXT_CHARS, LiveToolHosts, register_live_tools
+from tests.core.tools.tools_test_support import (
+    dispatch_as_executor,
+    make_context,
+    make_execution_config,
+)
 
 
 class FakeCall:
@@ -70,19 +74,42 @@ async def test_calls_reach_the_call_their_session_is_bound_to() -> None:
 
     ran = await _run(registry, "overview", "voice-1", {"agent": "Coder"})
     asked = await _run(registry, "vbot_request", "voice-1", {"request": "  Open s1  "})
-    unworded = await _run(registry, "vbot_request", "voice-1", {"request": " "})
+    unworded = await _run(registry, "vbot_request", "voice-1", {})
 
     assert (ran, asked) == (
         tool_success({"content": "ran overview"}),
         tool_success({"content": "answered"}),
     )
     assert unworded["ok"] is True
-    # Arguments reach the call as the Model wrote them; a blank request is no request.
+    # Explicit wording is preserved; native voice delegation can omit it.
     assert call.calls == [
         ("overview", {"agent": "Coder"}),
-        ("vbot_request", "Open s1"),
+        ("vbot_request", "  Open s1  "),
         ("vbot_request", None),
     ]
+
+
+@pytest.mark.asyncio
+async def test_voice_requests_keep_the_explicit_wording_or_refuse_before_handing_on() -> None:
+    registry, hosts = _registry()
+    call = FakeCall()
+    hosts.bind("voice-1", call)
+    context = make_context("vbot_request", session_id="voice-1")
+    for arguments in ({"request": "Read s1"}, '{"request":"Read s1"}', "Read s1", {}):
+        assert (await dispatch_as_executor(registry, context, arguments))["ok"]
+    for invalid in (
+        {"request": ["s1"]},
+        {"request": ""},
+        {"request": " \n\t"},
+        {"target": "s1"},
+        {"request": "Read s1", "target": "s2"},
+        '{"request":',
+        '{"request":"Read s1","request":"Read s2"}',
+        {"request": "a" * MAX_LIVE_TEXT_CHARS + " "},
+    ):
+        result = await dispatch_as_executor(registry, context, invalid)
+        assert result["error"]["code"] == "invalid_arguments"
+    assert call.calls == [("vbot_request", "Read s1")] * 3 + [("vbot_request", None)]
 
 
 @pytest.mark.asyncio

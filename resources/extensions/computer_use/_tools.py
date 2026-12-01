@@ -17,6 +17,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from core.tools._argument_repair import json_argument_decoder, same_json_value
 from core.tools.call_syntax import SpellingAliases, is_placeholder, normalize_call_arguments
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 
@@ -56,8 +57,8 @@ COMPUTER_DESCRIPTION = (
     "it shows the foreground "
     "window unless you choose a whole display with view. Coordinates are [x, y] pixels of "
     "the latest screenshot, counted from its top-left corner: use the position where you "
-    "see the target, and the Tool maps it to the screen. Input actions return a new "
-    "screenshot about half a second later. zoom shows a region in more detail to read small "
+    "see the target, and the Tool maps it to the screen. Input returns a fresh screenshot "
+    "except after left_mouse_down. zoom shows a region in more detail to read small "
     "text or check a detail; it is for looking only, and coordinates always refer to the "
     "screenshot. If you have computer_batch, use it for predictable steps. "
     "If you have computer_apps, use it to bring apps to the front and to release the "
@@ -338,18 +339,15 @@ _FIELD_ALIASES = SpellingAliases(
         ),
         "path": ("points", "waypoints", "drag_path", "stroke"),
         "region": ("rect", "rectangle", "area", "box", "bbox", "bounds", "zoom_region"),
-        "text": (
+        "chord": (
             "key",
             "keys",
             "combo",
             "shortcut",
             "chord",
             "hotkey",
-            "value",
-            "content",
-            "string",
-            "input",
         ),
+        "text": ("value", "content", "string", "input"),
         "scroll_direction": ("direction", "scroll_dir"),
         "scroll_amount": ("amount", "ticks", "scroll_ticks", "wheel_ticks", "notches"),
         "duration": ("seconds", "secs", "duration_s", "duration_seconds"),
@@ -360,7 +358,6 @@ _FIELD_ALIASES = SpellingAliases(
         "element_id": ("element", "elementId", "ref"),
     }
 )
-_KEY_FIELDS = frozenset({"key", "keys", "combo", "shortcut", "chord", "hotkey"})
 _MODIFIER_FIELDS = ("modifiers", "modifier", "held_keys", "hold_keys")
 _COUNT_FIELDS = ("clicks", "click_count", "num_clicks", "n_clicks", "count")
 _MILLISECOND_FIELDS = ("duration_ms", "ms", "milliseconds", "time_ms", "wait_ms")
@@ -431,13 +428,32 @@ def _spelled(value: str) -> str:
     return re.sub(r"[\W_]+", "", value.casefold())
 
 
-def _pop(arguments: dict[str, Any], names: tuple[str, ...]) -> tuple[str, Any] | None:
-    """Remove and return the first field spelled like one of *names*."""
+def _pop(
+    arguments: dict[str, Any], names: tuple[str, ...], read: Callable[[Any], Any] | None = None
+) -> tuple[str, Any] | None:
+    """Read all spellings of a dialect field without choosing between conflicting values."""
     wanted = {_spelled(name) for name in names}
+    first = None
     for key in tuple(arguments):
         if _spelled(key) in wanted:
-            return key, arguments.pop(key)
-    return None
+            raw = arguments.pop(key)
+            value = read(raw) if read is not None else raw
+            if first is not None and not same_json_value(value, first[1]):
+                raise ToolContractError(
+                    f"Nothing was done. {first[0]} and {key} disagree. "
+                    f"Send one value for {names[0]}."
+                )
+            first = (key, value)
+    return first
+
+
+def _read_json(text: str) -> Any:
+    try:
+        return json_argument_decoder(allow_equal_duplicates=True).decode(text)
+    except ToolContractError:
+        raise ToolContractError(
+            "Nothing was done. A JSON field has conflicting values. Send only the intended value."
+        ) from None
 
 
 def _number(value: Any) -> int | None:
@@ -460,11 +476,18 @@ def _numbers(value: Any, count: int) -> list[int] | None:
     """Read *count* pixel numbers from a list, ``"x,y"`` text or an object."""
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = _read_json(value)
+        except ToolContractError:
+            raise
         except ValueError:
             value = [part for part in re.split(r"[\s,;()\[\]]+", value) if part]
     if isinstance(value, dict):
-        fields = {_spelled(str(key)): item for key, item in value.items()}
+        fields: dict[str, Any] = {}
+        for key, item in value.items():
+            name = _spelled(key)
+            if name in fields and _number(fields[name]) != _number(item):
+                return None
+            fields[name] = item
         corners = {
             2: (("x", "y"),),
             4: (
@@ -473,10 +496,10 @@ def _numbers(value: Any, count: int) -> list[int] | None:
                 ("x1", "y1", "x2", "y2"),
             ),
         }[count]
-        names = next((names for names in corners if all(name in fields for name in names)), None)
+        names = next((names for names in corners if fields.keys() == set(names)), None)
         if names is not None:
             value = [fields[name] for name in names]
-        elif count == 4 and all(name in fields for name in ("x", "y", "width", "height")):
+        elif count == 4 and fields.keys() == {"x", "y", "width", "height"}:
             box = [_number(fields[name]) for name in ("x", "y", "width", "height")]
             if any(number is None for number in box):
                 return None
@@ -504,7 +527,9 @@ def _path(value: Any) -> Any:
     """A list of points in any representation ``_point`` reads, such as OpenAI's ``{x, y}``."""
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = _read_json(value)
+        except ToolContractError:
+            raise
         except ValueError:
             return value
     if not isinstance(value, list):
@@ -544,7 +569,9 @@ def _action_name(value: Any) -> str | None:
 def _argument_object(arguments: Any) -> Any:
     if isinstance(arguments, str):
         try:
-            return json.loads(arguments)
+            return _read_json(arguments)
+        except ToolContractError:
+            raise
         except ValueError as error:
             raise ToolContractError("Provide one JSON argument object.") from error
     return arguments
@@ -578,8 +605,9 @@ def _normalized_action(contract: ToolContract, arguments: Any, tool: str) -> Any
     arguments = dict(arguments)
     # Images always come at full detail; a scale from other harnesses changes nothing.
     arguments.pop("scale", None)
-    while _pop(arguments, _SUMMARY_FIELDS) is not None:
-        pass
+    for key in tuple(arguments):
+        if _spelled(key) in _SUMMARY_SPELLINGS:
+            del arguments[key]
     _lift_action_type(arguments, tool)
     raw_action = next(
         (value for key, value in arguments.items() if _spelled(key) == "action"), None
@@ -588,34 +616,45 @@ def _normalized_action(contract: ToolContract, arguments: Any, tool: str) -> Any
     if raw_action == "inspect" and "region" in arguments:
         arguments["action"] = "zoom"
         raw_action = "zoom"
-    if _action_name(raw_action) == "type" and any(
-        _spelled(key) in _KEY_FIELDS for key in arguments
-    ):
-        raise _refuse(
-            tool,
-            'type types text. To press keys, send {"action":"key","text":"enter"} or a chord '
-            'such as {"action":"key","text":"ctrl+s"}.',
-        )
-    modifiers = _pop(arguments, _MODIFIER_FIELDS)
+    modifiers = _pop(arguments, _MODIFIER_FIELDS, _chord_text)
     repaired = normalize_call_arguments(
         contract,
         arguments,
         enum_fields=("action", "scroll_direction"),
         field_aliases=_FIELD_ALIASES,
         field_normalizers=_FIELD_NORMALIZERS,
-        empty_as_omitted=tuple(
-            field
-            for field in _OPTIONAL
-            if not (field == "text" and _action_name(raw_action) == "set_value")
-        ),
+        empty_as_omitted=tuple(field for field in _OPTIONAL if field != "text"),
     )
     if not isinstance(repaired, dict):
         return repaired
     _repair_action(repaired, tool)
     if isinstance(repaired.get("action"), str) and repaired["action"] in ACTIONS:
+        # Only the repaired action tells us whether empty text clears a field and
+        # whether another harness's key field means a chord or contradicts typing.
+        action = repaired["action"]
+        text = repaired.get("text")
+        if action != "set_value" and (
+            text in (None, "")
+            or (isinstance(text, list) and all(item in (None, "") for item in text))
+        ):
+            repaired.pop("text", None)
+        if "chord" in repaired:
+            if action in {"type", "set_value"}:
+                raise _refuse(
+                    tool,
+                    f'{action} takes text. To press keys, send {{"action":"key","text":"enter"}} '
+                    "or a chord "
+                    'such as {"action":"key","text":"ctrl+s"}.',
+                )
+            key = _chord_text(repaired.pop("chord"))
+            if "text" in repaired and not same_json_value(_chord_text(repaired["text"]), key):
+                raise _refuse(
+                    tool, "key and text disagree. Send one intended key or chord in text."
+                )
+            repaired["text"] = key
         _repair_fields(repaired, tool)
         if modifiers is not None:
-            _merge_modifiers(repaired, _chord_text(modifiers[1]), tool)
+            _merge_modifiers(repaired, modifiers[1], tool)
     return repaired
 
 
@@ -640,9 +679,9 @@ def _repair_action(arguments: dict[str, Any], tool: str) -> None:
 
 def _repair_fields(arguments: dict[str, Any], tool: str) -> None:
     """Fields of other harnesses whose meaning is unambiguous for this action."""
-    x, y = _pop(arguments, ("x",)), _pop(arguments, ("y",))
+    x, y = _pop(arguments, ("x",), _number), _pop(arguments, ("y",), _number)
     if x is not None or y is not None:
-        point = [_number(x[1] if x else None), _number(y[1] if y else None)]
+        point = [x[1] if x else None, y[1] if y else None]
         if None in point:
             raise _refuse(tool, 'send the position as "coordinate": [x, y].')
         if arguments.get("coordinate") not in (None, point):
@@ -671,7 +710,7 @@ def _repair_fields(arguments: dict[str, Any], tool: str) -> None:
 
 
 def _repair_button(arguments: dict[str, Any], tool: str) -> None:
-    found = _pop(arguments, ("button", "mouse_button"))
+    found = _pop(arguments, ("button", "mouse_button"), lambda v: _BUTTONS.get(_spelled(str(v)), v))
     if found is None or found[1] is None:
         return
     raw = found[1]
@@ -691,29 +730,38 @@ def _repair_button(arguments: dict[str, Any], tool: str) -> None:
 
 
 def _repair_count(arguments: dict[str, Any], tool: str) -> None:
-    found = _pop(arguments, _COUNT_FIELDS)
+    found = _pop(
+        arguments,
+        _COUNT_FIELDS,
+        lambda v: _COMPUTER_CONTRACT.normalize_arguments({"repeat": v})["repeat"],
+    )
     if found is None:
         return
-    name, value = found
-    count = _number(value)
+    name, count = found
+    if type(count) is not int:
+        raise _refuse(tool, f"{name} must be a whole number of clicks or key presses.")
     action = arguments["action"]
     if action == "key":
         if arguments.get("repeat") not in (None, count):
             raise _refuse(tool, f"{name} and repeat disagree; send only repeat.")
-        arguments["repeat"] = value
+        arguments["repeat"] = count
     elif action == "left_click" and count in _LEFT_CLICK_BY_COUNT:
         arguments["action"] = _LEFT_CLICK_BY_COUNT[count]
     elif count != _CLICK_COUNTS.get(action):
         raise _refuse(
             tool,
-            f"{name}={json.dumps(value)} does not fit {action}. For one, two or three left "
+            f"{name}={count} does not fit {action}. For one, two or three left "
             "clicks use left_click, double_click or triple_click; scroll takes "
             '"scroll_direction" and "scroll_amount".',
         )
 
 
 def _repair_milliseconds(arguments: dict[str, Any], tool: str) -> None:
-    found = _pop(arguments, _MILLISECOND_FIELDS)
+    found = _pop(
+        arguments,
+        _MILLISECOND_FIELDS,
+        lambda v: _COMPUTER_CONTRACT.normalize_arguments({"duration": v})["duration"],
+    )
     if found is None:
         return
     name, value = found
@@ -764,6 +812,16 @@ _COMPUTER_CONTRACT = _contract("computer", COMPUTER_PARAMETERS)
 _ITEM_CONTRACT = _contract("computer_batch", _BATCH_ITEM)
 _BATCH_CONTRACT = _contract("computer_batch", COMPUTER_BATCH_PARAMETERS)
 _APPS_CONTRACT = _contract("computer_apps", COMPUTER_APPS_PARAMETERS)
+_SUMMARY_SPELLINGS = frozenset(map(_spelled, _SUMMARY_FIELDS))
+
+
+def _reference(value: Any) -> Any:
+    if isinstance(value, list | dict):
+        raise ToolContractError(
+            "Nothing was done. Copy the window, screenshot or element id from its result as text."
+        )
+    return value
+
 
 _FIELD_NORMALIZERS: Mapping[str, Callable[[Any], Any]] = {
     "coordinate": _point,
@@ -771,6 +829,7 @@ _FIELD_NORMALIZERS: Mapping[str, Callable[[Any], Any]] = {
     "path": _path,
     "region": _region,
     "display": _display,
+    **dict.fromkeys(("window_id", "screenshot_id", "element_id"), _reference),
 }
 
 
@@ -801,6 +860,7 @@ def normalize_batch(arguments: Any) -> Any:
         _BATCH_CONTRACT,
         arguments,
         field_aliases=SpellingAliases({"actions": ("steps", "commands", "sequence", "batch")}),
+        field_normalizers={"window_id": _reference},
     )
     if not isinstance(repaired, dict) or not isinstance(repaired.get("actions"), list):
         return repaired
@@ -812,6 +872,19 @@ def normalize_batch(arguments: Any) -> Any:
     for number, item in enumerate(repaired["actions"], start=1):
         try:
             action = _normalized_action(_ITEM_CONTRACT, item, "computer_batch")
+            if isinstance(action, dict):
+                if "computer_id" in action:
+                    if action["computer_id"] != repaired.get("computer_id"):
+                        raise _refuse(
+                            "computer_batch",
+                            "Choose one computer_id for the whole batch, beside actions.",
+                        )
+                    del action["computer_id"]
+                # Each step has the same unknown-field rules as a standalone call.
+                # Keep harmless labels for parse_action's note about their lack of effect.
+                if action.keys() - _BATCH_ITEM["properties"].keys():
+                    checked, _ = _ITEM_CONTRACT.drop_inert_fields(action)
+                    _ITEM_CONTRACT.validate_arguments(checked)
             if window is not None and (
                 not isinstance(action, dict)
                 or not isinstance(action.get("action"), str)
@@ -860,6 +933,7 @@ def normalize_apps(arguments: Any) -> Any:
                 "window_id": ("window", "windowId"),
             }
         ),
+        field_normalizers={"window_id": _reference},
         empty_as_omitted=("apps", "app", "reason", "query", "window_id"),
     )
     if not isinstance(repaired, dict):
@@ -872,14 +946,33 @@ def normalize_apps(arguments: Any) -> Any:
         raise _refuse(
             "computer_apps", 'window_id selects one window with action="open". Nothing was done.'
         )
-    if action == "request" and "app" in repaired and "apps" not in repaired:
-        repaired["apps"] = [repaired.pop("app")]
-    elif action == "open" and "app" not in repaired:
-        apps = repaired.get("apps")
-        if isinstance(apps, list) and len(apps) == 1:
-            repaired["app"] = repaired.pop("apps")[0]
-    elif action == "list" and "app" in repaired and "query" not in repaired:
-        repaired["query"] = repaired.pop("app")
+    if action in {"request", "open"}:
+        app, apps = repaired.get("app"), repaired.get("apps")
+        if isinstance(apps, list) and apps and all(isinstance(name, str) for name in apps):
+            app_names = {name.strip().casefold() for name in apps}
+            if action == "open" and len(app_names) != 1:
+                raise _refuse("computer_apps", "open selects one app. Send its name in app.")
+            if isinstance(app, str) and app_names != {app.strip().casefold()}:
+                raise _refuse(
+                    "computer_apps",
+                    "app and apps name different targets. Send only the intended app names.",
+                )
+            if action == "open":
+                repaired["app"] = repaired.pop("apps")[0]
+            else:
+                repaired.pop("app", None)
+        elif action == "request" and "app" in repaired and "apps" not in repaired:
+            repaired["apps"] = [repaired.pop("app")]
+    elif action in {"list", "windows"} and "app" in repaired:
+        app = repaired.pop("app")
+        if "query" in repaired and repaired["query"] != app:
+            raise _refuse("computer_apps", "app and query give different filters. Send one query.")
+        repaired["query"] = app
+    elif action == "release" and repaired.keys() & {"app", "apps", "query"}:
+        raise _refuse(
+            "computer_apps",
+            "release hands back the whole desktop. Omit app, apps and query to release it.",
+        )
     return repaired
 
 

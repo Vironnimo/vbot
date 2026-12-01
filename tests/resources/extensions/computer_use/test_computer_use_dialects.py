@@ -18,6 +18,16 @@ CLICK: tuple = ("click", 200, 150, "left", 1, [])
     ("tool", "arguments", "inputs"),
     [
         ("computer", {"action": "click", "coordinate": "200, 150"}, [CLICK]),
+        (
+            "computer",
+            {
+                "action": "click",
+                "coordinate": {"X": 200, "x": "200", "y": 150},
+                "clicks": 1,
+                "count": "1",
+            },
+            [CLICK],
+        ),
         ("computer", {"action": "Left-Click", "coordinate": {"x": 200.4, "y": 149.6}}, [CLICK]),
         (
             "computer",
@@ -108,7 +118,21 @@ async def test_unambiguous_dialects_run_as_the_canonical_call(
     [
         ("computer", {"type": "scroll", "x": 200, "y": 150, "scroll_y": 300}, '"scroll_direction"'),
         ("computer", {"action": "type", "key": "enter"}, '{"action":"key","text":"enter"}'),
+        (
+            "computer",
+            {"request": {"action": "type", "key": "enter"}},
+            '{"action":"key","text":"enter"}',
+        ),
         ("computer", {"action": "click", "coordinate": POINT, "button": "back"}, "alt+left"),
+        ("computer", {"action": "click", "coordinate": POINT, "clicks": 1.6}, "whole number"),
+        ("computer", {"action": "click", "coordinate": POINT, "clicks": 1, "count": 3}, "disagree"),
+        (
+            "computer",
+            {"action": "click", "coordinate": {"x": 20, "X": 200, "y": 150}},
+            "coordinate",
+        ),
+        ("computer", '{"action":"screenshot","action":"type","text":"example"}', "conflicting"),
+        ("computer", {"action": "type", "text": "example", "window_id": []}, "id from its result"),
         (
             "computer",
             {"action": "double_click", "coordinate": POINT, "button": "right"},
@@ -140,6 +164,27 @@ async def test_unambiguous_dialects_run_as_the_canonical_call(
             {"action": "request", "applications": "Notepad", "apps": ["Paint"]},
             "Conflicting",
         ),
+        (
+            "computer_apps",
+            {"action": "request", "app": "Paint", "apps": ["Notepad"]},
+            "different targets",
+        ),
+        (
+            "computer_apps",
+            {"action": "request", "app": "Paint", "apps": ["Paint", "Notepad"]},
+            "different targets",
+        ),
+        (
+            "computer_apps",
+            {"action": "open", "app": "Paint", "apps": ["Notepad"]},
+            "different targets",
+        ),
+        (
+            "computer_apps",
+            {"action": "open", "window_id": [], "app": "Paint"},
+            "id from its result",
+        ),
+        ("computer_apps", {"action": "release", "app": "Paint"}, "whole desktop"),
     ],
 )
 async def test_ambiguous_dialects_are_refused_with_the_corrected_call(
@@ -150,6 +195,7 @@ async def test_ambiguous_dialects_are_refused_with_the_corrected_call(
     assert result["error"]["code"] == "invalid_arguments"
     assert message in result["error"]["message"]
     assert computer.target.inputs == []
+    assert computer.target.opened == []
 
 
 @pytest.mark.parametrize(
@@ -157,6 +203,7 @@ async def test_ambiguous_dialects_are_refused_with_the_corrected_call(
     [
         ({"action": "launch", "name": "Notepad"}, ["Notepad"]),
         ({"action": "open", "apps": ["notepad"]}, ["Notepad"]),
+        ({"action": "open", "app": "Notepad", "apps": ["notepad"]}, ["Notepad"]),
     ],
 )
 async def test_apps_calls_accept_common_spellings(

@@ -128,8 +128,11 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
         assert invalid["error"]["message"].startswith(f"{ssh.shell_name} was not run:")
 
     command = ["printf", "%s", "remote result!"]
-    result = await shell.call({"command": command, "workdir": "subdir", "run_in_background": True})
+    result = await shell.call(
+        {"command": command, "workdir": "subdir", "run_in_background": True}, tools=()
+    )
     assert result["ok"], result
+    assert "background_tasks" not in result["data"]["next"]
     assert shell.launcher.argv == [
         target.shell_argv("printf %s 'remote result!'", cwd="/srv/remote/subdir")
     ]
@@ -143,6 +146,12 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     report = shell.manager.report(result["data"]["command_id"])
     assert report.ssh_host == "devbox"
     assert report.log_path and model_path(report.log_path) not in str(result)
+    delivery = format_command_delivery(report, permissions=context.permissions)
+    assert "background_tasks" not in delivery and model_path(report.log_path) not in delivery
+    with_paging = format_command_delivery(
+        report, names={BACKGROUND_TASKS_TOOL_NAME}.__contains__, permissions=context.permissions
+    )
+    assert BACKGROUND_TASKS_TOOL_NAME in with_paging
     register_background_tasks_tool(shell.registry, shell.manager)
     args = {"action": "status", "id": report.command_id, "offset": 1, "limit": 1}
     background = dataclasses.replace(context, tool_name=BACKGROUND_TASKS_TOOL_NAME)
@@ -1586,7 +1595,8 @@ _INPUT_REDIRECTION_ERROR = "ParserError: The '<' operator is reserved for future
             'python -c "pattern = r\\"(?s)<[^>]*>\\""',
             _INPUT_REDIRECTION_ERROR,
             1,
-            "`@'...'@ | python -`",
+            "`@'` on its own line, the code on the following lines, then `'@ | python -` "
+            "at the start of the final line",
             "info",
         ),
         # A real redirection in another statement keeps its own diagnosis.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -62,8 +63,9 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
     # an empty second source is a placeholder.
     arguments = {
         "name": "  Text\n spacing ",
+        "title": "Text spacing",
         "html": "<input type=range name=gap>",
-        "file_path": "",
+        "file_path": " \t",
     }
 
     result = await dispatch_as_executor(registry, context, arguments)
@@ -111,12 +113,29 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
         ({"title": "T", "path": "source.html", "widget_code": "x"}, "not both"),
         ({"title": " ", "widget_code": "<p>x</p>"}, "title is empty"),
         ({"title": "T", "widget_code": "  \n"}, "widget_code is empty"),
+        ({"title": "T", "widget_code": "<p>\ud800</p>"}, "Unicode"),
+        ({"title": "\ud800", "widget_code": "<p>ok</p>"}, "Unicode"),
+        (
+            {"title": "T", "html": "<p>A</p>", "arguments": json.dumps(json.dumps({"html": "B"}))},
+            "one argument object",
+        ),
+        ({"title": "T", "html": "<p>A</p>", "request": '{"html":"B",}'}, "one argument object"),
         (
             {"title": "T", "widget_code": "x" * (MAX_WIDGET_CODE_BYTES + 1)},
             "has 1025 KiB; the limit is 1024 KiB",
         ),
     ],
-    ids=["missing-source", "ambiguous-source", "empty-title", "empty-code", "oversized-code"],
+    ids=[
+        "missing-source",
+        "ambiguous-source",
+        "empty-title",
+        "empty-code",
+        "invalid-code-text",
+        "invalid-title-text",
+        "unreadable-wrapper",
+        "malformed-json-wrapper",
+        "oversized-code",
+    ],
 )
 async def test_an_unusable_widget_is_refused_before_anything_is_kept(
     tmp_path: Path, arguments: dict[str, Any], named: str
@@ -152,7 +171,8 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
 ) -> None:
     code = (
         f'<{wrapper}><template><section data-variant="Unused"></section></template>'
-        '<section data-variant="Timeline"><button data-variant="primary">Open</button></section>'
+        '<section data-variant="Timeline" data-variant="Ignored">'
+        '<button data-variant="primary">Open</button></section>'
         '<section data-variant="Cards"><button data-variant="primary">Open</button></section>'
         f"</{wrapper}>"
     )
@@ -162,7 +182,7 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
     payloads = _Payloads()
     context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=payloads)
     result = await dispatch_as_executor(
-        _registry(), context, {"title": "Agenda", "file_path": str(source)}
+        _registry(), context, {"title": "Agenda", "file_path": str(source), "widget_code": " \n"}
     )
     source.write_text("revised", encoding="utf-8")
     assert result["ok"], result

@@ -64,28 +64,55 @@ class NativeFactoryManagement:
                 actor = await self.service.native.actor(context)
                 args = dict(arguments)
                 args.pop("action", None)
-                if (resource == "member" and action == "create") or (
-                    resource == "topic" and action == "post"
-                ):
+                if resource == "factory":
+                    if args.get("id") and args["id"] != actor["factory"]["id"]:
+                        raise FactoryError(
+                            "outside_factory", "This Tool addresses only your Factory."
+                        )
+                    if (
+                        action == "update"
+                        and args.keys() <= {"id", "name", "expected_revision"}
+                        and not args.get("name")
+                    ):
+                        raise FactoryError("missing_field", "Supply the new Factory name.")
+                if resource == "member" and action == "create" and args.get("agent_id"):
+                    raise FactoryError(
+                        "invalid_arguments",
+                        "create allocates a new Agent id. "
+                        "Use add with agent_id to link an existing Agent.",
+                    )
+                if resource == "member" and operation in OPERATION_SCHEMAS:
+                    fields = OPERATION_SCHEMAS[operation]["properties"]
+                    # Profile and capacity options have their own operator guidance below.
+                    unused = {
+                        key
+                        for key in args.keys()
+                        - fields.keys()
+                        - {"model", "thinking_effort", "capacity"}
+                        if args[key] not in (None, "")
+                    }
+                    if unused:
+                        raise FactoryError(
+                            "invalid_arguments",
+                            f"{action} cannot apply {', '.join(sorted(unused))}. "
+                            "Use list to find the member id, then send the intended action.",
+                        )
+                if resource == "member" and action == "create":
                     receipt = hashlib.sha256(
                         f"{context.run_id}:{context.tool_call_id}".encode()
                     ).hexdigest()
-                    args["request_id" if resource == "member" else "source_receipt"] = receipt
+                    args["request_id"] = receipt
                 args["factory_id"] = actor["factory"]["id"]
                 if resource == "factory":
                     args["id"] = actor["factory"]["id"]
                 if action not in _READ_ACTIONS and args.get("id"):
                     getter = getattr(self.store, f"get_{resource}")
                     current = await getter(text(args, "id"))
-                    args["expected_revision"] = current["revision"]
+                    args.setdefault("expected_revision", current["revision"])
                 result = await settle_before_cancelling(self._operation(operation, args, actor))
             return tool_success({"text": self._tool_result(resource, action, result), **result})
         except FactoryError as error:
-            return tool_failure(
-                error.code,
-                f"Nothing was changed. {error} "
-                f"Read the current {resource} and choose an action within your assignment.",
-            )
+            return tool_failure(error.code, str(error))
 
     @staticmethod
     def _tool_result(resource: str, action: str, result: Json) -> str:
@@ -142,7 +169,9 @@ class NativeFactoryManagement:
 
         if "capacity" in args:
             raise FactoryError(
-                "invalid_field", "Set Max concurrent runs in the Extension settings."
+                "invalid_field",
+                "Members have no individual capacity setting. The user can set "
+                "the shared Max concurrent runs in the Factory Extension settings.",
             )
         args = dict(args)
         for key in ("limit", "expected_revision", "priority"):
@@ -288,10 +317,7 @@ class NativeFactoryManagement:
             if not leader:
                 raise FactoryError(
                     "leader_required",
-                    (
-                        "The Leader manages Factory settings and members. Propose the change in a"
-                        " topic."
-                    ),
+                    ("The Factory Leader manages Factory settings and members."),
                 )
             if resource == "factory" and (
                 action != "update"
@@ -311,7 +337,7 @@ class NativeFactoryManagement:
                     "operator_boundary",
                     (
                         "The user sets Factory lifecycle, remit, limits and configuration "
-                        "boundaries. Propose that change in a topic."
+                        "boundaries. Ask the user to change these Factory settings."
                     ),
                 )
         if resource == "task":
@@ -526,6 +552,8 @@ class NativeFactoryManagement:
                 "invalid_field",
                 "clear_fields supports allowed_skills, allowed_tools and denied_tools.",
             )
+        if set(clear_fields) & (args.keys() | args.get("config", {}).keys()):
+            raise FactoryError("invalid_field", "Choose whether to set or clear each access limit.")
         effective_previous = {
             **previous,
             "config": {

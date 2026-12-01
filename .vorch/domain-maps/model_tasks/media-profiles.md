@@ -41,6 +41,8 @@ The Model DB publishes raw parameter facts per Model (`capabilities.task_options
 - `validated_options()` accepts `6s` and `9x16`, sends `duration` as an integer and `generate_audio` as a boolean, and raises `VideoOptionError` (`invalid_arguments`) with the image wording ("video model").
 - A requested `aspect_ratio` or `resolution` drops the Settings `size`, which would otherwise override it on the wire; the half the call leaves out is taken from that size when the Model offers it (`1280x720` -> `16:9`, `720p`; a short edge of 2160 or more -> `4K`), so an omitted choice keeps its configured value (`_shape_options`). `size` and `seed` are Settings-only.
 - The Tool shows `duration` as an integer enum, or as `minimum`/`maximum` when the seconds are contiguous; `aspect_ratio` and `resolution` as string enums.
+- Gemini Omni's last-frame profile requires a first frame and caps clips with both frames at ten seconds. The Tool shows this constraint and the Task checks the merged duration before loading frames or submitting the request.
+- Image and video Tool calls canonicalize equivalent case and ratio separators against the offered profile before its enum validation.
 
 ## Target filters
 

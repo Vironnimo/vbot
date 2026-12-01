@@ -17,7 +17,12 @@ from ._listing import states
 _RETRY_MAX_RETRIES = 2
 _REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=15.0)
 _UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-_REFUSED_STATUSES = frozenset({429, 503})
+_REFUSED_STATUSES = frozenset({429})
+_RESPONSE_REQUIRED = (
+    "Service call requires responses but caller did not ask for responses. "
+    "Add ?return_response to query parameters."
+)
+_RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_response from request."
 
 
 @dataclass(frozen=True)
@@ -85,7 +90,7 @@ class HomeAssistantClient:
 
         A GET repeats on transport errors and transient statuses. A POST service
         call repeats only when Home Assistant cannot have run it: the connection
-        was never made, or the status refuses the call (429, 503). The token is
+        was never made, or the status refuses the call (429). The token is
         never logged.
 
         Returns:
@@ -152,7 +157,7 @@ class HomeAssistantClient:
     async def all_states(self) -> list[dict[str, Any]]:
         """Return every entity state for candidate lists; empty when the read fails."""
         payload, failure = await self.request("GET", "/api/states")
-        return [] if failure is not None else states(payload)
+        return [] if failure is not None else states(payload) or []
 
     async def post_service(
         self,
@@ -164,11 +169,19 @@ class HomeAssistantClient:
         payload, failure = await self.request(
             "POST", path + ("?return_response" if requested else ""), json_body=body
         )
-        if failure is None or failure.status != 400 or "return_response" not in failure.detail:
-            return payload, failure, None
-        if requested:
-            return None, failure, "unsupported"
-        # Home Assistant refuses a data-only service before running it unless the
-        # call asks for its data, so asking now runs the call exactly once.
-        payload, failure = await self.request("POST", path + "?return_response", json_body=body)
+        if failure is not None and failure.status == 400:
+            if requested and failure.detail == _RESPONSE_UNSUPPORTED:
+                return None, failure, "unsupported"
+            if not requested and failure.detail == _RESPONSE_REQUIRED:
+                # The first request was refused before the service ran.
+                requested = True
+                payload, failure = await self.request(
+                    "POST", path + "?return_response", json_body=body
+                )
+        if (
+            requested
+            and failure is None
+            and not (isinstance(payload, dict) and "service_response" in payload)
+        ):
+            return payload, None, "missing"
         return payload, failure, None

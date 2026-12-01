@@ -382,8 +382,10 @@ class ChatSessionManager:
         """
         return self._lifecycle.get_or_create(address)
 
-    def get_metadata(self, address: SessionAddress) -> JsonObject:
-        return self._store.metadata(address)
+    def get_metadata(
+        self, address: SessionAddress, *, expected_generation_id: str | None = None
+    ) -> JsonObject:
+        return self._store.metadata(address, expected_generation_id=expected_generation_id)
 
     def ensure_metadata(
         self,

@@ -126,8 +126,9 @@ GENERATE_VIDEO_PARAMETERS: JsonObject = {
         "output_dir": {
             "type": "string",
             "description": (
-                "Folder for the generated video, created if missing; relative paths start at "
-                "the working directory. Omit to use the default video-gen folder."
+                "Destination folder, created if missing. Relative paths start at the working "
+                "directory. Omit for video-gen in your Workspace, or in the working directory "
+                "for a Project Agent."
             ),
         },
     },
@@ -185,8 +186,8 @@ _MUSIC_CONTRACT = compile_tool_contract(
 )
 
 
-def _normalize_video_arguments(arguments: Any) -> Any:
-    return normalize_generate_video_arguments(_VIDEO_CONTRACT, arguments)
+def _normalize_video_arguments(context: ToolContext, arguments: Any) -> Any:
+    return normalize_generate_video_arguments(_VIDEO_CONTRACT, arguments, context.input_contract)
 
 
 def _normalize_music_arguments(arguments: Any) -> Any:
@@ -266,6 +267,11 @@ def generate_video_parameters(profile: VideoProfile) -> JsonObject:
     for frame in ("first_frame", "last_frame"):
         if frame not in profile.frame_images:
             properties.pop(frame)
+    if profile.paired_frame_max_seconds is not None and "last_frame" in properties:
+        properties["last_frame"]["description"] += (
+            " Requires first_frame and a duration of at most "
+            f"{profile.paired_frame_max_seconds} seconds."
+        )
     return parameters
 
 
@@ -276,7 +282,10 @@ def _video_profile_resolver(video_service: Any):
             f"{name}={','.join(values)}" for name, values in sorted(profile.call_choices.items())
         )
         return ToolDefinitionProfile(
-            key=f"frames={','.join(profile.frame_images)};audio={profile.generate_audio};{choices}",
+            key=(
+                f"frames={','.join(profile.frame_images)};pair={profile.paired_frame_max_seconds};"
+                f"audio={profile.generate_audio};{choices}"
+            ),
             description=GENERATE_VIDEO_DESCRIPTION,
             parameters=generate_video_parameters(profile),
         )
@@ -366,6 +375,8 @@ def make_generate_video_handler(video_service: Any):
                     group_id=context.execution_owner.group_id if context.execution_owner else None,
                 ),
             )
+        except ImageInputError as exc:
+            return tool_failure(exc.code, f"Nothing was generated. {exc}", retryable=False)
         except VideoError as exc:
             return _media_failure(exc, "video-generation", "Video generation", "video")
         except (OutputDirectoryError, OutputWriteError) as exc:
@@ -549,7 +560,7 @@ def register_generate_video_tool(registry: ToolRegistry, video_service: Any) -> 
         constraints=("local_working_directory",),
         family="media",
         open_input_schema=True,
-        argument_normalizer=_normalize_video_arguments,
+        contextual_argument_normalizer=_normalize_video_arguments,
         preflight=_preflight_video,
         result_schema={
             "type": "object",

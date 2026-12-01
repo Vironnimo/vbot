@@ -55,7 +55,8 @@ from tests.core.tools.tools_test_support import dispatch_as_executor
 
 _TEXT_ONLY_REFUSAL = (
     "Nothing was generated. The configured image model does not accept source_images. "
-    "Repeat the call without source_images."
+    "If the reference is required, ask the user to choose a model that accepts it. "
+    "Omit source_images only if the request can be fulfilled without it."
 )
 
 
@@ -288,6 +289,18 @@ async def test_provider_batch_preserves_files_failures_and_each_images_metadata(
             {"source_images": {"path": "photo.png"}}, {}, ("photo.png",), id="one-path-object"
         ),
         pytest.param({"input_image": "photo.png"}, {}, ("photo.png",), id="other-spelling"),
+        pytest.param(
+            {"source_images": '[{"path":"photo.png","path":"photo.png"}]'},
+            {},
+            ("photo.png",),
+            id="same-repeated-reference",
+        ),
+        pytest.param(
+            {"aspect_ratio": "16x9", "resolution": "4k", "background": "Transparent"},
+            {"aspect_ratio": "16:9", "resolution": "4K", "background": "transparent"},
+            (),
+            id="profile-choice-spellings",
+        ),
     ],
 )
 async def test_the_call_reaches_the_image_model(
@@ -303,7 +316,11 @@ async def test_the_call_reaches_the_image_model(
         for name, value in arguments.items()
     }
 
-    result = await generate(tmp_path, {"prompt": "make it rainy", **arguments}, service)
+    registry = image_registry(service)
+    [contract] = registry.contracts_for_provider_definitions([_definition(registry)]).values()
+    result = await generate(
+        tmp_path, {"prompt": "make it rainy", **arguments}, service, input_contract=contract
+    )
 
     assert result["ok"] is True
     assert service.generated == {
@@ -355,6 +372,14 @@ async def test_the_call_reaches_the_image_model(
                 "an object."
             ),
             id="two-paths-in-one-object",
+        ),
+        pytest.param(
+            {"prompt": "a", "source_images": '[{"path":"first.png","path":"photo.png"}]'},
+            contract_refusal(
+                "Nothing was run. Conflicting values for path: path (first occurrence) "
+                'is "first.png" and path (again) is "photo.png". Send only the intended one.'
+            ),
+            id="conflicting-repeated-reference",
         ),
         pytest.param(
             {"prompt": "a", "source_images": ["photo.jpg"]},
@@ -436,11 +461,8 @@ async def test_a_text_only_model_refuses_source_images(tmp_path: Path) -> None:
     )
     unoffered = await dispatch_as_executor(registry, context, arguments)
 
-    assert offered["error"] == contract_refusal(
-        "generate_image was not run:\n"
-        '- "source_images" is not a parameter.\n'
-        "generate_image parameters: prompt (required), output_dir."
-    )
+    assert offered["error"]["code"] == "invalid_arguments"
+    assert "reference is required" in offered["error"]["message"]
     assert unoffered["error"] == failure("invalid_arguments", _TEXT_ONLY_REFUSAL)
     assert service.output_dirs == []
 

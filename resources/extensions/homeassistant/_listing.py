@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from ._arguments import call_text
+from ._arguments import ENTITY_ID_RE, call_text
 
 # Lines per listing before it narrows to an overview or a first page.
 LINE_LIMIT = 100
@@ -73,16 +73,22 @@ def _value_text(value: Any) -> str:
     return value if isinstance(value, str) else call_text(value)
 
 
-def states(payload: Any) -> list[dict[str, Any]]:
-    """Return the well-formed state objects of a ``/api/states`` payload, sorted by id."""
-    if not isinstance(payload, list):
-        return []
-    entries = [
-        entry
-        for entry in payload
-        if isinstance(entry, dict) and isinstance(entry.get("entity_id"), str)
-    ]
-    return sorted(entries, key=lambda entry: entry["entity_id"])
+def valid_state(entry: Any, entity_id: str | None = None) -> bool:
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("entity_id"), str)
+        and ENTITY_ID_RE.fullmatch(entry["entity_id"]) is not None
+        and (entity_id is None or entry["entity_id"] == entity_id)
+        and isinstance(entry.get("state"), str)
+        and isinstance(entry.get("attributes", {}), dict)
+    )
+
+
+def states(payload: Any) -> list[dict[str, Any]] | None:
+    """Return the sorted state list. An invalid response cannot establish an empty list."""
+    if not isinstance(payload, list) or not all(valid_state(entry) for entry in payload):
+        return None
+    return sorted(payload, key=lambda entry: entry["entity_id"])
 
 
 def matches_area(entry: dict[str, Any], area: str) -> bool:
@@ -188,13 +194,16 @@ def _field_hint(field: dict[str, Any]) -> str:
     if kind == "number" and "min" in config and "max" in config:
         unit = config.get("unit_of_measurement")
         return f"{config['min']}-{config['max']}" + (f" {unit}" if unit else "")
-    if kind == "select":
-        options = [
-            option.get("value") if isinstance(option, dict) else option
-            for option in config.get("options") or []
-        ]
-        if 0 < len(options) <= _SELECT_OPTION_LIMIT:
-            return "|".join(str(option) for option in options)
+    choices = config.get("options")
+    if kind == "select" and isinstance(choices, list) and 0 < len(choices) <= _SELECT_OPTION_LIMIT:
+        options: list[str] = []
+        for choice in choices:
+            value = choice.get("value") if isinstance(choice, dict) else choice
+            if not isinstance(value, str):
+                break
+            options.append(value)
+        else:
+            return "|".join(options)
     if kind == "boolean":
         return "true|false"
     example = field.get("example")

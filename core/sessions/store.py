@@ -569,12 +569,19 @@ class SessionStore:
 
     # -- Metadata facade ---------------------------------------------------------
 
-    def metadata(self, address: SessionAddress) -> JsonObject:
-        return self._read(
-            lambda connection: _store_values._session_metadata_from_state(
-                _store_values._live_metadata_row(connection, address)
-            )
-        )
+    def metadata(
+        self, address: SessionAddress, *, expected_generation_id: str | None = None
+    ) -> JsonObject:
+        def read(connection: sqlite3.Connection) -> JsonObject:
+            state = _store_values._live_metadata_row(connection, address)
+            if (
+                expected_generation_id is not None
+                and state["generation_id"] != expected_generation_id
+            ):
+                raise SessionNotFoundError(f"session generation changed: {address.session_id}")
+            return _store_values._session_metadata_from_state(state)
+
+        return self._read(read)
 
     def working_project(self, address: SessionAddress) -> SessionWorkingProject:
         """Read the Working Project and whether its original incarnation was archived."""

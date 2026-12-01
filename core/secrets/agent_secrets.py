@@ -98,6 +98,7 @@ __all__ = [
     "SecretField",
     "SecretKind",
     "SecretMasker",
+    "SecretNameInUseError",
     "SecretRecordError",
     "SecretUse",
     "SecretUseError",
@@ -140,6 +141,10 @@ DEFAULT_PASSWORD_SYMBOLS: Final = "!#$%&()*+,-./:;<=>?@[]^_{|}~"
 _MIN_PASSWORD = 8
 _RECENT_USES = 20
 _MAX_PASSWORD = 128
+
+
+class SecretNameInUseError(SecretRecordError):
+    """The calling Session already has a Secret under the requested name."""
 
 
 class SecretUseError(Exception):
@@ -540,6 +545,8 @@ class AgentSecrets:
         source: SourceBinding | None = None,
         source_fields: Mapping[str, str] | None = None,
         passed_only: bool = False,
+        require_unused_name: bool = False,
+        expected_session_generation_id: str | None = None,
     ) -> AgentSecret:
         """Store a new Secret (blocking); :class:`SecretRecordError` when invalid."""
         secret_name = normalize_secret_name(name)
@@ -577,23 +584,39 @@ class AgentSecrets:
             created_by=actor,
         )
         with self._lock:
+            addresses = (
+                tuple(session_address(agent, session_id) for agent in secret.agents)
+                if session_id
+                else ()
+            )
             generations: tuple[str, ...] = ()
-            if session_id:
-                addresses = tuple(session_address(agent, session_id) for agent in secret.agents)
+            if addresses:
                 self._check_session_bindings(addresses)
                 generations = self._require_generations(addresses)
-                if generations:
-                    bindings = dict(zip(secret.agents, generations, strict=True))
-                    secret = replace(
-                        secret,
-                        session_generations=tuple(sorted(bindings.items()))
-                        if secret.session_id
-                        else (),
-                        session_grants=tuple(
-                            replace(grant, generation_ids=(bindings[grant.agent],))
-                            for grant in secret.session_grants
-                        ),
-                    )
+            if expected_session_generation_id is not None and generations != (
+                expected_session_generation_id,
+            ):
+                raise SecretRecordError(
+                    "This call cannot verify its original Session. Generate the password "
+                    "from the intended active Session."
+                )
+            if require_unused_name and any(
+                self.lookup(address, secret.name, passed_only=passed_only) is not None
+                for address in addresses
+            ):
+                raise SecretNameInUseError("That Secret already exists. Choose another name.")
+            if generations:
+                bindings = dict(zip(secret.agents, generations, strict=True))
+                secret = replace(
+                    secret,
+                    session_generations=tuple(sorted(bindings.items()))
+                    if secret.session_id
+                    else (),
+                    session_grants=tuple(
+                        replace(grant, generation_ids=(bindings[grant.agent],))
+                        for grant in secret.session_grants
+                    ),
+                )
             self._check_name_free(secret, passed_only=passed_only)
             superseded = []
             if passed_only and secret.session_id is not None:

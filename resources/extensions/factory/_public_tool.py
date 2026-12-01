@@ -70,8 +70,8 @@ PUBLIC_PARAMETERS: Json = {
         "factory_id": {
             "type": "string",
             "description": (
-                "Factory id from list_factories or create_factory. Identifies the Factory on "
-                "read, member, job, update, and archive actions when project_id is omitted."
+                "Factory id from list_factories or create_factory. With list_factories, show "
+                "only that Factory. Omit when selecting by project_id, member_id or job_id."
             ),
         },
         "project_id": {
@@ -84,8 +84,9 @@ PUBLIC_PARAMETERS: Json = {
         "member_id": {
             "type": "string",
             "description": (
-                "Required for update_member and retire_member. For trigger_job: member id, "
-                "role, or name to run this execution instead of the job default."
+                "Member id from list_members. Required for update_member and retire_member, "
+                "optional for list_members. For trigger_job, use an id, role, or name to run "
+                "this execution instead of the Job default."
             ),
         },
         "job_id": {
@@ -99,8 +100,8 @@ PUBLIC_PARAMETERS: Json = {
             "type": "string",
             "description": (
                 "Required for create_member and create_job. Optional display name for "
-                "create_factory or update_factory; can identify a job for get_job, delete_job, "
-                "or trigger_job when job_id is omitted."
+                "create_factory or update_factory. An exact Job name can select a Job for "
+                "get_job, delete_job, trigger_job, or list_runs within a Factory."
             ),
         },
         "role": {
@@ -139,14 +140,14 @@ PUBLIC_PARAMETERS: Json = {
             "items": TRIGGER_SCHEMA,
             "description": (
                 "For create_job or update_job: schedule (cron expression) or webhook triggers. "
-                "Omit for no triggers."
+                "On update, [] removes all triggers."
             ),
         },
         "enabled": {
             "type": "boolean",
             "description": (
-                "For create_job or update_job: whether the job and its triggers are active. "
-                "Omit for true on create_job."
+                "Enable automatic triggers (default on create). A manual trigger can still run "
+                "a disabled Job."
             ),
         },
         "input_note": {
@@ -227,20 +228,21 @@ class FactoryPublicTool:
         if action not in _READ_ACTIONS:
             host = getattr(self.service, "host", None)
             input_authority = getattr(host, "input_authority", None) if host is not None else None
-            if input_authority is not None:
-                authority = await input_authority(context)
-                if authority not in {"user", "authorized_task"}:
-                    return tool_failure(
-                        "forbidden",
-                        "Mutating Factory actions require user or authorized task authority.",
-                    )
+            if input_authority is None or await input_authority(context) not in {
+                "user",
+                "authorized_task",
+            }:
+                return tool_failure(
+                    "forbidden",
+                    "Mutating Factory actions require user or authorized task authority.",
+                )
 
         try:
             return await self._dispatch(context, action, arguments)
         except ToolContractError as error:
             return tool_failure("invalid_arguments", f"Nothing was changed. {error}")
         except FactoryError as error:
-            return tool_failure(error.code, f"Nothing was changed. {error}")
+            return tool_failure(error.code, str(error))
 
     async def _dispatch(self, context: ToolContext, action: str, arguments: Json) -> Json:
         if action in _FACTORY_ACTIONS:
@@ -266,7 +268,14 @@ class FactoryPublicTool:
                 )
             ) is not None:
                 op_args["limit"] = limit
-            result = await management.operation("factory.list", op_args)
+            if arguments.get("factory_id"):
+                selected = await self._resolve_factory(arguments)
+                result: Json = {
+                    "factories": [selected] if selected["id"] > op_args.get("after", "") else [],
+                    "next_after": "",
+                }
+            else:
+                result = await management.operation("factory.list", op_args)
             factories = result["factories"]
             return tool_success(
                 {
@@ -290,6 +299,12 @@ class FactoryPublicTool:
             )
 
         if action == "create_factory":
+            if arguments.get("factory_id"):
+                raise FactoryError(
+                    "invalid_arguments",
+                    "create_factory assigns its own factory_id. "
+                    "Use update_factory to change an existing Factory.",
+                )
             project_id = required_string(arguments.get("project_id"), field_name="project_id")
             op_args = {"project_id": project_id}
             name = optional_string(arguments.get("name"), field_name="name")
@@ -359,8 +374,16 @@ class FactoryPublicTool:
         management = self.service.native_management
 
         if action == "list_members":
-            factory = await self._resolve_factory(arguments)
-            op_args: Json = {"factory_id": factory["id"]}
+            member_id = optional_string(arguments.get("member_id"), field_name="member_id")
+            selected = (
+                await self._resolve_member_record(member_id, arguments) if member_id else None
+            )
+            factory_id = (
+                selected["factory_id"]
+                if selected
+                else (await self._resolve_factory(arguments))["id"]
+            )
+            op_args: Json = {"factory_id": factory_id}
             if after := optional_string(arguments.get("after"), field_name="after"):
                 op_args["after"] = after
             if (
@@ -369,18 +392,31 @@ class FactoryPublicTool:
                 )
             ) is not None:
                 op_args["limit"] = limit
-            result = await management.operation("member.list", op_args)
+            if selected:
+                page = [selected] if selected["id"] > op_args.get("after", "") else []
+                result: Json = {
+                    "members": await management.identities.member_profiles(page),
+                    "next_after": "",
+                }
+            else:
+                result = await management.operation("member.list", op_args)
             members = result["members"]
             return tool_success(
                 {
-                    "text": f"{len(members)} member(s) in factory {factory['id']}.",
-                    "factory_id": factory["id"],
+                    "text": f"{len(members)} member(s) in factory {factory_id}.",
+                    "factory_id": factory_id,
                     "members": members,
                     "next_after": result.get("next_after", ""),
                 }
             )
 
         if action == "create_member":
+            if arguments.get("member_id"):
+                raise FactoryError(
+                    "invalid_arguments",
+                    "create_member assigns its own member_id. "
+                    "Use update_member to change an existing membership.",
+                )
             factory = await self._resolve_factory(arguments)
             name = required_string(arguments.get("name"), field_name="name")
             op_args = {
@@ -411,6 +447,10 @@ class FactoryPublicTool:
             )
 
         if action == "update_member":
+            if arguments.get("name") or arguments.get("model"):
+                raise FactoryError(
+                    "agent_settings", "Change the member's name or Model in its Agent profile."
+                )
             member_id = required_string(arguments.get("member_id"), field_name="member_id")
             current = await self._resolve_member_record(member_id, arguments)
             op_args = {"id": member_id, "expected_revision": current["revision"]}
@@ -479,13 +519,6 @@ class FactoryPublicTool:
             if has_factory_hint:
                 factory = await self._resolve_factory(arguments)
                 factory_id = factory["id"]
-                if job_id:
-                    job = await jobs_store.get_job(job_id)
-                    if job["factory_id"] != factory_id:
-                        raise FactoryError(
-                            "not_found",
-                            f"Job {job_id!r} does not belong to factory {factory_id!r}.",
-                        )
             elif job_id:
                 job = await jobs_store.get_job(job_id)
                 factory_id = job["factory_id"]
@@ -494,7 +527,16 @@ class FactoryPublicTool:
                     "invalid_arguments",
                     "Supply factory_id, project_id, or job_id for list_runs.",
                 )
+            name = optional_string(arguments.get("name"), field_name="name")
+            if name:
+                job_id = (await self.service.job_management.resolve_job(factory_id, arguments))[
+                    "id"
+                ]
             runs = await jobs_store.list_runs(factory_id, job_id=job_id or None, limit=limit)
+            if has_factory_hint and job_id and not name and not runs:
+                # A retained Run proves the id belonged to this Factory, even after Job deletion.
+                # Without such history, distinguish a wrong id from a Job which has not run yet.
+                await self.service.job_management.resolve_job(factory_id, {"job_id": job_id})
         return tool_success(
             {
                 "text": f"{len(runs)} job run(s).",
@@ -540,6 +582,16 @@ class FactoryPublicTool:
                 raise FactoryError(
                     "not_found",
                     f"Member {member_id!r} does not belong to factory {factory['id']!r}.",
+                )
+        for key in ("name", "role"):
+            if key == "role" and str(arguments.get("action")).strip().lower() == "update_member":
+                continue
+            choice = optional_string(arguments.get(key), field_name=key)
+            if choice and member.get(key) != choice:
+                raise FactoryError(
+                    "invalid_arguments",
+                    f"Member {member_id!r} has {key} {member.get(key)!r}. "
+                    "Use matching selectors or just member_id.",
                 )
         return member
 

@@ -75,7 +75,8 @@ async def test_inspection_and_element_actions_keep_their_computer_and_session(
         assert '"truncated_fields": ["selected_text"]' in model_text(state)
         element = identifier(state, "elm")
         for text in ("new subject", ""):
-            result = await call(action="set_value", element_id=element, text=text)
+            arguments = {"action": "set_value", "element_id": element, "text": text}
+            result = await call(**(arguments if text else {"request": arguments}))
             assert result["ok"] and images(context)
             assert target.accessibility[1][0]["value"] == text
         empty = await call(action="inspect", window_id=win)

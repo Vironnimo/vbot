@@ -35,8 +35,8 @@ from core.tools.tools import (
 from core.utils.python_process import python_executable
 
 EXECUTE_CODE_DESCRIPTION = (
-    "Run Python to combine Tool calls and process their results; "
-    "only what the program prints enters the conversation."
+    "Run Python to combine Tool calls and process their results. "
+    "Print the results you want in the conversation."
 )
 EXECUTE_CODE_PARAMETERS: JsonObject = {
     "type": "object",
@@ -47,7 +47,8 @@ EXECUTE_CODE_PARAMETERS: JsonObject = {
                 "Python source. Import tools with `from vbot_tools import tools`, then call "
                 "any of your Tools as `tools.<name>(<parameter>=<value>)`. Each call returns "
                 "the result's fields as a dictionary, its text under content or output; "
-                "failures raise vbot_tools.ToolError. Only the standard library is available. "
+                "failures raise vbot_tools.ToolError. The standard library and local modules "
+                "are available. "
                 "For text files and commands, use Python's open() and subprocess; call read "
                 "for documents such as PDFs. MCP results retain content blocks and "
                 "structuredContent. Each execution starts fresh in the working directory and "

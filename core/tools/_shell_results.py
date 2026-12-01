@@ -167,19 +167,20 @@ def silence_note(report: CommandReport) -> str:
     return f" It has printed nothing for {minutes} minutes."
 
 
-def running_output_note(report: CommandReport) -> str:
+def running_output_note(report: CommandReport, *, can_page: bool = True) -> str:
     """Where a running command's complete output is, and when output piped into a
     stage that holds it appears, as sentences after a space."""
     note = ""
     stage = holding_stage(report.command)
-    lost = lost_output(report)
+    lost = lost_output(report, name_file=can_page or not report.ssh_host)
     if lost is not None:
         note = (
             f" {lost}. The command is still running. Stop and repeat it only if "
             "interrupting it and repeating its effects are safe."
         )
     elif report.log_path is not None and report.ssh_host:
-        note = f" Read the received output with {_ssh_page_call(report)}."
+        if can_page:
+            note = f" Read the received output with {_ssh_page_call(report)}."
     elif report.log_path is not None:
         # A running result shows only the newest output; Agents did not know what a
         # bare log_file field held. A stage's output reaches the file only at its end.
@@ -197,11 +198,11 @@ def running_output_note(report: CommandReport) -> str:
     return note
 
 
-def output_location(report: CommandReport, output: str) -> str | None:
+def output_location(report: CommandReport, output: str, *, can_page: bool = True) -> str | None:
     """The sentence naming the file with the complete output, or saying how much
     of it the file holds, unless *output*'s markers say it already; None without
     a log file."""
-    kept = _kept_output(report)
+    kept = _kept_output(report, can_page=can_page)
     if kept is None or kept in output:
         return None
     return f"{kept}."
@@ -395,7 +396,8 @@ def ended_result(
             data["exit_code"] = report.exit_code
             if hexadecimal := exit_code_hex(report.exit_code):
                 data["exit_code_hex"] = hexadecimal
-    output = command_output_text(report)
+    can_page = names(BACKGROUND_TASKS_TOOL_NAME)
+    output = command_output_text(report, can_page=can_page)
     if output:
         data["output"] = output
     if encoding := output_encoding_note(report):
@@ -413,10 +415,12 @@ def ended_result(
             "The shell exited, but processes the command started still run: "
             f"{processes_text(report.still_running)}. {leftovers_stop(report, names)}"
         )
-        location = output_location(report, output)
+        location = output_location(report, output, can_page=can_page)
         if location is not None:
             data["next"] += f" {location}"
-    elif report.output_incomplete and (location := output_location(report, output)):
+    elif report.output_incomplete and (
+        location := output_location(report, output, can_page=can_page)
+    ):
         data.setdefault("notes", []).append(location)
     return data
 
@@ -534,7 +538,7 @@ def failure_hint(
 # Output
 
 
-def command_output_text(report: CommandReport) -> str:
+def command_output_text(report: CommandReport, *, can_page: bool = True) -> str:
     """The output for a result: whole up to ``SHELL_OUTPUT_CHARS`` characters.
 
     Longer output keeps its first lines within ``SHELL_OUTPUT_HEAD_CHARS`` and
@@ -556,7 +560,7 @@ def command_output_text(report: CommandReport) -> str:
     else:
         omitted = transcript.total_lines - len(head) - len(tail)
         cut = transcript.head_cut + tail_cut
-    marker = f"[... {_omission(omitted, cut)} omitted{_full_output(report)} ...]"
+    marker = f"[... {_omission(omitted, cut)} omitted{_full_output(report, can_page=can_page)} ...]"
     return "\n".join([*head, marker, *tail])
 
 
@@ -654,9 +658,9 @@ def holding_stage(command: str) -> str | None:
     return stage if len(stage) <= 60 else f"{stage[:57]}..."
 
 
-def _full_output(report: CommandReport) -> str:
+def _full_output(report: CommandReport, *, can_page: bool) -> str:
     """Where the omitted output is, as a clause of a marker."""
-    kept = _kept_output(report)
+    kept = _kept_output(report, can_page=can_page)
     if kept is None:
         return ""
     if report.log_loss is not None:
@@ -668,21 +672,21 @@ def _full_output(report: CommandReport) -> str:
     return f"; {kept}"
 
 
-def _kept_output(report: CommandReport) -> str | None:
+def _kept_output(report: CommandReport, *, can_page: bool) -> str | None:
     """The clause naming the log file as vBot's copy for the Agent; None without one.
 
     Agents whose task forbade reading outside their working directory took the
     file for someone else's and ran the whole command again instead of reading
     it. The file holds every byte the command wrote, escape sequences included.
     """
-    lost = lost_output(report)
+    lost = lost_output(report, name_file=can_page or not report.ssh_host)
     if lost is not None:
         return lost
     path = report.log_path
     if path is None or report.not_run is not None:
         return None
     if report.ssh_host:
-        return f"read the received output with {_ssh_page_call(report)}"
+        return f"read the received output with {_ssh_page_call(report)}" if can_page else None
     if report.stop_reason == "server_restart" or (
         report.stop_reason is not None and holding_stage(report.command) is not None
     ):
@@ -789,7 +793,8 @@ def format_command_delivery(
         lines.extend(
             ("Command:", *_fenced_delivery_text(_capped(report.command, _DELIVERY_COMMAND_CHARS)))
         )
-    output = command_output_text(report)
+    can_page = names(BACKGROUND_TASKS_TOOL_NAME)
+    output = command_output_text(report, can_page=can_page)
     hint = failure_hint(report, output, names, permissions=permissions)
     if hint is not None:
         lines.append(_delivery_text(f"Hint: {hint}"))
@@ -808,7 +813,7 @@ def format_command_delivery(
     lines.append("Command output:" if output else "Command output: (none)")
     if output:
         lines.extend(_fenced_delivery_text(output))
-    location = output_location(report, output)
+    location = output_location(report, output, can_page=can_page)
     if location is not None:
         lines.append(_delivery_text(location))
     return "\n".join(lines)

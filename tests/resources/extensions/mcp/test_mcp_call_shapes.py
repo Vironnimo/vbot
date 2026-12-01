@@ -43,6 +43,7 @@ def _with_target(value, target):
     [
         # Proxy-tool spellings with the call inferred from target and arguments.
         {"tool": "inspect", "args": {"value": "sentinel"}},
+        '{"tool":"inspect","args":{"value":"sentinel"}}',
         {"action": "run", "name": "inspect", "input": {"value": "sentinel"}},
         {"action": "CALL", "target": "tool:inspect", "arguments": '{"value": "sentinel"}'},
         {"action": "call", "target": "Inspect", "parameters": {"value": "sentinel"}},
@@ -196,6 +197,12 @@ async def test_read_field_list_may_be_comma_separated(context_service, host):
         (
             {"action": "explode"},
             '{"action":"search"}',
+        ),
+        ({"action": ["search", "call"]}, "action must be one of"),
+        ({"action": "describe", "targets": [{"name": "inspect"}]}, "list of names"),
+        (
+            {"action": "call", "target": "inspect", "arguments": '{"value":"one","value":"two"}'},
+            "Send each intended field once",
         ),
         ({"action": "read"}, "read was not run: result_id is missing"),
         ({"action": "describe"}, "targets is missing. Name the tools to describe"),

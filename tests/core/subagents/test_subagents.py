@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast, override
@@ -878,6 +879,13 @@ async def test_child_replacement_does_not_forward_the_old_answer(
         child, "old-user-input", old_generation
     )
     assert harness.triggers.notices == []
+    stale_context = replace(
+        harness.context(child, tool_name="message_parent"), session_generation_id=old_generation
+    )
+    refused = await harness.registry.dispatch(stale_context, {"content": "Old activity"}, None)
+    assert not refused["ok"] and refused["error"]["code"] == "session_changed"
+    assert harness.triggers.notices == []
+    assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
     result = await harness.message_parent("Replacement activity", child)
     assert result["ok"]
     [replacement] = await harness.coordinator.subagents(other_parent)
@@ -2033,14 +2041,16 @@ async def test_message_parent_reaches_the_parent_while_the_subagent_works(
     await harness.loop.turns[0].input_persisted.wait()
 
     await harness.sessions.get(child).append_many_async([], subagent_reply_target="user")
-    result = await harness.message_parent("Which branch?", child)
+    message = "  Which branch?\n    main?  "
+    result = await harness.message_parent(message, child)
     assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "parent"
 
     assert result["ok"], result
     [notice] = harness.triggers.to(harness.parent)
     assert notice.wake is True
     assert f"### Message from Sub-Agent {data['id']} — Do review" in notice.body
-    assert "Which branch?" in notice.body
+    assert message in notice.body
+    assert notice.subagent_message is not None and notice.subagent_message.content == message
     assert result["data"]["status"] == "queued"
     assert result["data"]["delivery_id"] == notice.notice_id
     assert notice.notice_id in notice.body
@@ -2050,6 +2060,23 @@ async def test_message_parent_reaches_the_parent_while_the_subagent_works(
     assert log.count(notice.notice_id) == 2  # Pending, then confirmed persistence.
     assert "Pending:" in log
     assert "Delivered: stored in the Parent Session." in log
+
+    assert not (await harness.message_parent("   ", child))["ok"]
+    assert (await harness.message_parent("?", child))["ok"]
+
+    await harness.sessions.get(child).append_many_async([], subagent_reply_target="user")
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("test-owned reply-target write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ChatSession, "append_many_async", unavailable)
+        accepted = await harness.message_parent("Queued despite the write failure", child)
+    queued = harness.triggers.to(harness.parent)
+    assert accepted["ok"] and accepted["data"]["status"] == "queued"
+    assert len(queued) == 3 and accepted["data"]["delivery_id"] == queued[-1].notice_id
+    assert "resend" in accepted["data"]["note"] and "could not confirm" in accepted["data"]["note"]
+    assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
 
     outside = await harness.message_parent("hello", address("parent", harness.parent.session_id))
     assert outside["error"]["message"] == MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE
@@ -2066,7 +2093,7 @@ async def test_message_parent_reaches_the_parent_while_the_subagent_works(
     assert not refused["ok"]
     assert refused["error"]["code"] == "delivery_unavailable"
     assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
-    assert len(harness.triggers.to(harness.parent)) == 1
+    assert len(harness.triggers.to(harness.parent)) == 3
 
 
 @pytest.mark.parametrize("resume_parent", [False, True])

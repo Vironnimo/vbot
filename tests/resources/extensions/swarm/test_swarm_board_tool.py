@@ -488,8 +488,8 @@ async def test_board_runs_clear_intent_after_repairing_the_call_shape(board):
         ({"action": "post", "message": "ddl", "text": "real"}, "text"),
         ({"action": "read", "message": first, "post_id": "#9"}, "message_id"),
         ({"action": "post", "arguments": {"action": "read"}}, "action"),
-        ({"action": "status"}, "Use swarm_state to see participants"),
-        ({"action": "swarm_state"}, "Use swarm_state to see participants"),
+        ({"action": "status"}, "If swarm_state is available"),
+        ({"action": "swarm_state"}, "If swarm_state is available"),
         ({"action": "check_inbox"}, 'Use {"action": "read"} to read the newest posts'),
         # A file path names the file the call meant for another Tool.
         ({"action": "read", "parameters": {"limit": 200, "path": "verify.py"}}, '"verify.py"'),
@@ -513,6 +513,9 @@ async def test_board_runs_clear_intent_after_repairing_the_call_shape(board):
     # A conflict names both values, so the caller can tell which one it meant.
     conflict, _ = await dispatch(board, {"action": "post", "arguments": {"action": "read"}})
     assert '"post"' in conflict["error"]["message"] and '"read"' in conflict["error"]["message"]
+    for field, value in (("discussion_id", "TBD"), ("reply_to", "???")):
+        refused, _ = await dispatch(board, {"text": "targeted", field: value})
+        assert not refused["ok"] and value in refused["error"]["message"]
     assert len(await board_posts(board)) == len(posts)
 
 

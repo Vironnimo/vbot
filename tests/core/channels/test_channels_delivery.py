@@ -77,7 +77,7 @@ async def test_send_reaches_the_running_adapter_after_validating_buttons(
     service = await start_with_adapter(tmp_path, monkeypatch, adapter)
     rows = [[InteractionButton(label="Milk ⬜", data="chk:milk")]]
     try:
-        await service.send("tg-assistant", "Hello", "12345")
+        await service.send("tg-assistant", "    Hello\n", "12345")
         await service.send(
             "tg-assistant",
             "Shopping",
@@ -104,7 +104,7 @@ async def test_send_reaches_the_running_adapter_after_validating_buttons(
                     "tg-assistant", "hi", "12345", buttons=[[InteractionButton("x", data)]]
                 )
 
-        assert adapter.sent_messages == [("Hello", "12345"), ("Shopping", "12345")]
+        assert adapter.sent_messages == [("    Hello\n", "12345"), ("Shopping", "12345")]
         assert adapter.sent_buttons == [None, rows]
     finally:
         await service.aclose()

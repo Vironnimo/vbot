@@ -441,6 +441,13 @@ class FactoryJobManagement:
             job = await jobs_store.get_job(job_id)
             if job["factory_id"] != factory_id:
                 raise FactoryError("not_found", f"Job {job_id!r} does not belong to this Factory.")
+            name = optional_string(arguments.get("name"), field_name="name") if allow_name else None
+            if name and job["name"] != name:
+                raise FactoryError(
+                    "invalid_arguments",
+                    f"Job {job_id!r} is named {job['name']!r}. "
+                    "Supply its exact name or just job_id.",
+                )
             return job
         if allow_name:
             name = optional_string(arguments.get("name"), field_name="name")
@@ -494,6 +501,27 @@ class FactoryJobManagement:
             return {"text": f"{len(result['jobs'])} job(s).", "factory_id": factory_id, **result}
 
         args = {key: value for key, value in arguments.items() if value is not None}
+        if action == "create" and args.get("job_id"):
+            raise FactoryError(
+                "invalid_arguments",
+                "Creating a Job assigns a new job_id. Use update to change an existing Job.",
+            )
+        if action in {"create", "update", "trigger"}:
+            assignment = "member_id" if action == "trigger" else "agent_member_id"
+            alternate = "agent_member_id" if action == "trigger" else "member_id"
+            if args.get(alternate):
+                selected = await self._resolve_member(factory_id, args[alternate])
+                if assignment in args:
+                    requested = args[assignment]
+                    if action == "trigger" and requested:
+                        requested = await self._resolve_member(factory_id, requested)
+                    if requested != selected:
+                        raise FactoryError(
+                            "invalid_arguments",
+                            "member_id and agent_member_id select different members. "
+                            f"Use {assignment} for this action.",
+                        )
+                args[assignment] = selected
         if action != "create":
             job = await self.resolve_job(factory_id, args, allow_name=action != "update")
             args["job_id"] = job["id"]

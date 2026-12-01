@@ -454,6 +454,17 @@ async def test_a_project_session_never_uses_a_same_named_identity_sessions_chat(
 
         delivered(sent)
         assert tool.sent() == [("tg-main", "Project result", expected, options())]
+        old = sessions.get(project.address).generation_id
+        await sessions.archive(project.address)
+        sessions.create("agent-1", session_id="session-1", project_id="project-one")
+        sessions.set_metadata(project.address, _reply_target("replacement"))
+        for arguments in ({"message": "Late message"}, {"action": "list"}):
+            refused = await tool.dispatch(
+                arguments, project_id="project-one", session_generation_id=old
+            )
+            assert not refused["ok"] and "This Session ended" in model_text(refused)
+            assert "replacement" not in model_text(refused)
+        assert len(tool.sent()) == 1
         assert "99999" not in model_text(listed)
         assert ("this conversation's chat: 23456" in model_text(listed)) is (
             project_chat is not None
