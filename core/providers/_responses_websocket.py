@@ -40,6 +40,7 @@ from websockets.frames import CONT, CTRL_OPCODES, CloseCode, Frame
 from websockets.protocol import State
 from websockets.typing import ExtensionParameter
 
+from core.providers._codex_turn_state import TURN_STATE_HEADER, CodexTurnState
 from core.providers._openai_constants import (
     _RESPONSES_WEBSOCKET_CONNECT_TIMEOUT_SECONDS,
     _RESPONSES_WEBSOCKET_STATUS_CODE,
@@ -751,6 +752,16 @@ class _ResponsesMessage:
     data: bytes | None
 
 
+def _websocket_response_header_items(websocket: Any) -> list[tuple[str, str]]:
+    headers = getattr(getattr(websocket, "response", None), "headers", None)
+    # websockets' Headers refuses dict() for repeated names, including Set-Cookie.
+    raw_items = getattr(headers, "raw_items", None)
+    try:
+        return list(raw_items() if callable(raw_items) else dict(headers or {}).items())
+    except TypeError, ValueError:
+        return []
+
+
 def _websocket_response_head(websocket: Any) -> tuple[int, dict[str, str]]:
     response = getattr(websocket, "response", None)
     raw_status = getattr(response, "status_code", _RESPONSES_WEBSOCKET_STATUS_CODE)
@@ -759,16 +770,8 @@ def _websocket_response_head(websocket: Any) -> tuple[int, dict[str, str]]:
         if isinstance(raw_status, int) and not isinstance(raw_status, bool)
         else _RESPONSES_WEBSOCKET_STATUS_CODE
     )
-    raw_headers = getattr(response, "headers", None)
-    # websockets' Headers refuses dict() for a repeated name (chatgpt.com sends
-    # several Set-Cookie headers), so read every value and join repeats.
-    raw_items = getattr(raw_headers, "raw_items", None)
-    try:
-        items = list(raw_items() if callable(raw_items) else dict(raw_headers or {}).items())
-    except TypeError, ValueError:
-        items = []
     headers: dict[str, str] = {}
-    for name, value in items:
+    for name, value in _websocket_response_header_items(websocket):
         key = str(name)
         headers[key] = f"{headers[key]}, {value}" if key in headers else str(value)
     return status_code, headers
@@ -797,6 +800,7 @@ def _render_websocket_message(
     continuation: _ResponsesContinuation | None,
     deflate_window_bits: int | None,
     size_limit: int | None,
+    turn_token: str | None,
 ) -> _ResponsesMessage:
     """Chain ``payload`` to ``continuation``, encode it and deflate it if negotiated.
 
@@ -808,6 +812,16 @@ def _render_websocket_message(
     """
 
     request = _continued_request(payload, digest, continuation)
+    if turn_token is not None:
+        # Routing belongs to this frame, outside the canonical request digest.
+        metadata = request.get("client_metadata")
+        request = {
+            **request,
+            "client_metadata": {
+                **(metadata if isinstance(metadata, Mapping) else {}),
+                TURN_STATE_HEADER: turn_token,
+            },
+        }
     text = json.dumps(
         {"type": "response.create", **request}, ensure_ascii=False, separators=(",", ":")
     ).encode("utf-8")
@@ -901,7 +915,9 @@ class ResponsesWebSocket:
         debug_recorder: ProviderDebugRecorder | None,
         transports: ResponsesTransports,
         connection: ResponsesConnectionKey,
+        turn_state_for: Callable[[str, str], CodexTurnState | None],
     ) -> None:
+        self._turn_state_for = turn_state_for
         self._base_url = base_url
         self._endpoint_path = endpoint_path
         self._websocket_connect = connect
@@ -931,7 +947,14 @@ class ResponsesWebSocket:
             route = (conversation_id, model_id, account)
             handshake = _handshake_fingerprint(url, headers)
             self._preconnect_identity = route, handshake
-            return await self._open(url, key, headers=headers, route=route, handshake=handshake)
+            return await self._open(
+                url,
+                key,
+                headers=headers,
+                route=route,
+                handshake=handshake,
+                turn=self._turn_state_for(conversation_id, account),
+            )
 
         self._preconnect_identity = None
         self._preconnect = self._transports.preconnect(key, connect)
@@ -1067,8 +1090,12 @@ class ResponsesWebSocket:
             if fresh
             else self._transports.take(key, route=route, handshake=handshake, digest=digest)
         )
+        turn = self._turn_state_for(route[0], route[2])
+        state.on_metadata_headers = turn.capture if turn is not None else None
         if pooled is None:
-            pooled = await self._open(url, key, headers=headers, route=route, handshake=handshake)
+            pooled = await self._open(
+                url, key, headers=headers, route=route, handshake=handshake, turn=turn
+            )
         capture = None
         message_size: int | None = None
         unsent = False
@@ -1083,6 +1110,7 @@ class ResponsesWebSocket:
                 pooled.continuation,
                 pooled.deflate_window_bits,
                 self._transports.websocket_message_limit(self._connection),
+                turn.value if turn is not None else None,
             )
             message_size = len(message.text)
             if message.data is None:
@@ -1095,8 +1123,13 @@ class ResponsesWebSocket:
                 )
             continued = "previous_response_id" in message.request
             if self._debug_recorder is not None:
+                upgrade = getattr(pooled.websocket, "request", None)
+                sent_token = getattr(upgrade, "headers", {}).get(TURN_STATE_HEADER)
                 capture = self._debug_recorder.begin_capture(
-                    method="WEBSOCKET", url=url, headers=headers, body=message.text
+                    method="WEBSOCKET",
+                    url=url,
+                    headers={**headers, TURN_STATE_HEADER: sent_token} if sent_token else headers,
+                    body=message.text,
                 )
                 capture.record_response_head(*_websocket_response_head(pooled.websocket))
             # Bytes go out as one text frame: no UTF-8 encoding on the Event Loop.
@@ -1206,7 +1239,11 @@ class ResponsesWebSocket:
         headers: dict[str, str],
         route: ResponsesWebSocketRoute,
         handshake: str,
+        turn: CodexTurnState | None,
     ) -> _PooledSocket:
+        if turn is not None and turn.value is not None:
+            headers = {**headers, TURN_STATE_HEADER: turn.value}
+
         async def connect() -> Any:
             connection = self._websocket_connect(
                 url,
@@ -1222,9 +1259,12 @@ class ResponsesWebSocket:
             return await connection if inspect.isawaitable(connection) else connection
 
         try:
-            return await self._transports.open(
+            pooled = await self._transports.open(
                 key, route=route, handshake=handshake, connect=connect
             )
+            if turn is not None:
+                turn.capture(_websocket_response_header_items(pooled.websocket))
+            return pooled
         except asyncio.CancelledError:
             raise
         except Exception as exc:
