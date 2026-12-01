@@ -104,8 +104,9 @@ _BASH_SYNTAX_HINT = (
 
 
 _ESCAPED_QUOTE_FIX = (
-    "Put the argument in single quotes (double quotes inside stay literal), or pass longer "
-    "code through a here-string piped to the program, such as `@'...'@ | python -`."
+    "Put the argument in single quotes (double quotes inside stay literal). For longer "
+    "Python code, put `@'` on its own line, the code on the following lines, then "
+    "`'@ | python -` at the start of the final line."
 )
 
 

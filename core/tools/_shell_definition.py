@@ -30,7 +30,7 @@ if sys.platform == "win32":
         "Run a PowerShell 7 command in a new process and return its output and exit code. "
         "Write PowerShell, not bash or cmd: $env:NAME for environment variables, $null instead "
         "of /dev/null, Select-String instead of grep for command output, and single quotes or a "
-        "here-string (@'...'@) instead of \\\" escapes and heredocs."
+        "here-string with line breaks after @' and before '@ instead of \\\" escapes and heredocs."
     )
     # How Agents start a program in the background without the Tool.
     _DETACHED_START = "Start-Process or a trailing &"
