@@ -710,8 +710,17 @@ def bootstrap(runtime: Runtime) -> None:
             embeddings=runtime._embeddings,
             extensions=lambda: runtime._extensions,
             logger=runtime.logger,
-            agent_roster=lambda: [(agent.id, agent.name) for agent in agents.list_with_builtins()],
-            skill_check=partial(skill_loadable, runtime.skills_for),
+            agent_roster=lambda project_id: (
+                [
+                    (member.agent_id, member.display_name)
+                    for member in runtime.agent_resolver.team_for_project(project_id)
+                ]
+                if project_id is not None
+                else [(agent.id, agent.name) for agent in agents.list_with_builtins()]
+            ),
+            skill_check=partial(
+                skill_loadable, runtime.skills_for, bundled_resource="references/session-search.md"
+            ),
         )
         unanswered_approvals = runtime._chat_sessions.recover_interrupted_runs()
         runtime._chat_run_manager = ChatRunManager(

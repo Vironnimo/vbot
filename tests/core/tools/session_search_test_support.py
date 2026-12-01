@@ -17,7 +17,11 @@ JsonObject = dict[str, Any]
 
 
 def _context(
-    data_root: Path, *, project_id: str | None, permissions: PermissionBoundary
+    data_root: Path,
+    *,
+    project_id: str | None,
+    permissions: PermissionBoundary,
+    programmatic: bool = False,
 ) -> ToolContext:
     workspace = data_root / "workspace"
     workspace.mkdir(exist_ok=True)
@@ -33,6 +37,7 @@ def _context(
         data_root=data_root,
         project_id=project_id,
         permissions=permissions,
+        programmatic=programmatic,
     )
 
 
@@ -47,7 +52,9 @@ async def search(
     permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
     agents: dict[str, str] | None = None,
     skills: tuple[str, ...] = (),
+    allowed_tools: tuple[str, ...] | None = None,
     secrets: AgentSecrets | None = None,
+    programmatic: bool = True,
 ) -> JsonObject:
     """Call session_search over ``backend`` as the Tool executor does.
 
@@ -68,13 +75,17 @@ async def search(
         backend,
         sessions,
         timezone_name_loader=(lambda: timezone) if timezone is not None else None,
-        agent_roster=(lambda: list(agents.items())) if agents is not None else None,
+        agent_roster=(lambda _project_id: list(agents.items())) if agents is not None else None,
         skill_check=loadable,
     )
     return await dispatch_as_executor(
         registry,
-        _context(data_root, project_id=project_id, permissions=permissions),
+        _context(
+            data_root, project_id=project_id, permissions=permissions, programmatic=programmatic
+        ),
         arguments,
+        allowed_tools=allowed_tools
+        or ((SESSION_SEARCH_TOOL_NAME, "skill", "bash") if skills else None),
     )
 
 

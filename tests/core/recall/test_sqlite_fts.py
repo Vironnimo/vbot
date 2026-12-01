@@ -191,21 +191,27 @@ async def test_candidate_budget_keeps_the_latest_equally_ranked_matches(
     assert not page.degraded
 
 
+@pytest.mark.parametrize("query", ["needle", "DB needle"])
 async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
-    tmp_path: Path, sessions: ChatSessionManager
+    tmp_path: Path, sessions: ChatSessionManager, query: str
 ) -> None:
     session = sessions.create("coder", session_id="history")
     # Short older Messages outrank the longer newer ones.
-    older = [ChatMessage.user("needle", timestamp=timestamp(day)) for day in range(1, 11)]
+    # Equal instants still order by the entry key in the requested direction.
+    older = [ChatMessage.user("DB needle", timestamp=timestamp(1)) for _ in range(10)]
     newer = [
-        ChatMessage.user("one needle in a much longer deployment note", timestamp=timestamp(day))
-        for day in range(11, 16)
+        ChatMessage.user("one DB needle in a much longer deployment note", timestamp=timestamp(15))
+        for _ in range(5)
     ]
     session.append_many(older + newer)
     recall = backend(tmp_path, sessions)
 
-    newest_page = await recall.search_page(request("needle", limit=3, order="newest"))
-    oldest_page = await recall.search_page(request("needle", limit=3, order="oldest"))
+    newest_page = await recall.search_page(
+        request(query, roles=("user", "assistant"), limit=3, order="newest")
+    )
+    oldest_page = await recall.search_page(
+        request(query, roles=("user", "assistant"), limit=3, order="oldest")
+    )
 
     assert [hit.message_id for hit in newest_page.hits] == [
         message.id for message in reversed(newer[-3:])

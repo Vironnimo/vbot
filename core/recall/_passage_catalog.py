@@ -51,6 +51,7 @@ from core.sessions import (
     SessionReadCursor,
     SessionStoreCorruptError,
 )
+from core.sessions.search_content import folded_index_override
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
@@ -87,6 +88,7 @@ CREATE TABLE passages (
   passage_id TEXT NOT NULL,
   text_hash TEXT NOT NULL,
   text TEXT NOT NULL,
+  fts_text TEXT,
   start_message_id TEXT NOT NULL,
   end_message_id TEXT NOT NULL,
   start_timestamp TEXT NOT NULL,
@@ -100,6 +102,7 @@ CREATE TABLE passages (
 ) STRICT;
 
 CREATE INDEX passages_by_text_hash ON passages (text_hash);
+CREATE INDEX passages_needing_fts_text ON passages (passage_ref) WHERE fts_text IS NULL;
 CREATE INDEX passages_by_ref_hash_length ON passages (passage_ref, text_hash, length(text));
 
 CREATE TABLE passage_views (
@@ -576,10 +579,10 @@ def _insert_passage(
     inserted = connection.execute(
         """
         INSERT INTO passages (
-          project_id, agent_id, passage_key, passage_id, text_hash, text,
+          project_id, agent_id, passage_key, passage_id, text_hash, text, fts_text,
           start_message_id, end_message_id, start_timestamp, end_timestamp,
           start_role, end_role, start_offset, source_length, message_index
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (project_id, agent_id, passage_key) DO NOTHING
         RETURNING passage_ref
         """,
@@ -590,6 +593,7 @@ def _insert_passage(
             passage.passage_id,
             text_hash(passage.text),
             passage.text,
+            folded_index_override(passage.text) or "",
             passage.start_message_id,
             passage.end_message_id,
             passage.start_timestamp,

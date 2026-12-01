@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -29,7 +30,7 @@ from core.tools.session_search import (
     register_session_search_tool,
 )
 from core.tools.shell import register_shell_tool
-from core.tools.skill import register_skill_tool
+from core.tools.skill import register_skill_tool, skill_loadable
 from core.tools.tools import ToolContext, ToolRegistry, tool_failure
 from scripts.provider_probe.common import PROJECT_ROOT
 from scripts.provider_probe.recall_cases import (
@@ -49,7 +50,9 @@ async def _evaluate_case(
         sessions = await seed_sessions(data_root)
         manager = CommandManager()
         registry = ToolRegistry()
-        skills = SkillRegistry.load(PROJECT_ROOT / "resources/skills")
+        skills = SkillRegistry.load(
+            PROJECT_ROOT / "resources/skills", package_sources=[("bundled", None)]
+        )
         embeddings = FixtureEmbeddings() if case.get("embeddings") else None
         index = PassageIndex(data_root)
         if embeddings is not None:
@@ -67,9 +70,20 @@ async def _evaluate_case(
             case.get("backend", "sqlite_fts"),
             RecallBackendContext(data_root, sessions, embeddings=embeddings),
         )
-        register_session_search_tool(registry, backend, sessions)
+
+        def resolve_skills(_project: str | None, _agent: str | None) -> SkillRegistry:
+            return skills
+
+        register_session_search_tool(
+            registry,
+            backend,
+            sessions,
+            skill_check=partial(
+                skill_loadable, resolve_skills, bundled_resource="references/session-search.md"
+            ),
+        )
         if "exact_arguments" not in case:
-            register_skill_tool(registry, lambda *_: skills, lambda: None)
+            register_skill_tool(registry, resolve_skills, lambda: None)
         if case.get("bash", True) and "exact_arguments" not in case:
             register_shell_tool(registry, manager)
         context = ToolContext(
@@ -125,7 +139,9 @@ async def _evaluate_case(
             nonlocal result_bytes
             current = replace(context, tool_name=call["name"], tool_call_id=call["id"])
             try:
-                result = await registry.dispatch(current, call["arguments"])
+                result = await registry.dispatch(
+                    current, call["arguments"], [item["name"] for item in definitions]
+                )
             except (ToolContractError, KeyError) as error:
                 result = tool_failure("invalid_arguments", str(error))
             serialized = json.dumps(result, ensure_ascii=False)
@@ -200,10 +216,7 @@ async def _evaluate_case(
                 if record["call"]["name"] not in {"session_search", "bash"}:
                     continue
                 data = record["result"].get("data") or {}
-                returned_text.append(str(data.get("output", "")))
-                for item in data.get("items", []):
-                    returned_text.append(item["excerpt"]["text"])
-                    returned_text.extend(part["text"] for part in item.get("context", []))
+                returned_text.append(str(data.get("content") or data.get("output", "")))
             checks["retrieved_evidence"] = all(
                 token.casefold() in "\n".join(returned_text).casefold()
                 for token in case.get("contains", [])

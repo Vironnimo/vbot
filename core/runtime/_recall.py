@@ -71,7 +71,7 @@ class RecallIntegration:
         embeddings: EmbeddingService,
         extensions: Callable[[], ExtensionRegistry | None],
         logger: LoggerProtocol | None,
-        agent_roster: Callable[[], Sequence[tuple[str, str]]] | None = None,
+        agent_roster: Callable[[str | None], Sequence[tuple[str, str]]] | None = None,
         skill_check: SkillCheck | None = None,
     ) -> None:
         self._storage = storage

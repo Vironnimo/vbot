@@ -75,7 +75,7 @@ def _fts_fallback_reason(order: RecallOrder, *, complete: bool) -> str:
             f"Results are incomplete and {scan_order}. Narrow period or session_id; an empty "
             "result does not establish that no matching text exists."
         )
-    reason = f"Keyword search used a fallback scan with substring matching and {scan_order} order."
+    reason = f"Keyword search used a fallback scan in {scan_order} order."
     if order == "relevance":
         reason += " Relevance ranking was unavailable."
     return reason
@@ -91,13 +91,10 @@ def _session_address(request: Any, session_id: str) -> SessionAddress:
 # Backend-specific Agent guidance used to build the session_search Tool summary
 # and query parameter description. The summary helps the Agent select the Tool;
 # the parameter description explains how to construct a query for this backend.
-SESSION_RECALL_LITERAL_TOOL_SUMMARY = (
-    "Find persisted Sessions and literal matches in past conversations."
-)
+SESSION_RECALL_LITERAL_TOOL_SUMMARY = "Find literal text in past conversations, newest first."
 SESSION_RECALL_LITERAL_SEARCH_GUIDANCE = (
-    "Literal terms to find. Every whitespace-separated term must occur as a case-insensitive "
-    "substring; synonyms and paraphrases do not match. Matches "
-    "are newest first."
+    "Distinctive terms from the same Message. Every term must occur as a case-insensitive "
+    "substring."
 )
 
 
@@ -184,7 +181,7 @@ class CanonicalSessionRecallBackend:
         else:
             ranking = f"message_time_{time_order}"
         return RecallSearchPage(
-            hits=tuple(message_hit(hit, request) for hit in selected),
+            hits=tuple(message_hit(hit, request, use_fts=use_fts) for hit in selected),
             result_type="message",
             ranking=ranking,
             snapshot_id=snapshot_id,
@@ -275,10 +272,14 @@ def _check_snapshot(request: RecallSearchRequest, snapshot_id: str) -> None:
         raise RecallSearchError("stale_cursor", "Session search source changed; repeat the search.")
 
 
-def message_hit(hit: SessionSearchHit, request: RecallSearchRequest) -> RecallSearchHit:
+def message_hit(
+    hit: SessionSearchHit, request: RecallSearchRequest, *, use_fts: bool = False
+) -> RecallSearchHit:
     """Present one exact Session search hit as a Recall Message hit."""
 
-    match_start, match_end = first_match_span(hit.text, request.query, request.match_mode)
+    match_start, match_end = first_match_span(
+        hit.text, request.query, request.match_mode, whole_short_terms=use_fts
+    )
     return RecallSearchHit(
         result_type="message",
         session_id=hit.address.session_id,
@@ -297,7 +298,9 @@ def message_hit(hit: SessionSearchHit, request: RecallSearchRequest) -> RecallSe
 _FOLDED_WHITESPACE = re.compile(r"\s+")
 
 
-def first_match_span(text: str, query: str, match_mode: str) -> tuple[int | None, int | None]:
+def first_match_span(
+    text: str, query: str, match_mode: str, *, whole_short_terms: bool = False
+) -> tuple[int | None, int | None]:
     """Locate a useful raw-source span without normalizing the returned text."""
 
     # Search uses collapsed whitespace and Unicode case folding. Both can
@@ -321,8 +324,12 @@ def first_match_span(text: str, query: str, match_mode: str) -> tuple[int | None
             normalized.append(folded)
             source_positions.extend([position] * len(folded))
         haystack = "".join(normalized)
-    needles = LiteralSearchQuery(query, match_mode).folded_values
-    matches = [(haystack.find(needle), len(needle)) for needle in needles if needle]
+    literal = LiteralSearchQuery(query, match_mode)
+    matches = [
+        (literal.find(haystack, needle, whole_short_terms=whole_short_terms), len(needle))
+        for needle in literal.folded_values
+        if needle
+    ]
     matches = [(index, length) for index, length in matches if index >= 0]
     if not matches:
         return None, None

@@ -6,6 +6,7 @@ projection. Recall chooses ranking/windowing and never changes this source text.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
@@ -41,14 +42,17 @@ def compact_text(text: str) -> str:
     return " ".join(text.split())
 
 
+def folded_index_override(text: str | None) -> str | None:
+    """SQLite already folds ASCII. Store an override only for changed non-ASCII text."""
+    if text is None or text.isascii():
+        return None
+    folded = text.casefold()
+    return None if folded == text else folded
+
+
 @dataclass(frozen=True)
 class LiteralSearchQuery:
-    """The literal text policy shared by canonical and derived Session searches.
-
-    FTS expressions retain Unicode spelling for SQLite's tokenizer. Case folding
-    belongs only to the literal candidate check; indexes choose their own tables,
-    columns, candidate filters and ranking.
-    """
+    """Source checks and folded keyword-index expressions for literal Session searches."""
 
     query: str
     match_mode: str = "all_terms"
@@ -67,26 +71,62 @@ class LiteralSearchQuery:
     def folded_values(self) -> tuple[str, ...]:
         return tuple(value.casefold() for value in self.values)
 
-    def matches(self, text: str) -> bool:
+    @cached_property
+    def short_patterns(self) -> dict[str, re.Pattern[str]]:
+        # unicode61 splits at underscores. Punctuation in e.g. C# still has
+        # to occur literally; only the word edges of the term need boundaries.
+        word = r"[^\W_]"
+        return {
+            folded: re.compile(
+                (f"(?<!{word})" if re.match(word, folded[0]) else "")
+                + re.escape(folded)
+                + (f"(?!{word})" if re.match(word, folded[-1]) else "")
+            )
+            for folded in self.folded_values
+            if len(folded) < 3 and self.match_mode != "phrase"
+        }
+
+    def find(self, haystack: str, term: str, *, whole_short_terms: bool) -> int:
+        if whole_short_terms and (pattern := self.short_patterns.get(term)) is not None:
+            found = pattern.search(haystack)
+            return found.start() if found else -1
+        return haystack.find(term)
+
+    def matches(self, text: str, *, whole_short_terms: bool = False) -> bool:
         haystack = compact_text(text).casefold()
         if not haystack:
             return False
-        matches = (value in haystack for value in self.folded_values)
+        matches = (
+            self.find(haystack, term, whole_short_terms=whole_short_terms) >= 0
+            for term in self.folded_values
+        )
         return any(matches) if self.match_mode == "any_term" else all(matches)
 
-    @cached_property
-    def trigram_candidates(self) -> LiteralSearchQuery | None:
-        if self.match_mode == "phrase":
-            # A phrase matches across arbitrary whitespace. Match its long
-            # words in the index and check the complete phrase against the text.
-            words = tuple(word for word in self.compact.split() if len(word) >= 3)
-            return LiteralSearchQuery(" ".join(words)) if words else None
-        return self if self.values and all(len(value) >= 3 for value in self.values) else None
+    def index_expressions(
+        self,
+        token_table: str,
+        trigram_table: str | None,
+    ) -> tuple[tuple[str, str], ...]:
+        """One MATCH per index: long substrings and short whole tokens.
 
-    @cached_property
-    def fts_expression(self) -> str:
+        A phrase uses its long words as anchors, then the source check enforces
+        the phrase including whitespace. With only the word index available,
+        all terms are token candidates as on SQLite builds without trigrams.
+        """
+        words = self.compact.casefold().split()
+        long = [term for term in words if len(term) >= 3] if trigram_table else []
+        short = [term for term in words if len(term) < 3] if long else words
+        parts = []
+        if long and trigram_table:
+            parts.append((trigram_table, self._expression(long)))
+        if short and (not long or self.match_mode != "phrase"):
+            expression = self._expression(short if self.match_mode != "phrase" else [self.compact])
+            parts.append((token_table, expression))
+        return tuple(parts)
+
+    def _expression(self, values: list[str]) -> str:
         operator = " OR " if self.match_mode == "any_term" else " AND "
-        return operator.join('"' + value.replace('"', '""') + '"' for value in self.values)
+        return operator.join('"' + value.casefold().replace('"', '""') + '"' for value in values)
 
 
 def is_recall_artifact_message(message: Any) -> bool:

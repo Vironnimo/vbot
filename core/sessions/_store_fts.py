@@ -38,6 +38,7 @@ from core.sessions.schema import (
     FTS_TRIGRAM_VIEW,
     FTS_VIEW,
 )
+from core.sessions.search_content import folded_index_override
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
@@ -56,6 +57,7 @@ _DROP_FTS_STATEMENTS = (
     f"DROP VIEW IF EXISTS {FTS_TRIGRAM_VIEW}",
     f"DROP TABLE IF EXISTS {FTS_TABLE}",
     f"DROP VIEW IF EXISTS {FTS_VIEW}",
+    "DROP TABLE IF EXISTS entries_fts_folded",
 )
 _DROP_FTS_SCRIPT = "".join(f"{statement};\n" for statement in _DROP_FTS_STATEMENTS)
 
@@ -123,6 +125,24 @@ def _drop_fts(connection: sqlite3.Connection) -> None:
 def _project(
     connection: sqlite3.Connection, keys_sql: str, params: Sequence[Any], *, delete: bool
 ) -> None:
+    if not delete:
+        # Store only changed non-ASCII text. External-content FTS views and
+        # their SQLite integrity checks stay readable without a custom function.
+        rows = connection.execute(
+            f"SELECT t.entry_key, t.content, t.search_text FROM entry_text AS t "
+            f"JOIN entries AS e ON e.entry_key = t.entry_key WHERE t.entry_key IN ({keys_sql}) "
+            f"AND {FTS_MEMBERSHIP_SQL} AND (octet_length(t.content) != length(t.content) "
+            "OR octet_length(t.search_text) != length(t.search_text))",
+            params,
+        )
+        overrides = (
+            (key, folded_index_override(content), folded_index_override(search_text))
+            for key, content, search_text in rows
+        )
+        connection.executemany(
+            "INSERT OR REPLACE INTO entries_fts_folded VALUES (?, ?, ?)",
+            (row for row in overrides if row[1] is not None or row[2] is not None),
+        )
     command = "'delete', " if delete else ""
     for table, view in ((FTS_TABLE, FTS_VIEW), (FTS_TRIGRAM_TABLE, FTS_TRIGRAM_VIEW)):
         if table == FTS_TRIGRAM_TABLE and not _fts_table_exists(connection, table):
@@ -135,6 +155,11 @@ def _project(
         ).rowcount
         if projected:
             _set_fts_meta(connection, f"{table}_rank_revision", uuid.uuid4().hex)
+
+    if delete:
+        connection.execute(
+            f"DELETE FROM entries_fts_folded WHERE entry_key IN ({keys_sql})", params
+        )
 
 
 def rank_revision(connection: sqlite3.Connection, table: str) -> str | None:

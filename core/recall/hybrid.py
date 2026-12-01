@@ -51,12 +51,11 @@ assert _RRF_MAX_DEPTH < KNN_MAX_K
 # Static capability text — actual semantic availability is surfaced per-call via
 # the notice propagated from the vector arm.
 _HYBRID_SEARCH_GUIDANCE = (
-    "Keywords or a short topic description. Keyword search matches any query term; "
-    "semantic search also finds related wording. Results are ranked by combined relevance, "
-    "not time."
+    "Keywords or a short topic description. Any term can match, and semantic search "
+    "also finds related wording."
 )
 _HYBRID_TOOL_SUMMARY = (
-    "Find past conversations using both keywords and meaning, ranked by combined relevance."
+    "Find past conversations by keywords and meaning, highest combined relevance first."
 )
 # Agent-facing degradation reasons, by which arm failed or answered incompletely.
 _SEMANTIC_ONLY_REASON = (

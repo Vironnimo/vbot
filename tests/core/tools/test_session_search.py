@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+from typing import override
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,6 +15,8 @@ from core.recall import (
     CanonicalSessionRecallBackend,
     RecallBackendContext,
     RecallBackendRegistry,
+    RecallSearchPage,
+    RecallSearchRequest,
     SqliteFtsRecallBackend,
 )
 from core.runs import RunKind
@@ -88,6 +91,9 @@ async def test_other_agent_same_session_id_remains_searchable(tmp_path: Path) ->
     assert "set agent_id to its id or name. Agents: reviewer (Rev)." in own["guidance"]
     assert "search further with the vbot-docs Skill" in own["guidance"]
     assert other["items"][0]["agent_id"] == "reviewer"
+    sessions.create("reviewer", session_id="other-past").append(ChatMessage.user("needle"))
+    other_target = await search(tmp_path, {"query": "needle", "session_id": "other-past"}, backend)
+    assert "reviewer" in failure(other_target, "session_unavailable")["message"]
     # Once own Sessions were searched, other query terms are the alternative.
     sessions.create("coder", session_id="past").append(ChatMessage.user("unrelated"))
     searched = success(await search(tmp_path, {"query": "needle"}, backend, agents=agents))
@@ -130,6 +136,20 @@ async def test_agent_id_takes_an_agent_name_and_refuses_one_nothing_matches(
     data = success(result)
     assert [item["agent_id"] for item in data["items"]] == [searched]
     assert (said in data["guidance"]) if said else ("was read as" not in data["guidance"])
+    if agent_id == "nemo":
+        sessions.create("copilot", project_id="project", session_id="project-past").append(
+            ChatMessage.user("needle")
+        )
+        scoped = success(
+            await search(
+                tmp_path,
+                {"query": "needle", "agent_id": agent_id},
+                backend,
+                project_id="project",
+                agents=agents,
+            )
+        )
+        assert [item["session_id"] for item in scoped["items"]] == ["project-past"]
 
 
 async def test_a_restricted_session_searches_only_its_own_agent(tmp_path: Path) -> None:
@@ -151,6 +171,14 @@ async def test_a_restricted_session_searches_only_its_own_agent(tmp_path: Path) 
 
     assert [item["agent_id"] for item in success(own)["items"]] == ["coder"]
     assert "Omit agent_id" in failure(other, "permission_denied")["message"]
+    sessions.create("reviewer", session_id="other-only").append(ChatMessage.user("needle"))
+    refused = await search(
+        tmp_path,
+        {"query": "needle", "session_id": "other-only"},
+        backend,
+        permissions=restricted,
+    )
+    assert "reviewer" not in failure(refused, "session_unavailable")["message"]
 
 
 async def test_an_inherited_ceiling_confines_search_to_the_conversation_tree(
@@ -189,6 +217,14 @@ async def test_an_inherited_ceiling_confines_search_to_the_conversation_tree(
     inherited = PermissionBoundary.build(None, context, ceilings=(ceiling,))
 
     found = success(await search(tmp_path, {"query": "needle"}, backend, permissions=inherited))
+    excluded = success(
+        await search(
+            tmp_path,
+            {"query": "needle", "include_subagents": False},
+            backend,
+            permissions=inherited,
+        )
+    )
     outside = await search(
         tmp_path, {"query": "needle", "session_id": "past"}, backend, permissions=inherited
     )
@@ -197,7 +233,8 @@ async def test_an_inherited_ceiling_confines_search_to_the_conversation_tree(
     )
 
     assert sorted(item["session_id"] for item in found["items"]) == ["child", "sibling"]
-    assert "Omit session_id" in failure(outside, "permission_denied")["message"]
+    assert excluded["items"] == []
+    failure(outside, "permission_denied")
     assert "Omit agent_id" in failure(other, "permission_denied")["message"]
     # The Agent's own rules alone keep every Session of the Agent searchable.
     own = success(await search(tmp_path, {"query": "needle"}, backend, permissions=parent_rules))
@@ -216,11 +253,48 @@ async def test_search_can_restrict_query_to_one_past_session(tmp_path: Path) -> 
     scoped = success(
         await search(tmp_path, {"query": "shared needle", "session_id": "first"}, backend)
     )
-    current = await search(tmp_path, {"query": "needle", "session_id": "current-session"}, backend)
+    current_args = {"query": "needle", "session_id": "current-session"}
+    current = await search(tmp_path, current_args, backend, skills=("vbot-docs",))
+    no_shell = await search(
+        tmp_path,
+        current_args,
+        backend,
+        skills=("vbot-docs",),
+        allowed_tools=("session_search", "skill"),
+    )
+    bad = await search(tmp_path, {"query": "needle", "session_id": "typo"}, backend)
+    empty = success(await search(tmp_path, {"query": "absent", "session_id": "first"}, backend))
+    omitted = success(await search(tmp_path, {"query": "needle", "session_id": "none"}, backend))
+    sessions.create("coder", session_id="none").append(ChatMessage.user("needle literal id"))
+    exact = success(await search(tmp_path, {"query": "needle", "session_id": "none"}, backend))
 
     assert [item["session_id"] for item in scoped["items"]] == ["first"]
     assert scoped["items"][0]["message_id"] == first_message.id
-    failure(current, "current_session_unavailable")
+    assert (
+        "references/session-search.md" in failure(current, "current_session_unavailable")["message"]
+    )
+    assert "vbot-docs" not in failure(no_shell, "current_session_unavailable")["message"]
+    failure(bad, "session_unavailable")
+    assert empty["items"] == [] and empty["searched_sessions"] == 1
+    assert {item["session_id"] for item in omitted["items"]} == {"first", "second"}
+    assert [item["session_id"] for item in exact["items"]] == ["none"]
+
+
+async def test_explicit_session_removed_during_search_is_unavailable(tmp_path: Path) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    target = sessions.create("coder", session_id="past")
+    target.append(ChatMessage.user("needle"))
+
+    class RemovedDuringRanking(CanonicalSessionRecallBackend):
+        @override
+        async def search_page(self, request: RecallSearchRequest) -> RecallSearchPage:
+            sessions.delete(target.address)
+            return await super().search_page(request)
+
+    result = await search(
+        tmp_path, {"query": "needle", "session_id": target.id}, RemovedDuringRanking(sessions)
+    )
+    failure(result, "session_unavailable")
 
 
 @pytest.mark.parametrize(
@@ -230,9 +304,13 @@ async def test_search_can_restrict_query_to_one_past_session(tmp_path: Path) -> 
         {"query": ""},
         {"query": " "},
         {"query": "needle", "period": "/"},
+        {"query": "needle", "period": "2026-07-01", "since": "2026-07-02"},
         {"query": "needle", "period": "2026-07-unknown/2026-07-01"},
         {"query": "needle", "period": "2026-07-01Z/2026-07-02"},
         {"query": "needle", "roles": ["user"]},
+        {"query": "needle", "include_tool_results": True},
+        {"query": "needle", "case_sensitive": True},
+        {"query": "needle", "before": "2026-07-01"},
         {"query": "needle", "match": "phrase"},
         {"query": "needle", "order": "oldest"},
         {"query": "needle", "limit": 0},
@@ -293,6 +371,8 @@ async def test_dispatch_accepts_unambiguous_boolean_encodings(
         {"qurey": "needle", "sessionId": "past"},
         {"query": "needle", "q": " needle ", "session_id": " past ", "session": "past"},
         {"search_query": "needle", "agent": "coder", "session": "past"},
+        {"search": "needle", "session": "past"},
+        {"search": '{"q":"needle","session":"past"}'},
         {"request": {"operation": "SEARCH", "query": "needle", "session_id": "past"}},
         {"action": "search", "query": "needle", "session_id": "past"},
         {"query": "needle", "session_id": "past", "since": "2026-07-01", "until": "2026-07-31"},
@@ -313,7 +393,18 @@ async def test_recognizable_search_intent_reaches_same_session(
     assert arguments == original
 
 
-@pytest.mark.parametrize("extra", [{"roles": ""}, {"agent_id": ""}])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"roles": ""},
+        {"agent_id": ""},
+        {"period": "none"},
+        {"include_subagents": "<omit>"},
+        {"limit": "null"},
+        {"reason": "history lookup"},
+        {"verbosity": "brief"},
+    ],
+)
 async def test_empty_optional_arguments_are_dropped_and_the_search_runs(
     tmp_path: Path, extra: JsonObject
 ) -> None:
@@ -329,4 +420,7 @@ async def test_empty_optional_arguments_are_dropped_and_the_search_runs(
         CanonicalSessionRecallBackend(sessions),
     )
 
-    assert [hit["session_id"] for hit in success(result)["items"]] == ["past"]
+    data = success(result)
+    assert [hit["session_id"] for hit in data["items"]] == ["past"]
+    for ignored in extra.keys() & {"reason", "verbosity"}:
+        assert ignored in data["note"]

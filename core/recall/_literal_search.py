@@ -71,7 +71,9 @@ def highlight_literal_hits(
     result = []
     for hit in hits:
         if "literal" in hit.sources:
-            start, end = first_match_span(hit.text, request.query, request.match_mode)
+            start, end = first_match_span(
+                hit.text, request.query, request.match_mode, whole_short_terms=True
+            )
             hit = replace(hit, match_start=start, match_end=end)
         result.append(hit)
     return tuple(result)

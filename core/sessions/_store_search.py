@@ -15,6 +15,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from core.sessions import _store_fts, _store_lineage, _store_values
@@ -127,10 +128,14 @@ def search(
         return empty
     search_filter = _search_filter(request)
     literal = request.literal_query
+    conversation = request.roles is not None and set(request.roles).issubset(FTS_TRIGRAM_ROLES)
     check = _Check(
         connection,
         search_filter,
-        matches=literal.matches,
+        matches=partial(
+            literal.matches,
+            whole_short_terms=request.use_fts and conversation and not request.timeline_only,
+        ),
         limit=request.limit,
         timeline_only=request.timeline_only,
     )
@@ -139,38 +144,35 @@ def search(
         if _store_fts._fts_health_from_connection(connection, verify_coverage=False).available:
             tool_inclusive = request.tool_inclusive
             # SQLite builds without the trigram tokenizer have no trigram index.
-            index_query = (
-                request.timeline_index_query if request.timeline_only else literal
-            ).trigram_candidates
-            if index_query is not None and (
-                request.roles is None
-                or not set(request.roles).issubset(FTS_TRIGRAM_ROLES)
-                or not _store_fts._fts_table_exists(connection, FTS_TRIGRAM_TABLE)
-            ):
-                index_query = None
-            if request.timeline_only and index_query is None:
+            has_trigram = conversation and _store_fts._fts_table_exists(
+                connection, FTS_TRIGRAM_TABLE
+            )
+            query = request.timeline_index_query if request.timeline_only else literal
+            parts = query.index_expressions(FTS_TABLE, FTS_TRIGRAM_TABLE if has_trigram else None)
+            if request.timeline_only and (not has_trigram or not parts):
                 hits, complete = check.run(
                     _scan_candidates(connection, search_filter, request.order)
                 )
                 return SessionSearchResult(tuple(hits), complete, "scan", "timeline_substring")
-            if index_query is not None:
-                table, expression = FTS_TRIGRAM_TABLE, index_query.fts_expression
-            else:
-                table, expression = FTS_TABLE, literal.fts_expression
-            hits, complete = check.run(
-                _fts_candidates(
-                    connection,
-                    table,
-                    "{content search_text} : (" + expression + ")",
-                    search_filter,
-                    request.order,
+            if (
+                conversation
+                and not has_trigram
+                and any(len(term) >= 3 for term in literal.compact.casefold().split())
+            ):
+                hits, complete = check.run(
+                    _scan_candidates(connection, search_filter, request.order)
                 )
+                return SessionSearchResult(tuple(hits), complete, "scan", "fts_unavailable")
+            hits, complete = check.run(
+                _fts_candidates(connection, parts, search_filter, request.order, request.match_mode)
             )
             # The trigram index omits Tool rows, so a Tool-inclusive search uses
             # whole-token FTS; when that finds nothing, substrings are scanned.
             if hits or not tool_inclusive:
                 revision = (
-                    _store_fts.rank_revision(connection, table)
+                    ".".join(
+                        _store_fts.rank_revision(connection, table) or "" for table, _ in parts
+                    )
                     if request.order == "relevance"
                     else None
                 )
@@ -229,10 +231,10 @@ def _search_filter(request: SessionSearchRequest) -> _Filter:
 
 def _fts_candidates(
     connection: sqlite3.Connection,
-    fts_table: str,
-    expression: str,
+    parts: tuple[tuple[str, str], ...],
     search_filter: _Filter,
     order: SessionSearchOrder,
+    match_mode: str,
 ) -> sqlite3.Cursor:
     """Enumerate eligible FTS hits by rank, or by Message time.
 
@@ -244,16 +246,37 @@ def _fts_candidates(
     """
     budget = _store_values._SEARCH_CANDIDATE_LIMIT + 1
     with_sql, current_sql, current_params = search_filter.hit_check()
-    if order == "relevance":
+    if len(parts) > 1 or order == "relevance":
+        selects = []
+        params: list[Any] = list(search_filter.eligible_params)
+        for table, expression in parts:
+            score = f"bm25({table})" if order == "relevance" else "0.0"
+            selects.append(
+                f"SELECT e.entry_key, {score}, e.created_at FROM {table} "
+                f"JOIN entries AS e ON e.entry_key = {table}.rowid "
+                f"WHERE {table} MATCH ? AND {current_sql}"
+            )
+            params.extend(("{content search_text} : (" + expression + ")", *current_params))
+        # One row per MATCH arm. Combine only mixed token/substring searches
+        # and intersect for all_terms before the candidate budget is applied.
+        group = ""
+        ranking = "score"
+        if len(parts) > 1:
+            ranking = "SUM(score)"
+            group = " GROUP BY k" + (" HAVING count(*) = 2" if match_mode != "any_term" else "")
+        by = {
+            "relevance": "rank, created_at DESC, k",
+            "newest": "created_at DESC, k DESC",
+            "oldest": "created_at, k",
+        }[order]
         return connection.execute(
-            f"WITH {with_sql}, "
-            f"ranked (k, rank, created_at) AS MATERIALIZED ("
-            f"SELECT e.entry_key, bm25({fts_table}), e.created_at FROM {fts_table} "
-            f"JOIN entries AS e ON e.entry_key = {fts_table}.rowid "
-            f"WHERE {fts_table} MATCH ? AND {current_sql}) "
-            "SELECT k, rank FROM ranked ORDER BY rank, created_at DESC, k LIMIT ?",
-            (*search_filter.eligible_params, expression, *current_params, budget),
+            f"WITH {with_sql}, ranked(k, score, created_at) AS MATERIALIZED "
+            f"({' UNION ALL '.join(selects)}) SELECT k, {ranking} AS rank FROM ranked{group} "
+            f"ORDER BY {by} LIMIT ?",
+            (*params, budget),
         )
+    ((fts_table, expression),) = parts
+    expression = "{content search_text} : (" + expression + ")"
     direction = "ASC" if order == "oldest" else "DESC"
     return connection.execute(
         f"WITH {with_sql} "

@@ -24,6 +24,7 @@ from core.storage.layout import DataDirectoryLayout
 from core.tools import ToolContext, tool_failure
 from core.utils.config import Config
 from tests.core.runtime.runtime_test_support import (
+    dispatch_tool,
     write_agent_skill,
     write_extension_with_skill,
     write_project_skill,
@@ -602,6 +603,9 @@ def test_extension_documentation_keeps_bundled_identity_policy_and_scoped_access
 ) -> None:
     resources = tmp_path / "resources"
     source = write_skill(resources / "skills", "vbot-docs", "Bundled documentation fixture.")
+    reference = "references/session-search.md"
+    (source / reference).parent.mkdir()
+    (source / reference).write_text("Session inspection fixture", encoding="utf-8")
     other = write_skill(resources / "skills", "other", "Other bundled fixture.")
     extension = config.data_dir / "extensions" / "manual-fixture"
     extension.joinpath("docs").mkdir(parents=True)
@@ -628,6 +632,20 @@ def test_extension_documentation_keeps_bundled_identity_policy_and_scoped_access
         assert docs.origin == "bundled"
         assert docs.package_ref == SkillPackageRef("bundled", "vbot-docs")
         assert allows_vbot_cli(runtime.skills, ["vbot-docs"])
+
+        def search_hint() -> str:
+            result = dispatch_tool(
+                runtime,
+                "session_search",
+                config.data_dir,
+                {"query": "topic", "session_id": "s"},
+                agent_id="main",
+            )
+            message = result["error"]["message"]
+            assert isinstance(message, str)
+            return message
+
+        assert reference in search_hint()
         assert allows_vbot_cli(runtime.skills, ["*"])
         assert not allows_vbot_cli(runtime.skills, [])
         assert not allows_vbot_cli(runtime.skills.restricted_to([]), ["*"])
@@ -681,6 +699,7 @@ def test_extension_documentation_keeps_bundled_identity_policy_and_scoped_access
         runtime.reload_skills()
         assert runtime.skills.get("vbot-docs").path == override / "SKILL.md"
         assert not allows_vbot_cli(runtime.skills, ["vbot-docs"])
+        assert reference not in search_hint()
         app_registry = runtime.skills_for(None, profile.agent_id)
         assert runtime.skills_for("p", profile.agent_id) is app_registry
         assert app_registry.get("vbot-docs") == docs
