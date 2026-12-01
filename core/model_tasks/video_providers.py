@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, override
 from urllib.parse import quote
@@ -62,7 +62,7 @@ _GOOGLE_VIDEO_RETRY_POLICY = TaskRequestRetryPolicy(
     verified_safe_retry_status_codes=frozenset({503}),
 )
 # Interpolating between a first and a last frame is limited to 10-second clips.
-_GOOGLE_FRAME_PAIR_MAX_SECONDS = 10
+GOOGLE_FRAME_PAIR_MAX_SECONDS = 10
 _MAX_REASON_CHARS = 500
 _LOGGER = get_logger("video.providers")
 
@@ -468,6 +468,20 @@ def _video_error_message(payload: Mapping[str, Any]) -> str:
     return str(status) if status else "unknown failure"
 
 
+def google_frame_problem(frames: Collection[str], duration: Any) -> str | None:
+    """Return the local constraint that prevents this Gemini Omni frame combination."""
+    if "last_frame" not in frames:
+        return None
+    if "first_frame" not in frames:
+        return "A last_frame requires a first_frame with this video model."
+    seconds = _duration_seconds(duration)
+    if seconds is not None and seconds > GOOGLE_FRAME_PAIR_MAX_SECONDS:
+        return (
+            f"With both frames, use a duration of at most {GOOGLE_FRAME_PAIR_MAX_SECONDS} seconds."
+        )
+    return None
+
+
 def _google_video_payload(
     model_id: str,
     prompt: str,
@@ -483,23 +497,14 @@ def _google_video_payload(
     """
 
     frames = dict(frame_images)
-    if "last_frame" in frames and "first_frame" not in frames:
-        raise ProviderError(
-            "Gemini Omni takes a last_frame only together with a first_frame.",
-            retryable=False,
-        )
-    duration = _duration_seconds(options.get("duration"))
-    if len(frames) == 2 and duration is not None and duration > _GOOGLE_FRAME_PAIR_MAX_SECONDS:
-        raise ProviderError(
-            "Gemini Omni interpolates between a first_frame and a last_frame for at most "
-            f"{_GOOGLE_FRAME_PAIR_MAX_SECONDS} seconds.",
-            retryable=False,
-        )
+    if problem := google_frame_problem(frames, options.get("duration")):
+        raise ProviderError(problem, retryable=False)
     response_format: JsonObject = {"type": "video"}
     for name in ("aspect_ratio", "resolution"):
         value = options.get(name)
         if not is_omittable_option(value):
             response_format[name] = value
+    duration = _duration_seconds(options.get("duration"))
     if duration is not None:
         response_format["duration"] = f"{duration}s"
     ordered = sorted(frame_images, key=lambda frame: frame[0] != "first_frame")

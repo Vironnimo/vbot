@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -33,7 +35,12 @@ from core.tools.media_generation import (
 )
 from core.tools.tools import ToolDefinitionProfileContext, ToolRegistry
 from core.utils.paths import model_path
-from tests.core.tools.image_test_support import make_context, write_image
+from tests.core.tools.image_test_support import (
+    ImageService,
+    image_registry,
+    make_context,
+    write_image,
+)
 from tests.core.tools.tools_test_support import dispatch_as_executor
 
 
@@ -224,28 +231,35 @@ async def test_music_tool_returns_local_artifact_facts(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_video_tool_accepts_other_spellings_and_empty_options(tmp_path: Path) -> None:
     service = _VideoService(
-        tmp_path / "video.mp4", _profile("first_frame", "last_frame", "resolution", "duration")
+        tmp_path / "video.mp4",
+        _profile("first_frame", "last_frame", "resolution", "duration", "aspect_ratio"),
     )
     registry = ToolRegistry()
     register_generate_video_tool(registry, service)
     start = write_image(tmp_path / "start.png")
     end = write_image(tmp_path / "end.png")
 
+    definition = registry.provider_definitions(
+        [GENERATE_VIDEO_TOOL_NAME], profile_context=ToolDefinitionProfileContext(agent_id="agent")
+    )
+    [contract] = registry.contracts_for_provider_definitions(definition).values()
+    context = replace(make_context(tmp_path, GENERATE_VIDEO_TOOL_NAME), input_contract=contract)
     result = await registry.dispatch(
-        make_context(tmp_path, GENERATE_VIDEO_TOOL_NAME),
+        context,
         {
             "prompt": "A river at dawn",
-            "start_frame": "start.png",
+            "start_frame": {"path": "start.png"},
             "end_image": "end.png",
             "resolution": "",
-            "duration": "6s",
+            "duration_seconds": "6s",
+            "aspect_ratio": "9x16",
             "output_directory": "clips",
         },
     )
 
     assert result["ok"] is True
     assert service.frame_paths == {"first_frame": start.resolve(), "last_frame": end.resolve()}
-    assert service.call_options == {"duration": 6}
+    assert service.call_options == {"duration": 6, "aspect_ratio": "9:16"}
     assert service.output_dir == (tmp_path / "clips").resolve()
 
 
@@ -374,8 +388,43 @@ async def test_music_does_not_generate_without_requested_track_choices(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("medium", "choices"),
+    [
+        ("image", {"n": 2}),
+        ("image", {"mask": "mask.png"}),
+        ("video", {"fps": 60}),
+        ("image", {"style": "watercolor"}),
+        ("video", {"negative_prompt": "faces"}),
+    ],
+)
+async def test_visual_generation_keeps_explicit_rendering_choices(
+    tmp_path: Path, medium: str, choices: dict[str, Any]
+) -> None:
+    image = ImageService()
+    registry = image_registry(image)
+    video = _VideoService(tmp_path / "clip.mp4", _profile())
+    register_generate_video_tool(registry, video)
+
+    name = f"generate_{medium}"
+    result = await dispatch_as_executor(
+        registry, make_context(tmp_path, name), {"prompt": "A river", **choices}
+    )
+
+    assert result["error"]["code"] == "invalid_arguments"
+    assert all(key in result["error"]["message"] for key in choices)
+    assert image.generated is None and video.output_dir is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("error", "code", "message"),
     [
+        pytest.param(
+            ImageUnsupportedMediaTypeError("Pass a readable image.", image_index=0),
+            "unsupported_image_type",
+            "Nothing was generated. Image 1: Pass a readable image.",
+            id="unreadable-frame",
+        ),
         pytest.param(
             VideoConfigurationError("no Video generation model is chosen"),
             "video_error",

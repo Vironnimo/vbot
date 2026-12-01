@@ -249,6 +249,14 @@ def missing_choice_message(medium: str, name: str) -> str:
     )
 
 
+def unsupported_reference_message(medium: str, field: str) -> str:
+    return (
+        f"Nothing was generated. The configured {medium} model does not accept {field}. "
+        "If the reference is required, ask the user to choose a model that accepts it. "
+        f"Omit {field} only if the request can be fulfilled without it."
+    )
+
+
 def unoffered_choice_message(medium: str, name: str, value: Any, choices: tuple[str, ...]) -> str:
     """Refuse a per-call value the configured *medium* Model does not offer."""
 

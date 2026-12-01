@@ -23,7 +23,7 @@ from core.model_tasks import (
 )
 from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
 from core.model_tasks.image import DEFAULT_IMAGE_ANALYSIS_MAX_IMAGES
-from core.model_tasks.image_profile import ImageProfile
+from core.model_tasks.image_profile import ImageProfile, unsupported_reference_message
 from core.permissions import PermissionDenied
 from core.tools._image_downloads import image_address
 from core.tools._image_inputs import (
@@ -155,8 +155,9 @@ GENERATE_IMAGE_TOOL_PARAMETERS: JsonObject = {
         "output_dir": {
             "type": "string",
             "description": (
-                "Folder for the generated images, created if missing; relative paths start at "
-                "the working directory. Omit to use the default image-gen folder."
+                "Destination folder, created if missing. Relative paths start at the working "
+                "directory. Omit for image-gen in your Workspace, or in the working directory "
+                "for a Project Agent."
             ),
         },
     },
@@ -210,8 +211,10 @@ def _normalize_analyze_image_arguments(arguments: Any) -> Any:
     return normalize_analyze_image_arguments(_ANALYZE_IMAGE_CONTRACT, arguments)
 
 
-def _normalize_generate_image_arguments(arguments: Any) -> Any:
-    return normalize_generate_image_arguments(_GENERATE_IMAGE_CONTRACT, arguments)
+def _normalize_generate_image_arguments(context: ToolContext, arguments: Any) -> Any:
+    return normalize_generate_image_arguments(
+        _GENERATE_IMAGE_CONTRACT, arguments, context.input_contract
+    )
 
 
 def _invalid(message: str) -> JsonObject:
@@ -423,10 +426,7 @@ def make_generate_image_handler(image_service: Any):
             "source_images" in arguments
             and not image_service.generation_profile().accepts_source_images
         ):
-            return _invalid(
-                "Nothing was generated. The configured image model does not accept "
-                "source_images. Repeat the call without source_images."
-            )
+            return _invalid(unsupported_reference_message("image", "source_images"))
 
         try:
             call_options = _collect_call_options(arguments)
@@ -571,7 +571,7 @@ def register_generate_image_tool(registry: ToolRegistry, image_service: Any) -> 
         constraints=("local_working_directory",),
         family="media",
         open_input_schema=True,
-        argument_normalizer=_normalize_generate_image_arguments,
+        contextual_argument_normalizer=_normalize_generate_image_arguments,
         preflight=preflight,
         result_schema={"type": "object", "required": ["images"]},
         display=ToolDisplay(

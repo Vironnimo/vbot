@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from core.model_tasks.artifacts import os_error_reason
+from core.model_tasks.image_profile import match_choice, unsupported_reference_message
 from core.permissions import PermissionBoundary
+from core.tools._argument_repair import json_argument_decoder
 from core.tools._image_downloads import ImageDownloadError, download_images, image_address
 from core.tools._path_suggestions import corrected_paths
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
@@ -58,6 +60,39 @@ _SOURCE_IMAGE_ALIASES = (
     "image_paths",
 )
 _OUTPUT_DIR_ALIASES = ("output_directory", "out_dir", "save_dir", "output_folder")
+_VISUAL_ARGUMENTS_REQUIRED = "Nothing was generated. Send one JSON argument object."
+_VISUAL_PROMPT_FIELDS = frozenset({"composition", "lighting", "mood", "negativeprompt", "style"})
+_VISUAL_CONTROLS = frozenset(
+    {
+        "aspect",
+        "count",
+        "format",
+        "fps",
+        "framerate",
+        "height",
+        "mask",
+        "model",
+        "n",
+        "outputformat",
+        "provider",
+        "quality",
+        "seed",
+        "size",
+        "width",
+    }
+)
+_IMAGE_CONTROLS = _VISUAL_CONTROLS | {
+    "duration",
+    "durationseconds",
+    "fidelity",
+    "firstframe",
+    "generateaudio",
+    "imagecount",
+    "lastframe",
+    "numimages",
+    "strength",
+}
+_VIDEO_CONTROLS = _VISUAL_CONTROLS | {"background", "numvideos", "videocount"}
 _MUSIC_PROMPT_FIELDS = frozenset(
     {
         "bpm",
@@ -91,6 +126,7 @@ GENERATION_FIELD_ALIASES = SpellingAliases(
 # Names other video generators use for generate_video fields.
 VIDEO_FIELD_ALIASES = SpellingAliases(
     {
+        "duration": ("duration_seconds",),
         "first_frame": ("start_frame", "start_image", "first_frame_image"),
         "last_frame": ("end_frame", "end_image", "last_frame_image"),
         "output_dir": _OUTPUT_DIR_ALIASES,
@@ -152,7 +188,9 @@ def image_list(value: Any) -> Any:
         text = value.strip()
         if text.startswith("["):
             try:
-                parsed = json.loads(text)
+                parsed = json_argument_decoder(allow_equal_duplicates=True).decode(text)
+            except ToolContractError:
+                raise
             except ValueError:
                 parsed = None
             if isinstance(parsed, list):
@@ -183,15 +221,57 @@ def normalize_analyze_image_arguments(contract: ToolContract, arguments: Any) ->
     )
 
 
-def normalize_generate_image_arguments(contract: ToolContract, arguments: Any) -> Any:
+def _visual_choices(fields: Any, profile: ToolContract | None, *, medium: str) -> Any:
+    """Keep requested rendering choices intact before submitting a paid generation."""
+    if not isinstance(fields, dict):
+        return fields
+    controls = _IMAGE_CONTROLS if medium == "image" else _VIDEO_CONTROLS
+    for key in tuple(fields):
+        field = spelling(key)
+        if field in {"arguments", "request"}:
+            raise ToolContractError(_VISUAL_ARGUMENTS_REQUIRED)
+        if field in controls or field in _VISUAL_PROMPT_FIELDS:
+            if isinstance(fields[key], str) and not fields[key].strip():
+                del fields[key]
+                continue
+            if field in _VISUAL_PROMPT_FIELDS:
+                raise ToolContractError(
+                    f"Nothing was generated. Include the requested {key} in prompt, "
+                    "then resend without the separate field."
+                )
+            raise ToolContractError(
+                f"Nothing was generated. generate_{medium} cannot set {key!r} per call. "
+                "If that choice is required, tell the user before generating."
+            )
+    if profile is not None:
+        properties = profile.input_schema["properties"]
+        refs = ("source_images",) if medium == "image" else ("first_frame", "last_frame")
+        for field in refs:
+            if field in fields and field not in properties:
+                raise ToolContractError(unsupported_reference_message(medium, field))
+        for field in ("aspect_ratio", "resolution", "background"):
+            value = fields.get(field)
+            offered = properties.get(field, {}).get("enum")
+            if isinstance(value, str) and offered:
+                fields[field] = match_choice(value, tuple(offered)) or value
+    return fields
+
+
+def normalize_generate_image_arguments(
+    contract: ToolContract, arguments: Any, profile: ToolContract | None
+) -> Any:
     """Return canonical generate_image arguments for calls written in other dialects."""
-    return normalize_call_arguments(
-        contract,
-        arguments,
-        field_aliases=GENERATION_FIELD_ALIASES,
-        field_normalizers={"source_images": image_list},
-        empty_as_omitted=("output_dir", "aspect_ratio", "resolution"),
-    )
+    try:
+        fields = normalize_call_arguments(
+            contract,
+            arguments,
+            field_aliases=GENERATION_FIELD_ALIASES,
+            field_normalizers={"source_images": image_list},
+            empty_as_omitted=("output_dir", "aspect_ratio", "resolution", "background"),
+        )
+    except json.JSONDecodeError as error:
+        raise ToolContractError(_VISUAL_ARGUMENTS_REQUIRED) from error
+    return _visual_choices(fields, profile, medium="image")
 
 
 _SECONDS = re.compile(r"\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)\s*", re.IGNORECASE)
@@ -206,22 +286,29 @@ def _seconds(value: Any) -> Any:
     return value
 
 
-def normalize_generate_video_arguments(contract: ToolContract, arguments: Any) -> Any:
+def normalize_generate_video_arguments(
+    contract: ToolContract, arguments: Any, profile: ToolContract | None
+) -> Any:
     """Return canonical generate_video arguments for calls written in other dialects."""
-    return normalize_call_arguments(
-        contract,
-        arguments,
-        field_aliases=VIDEO_FIELD_ALIASES,
-        field_normalizers={"duration": _seconds},
-        empty_as_omitted=(
-            "output_dir",
-            "first_frame",
-            "last_frame",
-            "resolution",
-            "aspect_ratio",
-            "size",
-        ),
-    )
+    try:
+        fields = normalize_call_arguments(
+            contract,
+            arguments,
+            field_aliases=VIDEO_FIELD_ALIASES,
+            field_normalizers={"duration": _seconds, "first_frame": _item, "last_frame": _item},
+            empty_as_omitted=(
+                "output_dir",
+                "first_frame",
+                "last_frame",
+                "resolution",
+                "aspect_ratio",
+                "duration",
+                "generate_audio",
+            ),
+        )
+    except json.JSONDecodeError as error:
+        raise ToolContractError(_VISUAL_ARGUMENTS_REQUIRED) from error
+    return _visual_choices(fields, profile, medium="video")
 
 
 def normalize_generate_music_arguments(contract: ToolContract, arguments: Any) -> Any:
