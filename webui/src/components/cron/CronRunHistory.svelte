@@ -153,12 +153,6 @@
 </div>
 
 <style>
-  /* The history hangs under its Automation with its titles aligned to the
-     Automation's name: one line per Run, its time at the end and its status
-     only when the Run did not complete. */
-  .cron-runs {
-    padding: 0 0 4px 14px;
-  }
   ul {
     display: flex;
     flex-direction: column;
@@ -173,12 +167,12 @@
     align-items: center;
     gap: 6px;
     text-align: left;
-    padding: 3px 10px;
+    padding: 9px 4px;
     border: 0;
     border-radius: var(--r-md);
     color: var(--text-med);
     background: transparent;
-    font-size: var(--fs-label-md);
+    font-size: var(--fs-body-sm);
     line-height: 1.35;
     cursor: pointer;
     transition: background 120ms ease;
@@ -250,7 +244,7 @@
   }
   p {
     margin: 0;
-    padding: 3px 10px;
+    padding: 9px 4px;
     color: var(--text-lo);
     font-size: var(--fs-label-sm);
   }

@@ -647,14 +647,13 @@ describe('cron expressions and the schedule planner', () => {
   });
 });
 
-it('orders Schedules by latest activity across time zones', () => {
+it('keeps Automations in name order across Run activity changes', () => {
   const jobs = [
-    { id: 'older', created_at: '2026-10-01T00:00:00Z' },
-    { id: 'newer', created_at: '2026-10-24T08:30:00Z' },
+    { id: 'first', name: 'Watch', last_completed_at: '2026-10-24T10:00:00Z' },
+    { id: 'second', name: 'Findings' },
   ];
-  expect(
-    visibleCronJobs(jobs, 'UTC', {
-      older: { last_activity_at: '2026-10-24T11:00:00+02:00' },
-    }).map((job) => job.id),
-  ).toEqual(['older', 'newer']);
+  expect(visibleCronJobs(jobs).map((job) => job.id)).toEqual([
+    'second',
+    'first',
+  ]);
 });

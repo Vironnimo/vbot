@@ -347,7 +347,9 @@ describe('CronView', () => {
       return { ok: true };
     });
     listCronJobsMock.mockResolvedValue({ jobs: [legacy] });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-default', 'settings']),
+    });
     await waitForCondition(() => document.getElementById('cron-job-prompt'));
     buttonByAriaLabel(t('notifications.label')).click();
     flushSync();
@@ -411,11 +413,13 @@ describe('CronView', () => {
       onRefreshActivity,
       scheduleActivity: { 'job-history': { unread_count: 7, read_through: 7 } },
     });
-    await waitForCondition(() => document.querySelector('.cron-expand'));
+    await waitForCondition(() =>
+      document.querySelector('[data-testid="cron-item-job-history"]'),
+    );
     expect(
       rpcMock.mock.calls.some(([method]) => method === 'automation.runs'),
     ).toBe(false);
-    document.querySelector('.cron-expand').click();
+    buttonByTestId('cron-item-job-history').click();
     flushSync();
     await waitForCondition(
       () => document.querySelectorAll('.cron-run').length === 5,
@@ -516,43 +520,22 @@ describe('CronView', () => {
     ).toBe(true);
     expect(document.querySelector('.cron-bar')).toBeNull();
     expect(document.body.textContent).toContain('Nightly summary job');
-    // Status is a labelled dot; the name keeps the full row width.
-    const rowDetail = (id) =>
-      document
-        .querySelector(`[data-testid="cron-item-${id}"] .cron-item-detail`)
-        .textContent.trim();
-    const rowDot = (id) =>
-      document.querySelector(
-        `[data-testid="cron-item-${id}"] .cron-status-dot`,
-      );
-    expect(document.querySelector('.cron-list .chip')).toBeNull();
-    expect(rowDot('job-failed').classList).toContain('cron-status-dot--error');
-    expect(rowDot('job-failed').getAttribute('aria-label')).toBe('Failed');
-    expect(rowDot('job-missed').classList).toContain('cron-status-dot--warn');
-    expect(rowDetail('job-active')).toContain('Next Today 10:30');
-    expect(rowDetail('job-paused')).toBe('Paused · Succeeded');
-    expect(
-      document.querySelector(
-        '[data-testid="cron-item-job-paused"] .cron-item-meta',
-      ).textContent,
-    ).toContain('Weekdays at 09:00');
-    expect(rowDetail('job-failed')).toContain('Failed');
-    expect(
-      document.querySelector(
-        '[data-testid="cron-item-job-failed"] .cron-item-meta',
-      ).textContent,
-    ).toContain('Every 30 minutes');
-    expect(rowDetail('job-completed')).toContain('Completed · Today 10:05');
-    expect(rowDetail('job-missed')).toContain('Missed');
-    const activeRow = document.querySelector(
-      '[data-testid="cron-item-job-active"]',
+    expect(buttonByTestId('cron-item-job-active').textContent.trim()).toBe(
+      'Nightly summary job',
     );
-    expect(activeRow.textContent).not.toContain('Prompt content must stay out');
-    expect(activeRow.textContent).toContain('Agent Alpha');
-    expect(activeRow.textContent).not.toContain('*/30 * * * *');
-    expect(activeRow.querySelector('.cron-item-prompt')).toBeNull();
-    expect(activeRow.querySelector('.cron-item-schedule')).toBeNull();
-    expect(document.getElementById('cron-job-timezone')).toBeNull();
+    expect(buttonByTestId('cron-item-job-paused').textContent).toContain(
+      'Paused',
+    );
+    expect(buttonByTestId('cron-item-job-missed').textContent).toContain(
+      'Missed',
+    );
+    expect(
+      document.querySelector('.cron-dashboard .attention').textContent,
+    ).toContain('Provider timed out');
+    expect(
+      document.querySelector('.cron-dashboard .entry').textContent,
+    ).toContain('Today 10:30');
+    expect(document.getElementById('cron-job-prompt')).toBeNull();
 
     // The row's details card explains the dot and carries what the row omits.
     document.querySelector('[data-testid="cron-item-job-failed"]').focus();
@@ -590,19 +573,62 @@ describe('CronView', () => {
       t('cron.delivery.none'),
     );
     expect(card.dataset.floatingSide).toBe('right');
+    document.querySelector('.cron-dashboard .attention button').click();
+    flushSync();
+    expect(
+      document
+        .querySelector('#cron-detail-tab-settings')
+        .getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(
+      document.querySelector('#cron-detail-panel-settings').textContent,
+    ).toContain('Provider timed out');
   });
 
-  it('auto-selects the first job so its detail form renders on load', async () => {
+  it('opens Overview, follows a recent Run to its Session and a date to its job and settings', async () => {
     listCronJobsMock.mockResolvedValue({
       jobs: [cronJob({ id: 'job-first', status: 'active' })],
     });
 
-    mountView();
-
-    await waitForCondition(() => document.getElementById('cron-job-prompt'));
-
-    // The first job is selected: status and Enabled remain in the header, while
-    // deletion is available under Technical details and the editor is grouped.
+    const onOpenSession = vi.fn();
+    const fallback = createAgentListRpcMock();
+    rpcMock.mockImplementation((method, params) =>
+      method === 'automation.recent_runs'
+        ? Promise.resolve({
+            runs: [
+              {
+                schedule_id: 'job-first',
+                run_key: 1,
+                run_id: 'one',
+                agent_id: 'coder',
+                project_id: 'work',
+                session_id: 'review',
+                status: 'interrupted',
+                completed_at: '2026-10-24T10:00:00Z',
+              },
+            ],
+          })
+        : fallback(method, params),
+    );
+    mountView({ onOpenSession });
+    await waitForCondition(() =>
+      document.querySelector('.cron-dashboard .outcome'),
+    );
+    expect(document.querySelector('.cron-dashboard .attention')).toBeNull();
+    document
+      .querySelector('.cron-dashboard .outcome')
+      .closest('button')
+      .click();
+    expect(onOpenSession).toHaveBeenCalledWith('coder@work', 'review');
+    document.querySelector('.cron-dashboard .entry').click();
+    flushSync();
+    expect(
+      document
+        .querySelector('#cron-detail-tab-runs')
+        .getAttribute('aria-selected'),
+    ).toBe('true');
+    document.querySelector('#cron-detail-tab-settings').click();
+    flushSync();
     expect(
       document.querySelector('[data-testid="cron-toggle-job-first"]'),
     ).toBeTruthy();
@@ -632,7 +658,7 @@ describe('CronView', () => {
         cronJob({ id: 'job-hook', schedule_type: 'webhook' }),
       ],
     });
-    const navigation = createStandaloneNavigation(['job-two']);
+    const navigation = createStandaloneNavigation(['job-two', 'settings']);
     mountView({ navigation });
     await waitForCondition(
       () =>
@@ -642,7 +668,7 @@ describe('CronView', () => {
     buttonByTestId('cron-item-job-one').click();
     flushSync();
     expect(navigation.place).toEqual(['job-one']);
-    expect(inputById('cron-job-prompt').value).toBe('Default cron prompt');
+    expect(document.querySelector('#cron-detail-panel-runs')).toBeTruthy();
 
     buttonByAriaLabel('Create automation').click();
     flushSync();
@@ -654,14 +680,16 @@ describe('CronView', () => {
     flushSync();
     expect(navigation.place).toEqual(['job-one']);
 
-    // The empty place opens the first job of the combined sorted list.
+    // The empty place always shows Overview.
     navigation.navigate([]);
     flushSync();
-    expect(navigation.place).toEqual(['job-hook']);
+    expect(navigation.place).toEqual([]);
+    expect(document.querySelector('.cron-dashboard')).toBeTruthy();
 
     navigation.navigate(['schedules', 'job-two']);
     flushSync();
-    expect(inputById('cron-job-prompt').value).toBe('Second prompt');
+    expect(navigation.place).toEqual(['job-two']);
+    expect(document.querySelector('#cron-detail-panel-runs')).toBeTruthy();
   });
 
   it('keeps a changed new job when its form is left and discards it only on Cancel', async () => {
@@ -723,9 +751,11 @@ describe('CronView', () => {
       ],
     });
 
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-active', 'settings']),
+    });
 
-    // The first (active) job is auto-selected with its toggle in the header.
+    // The selected active job has its toggle in the header.
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-toggle-job-active"]'),
     );
@@ -755,7 +785,9 @@ describe('CronView', () => {
         }),
       ],
     });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-active', 'settings']),
+    });
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-toggle-job-active"]'),
     );
@@ -825,7 +857,7 @@ describe('CronView', () => {
     flushSync();
 
     await waitForCondition(() => document.getElementById('cron-job-prompt'));
-    // Cancelling the initial form restores the empty seed in place too.
+    // Cancel returns to the Overview entry that opened Create.
     buttonByText(t('common.cancel')).click();
     await waitForCondition(() => !document.getElementById('cron-job-prompt'));
     expect(window.history.state.index).toBe(previousIndex + 1);
@@ -865,14 +897,14 @@ describe('CronView', () => {
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-delete-job-created"]'),
     );
-    // Creation consumes the empty seed; Back leaves the saved job in one step.
-    expect(navigation.place).toEqual(['job-created']);
-    expect(window.history.state.index).toBe(previousIndex + 1);
+    // The saved job replaces Create. Back returns to Overview.
+    expect(navigation.place).toEqual(['job-created', 'settings']);
+    expect(window.history.state.index).toBe(previousIndex + 2);
     window.history.back();
-    await waitForCondition(() => navigator.location.view === 'chat');
+    await waitForCondition(() => navigation.place.length === 0);
     window.history.forward();
-    await waitForCondition(() => navigator.location.view === 'cron');
-    expect(navigation.place).toEqual(['job-created']);
+    await waitForCondition(() => navigation.place[0] === 'job-created');
+    expect(navigation.place).toEqual(['job-created', 'settings']);
     navigator.destroy();
 
     inputById('cron-job-prompt').value = 'Prepare updated digest';
@@ -909,6 +941,7 @@ describe('CronView', () => {
       .mockResolvedValueOnce({ jobs: [] })
       .mockResolvedValueOnce({ jobs: [] })
       .mockResolvedValue({ jobs: [createdJob] });
+    createCronJobMock.mockResolvedValue(createdJob);
     const props = reactiveProps({ onToast: toastMock, cronRefreshToken: 0 });
     mountedComponent = mount(CronView, { target: document.body, props });
     flushSync();
@@ -1000,7 +1033,9 @@ describe('CronView', () => {
       ],
     });
 
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-once', 'settings']),
+    });
 
     // The single job auto-selects, so its edit form is already rendered.
     await waitForCondition(() => document.getElementById('cron-job-run-at'));
@@ -1046,11 +1081,12 @@ describe('CronView', () => {
       ],
     });
 
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-event', 'settings']),
+    });
 
     await waitForCondition(() => document.getElementById('cron-job-event'));
-    const row = document.querySelector('[data-testid="cron-item-job-event"]');
-    expect(row.textContent).toContain(
+    expect(document.querySelector('.cron-summary').textContent).toContain(
       'Event: Team review — 30 minutes before start',
     );
     expect(document.getElementById('cron-job-event').textContent).toContain(
@@ -1102,7 +1138,9 @@ describe('CronView', () => {
         }),
       ],
     });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-done', 'settings']),
+    });
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-delivery-progress"]'),
     );
@@ -1168,7 +1206,9 @@ describe('CronView', () => {
     retryCronDeliveryMock
       .mockRejectedValueOnce(new Error('Channel changed again'))
       .mockResolvedValue({ rebound_notifications: 2 });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['done-once', 'settings']),
+    });
     await waitForCondition(() =>
       findButtonByText(t('cron.delivery.chooseTarget')),
     );
@@ -1255,7 +1295,9 @@ describe('CronView', () => {
         }),
       ],
     });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-app', 'settings']),
+    });
     await waitForCondition(() => document.getElementById('cron-job-delivery'));
 
     // The latest Run had nothing to report; the answer before it stays.
@@ -1334,7 +1376,9 @@ describe('CronView', () => {
         Object.assign(job, patch);
         return job;
       });
-      mountView();
+      mountView({
+        navigation: createStandaloneNavigation(['job-bound', 'settings']),
+      });
       await waitForCondition(() =>
         document.getElementById('cron-job-delivery-channel'),
       );
@@ -1384,7 +1428,9 @@ describe('CronView', () => {
       ]),
     );
     listCronJobsMock.mockResolvedValue({ jobs: [cronJob({ id: 'job-app' })] });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-app', 'settings']),
+    });
     await waitForCondition(() => document.getElementById('cron-job-frequency'));
 
     // Only the Agent's own email Channel is offered, and it is preselected.
@@ -1433,7 +1479,9 @@ describe('CronView', () => {
         }),
       ],
     });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-project', 'settings']),
+    });
     await waitForCondition(() => document.getElementById('cron-job-delivery'));
     document.getElementById('cron-job-delivery').click();
     flushSync();
@@ -1460,7 +1508,9 @@ describe('CronView', () => {
         }),
       ],
     });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-watch', 'settings']),
+    });
     await waitForCondition(() => document.getElementById('cron-job-watch'));
 
     // Without a watch, failed checks say nothing about the job.
@@ -1579,14 +1629,14 @@ describe('CronView', () => {
       }
       return createAgentListRpcMock()(method);
     });
-    const navigation = createStandaloneNavigation(['job-hook']);
+    const navigation = createStandaloneNavigation(['job-hook', 'settings']);
     mountView({ navigation });
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-webhook-url"]'),
     );
 
     // A webhook job keeps no time and checks nothing; its request starts it.
-    expect(navigation.place).toEqual(['job-hook']);
+    expect(navigation.place).toEqual(['job-hook', 'settings']);
     expect(document.getElementById('cron-job-frequency')).toBeTruthy();
     expect(document.getElementById('cron-job-watch')).toBeNull();
     expect(document.querySelector('.cron-summary').textContent).toContain(
@@ -1634,7 +1684,7 @@ describe('CronView', () => {
     });
     // Like the App's navigator, the handle saves pending edits before a step.
     const coordinator = createAutosaveCoordinator();
-    const navigation = gatedNavigation(coordinator);
+    const navigation = gatedNavigation(coordinator, ['job-one', 'settings']);
     mountedComponent = mount(AutosaveContextHost, {
       target: document.body,
       props: {
@@ -1661,8 +1711,8 @@ describe('CronView', () => {
     flushSync();
 
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
-    await waitForCondition(
-      () => inputById('cron-job-prompt').value !== 'Unsaved draft',
+    await waitForCondition(() =>
+      document.querySelector('#cron-detail-panel-runs'),
     );
     expect(updateCronJobMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'job-one', prompt: 'Unsaved draft' }),
@@ -1709,7 +1759,9 @@ describe('CronView', () => {
         }),
       ],
     });
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-completed', 'settings']),
+    });
 
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-delete-job-completed"]'),
@@ -1730,7 +1782,9 @@ describe('CronView', () => {
       jobs: [cronJob({ id: 'job-delete', status: 'active' })],
     });
 
-    mountView();
+    mountView({
+      navigation: createStandaloneNavigation(['job-delete', 'settings']),
+    });
 
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-delete-job-delete"]'),
@@ -1795,6 +1849,8 @@ function confirmDialog(label) {
 
 function createAgentListRpcMock(agents = defaultAgents(), channels = []) {
   return async (method) => {
+    if (method === 'automation.runs' || method === 'automation.recent_runs')
+      return { runs: [], next_before: null };
     if (method === 'agent.list') {
       return { agents };
     }

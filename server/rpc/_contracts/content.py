@@ -422,6 +422,13 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "Read Automation Run activity and attention state.",
     ),
     service(
+        "automation.recent_runs",
+        "query",
+        params(),
+        ("cron", "sessions"),
+        "Read the three most recently finished Runs of user-managed Automations.",
+    ),
+    service(
         "automation.runs",
         "query",
         params(

@@ -92,6 +92,16 @@ class SessionNotifications:
             )
         )
 
+    def recent_schedule_runs(self, schedule_ids: Sequence[str], *, limit: int) -> list[JsonObject]:
+        """Finished Runs across the given Automations, newest completion first."""
+        from core.sessions import _store_notifications
+
+        if not 1 <= limit <= 50:
+            raise ValueError("Invalid schedule history limit")
+        return self._store._read(
+            lambda db: _store_notifications.recent_schedule_runs(db, schedule_ids, limit)
+        )
+
     def mark_schedule_read(self, schedule_id: str, through: int) -> int:
         from core.sessions import _store_notifications
 
