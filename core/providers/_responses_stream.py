@@ -67,6 +67,7 @@ class ResponsesStreamState:
     # The zone in which an error names a reported usage-limit reset.
     display_timezone: tzinfo = UTC
     usage_extras: Callable[[Any], dict[str, Any]] | None = None
+    on_metadata_headers: Callable[[Iterable[tuple[str, object]]], None] | None = None
     tool_call_ids_by_output_index: dict[int, str] = field(default_factory=dict)
     item_id_to_call_id: dict[str, str] = field(default_factory=dict)
     tool_call_order: list[str] = field(default_factory=list)
@@ -135,6 +136,8 @@ async def stream_responses_sse(
 
     event_lines: list[str] = []
     try:
+        if state.on_metadata_headers is not None:
+            state.on_metadata_headers(response.headers.multi_items())
         async for line in iter_stream_lines(response):
             if line:
                 event_lines.append(line)
@@ -200,6 +203,11 @@ def normalize_responses_stream_event(
     """
 
     event_type = _event_type(event_name, event_data)
+    if event_type in {"codex.response.metadata", "response.metadata"}:
+        headers = event_data.get("headers")
+        if state.on_metadata_headers is not None and isinstance(headers, Mapping):
+            state.on_metadata_headers(headers.items())
+        return []
     if event_type in RESPONSES_ERROR_EVENTS:
         raise _classify_responses_stream_error(
             event_data,

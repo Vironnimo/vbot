@@ -26,6 +26,7 @@ from websockets.asyncio.client import connect as websocket_connect
 from core.models.models import (
     Model,
 )
+from core.providers._codex_turn_state import TURN_STATE_HEADER, CodexTurnState
 from core.providers._openai_constants import (
     _CODEX_STABLE_VERSION_PATTERN,
     _NORMALIZED_CODEX_STREAM_RESPONSE_KEY,
@@ -233,6 +234,8 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             if connection_mode == CODEX_RESPONSES_MODE
             else None
         )
+        # The Run owns this Adapter; pooled Session sockets can outlive it.
+        self._codex_turn_state: CodexTurnState | None = None
         self._responses_socket = ResponsesWebSocket(
             base_url=str(self._client.base_url),
             endpoint_path=self._responses_endpoint,
@@ -241,6 +244,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             debug_recorder=self._debug_recorder,
             transports=self._responses_transports,
             connection=self._responses_connection,
+            turn_state_for=self._turn_state_for,
         )
 
     @override
@@ -481,6 +485,16 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         if self._connection_mode == CODEX_RESPONSES_MODE:
             return await self._build_codex_headers(cache_scope_id)
         return await super()._build_headers()
+
+    def _turn_state_for(
+        self, conversation_id: str | None, account_id: str
+    ) -> CodexTurnState | None:
+        if self._connection_mode != CODEX_RESPONSES_MODE or not conversation_id or not account_id:
+            return None
+        owner = (conversation_id, account_id)
+        if self._codex_turn_state is None or self._codex_turn_state.owner != owner:
+            self._codex_turn_state = CodexTurnState(owner)
+        return self._codex_turn_state
 
     async def _build_codex_headers(self, cache_scope_id: str | None = None) -> dict[str, str]:
         token = await self._token_getter()
@@ -869,15 +883,6 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             response_headers=response_headers,
         )
 
-    async def _attempt_headers(
-        self, cache_scope_id: str | None, request_headers: Mapping[str, str]
-    ) -> dict[str, str]:
-        """Rebuild one attempt's auth headers, then add the request's stable headers."""
-
-        headers = await self._build_headers(cache_scope_id)
-        headers.update(request_headers)
-        return headers
-
     async def _post_json(
         self,
         endpoint_path: str,
@@ -908,7 +913,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             endpoint_path,
             request,
             headers={**request.headers, **request_headers},
-            cache_scope_id=cache_scope_id,
+            build_headers=partial(self._build_headers, cache_scope_id),
             handle_error_status=self._handle_error_status,
         )
 
@@ -918,7 +923,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         request: PreparedRequest,
         *,
         request_headers: Mapping[str, str],
-        cache_scope_id: str | None = None,
+        build_headers: Callable[[], Awaitable[dict[str, str]]],
         handle_error_status: HttpErrorStatusHandler | None = None,
     ) -> httpx.Response:
         """Establish one streaming POST; a large Responses body goes compressed."""
@@ -942,7 +947,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             endpoint_path,
             request,
             headers={**request.headers, **request_headers},
-            cache_scope_id=cache_scope_id,
+            build_headers=build_headers,
             handle_error_status=handle_error_status or self._handle_stream_error_status,
         )
 
@@ -956,7 +961,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         request: PreparedRequest,
         *,
         headers: Mapping[str, str],
-        cache_scope_id: str | None,
+        build_headers: Callable[[], Awaitable[dict[str, str]]],
         handle_error_status: HttpErrorStatusHandler,
     ) -> T:
         """Send ``request``'s body with ``send``, zstd-compressed when it is a large Responses body.
@@ -968,6 +973,10 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         or ``x-openai-retry-uncompressed: true``), the request is sent once more
         uncompressed and the Connection's later bodies stay uncompressed.
         """
+
+        async def attempt_headers(extra: Mapping[str, str]) -> dict[str, str]:
+            return {**await build_headers(), **extra}
+
         body = await request.encode_body()
         if (
             endpoint_path == self._responses_endpoint
@@ -978,7 +987,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             try:
                 return await send(
                     await request.zstd_body(),
-                    lambda: self._attempt_headers(cache_scope_id, compressed_headers),
+                    partial(attempt_headers, compressed_headers),
                     partial(
                         self._handle_compressed_error_status,
                         handle_error_status=handle_error_status,
@@ -993,7 +1002,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 )
         return await send(
             body,
-            lambda: self._attempt_headers(cache_scope_id, headers),
+            partial(attempt_headers, headers),
             handle_error_status,
         )
 
@@ -1050,6 +1059,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 request,
                 request_headers=request_headers,
                 cache_scope_id=cache_scope_id,
+                conversation_id=conversation_id,
                 state=stream_state,
                 handle_error_status=handle_error_status,
             )
@@ -1063,14 +1073,23 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         *,
         request_headers: Mapping[str, str],
         cache_scope_id: str | None,
+        conversation_id: str | None,
         state: ResponsesStreamState,
         handle_error_status: HttpErrorStatusHandler | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
+        async def build_headers() -> dict[str, str]:
+            headers = await self._build_headers(cache_scope_id)
+            turn = self._turn_state_for(conversation_id, headers.get("chatgpt-account-id", ""))
+            state.on_metadata_headers = turn.capture if turn is not None else None
+            if turn is not None and turn.value is not None:
+                headers[TURN_STATE_HEADER] = turn.value
+            return headers
+
         response = await self._connect_stream(
             self._responses_endpoint,
             request,
             request_headers=request_headers,
-            cache_scope_id=cache_scope_id,
+            build_headers=build_headers,
             handle_error_status=handle_error_status,
         )
         async with aclosing(self._responses_sse_deltas(response, state)) as deltas:
@@ -1147,6 +1166,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 request,
                 request_headers=request_headers,
                 cache_scope_id=cache_scope_id,
+                conversation_id=conversation_id,
                 state=state,
                 handle_error_status=handle_error_status,
             )

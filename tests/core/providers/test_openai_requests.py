@@ -30,12 +30,15 @@ from .openai_test_support import (
     API_KEY,
     CHAT_COMPLETIONS_URL,
     CODEX_TOOLS,
+    COMPLETED_RESPONSE,
     OPENAI_SUBSCRIPTION_URL,
     PLATFORM_RESPONSES_URL,
     SAMPLE_MESSAGES,
+    RotatingTokenGetter,
     bundled_model_lookup,
     codex_adapter,
     codex_payload,
+    codex_sse,
     codex_sse_response,
     gpt_reasoning_model,
     jwt_with_account,
@@ -43,6 +46,7 @@ from .openai_test_support import (
     platform_adapter,
     platform_payload,
     send_codex_request,
+    sse_response,
     subscription_config,
 )
 
@@ -574,6 +578,45 @@ async def test_codex_sse_cache_scope_headers_follow_the_request_context(
     assert "conversation_id" not in body
     assert "prompt_cache_affinity_id" not in body
     assert "prompt_cache_key" not in body
+
+
+@pytest.mark.asyncio
+async def test_codex_sse_routing_token_follows_the_conversation_and_account() -> None:
+    header = "x-codex-turn-state"
+    tokens = RotatingTokenGetter([jwt_with_account(a) for a in ["a", "a", "b", "a", "a"]])
+    adapter = codex_adapter(tokens, responses_transport="sse")
+    body = codex_sse(
+        {"type": "response.metadata", "headers": {header: "bad\r\nvalue"}},
+        {"type": "response.metadata", "headers": {header: "first"}},
+        {"type": "codex.response.metadata", "headers": {header: "later"}},
+        {"type": "response.completed", "response": COMPLETED_RESPONSE},
+    )
+    try:
+        with respx.mock:
+            route = respx.post(OPENAI_SUBSCRIPTION_URL).mock(return_value=sse_response(body))
+            for conversation in ["one", "one", "one", "one", "two"]:
+                await adapter.send(
+                    SAMPLE_MESSAGES,
+                    model_id="gpt-5-codex",
+                    conversation_id=conversation,
+                    prompt_cache_affinity_id="project",
+                )
+            assert [call.request.headers["chatgpt-account-id"] for call in route.calls] == [
+                "a",
+                "a",
+                "b",
+                "a",
+                "a",
+            ]
+            assert [call.request.headers.get(header) for call in route.calls] == [
+                None,
+                "first",
+                None,
+                None,
+                None,
+            ]
+    finally:
+        await adapter.aclose()
 
 
 def test_codex_discovery_headers_add_account_routing_and_beta_headers() -> None:

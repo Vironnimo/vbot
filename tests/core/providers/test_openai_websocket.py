@@ -458,7 +458,11 @@ async def test_codex_websocket_lost_continuation_reconnects_with_full_context(co
 
     first_websocket = FakeCodexWebSocket(
         [
-            _tool_call_turn("resp_1"),
+            [
+                {"type": "codex.response.metadata", "headers": {"X-Codex-Turn-State": ["first"]}},
+                {"type": "response.metadata", "headers": {"x-codex-turn-state": "later"}},
+                *_tool_call_turn("resp_1"),
+            ],
             [{"type": "error", "status": 400, "error": {"code": code, "message": "Test."}}],
         ]
     )
@@ -477,6 +481,11 @@ async def test_codex_websocket_lost_continuation_reconnects_with_full_context(co
     assert len(connector.calls) == 2
     assert first_websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
     replay = replacement_websocket.sent_payloads[0]
+    header = "x-codex-turn-state"
+    assert "client_metadata" not in first_websocket.sent_payloads[0]
+    assert first_websocket.sent_payloads[1]["client_metadata"] == {header: "first"}
+    assert connector.calls[1][1]["additional_headers"][header] == "first"
+    assert replay["client_metadata"] == {header: "first"}
     assert "previous_response_id" not in replay
     assert _input_kinds(replay) == ["developer", *_FULL_CONTEXT_INPUT_KINDS]
     assert replay["input"][0] == first_websocket.sent_payloads[0]["input"][0]
@@ -988,20 +997,26 @@ async def test_failed_codex_websockets_fall_back_to_sse_for_a_bounded_time(
 
     _start_chat(adapter)
     with respx.mock:
-        sse = respx.post(OPENAI_SUBSCRIPTION_URL).mock(
-            return_value=codex_sse_response(
-                {"id": "resp_sse", "status": "completed", "output": [dict(_FINAL_MESSAGE_ITEM)]}
-            )
+        response = codex_sse_response(
+            {"id": "resp_sse", "status": "completed", "output": [dict(_FINAL_MESSAGE_ITEM)]}
         )
+        header = "x-codex-turn-state"
+        response.headers[header] = "from-sse"
+        sse = respx.post(OPENAI_SUBSCRIPTION_URL).mock(return_value=response)
         assert (await _send(adapter))["content"] == "Done"
+        assert header not in sse.calls.last.request.headers
         assert (sse.call_count, len(connector.calls)) == (1, len(failures))
         if sse_window:
             await _send(adapter)
             assert (sse.call_count, len(connector.calls)) == (2, len(failures))
+            assert sse.calls.last.request.headers[header] == "from-sse"
+            assert "client_metadata" not in json.loads(sse.calls.last.request.content)
             clock.now += RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS
         assert (await _send(adapter))["content"] == "Done"
 
     assert len(connector.calls) == len(failures) + 1
+    assert connector.calls[-1][1]["additional_headers"][header] == "from-sse"
+    assert websocket.sent_payloads[0]["client_metadata"] == {header: "from-sse"}
     assert len(websocket.sent_payloads) == 1
     await adapter.aclose()
 
@@ -1234,6 +1249,8 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
     transports = ResponsesTransports()
     websocket = FakeCodexWebSocket([_tool_call_turn("resp_1"), _final_turn("resp_2")])
     connector = FakeCodexWebSocketConnector([websocket])
+    header = "x-codex-turn-state"
+    websocket.response.headers = Headers([(header, "from-upgrade"), (header, "later")])
     make_adapter = codex_adapter if connection == "codex" else platform_adapter
     first_run = make_adapter(responses_websocket_connect=connector, responses_transports=transports)
     _start_chat(first_run)
@@ -1259,11 +1276,15 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
     assert websocket.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
     url, connect_kwargs = connector.calls[0]
     headers = connect_kwargs["additional_headers"]
+    assert header not in headers
+    assert "client_metadata" not in websocket.sent_payloads[1]
     if connection == "platform":
+        assert "client_metadata" not in websocket.sent_payloads[0]
         assert [request["max_output_tokens"] for request in websocket.sent_payloads] == [1200, 900]
         assert url == "wss://api.openai.com/v1/responses"
         assert headers == {"Authorization": f"Bearer {API_KEY}"}
     else:
+        assert websocket.sent_payloads[0]["client_metadata"] == {header: "from-upgrade"}
         assert url == "wss://chatgpt.com/backend-api/codex/responses"
         assert headers["chatgpt-account-id"] == ACCOUNT_ID
     await transports.aclose()
