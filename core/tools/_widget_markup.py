@@ -54,7 +54,8 @@ class _WidgetParser(HTMLParser):
             self.template_depth += 1
         if self.template_depth:
             return
-        values = dict(attrs)
+        # HTML keeps the first occurrence of a repeated attribute, as does the frame.
+        values = dict(reversed(attrs))
         line = self.getpos()[0]
         if tag == "vbot-compare":
             if self.active_comparison is not None:

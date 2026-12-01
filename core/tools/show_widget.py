@@ -23,7 +23,8 @@ from core.tools._tool_context import UnusablePathError
 from core.tools._tool_display import display_text
 from core.tools._tool_workers import run_tool_worker_guarded
 from core.tools._widget_markup import inspect_widget
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
+from core.tools.arguments import invalid_unicode_arguments
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.file_state import os_error_reason
 from core.tools.tools import (
@@ -35,6 +36,7 @@ from core.tools.tools import (
     tool_failure,
     tool_success,
 )
+from core.utils.surrogates import without_lone_surrogates
 
 SHOW_WIDGET_TOOL_NAME = "show_widget"
 # The stored payload of one widget: ``{"title": str, "widget_code": str}``.
@@ -44,6 +46,7 @@ MAX_WIDGET_CODE_BYTES = 1024 * 1024
 MAX_WIDGET_TITLE_LENGTH = 120
 _SOURCES = frozenset({WIDGET_PAYLOAD_CODE, "path"})
 REFUSAL_PREFIX = "show_widget was not run: "
+_ARGUMENT_OBJECT_HINT = "send title and either widget_code or path in one argument object."
 
 SHOW_WIDGET_DESCRIPTION = (
     "Show design options, UI previews, charts, diagrams or interactive explanations directly "
@@ -61,8 +64,9 @@ SHOW_WIDGET_PARAMETERS: JsonObject = {
             'for a chart, <pre class="mermaid"> for a diagram, and <vbot-compare> with a short '
             'data-variant name on each design, such as "Timeline", for alternatives. Named '
             "controls send their values with "
-            "the user's next message. Embed your data. Scripts, styles and fonts load only from "
-            "cdnjs, jsdelivr, unpkg, esm.sh and Google Fonts; images from any HTTPS URL.",
+            "the user's next message. Embed data or use cdnjs, jsdelivr, unpkg or esm.sh for "
+            "scripts, styles, fonts and data. Google Fonts also serves styles and fonts. Images "
+            "can use any HTTPS URL.",
         },
         "path": {
             "type": "string",
@@ -89,21 +93,39 @@ def _repair_contract() -> ToolContract:
 
 
 def _normalize_arguments(arguments: Any) -> Any:
-    normalized = normalize_call_arguments(
-        _repair_contract(), arguments, field_aliases=_FIELD_ALIASES
-    )
+    try:
+        normalized = normalize_call_arguments(
+            _repair_contract(),
+            arguments,
+            field_aliases=_FIELD_ALIASES,
+            field_normalizers={
+                WIDGET_PAYLOAD_TITLE: lambda value: (
+                    " ".join(value.split()) if isinstance(value, str) else value
+                )
+            },
+        )
+    except ToolContractError:
+        raise
+    except (ValueError, RecursionError) as error:
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}unreadable argument JSON; {_ARGUMENT_OBJECT_HINT}"
+        ) from error
     if not isinstance(normalized, dict):
         return normalized
+    if any(spelling(field) in {"request", "arguments"} for field in normalized):
+        raise ToolContractError(f"{REFUSAL_PREFIX}{_ARGUMENT_OBJECT_HINT}")
+    if without_lone_surrogates(normalized) is not normalized:
+        raise ToolContractError(invalid_unicode_arguments(SHOW_WIDGET_TOOL_NAME))
     title = normalized.get(WIDGET_PAYLOAD_TITLE)
     if isinstance(title, str):
-        normalized[WIDGET_PAYLOAD_TITLE] = " ".join(title.split())[:MAX_WIDGET_TITLE_LENGTH]
+        normalized[WIDGET_PAYLOAD_TITLE] = title[:MAX_WIDGET_TITLE_LENGTH]
         if not normalized[WIDGET_PAYLOAD_TITLE]:
             raise ToolContractError(f"{REFUSAL_PREFIX}title is empty; pass a short label.")
+    has_both_sources = normalized.keys() >= _SOURCES
     for field in (WIDGET_PAYLOAD_CODE, "path"):
         # A source left empty or null beside the other one is a placeholder.
-        if normalized.get(field) is None or (
-            normalized[field] == "" and len(_SOURCES & normalized.keys()) == 2
-        ):
+        value = normalized.get(field)
+        if value is None or (has_both_sources and isinstance(value, str) and not value.strip()):
             normalized.pop(field, None)
     if not _SOURCES & normalized.keys():
         raise ToolContractError(
