@@ -17,7 +17,8 @@ Software Factory gives each registered Project a permanent team—one **Leader**
   - `webhook`: generates a webhook URL and signing secret; incoming deliveries create Job Runs with condensed event details.
 - A paused Factory still accepts enabled schedule and webhook triggers. Their Job Runs wait on the Dashboard until you resume the Factory.
 - **Job Runs** move through `queued` -> `running` -> `done` / `needs_attention` / `failed` / `cancelled`:
-  - Workers call `factory_job_status` to report `needs_attention` (with a `question` for the user), `failed` (with a `reason`), or `done` (with a dashboard `summary`). Finishing normally without calling `factory_job_status` marks the run `done`.
+  - A worker's final answer marks the run `done` and supplies its dashboard summary. For a longer report, the worker writes the full result in the Session alongside a `factory_job_status` call with `status="done"` and a separate dashboard summary.
+  - To pause for user input, the worker calls `factory_job_status` with `needs_attention` and a `question`. For a failure it sends `failed` and a `reason`.
   - Runs in `needs_attention` notify the user and wait on the Dashboard until answered or cancelled.
 
 ## Public `factory` Tool
