@@ -121,7 +121,27 @@ describe('ChatWidget', () => {
       type: 'vbot-widget-init',
       nonce: expect.stringMatching(/^[0-9a-f]{32}$/),
       state: stored,
+      view: [],
+      lang: expect.any(String),
+      theme: expect.objectContaining({ '--text': expect.any(String) }),
     });
+  });
+
+  it('restores browsed panels without attaching a choice to the next message', () => {
+    mountWidget();
+    const { nonce } = connect().message;
+    const report = (view, initial) =>
+      postFromFrame({
+        type: 'vbot-widget-state',
+        nonce,
+        state: {},
+        initial,
+        view,
+      });
+    report([0], true);
+    report([1], false);
+    expect(changedWidgetStates(SESSION)).toEqual([]);
+    expect(connect().message.view).toEqual([1]);
   });
 
   it('accepts reports only from its frame with the nonce it handed out', () => {
@@ -155,7 +175,7 @@ describe('ChatWidget', () => {
   });
 
   it.each([
-    [5000, '720px'],
+    [5000, '5000px'],
     [10, '48px'],
     [300.2, '301px'],
   ])('sizes the frame to a reported height of %s', (height, expected) => {

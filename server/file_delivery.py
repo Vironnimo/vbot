@@ -679,11 +679,25 @@ class FileDelivery:
         return portal_id, envelope["actor"] if envelope is not None else None
 
     @staticmethod
-    def widget_headers() -> dict[str, str]:
+    def widget_headers(*, widget_assets: str | None = None) -> dict[str, str]:
         """Headers of a widget document: scripts run, but nothing reaches the server."""
         policy = document_csp().replace(
             "sandbox allow-scripts allow-downloads", "sandbox allow-scripts", 1
         )
+        if widget_assets is not None:
+            policy = "; ".join(
+                [
+                    "sandbox allow-scripts",
+                    "default-src 'none'",
+                    f"script-src 'unsafe-inline' {widget_assets}".rstrip(),
+                    "style-src 'unsafe-inline'",
+                    "img-src data: blob:",
+                    "font-src data:",
+                    "connect-src 'none'",
+                    "base-uri 'none'",
+                    "form-action 'none'",
+                ]
+            )
         return {
             "Content-Security-Policy": f"{policy}; frame-ancestors 'self'",
             "Cache-Control": "no-store",

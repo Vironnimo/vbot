@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/build-extension-pages.mjs",
+    "build": "vite build && node scripts/build-widget-libs.mjs && node scripts/build-extension-pages.mjs",
     "preview": "vite preview",
     "test": "vitest",
     "format": "prettier --ignore-unknown --config prettier.config.js --plugin prettier-plugin-svelte --write src scripts extension-sdk/build.mjs extension-sdk/package.json \"extension-sdk/example/**/*\" \"../resources/extensions/*/ui/**/*\" \"../tests/fixtures/extension-pages/*/ui/**/*\"",
@@ -33,7 +33,12 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "cronstrue": "^3.14.0",
+    "lucide": "^1.85.0",
     "markdown-it": "^15.0.0",
-    "tldts": "^7.4.11"
+    "mermaid": "^12.4.1",
+    "tldts": "^7.4.11",
+    "vega": "^6.4.0",
+    "vega-interpreter": "^2.3.2",
+    "vega-lite": "^6.5.0"
   }
 }

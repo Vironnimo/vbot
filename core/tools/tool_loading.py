@@ -39,6 +39,7 @@ DEFAULT_ALWAYS_LOADED_TOOLS: tuple[str, ...] = (
     "memory",
     "subagent",
     "project",
+    "show_widget",
 )
 
 

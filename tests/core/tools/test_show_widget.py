@@ -67,7 +67,11 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
     assert payloads.stored == [
         (
             SHOW_WIDGET_TOOL_NAME,
-            {"title": "Text spacing", "widget_code": "<input type=range name=gap>"},
+            {
+                "title": "Text spacing",
+                "widget_code": "<input type=range name=gap>",
+                "runtime_version": 2,
+            },
         )
     ]
     content = result["data"]["content"]
@@ -98,6 +102,8 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
 @pytest.mark.parametrize(
     ("arguments", "named"),
     [
+        ({"title": "T"}, "exactly one"),
+        ({"title": "T", "path": "source.html", "widget_code": "x"}, "exactly one"),
         ({"title": " ", "widget_code": "<p>x</p>"}, "title is empty"),
         ({"title": "T", "widget_code": "  \n"}, "widget_code is empty"),
         (
@@ -105,7 +111,7 @@ async def test_a_widget_is_kept_with_its_result_and_shown_after_the_call(
             "has 1025 KiB; the limit is 1024 KiB",
         ),
     ],
-    ids=["empty-title", "empty-code", "oversized-code"],
+    ids=["missing-source", "ambiguous-source", "empty-title", "empty-code", "oversized-code"],
 )
 async def test_an_unusable_widget_is_refused_before_anything_is_kept(
     tmp_path: Path, arguments: dict[str, Any], named: str
@@ -132,3 +138,36 @@ async def test_outside_a_session_nothing_is_shown(tmp_path: Path) -> None:
     assert result["ok"] is False
     assert result["error"]["code"] == "session_required"
     assert result["error"]["message"].startswith("Nothing was shown.")
+
+
+@pytest.mark.asyncio
+async def test_file_backed_comparison_keeps_the_shown_revision(tmp_path: Path) -> None:
+    code = (
+        '<vbot-compare><template><section data-variant="Unused"></section></template>'
+        '<section data-variant="Timeline"></section><section data-variant="Cards"></section>'
+        "</vbot-compare>"
+    )
+    source = tmp_path / "preview.html"
+    source.write_text(code, encoding="utf-8")
+    payloads = _Payloads()
+    context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=payloads)
+    result = await dispatch_as_executor(
+        _registry(), context, {"title": "Agenda", "path": str(source)}
+    )
+    source.write_text("revised", encoding="utf-8")
+    assert result["ok"], result
+    assert '{"A": "Timeline", "B": "Cards"}' in result["data"]["content"]
+    assert payloads.stored[0][1]["widget_code"] == code
+
+
+@pytest.mark.asyncio
+async def test_bad_chart_reports_the_source_line_without_publishing(tmp_path: Path) -> None:
+    code = '<script type="application/json" data-vega-lite>\n{"mark": }\n</script>'
+    payloads = _Payloads()
+    context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=payloads)
+    result = await dispatch_as_executor(
+        _registry(), context, {"title": "Trend", "widget_code": code}
+    )
+    assert result["error"]["code"] == "invalid_arguments"
+    assert "line 2: Invalid chart JSON" in result["error"]["message"]
+    assert not payloads.stored

@@ -210,11 +210,17 @@ function statesEqual(a, b) {
 export function reportWidgetState(
   sessionKey,
   widgetId,
-  { title = '', state, initial = false } = {},
+  { title = '', state, initial = false, view } = {},
 ) {
   if (!sessionKey || !widgetId || !isPlainObject(state)) return;
   const key = entryKey(sessionKey, widgetId);
   const entry = entries[key];
+  const panels =
+    Array.isArray(view) &&
+    view.length <= 128 &&
+    view.every((i) => i === null || (Number.isSafeInteger(i) && i >= 0))
+      ? view
+      : [];
   if (!entry) {
     const at = now();
     setEntries({
@@ -224,6 +230,7 @@ export function reportWidgetState(
         title: typeof title === 'string' ? title : '',
         // A first report that is not the initial one missed the state the
         // widget started from: everything it holds counts as changed.
+        view: panels,
         baseline: initial ? state : null,
         current: state,
         dismissed: false,
@@ -233,10 +240,15 @@ export function reportWidgetState(
     });
     return;
   }
-  if (initial || statesEqual(entry.current, state)) return;
+  if (initial || statesEqual(entry.current, state)) {
+    if (!statesEqual(entry.view ?? [], panels))
+      setEntries({ [key]: { ...entry, view: panels } });
+    return;
+  }
   setEntries({
     [key]: {
       ...entry,
+      view: panels,
       title: typeof title === 'string' && title ? title : entry.title,
       current: state,
       dismissed: false,
@@ -248,6 +260,11 @@ export function reportWidgetState(
 // The state to restore into a widget mounted again, or null.
 export function storedWidgetState(sessionKey, widgetId) {
   return entries[entryKey(sessionKey, widgetId)]?.current ?? null;
+}
+
+// Presentation only. Browsing a comparison never changes what the next send carries.
+export function storedWidgetView(sessionKey, widgetId) {
+  return entries[entryKey(sessionKey, widgetId)]?.view ?? [];
 }
 
 // The changed, not dismissed widgets of a Session in the order they were

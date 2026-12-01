@@ -143,3 +143,7 @@ The upstream license is included in that directory. `SKILL.md` adds a vBot
 execution/session/file-handling introduction; reference files are unmodified.
 `UPSTREAM.json` records the original hashes and attribution. The CLI executable
 and browser binaries are installed separately and are not bundled with vBot.
+
+## Inline widgets
+
+The WebUI distributes Vega, Vega-Lite, the Vega expression interpreter, Mermaid and Lucide locally. Their licenses and those of WebUI dependencies accompany the built scripts in `webui/dist/assets/widgets/third-party-notices.txt`.

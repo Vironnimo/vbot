@@ -138,6 +138,13 @@
   --red-dim: color-mix(in srgb, var(--red) 12%, transparent);
   /* Text on a solid red fill (a dialog's destructive decision). */
   --on-danger: #1f0d0b;
+  /* Categorical data colors, shared with inline charts. */
+  --series-1: var(--blue);
+  --series-2: var(--accent);
+  --series-3: var(--green);
+  --series-4: #c5a1e8;
+  --series-5: var(--red);
+  --series-6: #75c7ce;
   --font-ui: 'Geist', system-ui, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, 'Cascadia Code', monospace;
   /* Type scale — sizes only, shared by the component styles. Use these

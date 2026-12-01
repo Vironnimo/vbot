@@ -22,15 +22,13 @@ Repository Profile Skill preloads reuse the existing `skill_content` wrapper and
 
 | Text | Reason |
 |---|---|
-| Description, `Use show_widget for the part of an answer`, and compatibility | Makes a single preview discoverable even if the user never says "widget". The examples require the Tool. |
-| `A request to build or edit the actual product` | A visual preview alone would leave an implementation request unfinished. |
-| `In a Channel or the terminal` and `If they ask for a widget to open` | These surfaces cannot render a widget. The user can still request one for the app. |
-| `Pick the smallest preview`, `Use the user's content and language`, and `Give the widget a short title` | Grounds the display in the requested design and distinguishes the frame label from the HTML body. |
-| `Choose the interaction that fits` and the fragment and width guidance | The Agent can adapt one complete example. Narrow chats still need to show the full design. |
-| `Continue the conversation`, `Keep the same letters and names`, and `If the user changed a named control` | The reply "B" refers to a visible label. "Like this" can refer to actual settings the user sent. Neither needs a confirmation step. |
-| `Show the proposed design on its own` and the appointment fragment | Keeps a single preview free of option letters and selection controls. |
-| `Give each design a visible, stable label` and the two agenda layouts with the same sample content | Makes the alternatives comparable and an ordinary reply unambiguous. |
-| `Use a labeled, named input`, `Show its effect and units`, and `Draw the preview from the input` | Couples the shown value, rendered effect, restored field and value delivered to the Agent. |
+| Description uses concrete visual requests; prose, table and inline visual decision; product changes | Helps the Agent recognize a design request, choose the smallest useful representation and complete implementation requests. |
+| User language, real content, five linked guides | Grounds designs in the request and loads only the examples the Agent needs. |
+| Title, inline HTML or revisable file, natural dimensions | Makes revisions reproducible and keeps previews usable in a narrow Chat. |
+| Interpretation, reply letters and Channel/terminal fallback | Keeps an ordinary reply sufficient, including on surfaces where the visual cannot render. |
+| Mockup guide | One design stands alone. Comparable designs use the same sample data and receive stable references. |
+| Chart and diagram guides | Show supported local syntax, meaningful data and labels, sizing and simpler text alternatives. |
+| Interactive and component guides | Built-ins supply styling, value restoration and keyboard interaction. Custom controls can still use the compatibility bridge. |
 
 ## Bundled fact-check Skill
 
