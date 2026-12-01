@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from core.model_tasks import (
+    ImageUnsupportedMediaTypeError,
     MusicExecutionError,
+    MusicOutcomeUnknownError,
     VideoConfigurationError,
     VideoExecutionError,
     VideoOutcomeUnknownError,
@@ -32,6 +34,7 @@ from core.tools.media_generation import (
 from core.tools.tools import ToolDefinitionProfileContext, ToolRegistry
 from core.utils.paths import model_path
 from tests.core.tools.image_test_support import make_context, write_image
+from tests.core.tools.tools_test_support import dispatch_as_executor
 
 
 def _profile(*offered: str) -> VideoProfile:
@@ -268,7 +271,7 @@ async def test_missing_frame_names_the_similar_file_as_a_single_path(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_music_source_alias_and_provider_wording(tmp_path: Path) -> None:
+async def test_music_reference_choices_reach_generation(tmp_path: Path) -> None:
     service = _MusicService(tmp_path / "music.mp3", supports_images=True)
     registry = ToolRegistry()
     register_generate_music_tool(registry, service)
@@ -281,6 +284,34 @@ async def test_music_source_alias_and_provider_wording(tmp_path: Path) -> None:
     assert result["ok"] is True
     assert service.source_paths == (cover.resolve(),)
 
+    prompt_only = await registry.dispatch(
+        make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME),
+        {"prompt": "Dreamy synthwave", "source_images": [], "lyrics": None, "genre": "  "},
+    )
+    assert prompt_only["ok"] and service.source_paths == ()
+    invalid = await dispatch_as_executor(
+        registry,
+        make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME),
+        {"prompt": "Dreamy synthwave", "source_images": [None]},
+    )
+    assert invalid["error"]["code"] == "invalid_arguments"
+    write_image(tmp_path / "photos" / "cover.png")
+    for entry in ("photos", "photos/cover.jpg"):
+        result = await registry.dispatch(
+            make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME),
+            {"prompt": "Dreamy synthwave", "source_images": ["cover.png", entry]},
+        )
+        guidance = result["error"]["message"]
+        assert entry in guidance and "photos/cover.png" in guidance and "source_images" in guidance
+        assert '{"source_images":' not in guidance
+
+
+@pytest.mark.asyncio
+async def test_music_failures_report_what_happened_and_how_to_continue(tmp_path: Path) -> None:
+    service = _MusicService(tmp_path / "music.mp3", supports_images=True)
+    registry = ToolRegistry()
+    register_generate_music_tool(registry, service)
+    cover = write_image(tmp_path / "cover.png")
     limit = ProviderRateLimitError("Rate limited: 429 slow down")
     limit.status_code = 429  # type: ignore[attr-defined]
     try:
@@ -295,6 +326,43 @@ async def test_music_source_alias_and_provider_wording(tmp_path: Path) -> None:
         "The music-generation provider is limiting requests or its usage limit is reached "
         "(HTTP 429: slow down). Tell the user instead of repeating the call right away."
     )
+
+    service.error = ImageUnsupportedMediaTypeError(
+        "Pass a readable image.", image_index=0, source_path=cover
+    )
+    result = await registry.dispatch(
+        make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME),
+        {"prompt": "Dreamy synthwave", "source_images": ["cover.png"]},
+    )
+    assert result["error"]["code"] == "unsupported_image_type"
+    assert cover.name in result["error"]["message"]
+    assert "Nothing was generated" in result["error"]["message"]
+
+    service.error = MusicOutcomeUnknownError("stream ended", operation_key="local-key")
+    result = await registry.dispatch(
+        make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME), {"prompt": "Dreamy synthwave"}
+    )
+    assert result["error"]["code"] == "provider_outcome_unknown"
+    assert result["error"]["retryable"] is False
+    assert "ask" in result["error"]["message"] and "cost" in result["error"]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choices", [{"lyrics": "Hello"}, {"instrumental": False, "duration": 30}])
+async def test_music_does_not_generate_without_requested_track_choices(
+    tmp_path: Path, choices: dict[str, object]
+) -> None:
+    service = _MusicService(tmp_path / "music.mp3", supports_images=False)
+    registry = ToolRegistry()
+    register_generate_music_tool(registry, service)
+    result = await dispatch_as_executor(
+        registry,
+        make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME),
+        {"prompt": "Dreamy synthwave", **choices},
+    )
+    assert result["error"]["code"] == "invalid_arguments"
+    assert all(field in result["error"]["message"] for field in ("prompt", *choices))
+    assert service.output_dir is None
 
 
 @pytest.mark.asyncio

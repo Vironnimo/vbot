@@ -151,6 +151,7 @@ async def test_unclear_calls_are_refused_before_analysis(
             ["photos/cat.png", "photos/garden.jpg"],
         ),
         (["photos/cat.jpg", "photos/zebra.png"], "image_not_found", ["photos/cat.png"]),
+        (["choice/cat.jpg"], "image_not_found", ["choice/cat.png", "choice/cat.gif"]),
         (["photos"], "image_read_error", ["photos/cat.png", "photos/garden.jpg"]),
         (["avif-only"], "image_read_error", ["avif-only/landscape.avif"]),
         (["empty"], "image_read_error", []),
@@ -160,6 +161,8 @@ async def test_unusable_local_images_name_the_files_meant_without_substituting(
     photos: Path, images: list[str], code: str, suggestions: list[str]
 ) -> None:
     write_image(photos / "avif-only" / "landscape.avif")
+    write_image(photos / "choice" / "cat.png")
+    write_image(photos / "choice" / "cat.gif")
     (photos / "empty").mkdir()
     service = ImageService()
     context = make_context(photos, ANALYZE_IMAGE_TOOL_NAME)
@@ -170,6 +173,8 @@ async def test_unusable_local_images_name_the_files_meant_without_substituting(
     assert result["error"]["retryable"] is False
     for path in images + suggestions:
         assert path in result["error"]["message"]
+    if images == ["choice/cat.jpg"] or code == "image_read_error":
+        assert '{"images":' not in result["error"]["message"]
     assert service.analyzed is None
     assert [item["filename"] for item in context.presentation_media] == [
         Path(item).name for item in images

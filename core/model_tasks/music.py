@@ -137,7 +137,9 @@ class MusicService:
                 if source_paths and "image" not in model.capabilities.input_modalities:
                     raise MusicOptionError(
                         "Nothing was generated. The configured music model does not accept "
-                        "source_images. Repeat the call without source_images."
+                        "source_images. If the images are required, ask the user to choose a "
+                        "Music generation model that accepts images. Omit source_images only "
+                        "for a track based on the prompt alone."
                     )
             except (MusicConfigurationError, MusicOptionError) as exc:
                 raise TaskCandidateMismatchError(exc) from exc

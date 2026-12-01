@@ -137,12 +137,11 @@ def _not_an_image(url: str | None, declared: str, sniffed: str, data: bytes) -> 
             f"{_DATA_URL_SUBJECT} holds no data. "
             "Pass the complete data: URL or an image file's path."
         )
-    if "svg" in declared or _looks_like(data, b"<svg"):
-        subject = f"{url} is" if url else f"{_DATA_URL_SUBJECT} holds"
-        return (
-            f"{subject} an SVG drawing, which cannot be analyzed. Pass a {_FORMATS} image instead."
-        )
-    if "html" in declared or _looks_like(data, b"<!doctype html", b"<html"):
+    markup_possible = sniffed in {"text/plain", "application/octet-stream"}
+    svg = markup_possible and _looks_like(data, b"<svg")
+    if markup_possible and (
+        _looks_like(data, b"<!doctype html", b"<html", b"<body") or ("html" in declared and not svg)
+    ):
         if not url:
             return (
                 f"{_DATA_URL_SUBJECT} holds a web page, not an image. "
@@ -153,8 +152,12 @@ def _not_an_image(url: str | None, declared: str, sniffed: str, data: bytes) -> 
             "itself, not of a page that shows it; the site may also show an access check "
             "instead of the image."
         )
-    kind = declared or sniffed
-    return f"{returned} {kind} content, not an image. Pass an image file such as {_FORMATS}."
+    if svg or (markup_possible and "svg" in declared):
+        subject = f"{url} is" if url else f"{_DATA_URL_SUBJECT} holds"
+        return (
+            f"{subject} an SVG drawing, which cannot be analyzed. Pass a {_FORMATS} image instead."
+        )
+    return f"{returned} {sniffed} content, not an image. Pass an image file such as {_FORMATS}."
 
 
 def _checked(data: bytes, declared: str, url: str | None, filename: str) -> _Image:
