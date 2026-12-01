@@ -14,4 +14,4 @@ Use semantic HTML and the app's styles. Content can grow and wrap at phone width
 | `<vbot-tabs><section data-tab="Today">…</section><section data-tab="Week">…</section></vbot-tabs>` | Named panels with keyboard navigation |
 | `vbot-compare`, `vbot-range` | See the mockups and interactive guides |
 
-The host passes `--text`, `--muted`, `--bg`, `--surface`, `--surface-2`, `--accent`, `--border`, status colors and six categorical colors `--series-1` through `--series-6`. Embed your data and images. The sandbox loads the supplied local libraries on demand and blocks network requests.
+The host passes `--text`, `--muted`, `--bg`, `--surface`, `--surface-2`, `--accent`, `--border`, status colors and six categorical colors `--series-1` through `--series-6`. These are defaults: your own CSS overrides them, such as for a mockup in another product's style. Embed your data. The host loads its own libraries on demand. Load other libraries, styles and fonts from cdnjs, jsdelivr, unpkg, esm.sh or Google Fonts, and images from any HTTPS URL; the sandbox blocks every other request.

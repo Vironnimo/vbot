@@ -104,6 +104,14 @@ BROWSER_MEDIA_TYPES = CHAT_IMAGE_MEDIA_TYPES | {
     "image/svg+xml",
 }
 ACTIVE_DOCUMENT_TYPES = {"text/html", "image/svg+xml"}
+# The public CDNs an Agent widget may load libraries, styles, fonts and data files
+# from (`tools/show_widget.md` -> Widget document and bridge). Images may come
+# from any HTTPS origin; everything else stays local or embedded.
+_WIDGET_CDNS = (
+    "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://esm.sh"
+)
+_WIDGET_FONT_CSS = "https://fonts.googleapis.com"
+_WIDGET_FONT_FILES = "https://fonts.gstatic.com"
 
 
 def document_csp(assets: str = "") -> str:
@@ -685,15 +693,16 @@ class FileDelivery:
             "sandbox allow-scripts allow-downloads", "sandbox allow-scripts", 1
         )
         if widget_assets is not None:
+            local = f"{widget_assets} ".lstrip()
             policy = "; ".join(
                 [
                     "sandbox allow-scripts",
                     "default-src 'none'",
-                    f"script-src 'unsafe-inline' {widget_assets}".rstrip(),
-                    "style-src 'unsafe-inline'",
-                    "img-src data: blob:",
-                    "font-src data:",
-                    "connect-src 'none'",
+                    f"script-src 'unsafe-inline' {local}{_WIDGET_CDNS}",
+                    f"style-src 'unsafe-inline' {_WIDGET_CDNS} {_WIDGET_FONT_CSS}",
+                    "img-src https: data: blob:",
+                    f"font-src data: {_WIDGET_CDNS} {_WIDGET_FONT_FILES}",
+                    f"connect-src {_WIDGET_CDNS}",
                     "base-uri 'none'",
                     "form-action 'none'",
                 ]

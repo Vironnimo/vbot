@@ -93,8 +93,13 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
     assert _CODE in document and "vbot-widget-hello" in document
     policy = served.headers["content-security-policy"]
     assert "sandbox allow-scripts;" in policy and "allow-downloads" not in policy
-    assert "connect-src 'none'" in policy and "frame-ancestors 'self'" in policy
+    assert "frame-ancestors 'self'" in policy
+    # Libraries load from the local build and the allowlisted CDNs only; data
+    # connections reach no other origin, images any HTTPS origin.
     assert "/assets/widgets/" in policy and "script-src https:" not in policy
+    assert "https://cdn.jsdelivr.net" in policy and "https://fonts.gstatic.com" in policy
+    assert "connect-src https://cdnjs.cloudflare.com" in policy
+    assert "img-src https: " in policy
     assert served.headers["cache-control"] == "no-store"
     assert forged.status_code == 404
     # A new Session shows no widget, so the send is refused before anything is stored.

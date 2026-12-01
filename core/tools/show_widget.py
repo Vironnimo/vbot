@@ -56,7 +56,8 @@ SHOW_WIDGET_PARAMETERS: JsonObject = {
             "description": 'HTML fragment. Use <script type="application/json" data-vega-lite> '
             'for a chart, <pre class="mermaid"> for a diagram, and <vbot-compare> with '
             "data-variant children for alternatives. Named controls send their values with "
-            "the user's next message. Embed data and images; external assets cannot load.",
+            "the user's next message. Embed your data. Scripts, styles and fonts load only from "
+            "cdnjs, jsdelivr, unpkg, esm.sh and Google Fonts; images from any HTTPS URL.",
         },
         "path": {
             "type": "string",
