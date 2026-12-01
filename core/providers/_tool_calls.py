@@ -638,8 +638,8 @@ def _rewrite_responses_output_tool_call_ids(
         original_id = item.get("call_id")
         if not isinstance(original_id, str) or not original_id:
             original_id = item.get("id")
-        if not isinstance(original_id, str):
-            continue
+        if not isinstance(original_id, str) or not original_id:
+            original_id = "tool_call_0"
         wire_ids = remaining_ids.get(original_id)
         if not wire_ids:
             continue

@@ -31,12 +31,12 @@ from core.providers._responses_values import (
     RESPONSES_RESPONSE_OUTPUT_META_KEY,
     ResponsesRequestPolicy,
     _function_call_arguments,
-    _function_call_id,
     _function_call_name,
     _function_description,
     _function_parameters,
     _is_reasoning_item,
     _mapping_list,
+    _non_empty_string_or_none,
     _response_output_from_meta,
     _serialize_tool_arguments,
     _string_or,
@@ -269,12 +269,17 @@ def _safe_response_output_items(
     # slots. Only the call id ties an executed call to its Provider item id.
     # The wire id allocator has already made the canonical call ids unique.
     remaining: dict[str | int, list[Mapping[str, Any]]] = {}
+    unkeyed_positions: list[int] = []
     position = 0
     while position < len(tool_calls):
         call = tool_calls[position]
         group = _argument_sequence_at(tool_calls, position) or [call]
         call_id = call.get("id")
-        remaining[call_id if isinstance(call_id, str) and call_id else position] = group
+        if isinstance(call_id, str) and call_id:
+            remaining[call_id] = group
+        else:
+            remaining[position] = group
+            unkeyed_positions.append(position)
         position += len(group)
 
     safe_items: list[dict[str, Any]] = []
@@ -282,7 +287,15 @@ def _safe_response_output_items(
         if item.get("type") != "function_call":
             safe_items.append(_replay_item(item))
             continue
-        matched = remaining.pop(_function_call_id(item), None)
+        explicit_id = _non_empty_string_or_none(item.get("call_id")) or _non_empty_string_or_none(
+            item.get("id")
+        )
+        if explicit_id is not None:
+            matched = remaining.pop(explicit_id, None)
+        else:
+            matched = remaining.pop("tool_call_0", None)
+            if matched is None and unkeyed_positions:
+                matched = remaining.pop(unkeyed_positions.pop(0), None)
         if matched is None:
             # The native snapshot can include a call that never started.
             continue

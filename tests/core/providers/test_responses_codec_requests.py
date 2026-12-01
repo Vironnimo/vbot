@@ -436,7 +436,123 @@ def _image_input(data: str) -> dict[str, str]:
             id="recovered-argument-sequence-expanded",
         ),
         pytest.param(
-            [{"role": "assistant", "content": "Intermediate update.", "phase": "commentary"}],
+            [
+                {
+                    "role": "assistant",
+                    "reasoning_meta": {
+                        "response_output": [
+                            _REASONING_ITEM,
+                            {
+                                "type": "function_call",
+                                "name": "search",
+                                "arguments": '{"q":"first"}',
+                                "status": "completed",
+                            },
+                            {
+                                "type": "function_call",
+                                "name": "search",
+                                "arguments": '{"q":"second"}',
+                                "status": "completed",
+                            },
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Checking."}],
+                            },
+                        ]
+                    },
+                    "tool_calls": [
+                        {"name": "search", "arguments": {"q": "first"}},
+                        {"name": "search", "arguments": {"q": "second"}},
+                    ],
+                },
+            ],
+            [
+                _REASONING_ITEM,
+                {
+                    "type": "function_call",
+                    "call_id": "",
+                    "name": "search",
+                    "arguments": '{"q":"first"}',
+                    "status": "completed",
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "",
+                    "name": "search",
+                    "arguments": '{"q":"second"}',
+                    "status": "completed",
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Checking."}],
+                },
+            ],
+            id="idless-function-items-keep-fields-and-order",
+        ),
+        pytest.param(
+            [
+                {
+                    "role": "assistant",
+                    "reasoning_meta": {
+                        "response_output": [
+                            {
+                                "type": "function_call",
+                                "name": "search",
+                                "arguments": '{"q":"first"}',
+                                "status": "completed",
+                            },
+                            {
+                                "type": "function_call",
+                                "name": "search",
+                                "arguments": '{"q":"second"}',
+                                "status": "completed",
+                            },
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Done."}],
+                            },
+                        ]
+                    },
+                    "tool_calls": [
+                        {"id": "tool_call_0", "name": "search", "arguments": {"q": "first"}},
+                        {"id": "tool_call_0", "name": "search", "arguments": {"q": "second"}},
+                    ],
+                },
+            ],
+            [
+                {
+                    "type": "function_call",
+                    "call_id": "tool_call_0",
+                    "name": "search",
+                    "arguments": '{"q":"first"}',
+                    "status": "completed",
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "tool_call_0_ed69e4832303",
+                    "name": "search",
+                    "arguments": '{"q":"second"}',
+                    "status": "completed",
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Done."}],
+                },
+            ],
+            id="duplicate-fallback-tool-call-0-items-keep-fields-and-order",
+        ),
+        pytest.param(
+            [
+                {
+                    "role": "assistant",
+                    "content": "Intermediate update.",
+                    "phase": "commentary",
+                }
+            ],
             [
                 {
                     "role": "assistant",
