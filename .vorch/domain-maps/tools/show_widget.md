@@ -1,6 +1,8 @@
 # Agent widgets (`show_widget`)
 
-An Agent shows an interactive HTML widget inline in the Chat timeline (controls to tune a design, variants to choose from, a chart); values the user changes travel with their next message. The return path, not display alone, is the point: the user sets sliders and says "take it like this". User decisions of 2026-10-21: the return path below (composer chips, a quoted note before the User message, a visible row) and free HTML from the Agent, so it picks the fitting control per value.
+An Agent can show a single preview, a comparison or an interactive widget inline in the Chat timeline. Users can refer to a labeled design in an ordinary reply. For settings the user adjusts, values travel with their next message so they can say "take it like this". User decisions of 2026-10-21: the return path below (composer chips, a quoted note before the User message, a visible row) and free HTML from the Agent, so it picks the fitting control per value.
+
+The bundled `resources/skills/chat-visuals/SKILL.md` shows how to present a single preview, label alternatives for an ordinary chat reply, and reflect an adjustable field in the preview. Only the last example needs state from the browser.
 
 ## Interfaces
 
@@ -34,17 +36,15 @@ Bridge protocol (plain objects; the parent posts only to the frame's window, the
 
 ## Agent-facing text
 
-Reviewed with `vbot-agent-tools` and `vbot-agent-text` on 2026-10-21.
-
 | Text | Reason |
 |---|---|
-| Description: `Show an interactive HTML widget inline in the user's chat, such as controls to tune a design, variants to choose from, or a chart.` | Names the job and the typical uses, so Agents reach for it when the user wants to try values or compare variants, instead of describing options in prose. |
-| `It runs in a sandboxed frame without network access; scripts, styles, fonts and images load only from https URLs.` | Without it Agents write `fetch` calls or relative asset paths that cannot work (F2). |
+| Description and on-demand summary: `Show an HTML preview, comparison or interactive visual` / `Show a preview, compare designs or let the user try values visually` | Makes a single visual a reason to use the Tool. In a recorded Session the user had to ask explicitly for a widget. |
+| `Embed the data in the HTML. The sandbox blocks network requests` | Without it Agents write `fetch` calls or relative asset paths that cannot work (F2). |
 | `title`: `Short label shown above the widget.` | It is also the name the Agent reads when values come back, so it identifies the widget after many turns or a Compaction. |
-| `widget_code`: `HTML for the widget's body.` | Says a fragment is enough; a whole document also works. |
-| `Plain form controls already match the app's dark theme; the CSS variables --bg, --surface, --text, --muted, --border and --accent are available.` | Saves Agents from writing a full stylesheet and keeps widgets in the app's look. |
-| `When the user changes the widget and sends a message, you receive with it the values of all form fields that have a name attribute, plus what the widget passed to vbot.setState({key: value}), such as a chosen variant.` | The only way an Agent learns which state comes back; without it, unnamed controls send nothing and variant pickers report no choice. |
-| Summary: `Show an interactive widget, such as sliders or a chart, in the chat.` | Decides loading on demand; `sliders` names the most common use. |
+| `widget_code`: `HTML for the widget body.` | Says a fragment is enough; a whole document also works. |
+| `Form controls are themed. Use --bg, --surface` | Saves Agents from writing a full stylesheet and keeps widgets in the app's look. |
+| `Named form fields restore automatically. When the widget changes` | A named input keeps its value across remounts and provides the Agent with the setting when the user replies. Unnamed inputs alone do neither. |
+| `Redraw custom controls from event.detail` | A custom picker that called only `vbot.setState` displayed its default A after a remount while its reported selection was B. |
 | Result: `Showed the widget "<title>" in the chat. When the user changes it and sends a message, its values arrive with that message.` | Tells the Agent the turn is done and that it need not ask for the values or poll for them. |
 | Result addition: `The user is using <Telegram / the terminal>, where widgets do not show; they see it when they open this Session in the vBot app.` | Without it the Agent assumes the user sees the widget on a surface that cannot show it. |
 | `session_required`: `Nothing was shown. Widgets show in a chat Session, and this call runs outside one.` | States the outcome and why, so the Agent stops retrying. |

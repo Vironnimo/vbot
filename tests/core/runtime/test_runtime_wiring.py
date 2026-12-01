@@ -107,6 +107,7 @@ CANONICAL_REGISTERED_TOOLS = sorted(
 FIRST_SENTENCE_SUMMARY_TOOLS = {"apply_patch", "background_tasks", "edit", "write"}
 
 BUNDLED_SKILLS = [
+    "chat-visuals",
     "coding-agents",
     "computer-use",
     "external-history",

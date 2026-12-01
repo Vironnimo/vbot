@@ -1,6 +1,6 @@
 # Skills Agent-facing text
 
-Why each sentence of the Agent-facing text the Skills domain owns exists: the Skill System Prompt blocks (`core:skills`, `core:skill_maintenance`), the `skill_manage` results and refusals, Repository Profile Skill preloads, the bundled `skill-writing` support-file guidance, the bundled `fact-check` workflow, and the bundled `vbot-docs` instructions for Skill history, archive, pins and the Librarian. Rules for this file: `.vorch/workflows/domain-map-workflow.md` -> Agent-facing text.
+Why each sentence of the Agent-facing text the Skills domain owns exists: the Skill System Prompt blocks (`core:skills`, `core:skill_maintenance`), the `skill_manage` results and refusals, Repository Profile Skill preloads, the bundled `skill-writing` support-file guidance, the `fact-check` and `chat-visuals` workflows, and the bundled `vbot-docs` instructions for Skill history, archive, pins and the Librarian. Rules for this file: `.vorch/workflows/domain-map-workflow.md` -> Agent-facing text.
 
 Repository Profile Skill preloads reuse the existing `skill_content` wrapper and expand `{baseDir}` to the absolute Skill directory. The injected `Skill directory: {absolute_path}` line gives relative script and resource references their package base before any Skill Tool call; it is included only with a selected, available preload. The Profile body remains repository-authored text. Projects owns the preload selection and reports an absent or unavailable Skill instead of pretending it loaded.
 
@@ -15,6 +15,22 @@ Repository Profile Skill preloads reuse the existing `skill_content` wrapper and
 | `Status: ...` | Distinguishes installed-but-disabled or failed Extensions from loaded ones using the registry's current published scan. |
 | `No usage guides declared.` / `No Extensions discovered.` | Makes an empty guide set or installation explicit rather than leaving the Agent to infer missing output. |
 | `Unavailable: ...` and its bounded missing/access/encoding/path/size reasons | Keeps a declared but unusable guide visible without publishing a broken link, copying another file, or leaking arbitrary exception details. The remaining guides stay readable. |
+
+## Bundled chat-visuals Skill
+
+`resources/skills/chat-visuals/SKILL.md` uses the existing `show_widget` Tool. Its HTML and value delivery contract is in `tools/show_widget.md`.
+
+| Text | Reason |
+|---|---|
+| Description, `Use show_widget for the part of an answer`, and compatibility | Makes a single preview discoverable even if the user never says "widget". The examples require the Tool. |
+| `A request to build or edit the actual product` | A visual preview alone would leave an implementation request unfinished. |
+| `In a Channel or the terminal` and `If they ask for a widget to open` | These surfaces cannot render a widget. The user can still request one for the app. |
+| `Pick the smallest preview`, `Use the user's content and language`, and `Give the widget a short title` | Grounds the display in the requested design and distinguishes the frame label from the HTML body. |
+| `Choose the interaction that fits` and the fragment and width guidance | The Agent can adapt one complete example. Narrow chats still need to show the full design. |
+| `Continue the conversation`, `Keep the same letters and names`, and `If the user changed a named control` | The reply "B" refers to a visible label. "Like this" can refer to actual settings the user sent. Neither needs a confirmation step. |
+| `Show the proposed design on its own` and the appointment fragment | Keeps a single preview free of option letters and selection controls. |
+| `Give each design a visible, stable label` and the two agenda layouts with the same sample content | Makes the alternatives comparable and an ordinary reply unambiguous. |
+| `Use a labeled, named input`, `Show its effect and units`, and `Draw the preview from the input` | Couples the shown value, rendered effect, restored field and value delivered to the Agent. |
 
 ## Bundled fact-check Skill
 

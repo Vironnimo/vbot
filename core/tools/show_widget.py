@@ -33,9 +33,9 @@ MAX_WIDGET_TITLE_LENGTH = 120
 REFUSAL_PREFIX = "show_widget was not run: "
 
 SHOW_WIDGET_DESCRIPTION = (
-    "Show an interactive HTML widget inline in the user's chat, such as controls to tune a "
-    "design, variants to choose from, or a chart. It runs in a sandboxed frame without "
-    "network access; scripts, styles, fonts and images load only from https URLs."
+    "Show an HTML preview, comparison or interactive visual inline in the user's chat. "
+    "Embed the data in the HTML. The sandbox blocks network requests but can load scripts, "
+    "styles, fonts and images from HTTPS URLs."
 )
 SHOW_WIDGET_PARAMETERS: JsonObject = {
     "type": "object",
@@ -47,12 +47,11 @@ SHOW_WIDGET_PARAMETERS: JsonObject = {
         "widget_code": {
             "type": "string",
             "description": (
-                "HTML for the widget's body. Plain form controls already match the app's dark "
-                "theme; the CSS variables --bg, --surface, --text, --muted, --border and "
-                "--accent are available. When the user changes the widget and sends a "
-                "message, you receive with it the values of all form fields that have a name "
-                "attribute, plus what the widget passed to vbot.setState({key: value}), such "
-                "as a chosen variant."
+                "HTML for the widget body. Form controls are themed. Use --bg, --surface, "
+                "--text, --muted, --border and --accent for custom styles. Named form fields "
+                "restore automatically. When the widget changes, the user's next message carries "
+                "their values and any data saved with vbot.setState({key: value}). Redraw custom "
+                "controls from event.detail on the window's vbot-restore event."
             ),
         },
     },
@@ -122,7 +121,7 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
         SHOW_WIDGET_DESCRIPTION,
         SHOW_WIDGET_PARAMETERS,
         handler,
-        summary="Show an interactive widget, such as sliders or a chart, in the chat.",
+        summary="Show a preview, compare designs or let the user try values visually in the chat.",
         family="media",
         open_input_schema=True,
         argument_normalizer=_normalize_arguments,
