@@ -4,6 +4,8 @@
 
 New Terminal Session ids use `term_` plus 12 lowercase base32 characters, allocated against the retained catalog after async launch and before synchronous publication. Created groups use `grp_` with the same suffix; conversation and manual view ids stay deterministic (`terminal_manager.py`, `test_parallel_terminal_ids_skip_collisions` in `test_terminal_manager_lifecycle.py`).
 
+The Tool infers an omitted action only from unambiguous fields. An explicitly invalid action, conflicting Enter flags, or structured input in `text` or `data` is refused before launch or typing.
+
 ## Boundary and invariants
 
 > User requirement (stated repeatedly; recorded 2026-10-11): The shell Tool (`powershell` on Windows, `bash` elsewhere) runs one-shot commands, like Claude Code's Bash tool. A command never receives input and runs without a terminal, so a program that asks for input fails at once instead of waiting. A command that runs long, a server included, continues in the background and delivers its result when it ends. The Agent lists, checks and stops its background commands with `background_tasks`, which never waits for output and never gives input. Nothing gives a command input or turns it into a terminal; programs that need input or a terminal run only through the terminal Tool. Changing this boundary needs the user's explicit approval, also in a rebuild.
