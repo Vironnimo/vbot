@@ -949,11 +949,10 @@ def normalize_apps(arguments: Any) -> Any:
     if action in {"request", "open"}:
         app, apps = repaired.get("app"), repaired.get("apps")
         if isinstance(apps, list) and apps and all(isinstance(name, str) for name in apps):
-            if action == "open" and len({name.strip().casefold() for name in apps}) != 1:
+            app_names = {name.strip().casefold() for name in apps}
+            if action == "open" and len(app_names) != 1:
                 raise _refuse("computer_apps", "open selects one app. Send its name in app.")
-            if isinstance(app, str) and app.strip().casefold() not in {
-                name.strip().casefold() for name in apps
-            }:
+            if isinstance(app, str) and app_names != {app.strip().casefold()}:
                 raise _refuse(
                     "computer_apps",
                     "app and apps name different targets. Send only the intended app names.",
@@ -969,10 +968,10 @@ def normalize_apps(arguments: Any) -> Any:
         if "query" in repaired and repaired["query"] != app:
             raise _refuse("computer_apps", "app and query give different filters. Send one query.")
         repaired["query"] = app
-    elif action == "release" and ("app" in repaired or "apps" in repaired):
+    elif action == "release" and repaired.keys() & {"app", "apps", "query"}:
         raise _refuse(
             "computer_apps",
-            "release hands back the whole desktop. Omit app and apps to release it.",
+            "release hands back the whole desktop. Omit app, apps and query to release it.",
         )
     return repaired
 

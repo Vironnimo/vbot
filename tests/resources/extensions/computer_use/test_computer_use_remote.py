@@ -138,6 +138,14 @@ async def test_remote_calls_keep_policy_images_and_input_on_the_selected_compute
         )
         assert result["ok"] and images(remote)
         assert "Ignored computer_id" not in result["data"]["content"]
+        filtered_release = await computer.call(
+            "computer_apps",
+            {"action": "release", "filter": "Paint", "computer_id": "Laptop"},
+            computer.context_for("computer_apps", execution=remote.execution),
+        )
+        assert (
+            not filtered_release["ok"] and "whole desktop" in filtered_release["error"]["message"]
+        )
         status = await computer.api.operations.invoke("control", {"action": "status"})
         assert status["computer_id"] == link.computer_id
         assert status["hotkey_available"] is hotkey_available

@@ -171,6 +171,11 @@ async def test_unambiguous_dialects_run_as_the_canonical_call(
         ),
         (
             "computer_apps",
+            {"action": "request", "app": "Paint", "apps": ["Paint", "Notepad"]},
+            "different targets",
+        ),
+        (
+            "computer_apps",
             {"action": "open", "app": "Paint", "apps": ["Notepad"]},
             "different targets",
         ),
