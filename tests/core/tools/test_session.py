@@ -79,7 +79,7 @@ def harness() -> tuple[ToolRegistry, ToolContext, Peers, Sender]:
                 "Action": "SEND",
                 "thread_id": "target-reference",
                 "message": "  wait\nfor review  ",
-                "timeout": "0",
+                "timeout": "after work",
             }
         },
     ],
@@ -132,6 +132,7 @@ async def test_send_preserves_intent_and_returns_a_pre_send_baseline(
             "content": "hello",
         },
         {"action": "delete", "id": "target-reference"},
+        {"action": "wait", "id": "target-reference", "timeout": "after work"},
     ],
 )
 async def test_ambiguous_or_unsupported_calls_have_no_delivery(

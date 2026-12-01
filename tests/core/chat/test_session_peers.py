@@ -82,6 +82,15 @@ async def test_peers_are_project_scoped_generation_bound_and_working_first(
         {"action": "list"}, context=replace(h.context(), working_project_id=None)
     )
     assert missing_project["error"]["code"] == "project_required"
+    old_caller = h.context()
+    h.sessions.delete(h.caller.address)
+    h.create("coder", "caller")
+    for action in ("list", "read", "wait", "send"):
+        refused = await h.call(
+            {"action": action, "id": h.reference(active), "content": "hello", "timeout": 0},
+            context=old_caller,
+        )
+        assert refused["error"]["code"] == "session_unavailable", refused
 
 
 async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHarness):
@@ -98,13 +107,20 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
             ChatMessage.assistant(model="test", content="Result " + "x" * 2500),
         ]
     )
-    read = await h.call({"action": "read", "id": h.reference(peer), "limit": 2})
+    read = await h.call({"action": "read", "id": h.reference(peer), "limit": 2, "cursor": "none"})
     assert read["ok"], read
     data = read["data"]
     assert data["task"]["text"] == "Human task"
     assert data["messages"][0]["source_session"] == h.reference(h.caller)
     assert data["messages"][1]["truncated"] is True
     assert len(data["messages"][1]["text"]) == 2000
+    for action, wrong, expected in (
+        ("read", data["cursor"], "next_cursor"),
+        ("wait", data["next_cursor"], "cursor"),
+    ):
+        refused = await h.call({"action": action, "id": h.reference(peer), "cursor": wrong})
+        assert refused["error"]["code"] == "invalid_cursor"
+        assert expected in refused["error"]["message"]
     older = await h.call(
         {"action": "read", "id": h.reference(peer), "cursor": data["next_cursor"], "limit": 2}
     )

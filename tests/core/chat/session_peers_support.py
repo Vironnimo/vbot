@@ -65,6 +65,7 @@ class PeerHarness:
             "session",
             agent_id=session.address.agent_id,
             session_id=session.id,
+            session_generation_id=session.generation_id,
             project_id=session.address.project_id,
             working_project_id="shared",
             workspace=self.root,

@@ -17,10 +17,13 @@ existing Run Queue. There is no second scheduler or mailbox database.
 - Project identity comes from the Session's Working Project, never a directory
   match or loaded Project Context. Every operation rechecks the live source and
   destination; references bind the complete Session address and generation so
-  reused Session ids cannot redirect a send.
+  reused Session ids cannot redirect a send. The caller's live generation must
+  match the Run's Session generation for all four actions.
 - `list` returns bounded peers, their activity and recent progress. `read` returns
   the latest human task and a bounded conversation page; it excludes Tool output
   and Reasoning. Pagination and wait cursors are opaque values copied from results.
+  Fields belonging only to other actions are ignored. Placeholder cursor,
+  limit and timeout values take their omission defaults.
 - `send` returns after durable acceptance, not after the recipient reads or acts.
   Its baseline cursor is captured before admission so a fast reply is not lost.
   A replay of the same Tool invocation uses the same accepted-input receipt;
@@ -80,10 +83,12 @@ each other's input behind simultaneous waits.
 | `Coordinate with other Sessions in your Working Project.` | Distinguishes the peer Tool from delegation and historical recall, and identifies its scope. |
 | `Messages are visible to the user and wake idle recipients.` | Sending has visible and execution effects, which the caller needs before choosing it. |
 | `read shows the task and recent conversation.` | Explains the bounded coordination view rather than promising a full transcript. |
-| `send delivers at the next Model step without interrupting Tools; replies use send too.` | Avoids treating send as cancellation or assuming normal user-directed final answers reach the peer. |
+| `send queues a message for the next Model step. Reply with send.` | Avoids treating send as cancellation or assuming normal user-directed final answers reach the peer. |
 | `wait returns on new conversation, completion, or a message to you.` | Explains what wakes a blocked caller and permits progress without polling. |
 | `Session reference from list or a received message.` | Uses the returned, generation-bound target rather than an ambiguous bare Session id. |
-| Cursor omission and result-continuation instructions | Distinguish older-page retrieval from waiting for future work and prevent old completions being counted as replies. |
+| `For list or read, omit for the first page or pass next_cursor for another.` and the wait cursor instructions | A read result supplies both kinds of cursor. Name each by its key so an Agent retrieves older messages or waits for new work as intended. |
+| `For wait, in seconds. Use 0 to check immediately. Omit for 60 seconds.` | Distinguishes a one-time status check from waiting and names the unit. |
+| `Required for send.` and the missing content/id instructions | Send needs both a generation-bound id and message text. Refusals name the absent input and confirm that no message was sent. |
 | `Message accepted for delivery.` and the following read/acted caveat | Acceptance proves durable receipt, not that the recipient consumed or complied with the message. |
 | `Replies arrive as messages; continue other work, or use wait with this id and cursor.` | Gives the next step without requiring polling or serializing otherwise independent work. |
 | Execution-limit refusal and the conditional Sub-Agent alternative | Independent peers cannot inherit the caller's ceiling; points to the existing bounded delegation path only when callable. |
@@ -93,9 +98,10 @@ each other's input behind simultaneous waits.
 | `Your Permission Rules do not allow reading this Session. Use list to find Sessions you can access.` | Preserves Recall's read boundary and provides an allowed discovery action. |
 | `This Session is no longer reachable in your Working Project. Use list to find an available Session.` | Handles stale references, inaccessible generations and excluded targets without inviting a bare-id retry. |
 | `id "<value>" is not a Session reference from list. This Tool reaches only Sessions in your Working Project, by the id list returns for them.` (`invalid_session_reference`, an id that is no encoded reference) | In the eval of 2026-10-30, 3 of 4 runs passed a Session id from `session_search` to `read`; "no longer reachable" made one run search the data directory and read `sessions.db` directly. The text says the value is the wrong kind of id and that this Tool covers only the Working Project (user-approved). |
-| `This cursor does not match this operation or Session. Use the cursor returned by list or read for that operation.` | Rejects invented or cross-target cursors and explains where a valid value comes from. |
+| `Your Session or its Working Project is no longer current.` | A stale caller cannot use list to recover through a replacement Session at the same address. |
+| `This cursor does not match this operation or Session.` and the action-specific next step | Distinguishes the pagination key (`next_cursor`) from the wait baseline (`cursor`) even after a Model copied the wrong one. |
 | History-changed refusal and the instruction to read again | An edit invalidates the previous follow position; a fresh read establishes a meaningful baseline. |
-| Empty-list result and `Pass next_cursor to continue.` when present | Distinguishes a filtered page from the end of discovery, so a bounded scan does not look like global absence. |
+| Empty-page result and `Pass next_cursor to continue.` when present | Describes only this page. An empty last page can follow earlier matching Sessions. |
 | `A message reached your Session. Continue to receive it.` | Releases a waiting Tool so the ordinary Run boundary can consume its accepted input. |
 | `More new messages are available. Use wait with this cursor to continue.` | Keeps bounded response pages complete without replaying or skipping messages. |
 | `No new message or completion arrived before the wait ended.` | Describes a timeout without repeating old output or claiming the target finished. |

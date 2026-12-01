@@ -819,11 +819,11 @@ async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
 
     activated = []
 
-    def activate(_agent, _session, content, _registry):
+    async def activate(_context, content, _tools):
         activated.append(content)
 
-    monkeypatch.setattr(_queued_input, "_activate_triggered_skills", activate)
-    monkeypatch.setattr(_run_execution, "_activate_triggered_skills", activate)
+    monkeypatch.setattr(_queued_input, "activate_input_skills", activate)
+    monkeypatch.setattr(_run_execution, "activate_input_skills", activate)
     adapter = HeldFirstAdapter()
     async with _harness(tmp_path, adapter) as (runtime, loop):
         source, target = _peer_sessions(runtime, tmp_path)
@@ -855,6 +855,7 @@ async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
             "session",
             agent_id=source.address.agent_id,
             session_id=source.id,
+            session_generation_id=source.generation_id,
             working_project_id="shared",
             workspace=tmp_path,
             data_root=tmp_path,

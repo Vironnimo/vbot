@@ -80,7 +80,9 @@ class SessionPeers:
 
     async def own(self, context: ToolContext) -> SessionPeer:
         address = _caller(context)
-        return await self.sessions.run_async(self._peer, context, address, None, True)
+        return await self.sessions.run_async(
+            self._peer, context, address, context.session_generation_id, True
+        )
 
     async def resolve(self, context: ToolContext, id: str) -> SessionPeer:
         address, generation = self._decode_reference(id)
@@ -107,9 +109,16 @@ class SessionPeers:
                 "This Session has no Working Project. "
                 "Start a Session in a Project to contact its Sessions.",
             )
-        binding = self.sessions.working_project(_caller(context))
-        if binding.archived or binding.project_id != project:
-            raise _unavailable()
+        try:
+            binding = self.sessions.working_project(_caller(context))
+        except SessionNotFoundError as error:
+            raise _caller_unavailable() from error
+        if (
+            binding.archived
+            or binding.project_id != project
+            or binding.generation_id != context.session_generation_id
+        ):
+            raise _caller_unavailable()
         return project
 
     def _readable(self, context: ToolContext, address: SessionAddress) -> bool:
@@ -157,8 +166,16 @@ class SessionPeers:
         summary = self.sessions.summary(address)
         if summary is None or summary.get("working_project_id") != project:
             raise _unavailable()
-        binding = self.sessions.working_project(address)
-        if binding.archived or self.sessions.temporary_binding(address) is not None:
+        try:
+            binding = self.sessions.working_project(address)
+        except SessionNotFoundError as error:
+            raise _unavailable() from error
+        if (
+            binding.archived
+            or binding.generation_id != version[0]
+            or binding.project_id != project
+            or self.sessions.temporary_binding(address) is not None
+        ):
             raise _unavailable()
         descriptor = self.sessions.descriptor_sources([address]).get(address)
         if descriptor is None or descriptor.recall_visibility == "hidden":
@@ -216,7 +233,7 @@ class SessionPeers:
             )
             if not page.sessions:
                 return self._listed(items, project, None)
-            for summary in page.sessions:
+            for index, summary in enumerate(page.sessions):
                 scanned += 1
                 address = SessionAddress(summary["project_id"], summary["agent_id"], summary["id"])
                 state["after"] = [
@@ -230,7 +247,8 @@ class SessionPeers:
                     if row is not None:
                         items.append(row)
                 if len(items) == limit:
-                    return self._listed(items, project, state)
+                    more = index + 1 < len(page.sessions) or page.next_cursor is not None
+                    return self._listed(items, project, state if more else None)
             if page.next_cursor is None:
                 return self._listed(items, project, None)
         return self._listed(items, project, state)
@@ -261,7 +279,7 @@ class SessionPeers:
                 "No other accessible Sessions were found on this page. "
                 "Pass next_cursor to continue."
                 if state is not None
-                else "No other accessible Sessions were found in this Working Project."
+                else "No more accessible Sessions were found on this page."
             )
         return result
 
@@ -272,9 +290,9 @@ class SessionPeers:
         if (
             not isinstance(value, dict)
             or value.get("project") != project
-            or value.get("phase") not in {"active", "idle"}
+            or value.get("phase") not in ("active", "idle")
         ):
-            raise _bad_cursor()
+            raise _bad_cursor("sessions")
         after = value.get("after")
         size = 3 if value["phase"] == "active" else 4
         if after is not None and (
@@ -285,7 +303,7 @@ class SessionPeers:
                 for index, part in enumerate(after)
             )
         ):
-            raise _bad_cursor()
+            raise _bad_cursor("sessions")
         return value
 
     async def read(
@@ -300,7 +318,7 @@ class SessionPeers:
                 or continuation.get("id") != id
                 or not _integer(continuation.get("before"))
             ):
-                raise _bad_cursor()
+                raise _bad_cursor("older")
             before = continuation["before"]
         peer = await self.sessions.run_async(
             self._peer, context, peer.address, peer.generation_id, False
@@ -516,7 +534,7 @@ class SessionPeers:
                 for key in ("response", "completion")
             )
         ):
-            raise _bad_cursor()
+            raise _bad_cursor("follow")
         return value
 
 
@@ -553,25 +571,29 @@ def _encode(prefix: str, value: Any) -> str:
 
 def _decode(value: str, prefix: str) -> Any:
     if not isinstance(value, str) or len(value) > 8192 or not value.startswith(prefix + ":"):
-        raise _bad_cursor() if prefix != "session" else _not_a_reference(value)
+        raise _bad_cursor(prefix) if prefix != "session" else _not_a_reference(value)
     encoded = value[len(prefix) + 1 :]
     try:
         return json.loads(
             base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
         )
     except (ValueError, UnicodeError, binascii.Error) as error:
-        raise (_bad_cursor() if prefix != "session" else _not_a_reference(value)) from error
+        raise (_bad_cursor(prefix) if prefix != "session" else _not_a_reference(value)) from error
 
 
 def _integer(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _bad_cursor() -> SessionPeerError:
+def _bad_cursor(prefix: str) -> SessionPeerError:
+    guidance = {
+        "sessions": "Use next_cursor from list, or omit cursor to start with the first page.",
+        "older": "Use next_cursor from read for this Session, or omit cursor for recent messages.",
+        "follow": "Use cursor from this Session's list entry, read, send or wait result.",
+    }
     return SessionPeerError(
         "invalid_cursor",
-        "This cursor does not match this operation or Session. "
-        "Use the cursor returned by list or read for that operation.",
+        f"This cursor does not match this operation or Session. {guidance[prefix]}",
     )
 
 
@@ -591,4 +613,12 @@ def _unavailable() -> SessionPeerError:
         "session_unavailable",
         "This Session is no longer reachable in your Working Project. "
         "Use list to find an available Session.",
+    )
+
+
+def _caller_unavailable() -> SessionPeerError:
+    return SessionPeerError(
+        "session_unavailable",
+        "Your Session or its Working Project is no longer current. "
+        "Continue in a current Session in the intended Project.",
     )
