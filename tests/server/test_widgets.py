@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 
 from core.tools.show_widget import register_show_widget_tool
 from server.app import create_app
+from server.widget_document import widget_document
 from tests.server.rpc_test_support import StubAdapter, StubRuntime
 
 _CODE = '<input type="range" name="line_height" min="1" max="2" step="0.1" value="1.4">'
@@ -121,3 +122,28 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
         "Let me tune the spacing",
         "Take it like this",
     ]
+
+
+@pytest.mark.parametrize(
+    ("code", "shell_after"),
+    [
+        ('﻿<!DOCTYPE html>\n<!-- v2 -->\n<html lang="de">\n<head>', "<head>"),
+        ("<html><body>No head</body></html>", "<html>"),
+        ('<p>x</p><script>const page = "<html><head>";</script>', None),
+        ("<!-- <head> --><p>x</p>", None),
+    ],
+    ids=["document", "document-without-head", "html-in-script", "head-in-comment"],
+)
+def test_only_a_leading_html_tag_makes_a_whole_document(code: str, shell_after: str | None) -> None:
+    document = widget_document("Plan", code).decode()
+    shell = document.index("<script>")
+    if shell_after is None:
+        # A fragment goes into a new document's body, after the shell.
+        assert document.startswith('<!doctype html><html lang="en">')
+        assert shell < document.index(code)
+    else:
+        # The Agent's document gets the shell right after its own opening tags.
+        prefix = code[: code.index(shell_after) + len(shell_after)]
+        assert document.startswith(prefix + "<style>")
+        assert document.endswith(code[len(prefix) :])
+        assert shell > len(prefix)

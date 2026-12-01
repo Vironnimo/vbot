@@ -162,7 +162,11 @@
     document.addEventListener('click', schedule, true);
     document.addEventListener('vbot-view-change', schedule);
     window.addEventListener('vbot-widget-error', (event) => {
-      diagnostic = String(event.detail).slice(0, 500);
+      // Keep every distinct error: two broken charts are two problems.
+      const message = String(event.detail);
+      if (!diagnostic.includes(message))
+        diagnostic = (diagnostic ? diagnostic + '\n' : '') + message;
+      diagnostic = diagnostic.slice(0, 1000);
       schedule();
     });
   }
@@ -179,12 +183,15 @@
     )
       return;
     nonce = data.nonce;
+    // An error the store holds stays part of the state: the widget's code is
+    // unchanged, and its absence before a lazy chart renders again is no change.
+    if (kit && typeof data.state?.widget_error === 'string')
+      diagnostic = data.state.widget_error.slice(0, 1000);
     if (kit) kit.start(data);
     const state = data.state;
     if (state && typeof state === 'object' && !Array.isArray(state))
       restore(state);
     report();
-    if (kit && data.state?.widget_error) schedule();
     measure();
     if (typeof ResizeObserver === 'function')
       new ResizeObserver(measure).observe(document.body);

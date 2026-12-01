@@ -90,9 +90,11 @@ def _font_face(manifest: dict[str, str]) -> str:
     )
 
 
-_DOCUMENT_TAG = re.compile(r"<html[\s>]", re.IGNORECASE)
-_HEAD_OPEN = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
-_HTML_OPEN = re.compile(r"<html(?:\s[^>]*)?>", re.IGNORECASE)
+# A whole document starts with its <html> tag, after an optional BOM, doctype
+# and comments; "<html>" elsewhere, such as in a script string, is content.
+_SKIPPED = r"(?:\s+|<!--.*?-->|<!doctype[^>]*>)*"
+_HTML_OPEN = re.compile(rf"\ufeff?{_SKIPPED}<html(?:\s[^>]*)?>", re.IGNORECASE | re.DOTALL)
+_HEAD_OPEN = re.compile(rf"{_SKIPPED}<head(?:\s[^>]*)?>", re.IGNORECASE | re.DOTALL)
 _UNAVAILABLE = (
     '<!doctype html><html><head><meta charset="utf-8"></head>'
     '<body style="margin:0;padding:12px;font:14px system-ui,sans-serif;color:#b3aa9e;'
@@ -108,7 +110,10 @@ def _inline_libraries(code: str, libraries: dict[str, str]) -> str:
     lowered = code.lower()
     for name, url in libraries.items():
         if markers[name] in lowered:
-            source[name] = (_ROOT / "webui/dist" / url.lstrip("/")).read_text(encoding="utf-8")
+            try:
+                source[name] = (_ROOT / "webui/dist" / url.lstrip("/")).read_text(encoding="utf-8")
+            except OSError:
+                continue  # A stale build: the runtime reports the library as missing.
     data = json.dumps(source, ensure_ascii=False).replace("<", "\\u003c")
     return f'<script type="application/json" id="vbot-local-libraries">{data}</script>'
 
@@ -129,13 +134,13 @@ def widget_document(
             f'<script data-libraries="{libraries}">{_asset("runtime.js")}</script>'
         )
     shell += f"<script>{_asset('bridge.js')}</script>"
-    if _DOCUMENT_TAG.search(widget_code) is not None:
+    document = _HTML_OPEN.match(widget_code)
+    if document is not None:
         # The Agent wrote a whole document: keep it, adding the shell first.
-        for opening in (_HEAD_OPEN, _HTML_OPEN):
-            match = opening.search(widget_code)
-            if match is not None:
-                document = widget_code[: match.end()] + shell + widget_code[match.end() :]
-                return document.encode("utf-8")
+        at = document.end()
+        head = _HEAD_OPEN.match(widget_code, at)
+        at = head.end() if head is not None else at
+        return (widget_code[:at] + shell + widget_code[at:]).encode("utf-8")
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'

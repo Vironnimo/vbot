@@ -1,0 +1,50 @@
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { expect, it } from 'vitest';
+
+const asset = (name) =>
+  readFileSync(
+    new URL(`../../../../resources/widgets/${name}`, import.meta.url),
+    'utf8',
+  );
+
+it('keeps a sent render error when the widget mounts again', async () => {
+  const posts = [];
+  const dom = new JSDOM(
+    `<script data-libraries="{}">${asset('runtime.js')}</script>
+    <script>${asset('bridge.js')}</script>
+    <vbot-range name="gap" value="12"></vbot-range>`,
+    {
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+      beforeParse(window) {
+        window.postMessage = (message) => posts.push(message);
+      },
+    },
+  );
+  try {
+    const { window } = dom;
+    const sent = { gap: 12, widget_error: 'Chart failed' };
+    window.dispatchEvent(
+      new window.MessageEvent('message', {
+        source: window,
+        data: { type: 'vbot-widget-init', nonce: 'n', state: sent },
+      }),
+    );
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    await new Promise((resolve) => window.setTimeout(resolve, 20));
+    const reports = posts.filter((m) => m.type === 'vbot-widget-state');
+    // The store holds the error as sent; a report without it would count as a
+    // change the user never made.
+    expect(reports.at(-1).state).toEqual(sent);
+    window.dispatchEvent(
+      new window.CustomEvent('vbot-widget-error', { detail: 'Diagram failed' }),
+    );
+    await new Promise((resolve) => window.setTimeout(resolve, 40));
+    expect(posts.at(-1).state.widget_error).toBe(
+      'Chart failed\nDiagram failed',
+    );
+  } finally {
+    dom.window.close();
+  }
+});

@@ -77,12 +77,16 @@
   function panels(group, index, initial, siblings) {
     const compare = group?.localName !== 'vbot-tabs';
     const attribute = compare ? 'data-variant' : 'data-tab';
+    // A panel's own content, such as a button styled with data-variant, stays
+    // inside that panel.
     const sections =
       siblings ??
       Array.from(group.querySelectorAll('[' + attribute + ']')).filter(
         (panel) =>
           panel.localName !== 'template' &&
-          panel.closest('vbot-compare,vbot-tabs') === group,
+          panel.parentElement.closest(
+            '[' + attribute + '],vbot-compare,vbot-tabs',
+          ) === group,
       );
     sections.forEach((section) => {
       section.hidden = false;
@@ -135,7 +139,9 @@
     else sections[0].before(nav);
     select(buttons[initial] ? initial : 0);
   }
+  // A custom element, so its input exists before the widget's own scripts run.
   function range(host) {
+    if (host.querySelector('input')) return;
     const input = el('input');
     input.type = 'range';
     for (const attr of ['name', 'min', 'max', 'step', 'value']) {
@@ -172,6 +178,7 @@
         button.addEventListener('click', () => {
           input.value = value;
           input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
         });
         row.append(button);
       }
@@ -218,7 +225,6 @@
     ) {
       panels(null, groups.length, previous?.[groups.length], siblings);
     }
-    document.querySelectorAll('vbot-range').forEach(range);
     document.querySelectorAll('[data-tooltip]').forEach((node) => {
       node.title = node.dataset.tooltip;
       if (!node.hasAttribute('aria-description'))
@@ -264,6 +270,27 @@
         .then(() => window.lucide.createIcons())
         .catch((error) => errorAt(document.body, error));
     }
+  }
+  if (!customElements.get('vbot-range')) {
+    customElements.define(
+      'vbot-range',
+      class extends HTMLElement {
+        connectedCallback() {
+          range(this);
+        }
+        // Built on first use too, for engines that connect it after the next script.
+        get value() {
+          range(this);
+          return this.querySelector('input').value;
+        }
+        set value(value) {
+          range(this);
+          const input = this.querySelector('input');
+          input.value = value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      },
+    );
   }
   window.vbotComponents = Object.freeze({ start, view });
 })();
