@@ -13,6 +13,7 @@ import json
 import re
 from typing import Any
 
+from core.tools._argument_repair import json_argument_decoder
 from core.tools._web_fetch_pages import REF_IN_TEXT
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, ToolContractError
@@ -175,7 +176,10 @@ def _copied_continuation(text: str) -> Any:
         ref = _clean_ref(text)
         return {"ref": ref} if REF_IN_TEXT.fullmatch(ref) else None
     try:
-        call, end = json.JSONDecoder().raw_decode(text, prefix.end() if prefix else 0)
+        decoder = json_argument_decoder(allow_equal_duplicates=True)
+        call, end = decoder.raw_decode(text, prefix.end() if prefix else 0)
+    except ToolContractError:
+        raise
     except ValueError:
         return None
     if not isinstance(call, dict) or set(call) not in ({"ref"}, {"ref", "find"}):

@@ -15,6 +15,7 @@ import json
 import math
 import re
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -487,11 +488,7 @@ def _value_and_its_text(text: str) -> tuple[Any, str]:
     Only whitespace and stray closing brackets can follow the value; anything
     else there raises ``json.JSONDecodeError`` as extra data.
     """
-    decoder = json.JSONDecoder(
-        strict=False,
-        parse_constant=_reject_non_json_constant,
-        object_pairs_hook=_unique_json_object,
-    )
+    decoder = json_argument_decoder(strict=False)
     start = _JSON_WHITESPACE.match(text)
     value, end = decoder.raw_decode(text, start.end() if start else 0)
     if not _STRAY_CLOSERS.fullmatch(text, end):
@@ -607,12 +604,25 @@ def same_json_value(left: Any, right: Any) -> bool:
 
 
 def load_json_value(value: str) -> Any:
-    return json.loads(
-        value, parse_constant=_reject_non_json_constant, object_pairs_hook=_unique_json_object
+    return json_argument_decoder().decode(value)
+
+
+def json_argument_decoder(
+    *, strict: bool = True, allow_equal_duplicates: bool = False
+) -> json.JSONDecoder:
+    """Decode Tool argument JSON with checked field names and standard constants."""
+    return json.JSONDecoder(
+        strict=strict,
+        parse_constant=_reject_non_json_constant,
+        object_pairs_hook=partial(
+            _unique_json_object, allow_equal_duplicates=allow_equal_duplicates
+        ),
     )
 
 
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> JsonObject:
+def _unique_json_object(
+    pairs: list[tuple[str, Any]], *, allow_equal_duplicates: bool = False
+) -> JsonObject:
     result: JsonObject = {}
     for key, value in pairs:
         if key in result:
@@ -620,6 +630,8 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> JsonObject:
                 raise ToolContractError.conflicting_values(
                     key, (f"{key} (first occurrence)", result[key]), (f"{key} (again)", value)
                 )
+            if allow_equal_duplicates:
+                continue
             raise ToolContractError(f"Duplicate JSON field {key}; provide one intended value.")
         result[key] = value
     return result
