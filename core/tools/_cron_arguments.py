@@ -23,8 +23,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, get_args
 
+from core.automation.cron import CronJobStatus
+from core.sessions import SESSION_ID_PATTERN
 from core.tools._cron_call import (
     ENABLED_FIELD,
     OMIT,
@@ -66,6 +68,8 @@ from core.tools.contracts import ToolContract, ToolContractError
 
 CURRENT_SESSION = "current"
 """The ``session`` that names the calling Session; the handler resolves it."""
+DEDICATED_SESSION = "dedicated"
+"""The first run starts the job's own Session; later runs reuse it."""
 NEW_SESSION = "new"
 """The ``session`` that starts each run in a new Session."""
 NO_WATCH = "none"
@@ -79,6 +83,7 @@ WEBHOOK_SECRET_FIELD = "webhook_secret_name"
 """The field a webhook call sent its own secret in; vBot makes the secret, so it has no effect."""
 HERE = "here"
 DELIVERY_CHOICES = (HERE, "app", "none")
+JOB_STATUSES = get_args(CronJobStatus)
 
 # Accepted so a requested time zone, paused state or delivery platform reaches
 # the handler, which converts, applies or refuses it, and so the handler reports
@@ -244,6 +249,9 @@ _CURRENT_SESSION_WORDS = frozenset(
         "thisconversation",
     }
 )
+_RESERVED_SESSION_WORDS = (
+    _CURRENT_SESSION_WORDS | _FRESH_SESSION_WORDS | {"same", DEDICATED_SESSION}
+)
 _DELIVERY_KEYS = frozenset(
     {"deliver", "delivery", "deliverto", "notify", "notifyoncompletion", "notifyuser", "announce"}
 )
@@ -385,18 +393,23 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
         _read_event_schedule(normalized, problems, bound=False)
     else:
         _read_schedule(normalized, problems)
-    _read_enabled(normalized, problems)
+    status = _read_status(normalized)
     _read_recurrence(normalized, problems)
     _read_session(normalized, problems)
     _read_delivery(normalized, problems)
     _read_webhook(normalized, problems)
     _read_email(normalized)
     late_limits = take_late_limits(normalized, _LATE_START)
-    exclude_disabled = _read_extras(normalized)
+    include_disabled = _read_extras(normalized)
     _omit_placeholders(normalized, problems)
-    _read_action(normalized, problems)
-    if normalized.get("action") == "list" and exclude_disabled:
-        normalized.setdefault(ENABLED_FIELD, True)
+    _read_action(normalized, problems, status, include_disabled)
+    if normalized.get("action") == "list" and include_disabled is False:
+        if normalized.get("status", "active") != "active":
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}includeDisabled is false but status requests "
+                f'"{normalized["status"]}". Send just the status you want to list.'
+            )
+        normalized["status"] = "active"
     if problems.texts or problems.choice:
         # A corrected call must not silently drop what the call also asked for.
         known = set(contract.input_schema["properties"])
@@ -539,9 +552,9 @@ def _action_word(value: Any) -> Any:
 # -- schedule ----------------------------------------------------------------------------
 
 
-def _read_enabled(arguments: dict[str, Any], problems: _Problems) -> None:
-    """Read status and enabled spellings into one ``enabled`` flag."""
-    requested: list[bool] = []
+def _read_status(arguments: dict[str, Any]) -> str | None:
+    """Read one requested state from the status names and legacy boolean flags."""
+    requested: set[str] = set()
     for key in list(arguments):
         word = spelling(key)
         if word not in _ENABLED_KEYS | _PAUSED_KEYS | _STATUS_KEYS:
@@ -550,26 +563,28 @@ def _read_enabled(arguments: dict[str, Any], problems: _Problems) -> None:
         if is_placeholder(item):
             continue
         if word in _STATUS_KEYS:
-            state = spelling(str(item))
-            if state in _ACTIVE_WORDS:
-                requested.append(True)
-            elif state in _PAUSED_WORDS:
-                requested.append(False)
-            else:
-                problems.add(
-                    f'status "{item}" cannot be set: a job is enabled or paused, and delete '
-                    "removes it."
+            if not isinstance(item, str):
+                raise ToolContractError(
+                    f"{REFUSAL_PREFIX}status takes one job state: {', '.join(JOB_STATUSES)}."
                 )
+            state = item.strip().casefold()
+            if spelling(state) in _ACTIVE_WORDS:
+                state = "active"
+            elif spelling(state) in _PAUSED_WORDS:
+                state = "paused"
+            requested.add(state)
             continue
         flag = _boolean(item)
         if not isinstance(flag, bool):
-            problems.add(f'"{key}" must be true or false.')
-            continue
-        requested.append(flag if word in _ENABLED_KEYS else not flag)
-    if len(set(requested)) > 1:
-        problems.add("it asks for the job to be both enabled and paused; choose one.")
-    elif requested:
-        arguments[ENABLED_FIELD] = requested[0]
+            raise ToolContractError(f'{REFUSAL_PREFIX}"{key}" must be true or false.')
+        enabled = flag if word in _ENABLED_KEYS else not flag
+        requested.add("active" if enabled else "paused")
+    if len(requested) > 1:
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}it gives conflicting job statuses ({', '.join(sorted(requested))}). "
+            "Send only the intended status."
+        )
+    return next(iter(requested), None)
 
 
 def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
@@ -614,21 +629,33 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
         )
 
 
+def pinned_session_choice(session_id: str) -> str:
+    """Make a literal Session id that also names a mode safe to send back."""
+    if spelling(session_id) in _RESERVED_SESSION_WORDS or is_placeholder(session_id):
+        return f"id:{session_id}"
+    return session_id
+
+
 def _read_session(arguments: dict[str, Any], problems: _Problems) -> None:
-    """Read Session choices as ``current``, ``new`` or a Session id."""
+    """Read Session choices as ``current``, ``dedicated``, ``new`` or a Session id."""
     for key in list(arguments):
         if spelling(key) not in _SESSION_KEYS:
             continue
         item = arguments.pop(key)
         if isinstance(item, str) and spelling(item) == "same":
             raise ToolContractError(
-                f'{REFUSAL_PREFIX}session "same" can mean this conversation or a dedicated '
-                'Session reused by the job. Use "current" for this conversation. To keep an '
-                "existing job's Session rule, omit session on update. The user can select a "
-                "dedicated Session in Automations."
+                f'{REFUSAL_PREFIX}session "same" has two meanings. Use "current" for this '
+                'conversation or "dedicated" for a separate Session the job reuses.'
             )
-        if isinstance(item, str) and spelling(item) in _CURRENT_SESSION_WORDS:
+        if isinstance(item, str) and item.strip().casefold().startswith("id:"):
+            session_id = item.strip()[3:].strip()
+            if not SESSION_ID_PATTERN.fullmatch(session_id):
+                raise ToolContractError(f"{REFUSAL_PREFIX}supply a valid Session id after id:.")
+            value = f"id:{session_id}"
+        elif isinstance(item, str) and spelling(item) in _CURRENT_SESSION_WORDS:
             value = CURRENT_SESSION
+        elif isinstance(item, str) and spelling(item) == DEDICATED_SESSION:
+            value = DEDICATED_SESSION
         elif is_placeholder(item):
             continue
         elif isinstance(item, str) and spelling(item) in _FRESH_SESSION_WORDS:
@@ -636,12 +663,10 @@ def _read_session(arguments: dict[str, Any], problems: _Problems) -> None:
         elif isinstance(item, str) and not _TEMPLATE.match(item):
             value = item.strip()
         else:
-            problems.add(
-                f'"{key}" takes current for this conversation or a Session id; leave it out to '
-                "start each run in a new Session.",
-                session=OMIT,
+            raise ToolContractError(
+                f'{REFUSAL_PREFIX}"{key}" takes current, dedicated, new or a Session id. '
+                "Send the intended Session choice."
             )
-            continue
         _set_field(arguments, "session", value, problems)
 
 
@@ -877,9 +902,9 @@ def _read_email(arguments: dict[str, Any]) -> None:
     arguments.update(choices)
 
 
-def _read_extras(arguments: dict[str, Any]) -> bool:
-    """Read extra fields and return whether a list was asked to exclude disabled jobs."""
-    exclude_disabled = False
+def _read_extras(arguments: dict[str, Any]) -> bool | None:
+    """Read extra fields, retaining the list dialect's explicit includeDisabled choice."""
+    include_disabled = None
     for key in list(arguments):
         word = spelling(key)
         if word in _DESCRIPTION_KEYS:
@@ -900,13 +925,23 @@ def _read_extras(arguments: dict[str, Any]) -> bool:
                     "persistent job is intended."
                 )
         elif word == "includedisabled":
-            if _boolean(arguments.pop(key)) is False:
-                exclude_disabled = True
+            item = arguments.pop(key)
+            if is_placeholder(item):
+                continue
+            flag = _boolean(item)
+            if not isinstance(flag, bool):
+                raise ToolContractError(f'{REFUSAL_PREFIX}"{key}" must be true or false.')
+            if include_disabled is not None and flag != include_disabled:
+                raise ToolContractError(
+                    f"{REFUSAL_PREFIX}includeDisabled has conflicting values. Send true "
+                    "to include all states or false for active jobs only."
+                )
+            include_disabled = flag
         elif word == "reason" or (
             word in _LIST_ONLY_KEYS and arguments.get("action") in {None, "list"}
         ):
             del arguments[key]
-    return exclude_disabled
+    return include_disabled
 
 
 def _repeat_value(value: Any) -> Any:
@@ -968,7 +1003,12 @@ def _is_stand_in(value: Any, words: frozenset[str]) -> bool:
 # -- action --------------------------------------------------------------------------------
 
 
-def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
+def _read_action(
+    arguments: dict[str, Any],
+    problems: _Problems,
+    status: str | None,
+    include_disabled: bool | None,
+) -> None:
     """Infer a missing action and settle calls whose fields do not fit their action."""
     action = arguments.get("action")
     job_id = arguments.get("id")
@@ -976,6 +1016,15 @@ def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
     if action is None:
         if "prompt" in arguments or "schedule" in arguments:
             action = "update" if job_id is not None else "create"
+        elif not (set(changes) - {"event_id"}) and (
+            include_disabled is not None or (job_id is not None and status is not None)
+        ):
+            action = "list"
+            if job_id is not None and status in ("active", "paused") and include_disabled is None:
+                problems.choose(
+                    "with a job id, status can filter the list or change the job. Choose one:",
+                    [{"action": "list"}, {"action": "update"}],
+                )
         elif job_id is not None and changes:
             action = "update"
         elif job_id is not None:
@@ -986,6 +1035,40 @@ def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
         arguments["action"] = action
     if not isinstance(action, str):
         return
+    if include_disabled is not None and action != "list":
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}includeDisabled filters list results. {action} cannot use it as "
+            "a condition. Use list to check the matching jobs first."
+        )
+    if status is not None:
+        if action in ("list", "delete"):
+            if status not in JOB_STATUSES:
+                raise ToolContractError(
+                    f'{REFUSAL_PREFIX}unknown job status "{status}". Choose one of '
+                    f"{', '.join(JOB_STATUSES)}, or omit status to list all."
+                )
+            arguments["status"] = status
+            if action == "delete":
+                inspect = render_call(
+                    {
+                        key: arguments[key]
+                        for key in ("id", "event_id", "status")
+                        if key in arguments
+                    },
+                    action="list",
+                )
+                raise ToolContractError(
+                    f"{REFUSAL_PREFIX}delete cannot test a job's status. Check the job with "
+                    f"{inspect} before deciding whether to delete it."
+                )
+        elif status in ("active", "paused"):
+            arguments[ENABLED_FIELD] = status == "active"
+            changes.append(ENABLED_FIELD)
+        else:
+            problems.add(
+                f'status "{status}" cannot be set: a job is enabled or paused, and delete '
+                "removes it."
+            )
     word = spelling(action)
     if word in _RUN_WORDS:
         problems.choose(
@@ -1050,14 +1133,12 @@ def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
                 alternatives.append({"action": "create"})
             problems.choose(text + ":", alternatives)
     elif action == "delete":
-        extra = [name for name in changes if name not in {ENABLED_FIELD}]
-        arguments.pop(ENABLED_FIELD, None)
         arguments.pop(TIMEZONE_FIELD, None)
-        if extra:
+        if changes:
             problems.choose(
-                "delete removes the job, so it takes no " + ", ".join(extra) + ". Either delete "
+                "delete removes the job, so it takes no " + ", ".join(changes) + ". Either delete "
                 "it or change it:",
-                [dict.fromkeys(extra, OMIT), {"action": "update"}],
+                [dict.fromkeys(changes, OMIT), {"action": "update"}],
             )
 
 
@@ -1103,12 +1184,14 @@ def _boolean(value: Any) -> Any:
 __all__ = [
     "CLOCK_SCHEDULE",
     "CURRENT_SESSION",
+    "DEDICATED_SESSION",
     "DELIVERY_CHOICES",
     "DELIVER_PLATFORM_FIELD",
     "ENABLED_FIELD",
     "EVENT_REPEAT_REFUSAL",
     "EVENT_TIME_STAND_IN",
     "HERE",
+    "JOB_STATUSES",
     "NEW_SESSION",
     "NO_WATCH",
     "SELF_TARGET",
@@ -1123,6 +1206,7 @@ __all__ = [
     "ambiguous_event_time",
     "event_time_readings",
     "normalize_cron_arguments",
+    "pinned_session_choice",
     "refusal",
     "render_call",
     "schedule_kind",

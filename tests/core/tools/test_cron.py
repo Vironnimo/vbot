@@ -44,10 +44,11 @@ def _error(envelope: dict[str, Any]) -> dict[str, Any]:
 
 def test_schema_advertises_only_the_canonical_fields(tmp_path: Path) -> None:
     properties = cast(dict[str, Any], CRON_TOOL_PARAMETERS["properties"])
-    # Accepted time zone and paused-state spellings are never advertised.
+    # Only the canonical status selector is advertised.
     assert list(properties) == [
         "action",
         "id",
+        "status",
         "target",
         "name",
         "prompt",
@@ -67,6 +68,7 @@ def test_schema_advertises_only_the_canonical_fields(tmp_path: Path) -> None:
         "email_subject",
     ]
     assert properties["deliver"]["enum"] == ["here", "app", "none"]
+    assert properties["status"]["enum"] == ["active", "paused", "completed", "failed", "missed"]
     assert properties["action"]["enum"] == [
         "create",
         "list",
@@ -91,6 +93,11 @@ def test_schema_advertises_only_the_canonical_fields(tmp_path: Path) -> None:
     pinned = deepcopy(current)
     pinned["parameters"]["properties"]["repeat"].update(type=["integer", "null"], minimum=1)
     # Sessions must adopt the integer schema before null dialects normalize to 0.
+    assert definition_change_announced(
+        tool.registry.get(CRON_TOOL_NAME).announce_changes, pinned, current
+    )
+    pinned = deepcopy(current)
+    del pinned["parameters"]["properties"]["status"]
     assert definition_change_announced(
         tool.registry.get(CRON_TOOL_NAME).announce_changes, pinned, current
     )
@@ -1056,7 +1063,7 @@ def test_a_watch_the_job_cannot_check_is_refused(
     assert message.endswith(send)
 
 
-def test_session_current_continues_this_conversation_until_new(tmp_path: Path) -> None:
+def test_session_current_dedicated_and_new_choose_where_later_runs_continue(tmp_path: Path) -> None:
     tool = cron_tool(tmp_path)
 
     job, created = tool.created(
@@ -1065,16 +1072,42 @@ def test_session_current_continues_this_conversation_until_new(tmp_path: Path) -
     refused = tool.refused(
         {"action": "update", "id": job.id, "target": "builder", "session": "current"}
     )
-    _envelope, renewed = tool.call({"action": "update", "id": job.id, "session": "new"})
-    assert "dedicated" in tool.refused({"action": "update", "id": job.id, "session": "same"})
-
     assert job.session_id == "session-one"
     assert "session: session-one" in created
     assert 'session "current" is your conversation, so a job of builder cannot continue it' in (
         refused
     )
-    assert tool.only_job().session_id is None
+
+    separate = tool.succeeded({"action": "update", "id": job.id, "session": "dedicated"})
+    dedicated = tool.only_job()
+    assert (dedicated.session_rule, dedicated.session_id) == ("same", None)
+    assert "session: dedicated" in separate
+    assert asyncio.run(tool.service.session_for_run(dedicated)) is None
+    asyncio.run(tool.service.remember_run_session(dedicated, "job-conversation"))
+
+    # Read the existing persisted "same" rule, then send the Tool's choice back.
+    asyncio.run(tool.service.aclose())
+    tool = cron_tool(tmp_path)
+    listed = tool.succeeded({"action": "list", "id": job.id})
+    assert "session: dedicated" in listed
+    tool.succeeded({"action": "update", "id": job.id, "session": "dedicated"})
+    assert asyncio.run(tool.service.session_for_run(tool.only_job())) == "job-conversation"
+    ambiguous = tool.refused({"action": "update", "id": job.id, "session": "same"})
+    assert '"current"' in ambiguous and '"dedicated"' in ambiguous
+
+    renewed = tool.succeeded({"action": "update", "id": job.id, "session": "new"})
+    assert (tool.only_job().session_rule, tool.only_job().same_session_id) == ("new", None)
     assert "session:" not in renewed
+    other = tool.add_job(target="builder", session="dedicated")
+    assert tool.service.get_job(other).session_rule == "same"
+    assert asyncio.run(tool.service.session_for_run(tool.service.get_job(other))) is None
+    # An existing pinned Session may have the same name as a mode.
+    tool.succeeded({"action": "update", "id": other, "session": "id:dedicated"})
+    assert "session: id:dedicated" in tool.succeeded({"action": "list", "id": other})
+    assert (tool.service.get_job(other).session_rule, tool.service.get_job(other).session_id) == (
+        "pinned",
+        "dedicated",
+    )
 
 
 def _standup(tool: CronTool) -> str:
@@ -1153,6 +1186,13 @@ def test_list_with_an_event_id_shows_the_jobs_at_that_event(tmp_path: Path) -> N
 
     assert envelope["data"]["jobs"] == 1
     assert "name: Agenda" in text and "Elsewhere" not in text
+    (agenda,) = tool.service.list_jobs(event_id=standup)
+    for selection in ({"event_id": standup}, {"event_id": standup, "id": agenda.id}):
+        assert "name: Agenda" in tool.succeeded({"action": "list", **selection, "status": "active"})
+        assert "jobs: 0" in tool.succeeded({"action": "list", **selection, "status": "paused"})
+    assert "does not belong" in tool.refused(
+        {"action": "list", "id": unrelated_id, "event_id": standup, "status": "paused"}
+    )
     display = tool.registry.display_for_call(
         CRON_TOOL_NAME, {"action": "list", "event_id": standup}
     )
