@@ -482,7 +482,7 @@ def news_text(
     return f"{text.BOARD_NOTHING_NEW} {waiting}"
 
 
-def status_data(status: Json, roster: Roster, *, inbox: bool) -> Json:
+def status_data(status: Json, roster: Roster, *, inbox: bool, board: bool) -> Json:
     """Render participant status as readable fields and a roster listing.
 
     The roster marks the reader, so its own state needs no field. When every
@@ -504,10 +504,13 @@ def status_data(status: Json, roster: Roster, *, inbox: bool) -> Json:
         # Nothing to receive: the reader is polling, and ending the reply is how to wait.
         data["pending"] += " " + text.STATE_WAIT
     if not automatic:
+        on_request = (
+            "on_request" if inbox else ("on_request_no_inbox" if board else "on_request_no_reader")
+        )
         data["delivery"] = " ".join(
-            text.STATE_DELIVERY[
-                mode if inbox or mode != "on_request" else "on_request_no_inbox"
-            ].format(routes=_routes(routes, capital=True))
+            text.STATE_DELIVERY[on_request if mode == "on_request" else mode].format(
+                routes=_routes(routes, capital=True)
+            )
             for mode, routes in status["delivery"].items()
         )
     data["wake"] = wake_text(status["wake_on_messages"])

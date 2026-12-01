@@ -60,7 +60,15 @@ async def test_status_delivery_policy_and_pending_messages_enable_direct_receivi
         request_id="policy",
         actor="test",
     )
-    result, _ = await dispatch(board, {}, name="swarm_state")
+    only_state, _ = await dispatch(board, {}, name="swarm_state")
+    assert only_state["data"]["pending"] == STATE_PENDING["one_no_inbox"]
+    assert (
+        STATE_DELIVERY["on_request_no_reader"].format(routes="Main-discussion posts")
+        in only_state["data"]["delivery"]
+    )
+    grants = ("swarm_state", "swarm_board", "swarm_inbox")
+    context = replace(board.contexts[0], tool_name="swarm_state", session_tool_grants=grants)
+    result = await board.tools.dispatch(context, {}, allowed_tools=grants)
     # Participants know one another by name only; the roster marks the reader and is
     # complete, so neither the reader's state nor state totals repeat it.
     roster = "\n".join(
@@ -86,7 +94,7 @@ async def test_status_delivery_policy_and_pending_messages_enable_direct_receivi
             (message.author, message.text) for message in received(delivered["data"]["content"])
         ] == [(_name(board, 1), "Question")]
         # The Inbox receipt was never saved with a Tool Result, so the post stays pending.
-        again, _ = await dispatch(board, {}, name="swarm_state")
+        again = await board.tools.dispatch(context, {}, allowed_tools=grants)
         assert visible(again).splitlines()[0] == pending
     # Where no post starts a Run, ending the reply waits for nothing.
     swarm = await board.store.get_swarm(board.swarm["id"])

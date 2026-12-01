@@ -31,6 +31,7 @@ from .agent_text import (
     BOARD_OTHER_TOOL,
     BOARD_PARAMETERS,
     INBOX_ONLY_RECEIVE,
+    INBOX_WOULD_RECEIVE,
     STATE_ONLY_STATUS,
 )
 from .wiki_text import WIKI_ACTION_IS_FIELD, WIKI_ACTIONS, WIKI_PARAMETERS
@@ -204,7 +205,13 @@ _WIKI_FIELD_NAMES = {
 # "latest" and "current" ask for whatever revision is current, which omission means.
 _REVISION_PLACEHOLDERS = frozenset({"latest", "current", "head"})
 
-_INBOX_FIELDS = SpellingAliases({"limit": ("count", "max", "max_results", "page_size", "limti")})
+_INBOX_FIELDS = SpellingAliases(
+    {
+        "limit": ("count", "max", "max_results", "page_size", "limti"),
+        "peek": ("preview", "read_only", "peek_only"),
+        "mark_read": ("mark_as_read", "mark_received", "acknowledge", "ack", "consume"),
+    }
+)
 _INBOX_ACTIONS = frozenset(
     spelling(word)
     for word in (
@@ -278,7 +285,8 @@ def normalize_board(contract: ToolContract, arguments: Any) -> Any:
         value,
         fields=_BOARD_FIELDS["message_id" if is_post else "text"],
         actions=_board_action,
-        optional=("discussion_id", "message_id", "reply_to", "before", "cursor", "limit"),
+        optional=("cursor", "limit"),
+        empty_as_omitted=("discussion_id", "message_id", "reply_to", "before"),
         # A placeholder beside the real text, such as "message": "placeholder", asks for
         # nothing; two different texts are refused as conflicting values.
         placeholder_as_omitted=("text",),
@@ -329,8 +337,8 @@ def normalize_wiki(contract: ToolContract, arguments: Any) -> Any:
         value,
         fields=_WIKI_FIELDS,
         actions=_action_normalizer(_WIKI_ACTIONS, {}),
+        empty_as_omitted=("page_id",),
         optional=(
-            "page_id",
             "revision",
             "since_revision",
             "offset",
@@ -377,17 +385,25 @@ def normalize_inbox(contract: ToolContract, arguments: Any) -> Any:
     def action(item: Any) -> Any:
         if not isinstance(item, str) or is_placeholder(item):
             return item
+        if spelling(item) in {"peek", "preview"}:
+            raise ToolContractError(INBOX_WOULD_RECEIVE)
         if spelling(item) in _INBOX_ACTIONS:
             return "receive"
         raise ToolContractError(INBOX_ONLY_RECEIVE.format(action=item))
 
-    return _normalize(
+    normalized = _normalize(
         contract,
         value,
         fields=_INBOX_FIELDS,
         actions=action,
         optional=("limit",),
+        empty_as_omitted=("peek", "mark_read"),
     )
+    if isinstance(normalized, dict) and (
+        normalized.pop("peek", False) is not False or normalized.pop("mark_read", True) is not True
+    ):
+        raise ToolContractError(INBOX_WOULD_RECEIVE)
+    return normalized
 
 
 def normalize_state(contract: ToolContract, arguments: Any) -> Any:
@@ -468,6 +484,7 @@ def _normalize(
     fields: Mapping[str, str],
     actions: Callable[[Any], Any],
     optional: tuple[str, ...],
+    empty_as_omitted: tuple[str, ...] = (),
     placeholder_as_omitted: tuple[str, ...] = (),
 ) -> Any:
     normalized = normalize_call_arguments(
@@ -476,6 +493,7 @@ def _normalize(
         enum_fields=("action",) if "action" in contract.input_schema["properties"] else (),
         field_aliases=fields,
         field_normalizers={"action": actions},
+        empty_as_omitted=empty_as_omitted,
         placeholder_as_omitted=placeholder_as_omitted,
     )
     if not isinstance(normalized, dict):
