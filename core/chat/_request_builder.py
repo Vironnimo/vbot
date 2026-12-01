@@ -66,13 +66,13 @@ from core.sessions import (
     SeenSkillsUpdate,
     SessionAddress,
 )
+from core.skills.skills import SkillRegistry
 from core.tools.file_state import FileRead
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, _RunExecutionContext
     from core.chat.request_runner import WireRequestRunner
-    from core.skills.skills import SkillRegistry
 
 from core.chat._request_epoch import (
     _fold_prompt_epoch,
@@ -141,7 +141,9 @@ class RequestBuilder:
                 project_id,
                 error,
             )
-            return
+            # Keep the selected Project for the next lookup. Falling back here can
+            # activate a same-named Skill from a different Project or private home.
+            registry = SkillRegistry({}, environment={})
         context.skill_project_id = project_id
         from core.chat._run_state import owned_skill_registry
 

@@ -129,6 +129,11 @@ def test_project_skills_layer_between_the_agent_and_the_bundled_pool(
     assert {"agent-skill", "proj-skill"} <= _names(registry)
     # Agent Skills are scanned first, so the Agent wins a collision with the project.
     assert registry.get("shared").description == "Agent version."
+    result = dispatch_tool(runtime, "project", data_dir, {"project_id": "p"}, agent_id="main")
+    assert result["ok"], result["error"]
+    content = result["data"]["content"]
+    assert "Agent version." in content and "Project version." not in content
+    assert "Agent playbook." not in content  # An unrelated private Skill stays out.
     assert registry.get("agent-skill").origin == "agent"
     assert registry.get("proj-skill").origin == "project:P"
     assert registry.get(bundled_name).origin == "bundled"

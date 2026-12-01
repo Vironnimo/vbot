@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.project import PROJECT_TOOL_NAME, register_project_tool
 from core.utils.paths import model_path
 from core.utils.ssh_authority import ssh_work_scope
+from tests.core.projects.ssh_repository_support import Files
 from tests.core.prompts.prompts_test_support import _manager
 from tests.core.tools.tools_test_support import dispatch_as_executor
 
@@ -71,7 +73,7 @@ def _registry(
         registry,
         projects,
         lambda: renderer,
-        lambda _project_id: list(skills or []),
+        lambda *_: list(skills or []),
         file_state or FileReadState(),
         memory_service=memory_service,
     )
@@ -175,7 +177,9 @@ def test_project_tool_loads_context_skills_and_stamps_files_read(
     agents_file = repo / "AGENTS.md"
     agents_file.write_text("Follow the Project rules.", encoding="utf-8")
     file_state = FileReadState()
-    skill = SimpleNamespace(name="review", description="Review changes.", path=skill_path)
+    skill = SimpleNamespace(
+        name="review", description="Review changes.", path=skill_path, origin="project:vBot"
+    )
 
     if changed_after_render:
         render_project_files = SystemPromptManager.render_project_files
@@ -376,11 +380,15 @@ def test_project_tool_rejects_missing_or_empty_project_id(
 ) -> None:
     arguments = {} if project_id is None else {"project_id": project_id}
 
-    result = _call(tmp_path, ProjectStore(tmp_path / "data"), arguments)
+    projects = ProjectStore(tmp_path / "data")
+    projects.create("atlas", "Atlas", tmp_path / "repo")
+    result = _call(tmp_path, projects, arguments)
 
     assert result["ok"] is False
     assert result["error"]["code"] == "invalid_arguments"
     assert "project_id" in result["error"]["message"]
+    if project_id == "":
+        assert "atlas" in result["error"]["message"]
 
 
 @pytest.mark.parametrize("is_file", [False, True], ids=["missing", "file"])
@@ -434,17 +442,41 @@ def test_project_tool_refuses_a_project_run(tmp_path: Path) -> None:
     assert result["error"]["code"] == "project_identity_required"
 
 
-def test_project_tool_does_not_stamp_missing_auto_load_file(tmp_path: Path) -> None:
+def test_project_tool_reloads_current_ssh_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ssh = SshDirectory("host", "/repo", "linux")
+    files = Files()
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+    projects = ProjectStore(tmp_path / "data")
+    with ssh_work_scope(ssh):
+        projects.create("p", "P", tmp_path / "repo", ssh_directory=ssh, sources=[])
+        registry = _registry(projects)
+        context = replace(_context(tmp_path), ssh_directory=ssh)
+        for rules in ("First instructions", "Updated instructions"):
+            files.files["AGENTS.md"] = rules.encode()
+            result = asyncio.run(dispatch_as_executor(registry, context, {"project_id": "p"}))
+            assert result["ok"], result["error"]
+            assert rules in result["data"]["content"]
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_project_tool_does_not_stamp_missing_auto_load_file(
+    tmp_path: Path, configured: bool
+) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     projects = ProjectStore(tmp_path / "data")
-    projects.create("vbot", "vBot", repo)
+    projects.create("vbot", "vBot", repo, auto_load=["AGENTS.md"] if configured else [])
     file_state = FileReadState()
 
     result = _call(tmp_path, projects, {"project_id": "vbot"}, file_state=file_state)
 
     assert result["ok"] is True
-    assert "note" not in result["data"]
+    if configured:
+        assert model_path(repo / "AGENTS.md") in result["data"]["note"]
+    else:
+        assert "note" not in result["data"]
     assert (
         file_state.check_stale("session-one", (repo / "AGENTS.md").resolve())
         is StaleReason.NEVER_READ
@@ -459,7 +491,7 @@ def test_project_result_guidance_names_only_available_tools(
     repo.mkdir()
     projects = ProjectStore(tmp_path / "data")
     projects.create("vbot", "vBot", repo)
-    skill = SimpleNamespace(name="review", description="Review changes.")
+    skill = SimpleNamespace(name="review", description="Review changes.", origin="project:vBot")
     registry = _registry(projects, skills=[skill])
     allowed = ["project", "read", "bash", "skill"] if available else ["project"]
 

@@ -50,10 +50,11 @@ def test_render_project_skills_lists_only_names_and_descriptions(tmp_path: Path)
     manager = _manager(tmp_path)
     deploy_path = Path("/repo/.opencode/skills/deploy/SKILL.md")
     skills = [
-        SimpleNamespace(name="deploy", description="Ship it.", path=deploy_path),
+        SimpleNamespace(name="deploy", description="Ship it.", origin="agent", path=deploy_path),
         SimpleNamespace(
             name="audit",
             description="Check it.",
+            origin="project:vBot",
             path=Path("/repo/.opencode/skills/audit/SKILL.md"),
         ),
     ]

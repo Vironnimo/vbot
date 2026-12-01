@@ -315,23 +315,7 @@ class PinnedSkillCatalog:
     catalog_text: str
 
 
-class ProjectContextSkill(Protocol):
-    """Skill fields the explicit Project Context lists with paths."""
-
-    @property
-    def name(self) -> str:
-        """Stable skill identifier."""
-        ...
-
-    @property
-    def description(self) -> str:
-        """Prompt-visible skill description."""
-        ...
-
-    @property
-    def path(self) -> Path:
-        """Absolute ``SKILL.md`` path an Identity Agent reads directly."""
-        ...
+ProjectContextSkill = SkillPromptMetadata
 
 
 class ChannelPromptMetadata(Protocol):

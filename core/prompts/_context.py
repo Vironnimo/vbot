@@ -21,6 +21,7 @@ from core.prompts.blocks import (
     expand_workspace_includes,
     render_prompt_file,
 )
+from core.skills import SKILL_ORIGIN_AGENT
 from core.tools.availability import MEMORY_TOOL_NAME, memory_tool_enabled
 from core.tools.file_state import FileRead
 from core.tools.model_names import model_tool_name
@@ -112,11 +113,10 @@ def render_project_skills(
     if not skills:
         return ""
     guidance = " - load one by name with the `skill` Tool" if tool_available("skill") else ""
-    lines = [f"Skills from Project '{project_name}'{guidance}:"]
-    lines.extend(
-        f"- {skill.name}: {skill.description}"
-        for skill in sorted(skills, key=lambda item: item.name)
-    )
+    lines = [f"Skills for Project '{project_name}'{guidance}:"]
+    for skill in sorted(skills, key=lambda item: item.name):
+        source = " (your own Skill takes precedence)" if skill.origin == SKILL_ORIGIN_AGENT else ""
+        lines.append(f"- {skill.name}{source}: {skill.description}")
     return "\n".join(lines)
 
 

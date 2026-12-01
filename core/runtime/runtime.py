@@ -695,8 +695,16 @@ class Runtime(RuntimeServiceGraph):
         except RunNotFoundError:
             return None
 
-    def project_context_skills(self, project_id: str) -> list[SkillMetadata]:
-        return self._skill_operations().project_context_skills(project_id)
+    def project_context_skills(
+        self,
+        project_id: str,
+        identity_agent_id: str | None = None,
+        allowed_skills: Sequence[str] | None = None,
+        skill_ceiling: frozenset[str] | None = None,
+    ) -> list[SkillMetadata]:
+        return self._skill_operations().project_context_skills(
+            project_id, identity_agent_id, allowed_skills, skill_ceiling
+        )
 
     def inspect_skill(
         self, entry_id: str, *, expected_incarnation: str | None = None
