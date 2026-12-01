@@ -137,7 +137,8 @@ SUBAGENT_TOOL_PARAMETERS: JsonObject = {
 
 MESSAGE_PARENT_TOOL_DESCRIPTION = (
     "Send a message to your Parent Agent, the Agent that delegated your task, without ending "
-    "your turn. Each message interrupts your Parent Agent. Use it to ask what only your "
+    "your turn. Each message reaches your Parent Agent at its next step or wakes it if idle. "
+    "Use it to ask what only your "
     "Parent Agent can decide while you continue other work, to report a blocker or finding "
     "that makes your Parent Agent or its other Sub-Agents change what they are doing, and to "
     "answer questions or status requests in its messages. Put progress, intermediate results "
@@ -146,7 +147,7 @@ MESSAGE_PARENT_TOOL_DESCRIPTION = (
 )
 MESSAGE_PARENT_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
-    "properties": {"content": {"type": "string", "description": "The message."}},
+    "properties": {"content": {"type": "string"}},
     "required": ["content"],
 }
 

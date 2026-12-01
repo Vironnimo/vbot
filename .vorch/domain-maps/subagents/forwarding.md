@@ -1,5 +1,7 @@
 # Sub-Agent Answer Forwarding
 
+A Run can message only the Parent linked to its own Session generation. Once delivery is accepted, only that Child generation can switch its reply target back to Parent.
+
 How a Sub-Agent's answers reach its Parent: forwarding at Run end, reply-target changes, `message_parent`, the delivery notices and the activity file that records them.
 
 ## Forwarding
@@ -14,7 +16,7 @@ On Run start and steering, Chat selects `parent` for Parent input and `user` for
 
 ## message_parent
 
-`message_parent` submits a section to Parent (waking it) without ending the turn. Accepted submission restores Parent replies under the Session write lock before the call succeeds, even if the calling Run is cancelled during that write. Success returns `status: "queued"`, a `delivery_id` shared with the Parent section and activity log, and a note announcing the target. Acceptance is distinct from confirmed persistence. The submission also carries a `SubAgentMessage` display record (Sub-Agent id and title, message text, delivery id, the Sub-Agent's Session address); the note that delivers the message stores it, so the Parent's conversation shows a "Message from Subagent" row where the message arrived, inside the Run that read it or between Runs, with the text and a link to the Sub-Agent Session (`automation/completion-delivery.md` -> Submission and delivery). Forwarded final answers carry none: the `subagent` Tool row already shows them. Refusals: `not_a_subagent`, `parent_not_found`, and `delivery_unavailable` for immediate rejection; rejection leaves the target unchanged.
+`message_parent` submits a section to Parent (waking it) without ending the turn. Nonblank message text reaches the Parent verbatim, including whitespace and symbol-only replies. Accepted submission restores Parent replies under the Session write lock before the call succeeds, even if the calling Run is cancelled during that write. Success returns `status: "queued"`, a `delivery_id` shared with the Parent section and activity log, and a note announcing the target. Acceptance is distinct from confirmed persistence. The submission also carries a `SubAgentMessage` display record (Sub-Agent id and title, message text, delivery id, the Sub-Agent's Session address); the note that delivers the message stores it, so the Parent's conversation shows a "Message from Subagent" row where the message arrived, inside the Run that read it or between Runs, with the text and a link to the Sub-Agent Session (`automation/completion-delivery.md` -> Submission and delivery). Forwarded final answers carry none: the `subagent` Tool row already shows them. Refusals: `not_a_subagent`, `parent_not_found`, and `delivery_unavailable` for immediate rejection; rejection leaves the target unchanged.
 
 ## Delivery notices
 
