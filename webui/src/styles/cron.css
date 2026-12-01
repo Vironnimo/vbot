@@ -88,6 +88,36 @@
   white-space: nowrap;
 }
 
+/* Finished Automations keep the same row targets as the current list. */
+.cron-view .cron-list + .cron-finished-group {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+.cron-view .cron-finished-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  color: var(--text-med);
+  font: 600 var(--fs-label-sm) / 1.4 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cron-view .cron-finished-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.cron-view
+  .cron-finished-group
+  .cron-item:not(:hover, :focus-visible, .active)
+  .cron-item-name {
+  color: var(--text-med);
+  font-weight: 400;
+}
+
 .cron-view .cron-load-error {
   display: flex;
   flex-direction: column;

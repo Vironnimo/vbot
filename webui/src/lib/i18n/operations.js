@@ -396,6 +396,7 @@ export default Object.freeze({
   'cron.noAgents': 'Create an Agent before adding Automations.',
   'cron.loading': 'Loading Automations…',
   'cron.emptyTitle': 'No automations yet',
+  'cron.list.finished': 'Finished ({count})',
   'cron.list.ariaLabel': 'Automations',
   'cron.time.today': 'Today {time}',
   'cron.time.tomorrow': 'Tomorrow {time}',

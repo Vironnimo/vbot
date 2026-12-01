@@ -50,6 +50,7 @@ describe('CronView', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
     init('en');
+    localStorage.clear();
     mountedComponent = null;
     toastMock = vi.fn();
 
@@ -448,7 +449,7 @@ describe('CronView', () => {
     expect(document.querySelectorAll('.cron-runs .unread-dot')).toHaveLength(0);
   });
 
-  it('lists active, paused, failed, completed, and missed job history', async () => {
+  it('keeps actionable jobs above a remembered, collapsible group of terminal jobs', async () => {
     // Row times are relative to the local date in the schedule timezone.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-05-14T08:00:00Z'));
@@ -494,22 +495,38 @@ describe('CronView', () => {
       document.querySelector('[data-testid="cron-item-job-active"]'),
     );
 
-    // Terminal jobs remain visible and deletable as execution history.
-    expect(
-      document.querySelector('[data-testid="cron-item-job-active"]'),
-    ).toBeTruthy();
-    expect(
-      document.querySelector('[data-testid="cron-item-job-paused"]'),
-    ).toBeTruthy();
-    expect(
-      document.querySelector('[data-testid="cron-item-job-failed"]'),
-    ).toBeTruthy();
-    expect(
-      document.querySelector('[data-testid="cron-item-job-completed"]'),
-    ).toBeTruthy();
-    expect(
-      document.querySelector('[data-testid="cron-item-job-missed"]'),
-    ).toBeTruthy();
+    const finishedToggle = () =>
+      document.getElementById('cron-finished-toggle');
+    const rowIds = (selector) =>
+      [...document.querySelectorAll(selector)].map((row) => row.dataset.testid);
+    expect(rowIds('.cron-list-scroll > .cron-list button')).toEqual([
+      'cron-item-job-failed',
+      'cron-item-job-paused',
+      'cron-item-job-active',
+    ]);
+    expect(rowIds('#cron-finished-list button')).toEqual([
+      'cron-item-job-completed',
+      'cron-item-job-missed',
+    ]);
+    expect(buttonByTestId('cron-item-job-completed').textContent.trim()).toBe(
+      'Default scheduled run',
+    );
+    expect(finishedToggle().textContent.trim()).toBe(
+      t('cron.list.finished', { count: 2 }),
+    );
+    expect(finishedToggle().getAttribute('aria-expanded')).toBe('true');
+    buttonByTestId('cron-item-job-completed').click();
+    flushSync();
+    finishedToggle().click();
+    flushSync();
+    expect(document.querySelector('#cron-detail-panel-runs')).toBeTruthy();
+    expect(rowIds('#cron-finished-list button')).toEqual([]);
+    await unmount(mountedComponent);
+    mountView();
+    await waitForCondition(finishedToggle);
+    expect(finishedToggle().getAttribute('aria-expanded')).toBe('false');
+    finishedToggle().click();
+    flushSync();
     expect(
       document.querySelector('.cron-list-scroll.secondary-list'),
     ).toBeTruthy();
@@ -615,6 +632,7 @@ describe('CronView', () => {
       document.querySelector('.cron-dashboard .outcome'),
     );
     expect(document.querySelector('.cron-dashboard .attention')).toBeNull();
+    expect(document.getElementById('cron-finished-toggle')).toBeNull();
     document
       .querySelector('.cron-dashboard .outcome')
       .closest('button')

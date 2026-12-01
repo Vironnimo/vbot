@@ -26,6 +26,7 @@
   import Toggle from './ui/Toggle.svelte';
   import {
     CRON_STATUS_ACTIVE,
+    CRON_STATUS_COMPLETED,
     applyAgentListResponse,
     applyCronListResponse,
     buildCronAgentDropdownOptions,
@@ -145,6 +146,20 @@
   let jobs = $derived(
     visibleCronJobs(viewState.jobs, viewState.systemTimezone),
   );
+  let currentJobs = $derived(jobs.filter((job) => !isTerminalJob(job)));
+  let finishedJobs = $derived(jobs.filter(isTerminalJob));
+  const finishedPreference = 'vbot.automations.finishedExpanded';
+  let finishedExpanded = $state(true);
+
+  function toggleFinished() {
+    finishedExpanded = !finishedExpanded;
+    try {
+      localStorage.setItem(finishedPreference, String(finishedExpanded));
+    } catch {
+      // The group remains usable when browser storage is unavailable.
+    }
+  }
+
   const createTitle = t('cron.detail.createTitle');
 
   // Identity agents (bare ids, unchanged) plus project agents addressed as
@@ -170,6 +185,11 @@
     ),
   );
   onMount(() => {
+    try {
+      finishedExpanded = localStorage.getItem(finishedPreference) !== 'false';
+    } catch {
+      // Keep the default open group.
+    }
     loadInitialData();
     const unsubscribe = subscribeAgentRenames?.(editor.renameAgent);
 
@@ -412,6 +432,43 @@
   }
 </script>
 
+{#snippet jobRows(items)}
+  {#each items as job (job.id)}
+    <li>
+      <button
+        type="button"
+        class="cron-item secondary-list__item"
+        class:active={!editor.isCreating && job.id === editor.selectedJobId}
+        aria-current={!editor.isCreating && job.id === editor.selectedJobId
+          ? 'page'
+          : undefined}
+        data-testid={`cron-item-${job.id}`}
+        use:tooltip={() => scheduleRowDetails(job, { agentLabel })}
+        onclick={() => editor.selectJob(job)}
+        oncontextmenu={(event) => openMenu(job, event)}
+        onkeydown={(event) => {
+          if (isContextMenuKey(event)) openMenu(job, event);
+        }}
+      >
+        <span class="cron-item-name">{job.name}</span>
+        {#if job.status !== CRON_STATUS_ACTIVE && job.status !== CRON_STATUS_COMPLETED}<span
+            class="cron-row-state">{statusLabel(job.status)}</span
+          >{/if}
+        {#if job.unread_alert || (scheduleActivity[job.id]?.visible_unread_count ?? scheduleActivity[job.id]?.unread_count) > 0}
+          <span
+            class="cron-item-alert"
+            role="img"
+            aria-label={job.unread_alert
+              ? t('cron.alert.unread')
+              : t('notifications.unread')}
+            data-testid={`cron-item-alert-${job.id}`}
+          ></span>
+        {/if}
+      </button>
+    </li>
+  {/each}
+{/snippet}
+
 <section class="cron-view view active" aria-labelledby="cron-list-title">
   <div class="cron-layout">
     <SecondaryPane
@@ -489,44 +546,47 @@
         {:else if jobs.length === 0}
           <EmptyState density="compact" description={t('cron.emptyTitle')} />
         {:else}
-          <ul class="cron-list" aria-label={t('cron.list.ariaLabel')}>
-            {#each jobs as job (job.id)}
-              <li>
-                <button
-                  type="button"
-                  class="cron-item secondary-list__item"
-                  class:active={!editor.isCreating &&
-                    job.id === editor.selectedJobId}
-                  aria-current={!editor.isCreating &&
-                  job.id === editor.selectedJobId
-                    ? 'page'
-                    : undefined}
-                  data-testid={`cron-item-${job.id}`}
-                  use:tooltip={() => scheduleRowDetails(job, { agentLabel })}
-                  onclick={() => editor.selectJob(job)}
-                  oncontextmenu={(event) => openMenu(job, event)}
-                  onkeydown={(event) => {
-                    if (isContextMenuKey(event)) openMenu(job, event);
-                  }}
+          {#if currentJobs.length}
+            <ul class="cron-list" aria-label={t('cron.list.ariaLabel')}>
+              {@render jobRows(currentJobs)}
+            </ul>
+          {/if}
+          {#if finishedJobs.length}
+            <div class="cron-finished-group">
+              <button
+                type="button"
+                id="cron-finished-toggle"
+                class="cron-finished-toggle secondary-list__item"
+                aria-expanded={finishedExpanded}
+                aria-controls="cron-finished-list"
+                onclick={toggleFinished}
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  width="12"
+                  height="12"
+                  aria-hidden="true"
                 >
-                  <span class="cron-item-name">{job.name}</span>
-                  {#if job.status !== CRON_STATUS_ACTIVE}<span
-                      class="cron-row-state">{statusLabel(job.status)}</span
-                    >{/if}
-                  {#if job.unread_alert || (scheduleActivity[job.id]?.visible_unread_count ?? scheduleActivity[job.id]?.unread_count) > 0}
-                    <span
-                      class="cron-item-alert"
-                      role="img"
-                      aria-label={job.unread_alert
-                        ? t('cron.alert.unread')
-                        : t('notifications.unread')}
-                      data-testid={`cron-item-alert-${job.id}`}
-                    ></span>
-                  {/if}
-                </button>
-              </li>
-            {/each}
-          </ul>
+                  <path
+                    d="m6 4 4 4-4 4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                {t('cron.list.finished', { count: finishedJobs.length })}
+              </button>
+              <div id="cron-finished-list" hidden={!finishedExpanded}>
+                {#if finishedExpanded}
+                  <ul class="cron-list" aria-labelledby="cron-finished-toggle">
+                    {@render jobRows(finishedJobs)}
+                  </ul>
+                {/if}
+              </div>
+            </div>
+          {/if}
         {/if}
       </div>
     </SecondaryPane>
