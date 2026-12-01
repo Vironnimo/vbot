@@ -75,11 +75,15 @@
     return name;
   }
   function panels(group, index, initial) {
-    const compare = group.localName === 'vbot-compare';
+    const compare = group?.localName !== 'vbot-tabs';
     const attribute = compare ? 'data-variant' : 'data-tab';
     const sections = Array.from(
-      group.querySelectorAll('[' + attribute + ']'),
-    ).filter((panel) => panel.closest('vbot-compare,vbot-tabs') === group);
+      (group ?? document).querySelectorAll('[' + attribute + ']'),
+    ).filter(
+      (panel) =>
+        panel.localName !== 'template' &&
+        panel.closest('vbot-compare,vbot-tabs') === group,
+    );
     sections.forEach((section) => {
       section.hidden = false;
     });
@@ -89,7 +93,7 @@
     nav.setAttribute('role', 'tablist');
     nav.setAttribute(
       'aria-label',
-      group.getAttribute('aria-label') || (compare ? 'Alternatives' : 'Tabs'),
+      group?.getAttribute('aria-label') || (compare ? 'Alternatives' : 'Tabs'),
     );
     const buttons = sections.map((section, i) => {
       const name = section.getAttribute(attribute).trim();
@@ -127,7 +131,8 @@
       });
       document.dispatchEvent(new Event('vbot-view-change'));
     }
-    group.prepend(nav);
+    if (group) group.prepend(nav);
+    else sections[0].before(nav);
     select(buttons[initial] ? initial : 0);
   }
   function range(host) {
@@ -200,9 +205,10 @@
       if (name.startsWith('--') && typeof value === 'string' && value)
         root.style.setProperty(name, value);
     }
-    document
-      .querySelectorAll('vbot-compare,vbot-tabs')
-      .forEach((group, i) => panels(group, i, previous?.[i]));
+    const groups = document.querySelectorAll('vbot-compare,vbot-tabs');
+    groups.forEach((group, i) => panels(group, i, previous?.[i]));
+    // Unwrapped declarations form one document-wide comparison.
+    panels(null, groups.length, previous?.[groups.length]);
     document.querySelectorAll('vbot-range').forEach(range);
     document.querySelectorAll('[data-tooltip]').forEach((node) => {
       node.title = node.dataset.tooltip;

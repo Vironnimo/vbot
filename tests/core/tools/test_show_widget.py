@@ -141,11 +141,14 @@ async def test_outside_a_session_nothing_is_shown(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_file_backed_comparison_keeps_the_shown_revision(tmp_path: Path) -> None:
+@pytest.mark.parametrize("wrapper", ["vbot-compare", "div"])
+async def test_file_backed_comparison_keeps_the_shown_revision(
+    tmp_path: Path, wrapper: str
+) -> None:
     code = (
-        '<vbot-compare><template><section data-variant="Unused"></section></template>'
+        f'<{wrapper}><template><section data-variant="Unused"></section></template>'
         '<section data-variant="Timeline"></section><section data-variant="Cards"></section>'
-        "</vbot-compare>"
+        f"</{wrapper}>"
     )
     source = tmp_path / "preview.html"
     source.write_text(code, encoding="utf-8")

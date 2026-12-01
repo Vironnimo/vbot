@@ -17,6 +17,7 @@ class _WidgetParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False, scripting=True)
         self.comparisons: list[list[str]] = []
+        self.ungrouped: list[str] = []
         self.active_comparison: list[str] | None = None
         self.block: str | None = None
         self.block_line = 0
@@ -41,16 +42,17 @@ class _WidgetParser(HTMLParser):
             self.comparisons.append(self.active_comparison)
         if tag in {"vbot-compare", "vbot-tabs"}:
             self.groups.append(tag)
+        labels = self.active_comparison if self.groups else self.ungrouped
         if (
-            self.active_comparison is not None
+            "data-variant" in values
             and tag not in {"vbot-compare", "vbot-tabs"}
-            and self.groups[-1] == "vbot-compare"
-            and "data-variant" in values
+            and (not self.groups or self.groups[-1] == "vbot-compare")
+            and labels is not None
         ):
             label = (values["data-variant"] or "").strip()
-            if not label or label in self.active_comparison:
+            if not label or label in labels:
                 raise _invalid(line, "Give each data-variant a distinct, nonempty name.")
-            self.active_comparison.append(label)
+            labels.append(label)
         if tag == "script" and "data-vega-lite" in values:
             if (values.get("type") or "").lower() != "application/json":
                 raise _invalid(line, 'Use <script type="application/json" data-vega-lite>.')
@@ -108,4 +110,4 @@ def inspect_widget(code: str) -> list[list[str]]:
         raise _invalid(parser.block_line, "Close the chart JSON with </script>.")
     if parser.active_comparison is not None:
         raise _invalid(parser.getpos()[0], "Close the comparison with </vbot-compare>.")
-    return [labels for labels in parser.comparisons if len(labels) > 1]
+    return [labels for labels in [*parser.comparisons, parser.ungrouped] if len(labels) > 1]
