@@ -4,7 +4,7 @@
 
 New Terminal Session ids use `term_` plus 12 lowercase base32 characters, allocated against the retained catalog after async launch and before synchronous publication. Created groups use `grp_` with the same suffix; conversation and manual view ids stay deterministic (`terminal_manager.py`, `test_parallel_terminal_ids_skip_collisions` in `test_terminal_manager_lifecycle.py`).
 
-The Tool infers an omitted action only from unambiguous fields. An explicitly invalid action, conflicting Enter flags, or structured input in `text` or `data` is refused before launch or typing.
+The Tool infers an omitted action only from unambiguous fields. An explicitly invalid action, conflicting Enter instructions (including a named Enter key), or structured input in `key`, `text` or `data` is refused before launch or typing.
 
 ## Boundary and invariants
 

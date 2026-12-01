@@ -549,6 +549,8 @@ async def test_enter_flag_and_another_key_conflict(
     for fields in (
         {"text": "42", "enter": True, "submit": False},
         {"action": "submit", "text": "42", "enter": "false"},
+        {"text": "42", "key": "Return", "enter": "false"},
+        {"text": "42", "key": [], "enter": True},
         {"data": {"answer": 42}, "enter": True},
         {"data": [], "enter": True},
         {"text": [], "enter": True},

@@ -259,6 +259,13 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
     if enter_flag not in (None, "") and not isinstance(enter_flag, bool):
         raise ValueError(_not_run("enter must be true or false."))
     press_enter = enter_flag is True
+    if enter_flag is False and normalized.get("key") == "enter":
+        raise ValueError(
+            _not_run(
+                "key asks for Enter and enter is false. Omit key to type without "
+                "submitting, or omit enter to press the key."
+            )
+        )
     if normalized.get("action") == _SUBMIT:
         if enter_flag is False:
             raise ValueError(
@@ -319,7 +326,11 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
 
 def terminal_key_name(value: Any) -> Any:
     """Return the named key a spelling such as "Ctrl+C", "^C", or "Return" means."""
-    if not isinstance(value, str) or value in TERMINAL_INPUT_KEY_SEQUENCES:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(_not_run('Send one named key as text, such as "enter" or "escape".'))
+    if value in TERMINAL_INPUT_KEY_SEQUENCES:
         return value
     if value in _KEY_ALIASES:
         return _KEY_ALIASES[value]
