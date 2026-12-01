@@ -195,7 +195,7 @@ def _plan(
                 )
             content = "\n".join(t for h in operation.hunks for _, t in h.lines)
             ends = bool(operation.hunks) and not operation.hunks[-1].no_newline
-            if operation.hunks and operation.keeps_final_break:
+            if operation.hunks and operation.keeps_final_break and not ends:
                 ends = not source.payload or source.payload.endswith((b"\n", b"\r"))
             if ends:
                 content += "\n"

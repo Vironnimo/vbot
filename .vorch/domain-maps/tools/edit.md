@@ -168,7 +168,8 @@ Every explicit edit target is preflighted together before any file change.
   a return to an earlier file. Each step checks its own file and writes
   atomically. A failed step does not stop independent files; later changes to
   its own file retain the pipeline's precise-match and blocked-path rules.
-  Results list every item's global index and effect in input order, then the
+  Results list every item's global index, explicit target (including that of
+  an item refused during argument repair) and effect in input order, then the
   shared net file reports and failure details. Applied edits that cancel out
   remain applied items, with the cancelled net effect named separately. No-ops
   do not count as applied; failures plus only no-ops return a failure, while
@@ -338,9 +339,9 @@ Every explicit edit target is preflighted together before any file change.
 ## Agent-facing text
 
 Texts are minimal by user decision (2026-10-04): the boundary between `edit` and
-`write` comes from the names, details belong in results and errors. About 143
+`write` comes from the names, details belong in results and errors. About 153
 tokens (`python -m scripts.tool_lab definitions` estimate, mostly schema); `write`
-adds about 68, against about 53 for `apply_patch`. A sentence stays only when a
+adds about 62. A sentence stays only when a
 fresh Agent would often make a failing call without it; occasional extra
 verification calls do not justify text every request pays for (user decision
 2026-10-04). Parameter descriptions name the role; format sentences are left out
@@ -349,13 +350,14 @@ where every form a Model sends is accepted (relative and absolute paths).
 | Text | Reason |
 |---|---|
 | `Replace text in a file.` | Names the effect; what to do with a whole file comes from `write`'s name and the `content` refusal. |
-| `Calls that change different files never need each other finished first; send them in the same response.` | Batching changes is a user requirement. "Calls that change" covers `write` calls too, which the eval failure (a new file before the edit that imports it) involved; the former "Calls for different files" read as `edit` calls only (review 2026-10-10). Without it, 3 of 8 multi-file eval runs sent the calls for a second file in a later response (a new file before the edit that imports it, a definition before its callers), reading the System Prompt's hold-back rule as a dependency; one round trip each (agent-eval 2026-10-05). |
-| `edits`: `All changes to this file.` | Puts every change to one file into one call instead of one call per change. The accepted per-item path dialect does not add schema cost to the canonical form. |
+| `Send changes to different files in the same response when none needs another call's result.` | Batching independent changes, including `write`, is a user requirement. Without this guidance, 3 of 8 multi-file eval runs delayed a call to a second file (e.g. a new file before editing its importer, agent-eval 2026-10-05). A later change conditional on the first call's outcome does need its result. |
+| `edits`: `All changes to this file, in order.` | Groups changes to one file and tells the Agent which version of the text each item sees. |
+| `If one fails, the others can still apply.` | An Agent choosing whether to batch dependent changes needs to know which effects can survive a failed item. The main Sessions contain 33 successful edit calls with partial effects (review 2026-12-01). |
 | `edits item K changes X, but this call changes Y. Remove the root path to use each edit's own path, or make the paths agree.` | A root path and a different item path give contradictory targets. Refuse the whole call before effects; removing the root explicitly selects the accepted per-item target dialect. |
 | `edits item K has no path, but the call names several files. Give each edit its own path.` | No first-item default can tell which file a pathless edit means in a multi-file batch. Refuse before effects instead of silently choosing the first file. |
 | `edits item K needs path as text, relative to the working directory or absolute.`; `edits item K gives path twice with different values; send one.` | An invalid or conflicting explicit target refuses the whole call, even if other items are complete. Target repairs cannot select one of several intended files. |
 | `Edit K of N (X): applied.` (`not applied`, `nothing to change`, `written but not confirmed`) | Multi-file items need their own indices and targets: net file reports alone cannot distinguish a failed item, a no-op and two applied edits whose effects cancel. An unconfirmed write is never reported as unapplied. |
-| `edits[].old_string`: `Text to replace. Without replace_all, it must occur exactly once.` | A repeated `old_string` is the common failing edit; the rule prevents it before the first call. The `replace_all` condition keeps a literal reader from padding an `old_string` it means to replace everywhere. |
+| `edits[].old_string`: `Text to replace. Without replace_all, it must match exactly one place.` | A repeated match is a common failed edit. "Match" includes accepted copies with whitespace differences. The `replace_all` condition lets the Agent use repeated text when it means to replace every match. |
 | `edits[].replace_all`: `Replace every occurrence. Omit to replace one.` | Weak Models fill every field; a filled `replace_all: true` changes text the Agent did not mean (F3). |
 | `path`, `edits[].new_string`: no text | The names say the role, both path forms are accepted, and `""` deleting is trained behavior (review 2026-10-10). |
 | `ambiguous_replacement`: `old_string matches N places (lines ...). Include more of the surrounding text so it matches once, or set replace_all to true to change every match.` | "matches" holds also when only whitespace-tolerant matching found the places; "occurs" was false there (review 2026-10-04). |

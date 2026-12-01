@@ -52,14 +52,16 @@ EDIT_TOOL_PARAMETERS: JsonObject = {
         "path": {"type": "string"},
         "edits": {
             "type": "array",
-            "description": "All changes to this file.",
+            "description": (
+                "All changes to this file, in order. If one fails, the others can still apply."
+            ),
             "items": {
                 "type": "object",
                 "properties": {
                     "old_string": {
                         "type": "string",
                         "description": (
-                            "Text to replace. Without replace_all, it must occur exactly once."
+                            "Text to replace. Without replace_all, it must match exactly one place."
                         ),
                     },
                     "new_string": {"type": "string"},

@@ -30,7 +30,8 @@ The explicit target is preflighted before any file change.
   bits; both mean the style most lines end with (`dominant_line_ending`), so a
   stray CRLF or lone CR in the content or the file does not convert every line
   (before, any CRLF, then any lone CR, in new content set the ending of all
-  lines); content without a final line break gets one when the file is new or empty
+  lines). An explicit final line break is written even if the file lacks one.
+  Content without a final line break gets one when the file is new or empty
   and keeps a replaced file's lack of one (Models drop the final line break from
   JSON strings; a probe case lost it), while `apply_patch` marks a missing final
   line break explicitly. Numbered content is literal. Replacing a UTF-16/32 BOM file
@@ -49,7 +50,7 @@ The explicit target is preflighted before any file change.
 
 ## Agent-facing text
 
-Minimal by user decision (2026-10-04); about 68 tokens (`scripts.tool_lab
+Minimal by user decision (2026-10-04); about 62 tokens (`scripts.tool_lab
 definitions` estimate).
 
 | Text | Reason |

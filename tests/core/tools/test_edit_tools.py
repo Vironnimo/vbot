@@ -210,9 +210,8 @@ async def test_multi_file_edits_report_each_items_actual_effect(
 
     assert result["ok"] == (not failed or bool(applied))
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == expected
-    assert re.findall(r"^Edit (\d+) of \d+", text(result), re.M) == list(
-        map(str, range(1, len(items) + 1))
-    )
+    for number, item in enumerate(arguments["edits"], 1):
+        assert f"Edit {number} of {len(items)} ({item['path']}):" in text(result)
     display = tools.display_for_call("edit", arguments, context=ctx, result=result)
     notices = [block for block in display["details"] if block.get("level") == "error"]
     assert len(notices) == failed
@@ -1226,6 +1225,13 @@ async def test_a_line_of_escaped_line_breaks_is_written_as_sent_with_a_note(
             {"path": "a.txt", "content": "one\r\ntwo\rthree\r\n"},
             b"one\r\ntwo\r\nthree\r\n",
             id="new-file-crlf",
+        ),
+        pytest.param(
+            b"one\r\ntwo",
+            "write",
+            {"path": "a.txt", "content": "one\ntwo\n"},
+            b"one\r\ntwo\r\n",
+            id="explicit-final-break",
         ),
         pytest.param(
             b"one\ntwo\r\nthree\n",
