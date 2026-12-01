@@ -179,6 +179,30 @@ async def test_update_goal_refuses_with_what_to_do(
         (RunKind.USER, False, _goal(), {"objective": "Replace it"}, "goal_exists"),
         (RunKind.USER, False, None, {"objective": " "}, "invalid_arguments"),
         (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_runs": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "turn_budget": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "limit": 1}, "invalid_arguments"),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "max_runtime_seconds": 5},
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            json.dumps(json.dumps({"objective": "Audit", "token_budget": 9})),
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "arguments": json.dumps({"max_turns": 1})},
+            "invalid_arguments",
+        ),
         (RunKind.USER, False, None, {"objective": "Audit", "tokenBudget": 90}, "invalid_arguments"),
         (
             RunKind.USER,
@@ -187,7 +211,7 @@ async def test_update_goal_refuses_with_what_to_do(
             {"objective": "Audit", "deadline": "Monday"},
             "invalid_arguments",
         ),
-        (RunKind.USER, False, None, {"objective": "Audit", "label": "release"}, None),
+        (RunKind.USER, False, None, {"objective": "Audit", "budget_label": "release"}, None),
         (RunKind.CRON, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
         (RunKind.SYSTEM, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
         (
@@ -205,7 +229,7 @@ async def test_create_goal_starts_only_an_authorized_new_objective(
     kind: RunKind,
     subagent: bool,
     goal: dict[str, Any] | None,
-    arguments: dict[str, Any],
+    arguments: Any,
     code: str | None,
 ) -> None:
     tool = _Tool(tmp_path, goal=goal)
@@ -227,5 +251,5 @@ async def test_create_goal_starts_only_an_authorized_new_objective(
         assert stored["status"] == "active" and stored["turns"] == 0
         assert stored["max_turns"] == 30
         assert events == ["set"]
-        if "label" in arguments:
-            assert "label" in result["data"]["note"]
+        if "budget_label" in arguments:
+            assert "budget_label" in result["data"]["note"]

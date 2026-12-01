@@ -37,8 +37,9 @@ Creation returns `Goal started.` and records the goal-set note and visible
 goal row. Repeating the same active objective succeeds without resetting its
 allowance or recording another goal row. `goal_exists` preserves a different
 open goal or a paused or blocked goal. `invalid_arguments` refuses an empty
-objective or an explicit unsupported limit such as `max_turns`, `token_budget`
-or `deadline` before starting automatic turns. Other unknown fields follow
+objective or an explicit unsupported limit on runs, tokens, cost or time
+before starting automatic turns. The same checks apply inside JSON-encoded
+arguments and call wrappers. Incidental labels such as `budget_label` follow
 shared dispatch policy. `goal_creation_not_allowed` identifies non-user scope.
 An unexpected failure is `goal_creation_failed`.
 

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from core.runs import RunKind
 from core.sessions import SessionAddress
-from core.tools.call_syntax import spelling
-from core.tools.contracts import decode_json_argument
+from core.tools.call_syntax import normalize_call_arguments, spelling
+from core.tools.contracts import ToolContract, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -41,47 +43,43 @@ CREATE_GOAL_TOOL_PARAMETERS: JsonObject = {
 }
 
 
-_TURN_LIMIT_FIELDS = {"max", "turns", "maxturns", "maximumturns", "turnlimit", "maxautomaticturns"}
-_OTHER_LIMIT_FIELDS = {
-    "budget",
-    "tokenbudget",
-    "tokens",
-    "maxtokens",
-    "tokenlimit",
-    "costbudget",
-    "maxcost",
-    "costlimit",
-    "deadline",
-    "until",
-    "timeout",
-    "timeoutseconds",
-    "duration",
-    "maxduration",
-    "maxtime",
-    "maxruntime",
-    "timebudget",
-    "timelimit",
-}
+_TURN_LIMIT = re.compile(
+    r"max|(?:max(?:imum)?)?(?:auto(?:matic)?|followup)?(?:turns?|runs?)(?:limit|budget|cap|count)?"
+)
+_OTHER_LIMIT = re.compile(
+    r"(?:limit|budget|cap|deadline|until|timeout|duration|tokens"
+    r"|max(?:imum)?(?:tokens?|cost|time|runtime|duration)"
+    r"|(?:tokens?|cost|time|runtime|duration)(?:limit|budget|cap))"
+    r"(?:milliseconds?|seconds?|minutes?|hours?|days?|ms|usd)?"
+)
+
+
+@cache
+def _contract() -> ToolContract:
+    return compile_tool_contract(
+        name="create_goal", input_schema=CREATE_GOAL_TOOL_PARAMETERS, require_closed_input=False
+    )
 
 
 def _check_goal_limits(arguments: Any) -> Any:
     """An explicit limit cannot be discarded as an incidental call label."""
     from core.automation.goals import DEFAULT_GOAL_TURN_LIMIT
 
-    if isinstance(arguments, str):
+    while isinstance(arguments, str):
         try:
             arguments = decode_json_argument(arguments, CREATE_GOAL_TOOL_PARAMETERS)
         except json.JSONDecodeError:
             # Leave malformed calls to the shared contract's validation message.
             return arguments
+    arguments = normalize_call_arguments(_contract(), arguments)
     if isinstance(arguments, dict):
         for field, value in arguments.items():
             if not isinstance(field, str) or value in (None, "", [], {}):
                 continue
             name = spelling(field)
-            if name in _TURN_LIMIT_FIELDS:
+            if _TURN_LIMIT.fullmatch(name):
                 recovery = "The user can set a turn limit with /goal <objective> --max N."
-            elif name in _OTHER_LIMIT_FIELDS:
+            elif _OTHER_LIMIT.fullmatch(name):
                 recovery = "Continue the task within the requested limit without creating a goal."
             else:
                 continue
