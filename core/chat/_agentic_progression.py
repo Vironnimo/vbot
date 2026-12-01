@@ -249,7 +249,9 @@ class AgenticProgression:
             rebuilt = delivered
             if delivered:
                 context.tool_progress.repeated_calls.reset()
-                await rebuild_after_steering(context, target, self._requests)
+                await rebuild_after_steering(
+                    context, target, self._requests, self._dependencies.tools
+                )
             else:
                 # A note another writer added while the Model answered (a Secret,
                 # a Channel or goal note) is replayed before that answer; the

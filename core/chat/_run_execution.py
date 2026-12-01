@@ -43,7 +43,7 @@ from core.chat._scratch_context import (
     scratch_note,
     uses_scratch,
 )
-from core.chat._skill_activation import _activate_triggered_skills
+from core.chat._skill_activation import activate_input_skills
 from core.chat._step_outcomes import OUTPUT_INTEGRITY_RECOVERY_NOTE
 from core.chat._tool_context import _agent_workspace
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
@@ -459,12 +459,8 @@ class RunExecution:
                     session.activated_skill_contents(context.session_snapshot.active_messages)
                     session.begin_defer_notes()
                     try:
-                        await _CHAT_TRANSFORM_WORKERS.run(
-                            _activate_triggered_skills,
-                            agent,
-                            session,
-                            request.content,
-                            context.skill_registry,
+                        await activate_input_skills(
+                            context, request.content, self._dependencies.tools
                         )
                         async with self._dependencies.sessions.write_lock(session_address):
                             await context.session_snapshot.flush_deferred_notes(session)

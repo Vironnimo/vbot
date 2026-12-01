@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.runs import RunKind
 from core.skills.skills import SkillRegistry
@@ -54,6 +55,8 @@ class SkillTool:
         arguments: dict[str, object],
         *,
         activation_hook: ToolSkillActivationHook | None = None,
+        allowed_tools: tuple[str, ...] = (SKILL_TOOL_NAME,),
+        ssh_directory: SshDirectory | None = None,
         project_id: str | None = None,
         allowed_skills: list[str] | None = None,
         run_kind: RunKind | None = None,
@@ -75,9 +78,10 @@ class SkillTool:
             # Outside a rooted project run the effective Skill project equals project_id.
             skill_project_id=project_id,
             skill_activation_hook=activation_hook,
+            ssh_directory=ssh_directory,
             allowed_skills=["*"] if allowed_skills is None else allowed_skills,
             run_kind=run_kind,
             permissions=PermissionBoundary.UNRESTRICTED,
         )
-        result = asyncio.run(self.tools.dispatch(context, arguments, [SKILL_TOOL_NAME]))
+        result = asyncio.run(self.tools.dispatch(context, arguments, allowed_tools))
         return cast(dict[str, Any], result)

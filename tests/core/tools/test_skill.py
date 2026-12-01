@@ -2,19 +2,22 @@
 
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from core.chat import ChatMessage
+from core.computers.ssh import SshDirectory
 from core.providers._tool_result_text import tool_result_text
 from core.runs import RunKind
 from core.sessions.history import skill_tool_activation
 from core.skills import ArchivedSkill, SkillAuthoringService
 from core.skills.policy import SkillPackageRef
 from core.skills.skills import SkillRegistry
-from core.tools import SKILL_TOOL_NAME, ToolContractError, tool_failure
+from core.tools import SKILL_TOOL_NAME, ToolContractError, definition_change_announced, tool_failure
 from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.skill import SKILL_PARTIAL_INSTRUCTIONS_NOTE, load_skill_content
 from tests.core.tools.skill_test_support import SkillTool
@@ -66,7 +69,8 @@ class ActivationRecorder:
 
 
 def test_registration_exposes_one_tool_with_name_file_path_and_offset(tmp_path: Path) -> None:
-    [definition] = debugging_tool(tmp_path).tools.provider_definitions(["*"])
+    tools = debugging_tool(tmp_path).tools
+    [definition] = tools.provider_definitions(["*"])
     parameters = definition["parameters"]
 
     assert definition["name"] == SKILL_TOOL_NAME
@@ -74,10 +78,12 @@ def test_registration_exposes_one_tool_with_name_file_path_and_offset(tmp_path: 
     assert parameters["properties"]["name"]["type"] == "string"
     assert parameters["properties"]["name"]["minLength"] == 1
     assert parameters["properties"]["file_path"]["type"] == "string"
-    assert parameters["properties"]["offset"]["type"] == "integer"
-    assert parameters["properties"]["offset"]["minimum"] == 1
+    assert parameters["properties"]["offset"]["type"] == "string"
     assert parameters["required"] == []
     assert "additionalProperties" not in parameters
+    pinned = deepcopy(definition)
+    pinned["parameters"]["properties"]["offset"] = {"type": "integer", "minimum": 1}
+    assert definition_change_announced(tools.get("skill").announce_changes, pinned, definition)
 
 
 def test_activation_separates_instructions_and_resource_files(tmp_path: Path) -> None:
@@ -129,7 +135,15 @@ def test_env_requirements_add_environment_access_guidance(tmp_path: Path) -> Non
     )
 
     tool = SkillTool(tmp_path, registry)
-    result = tool.call({"name": "provider-probe"})
+    args: dict[str, object] = {"name": "provider-probe"}
+    assert "environment_access" not in tool.call(args)["data"]
+    ssh = tool.call(
+        args, allowed_tools=("skill", "bash"), ssh_directory=SshDirectory("host", "/work")
+    )
+    assert "env_keys" not in ssh["data"]["environment_access"]
+    assert "OPENAI_API_KEY" not in ssh["data"]["environment_access"]
+    assert not any(block["type"] == "notice" for block in tool.details(args, ssh))
+    result = tool.call(args, allowed_tools=("skill", "bash"))
 
     assert result["data"]["content"] == "# Provider Probe\n\nCall the provider API."
     # The user sees the instructions and that credentials reach shell commands.
@@ -269,7 +283,13 @@ def test_archived_names_load_their_merged_skill_or_explain_the_archive(
     assert len(lookups) == 1
 
 
-def test_rescan_makes_a_newly_dropped_skill_loadable(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [({"name": "debugging"}, "loaded"), ({"file_path": "debugging/SKILL.md"}, "file_loaded")],
+)
+def test_rescan_makes_a_newly_dropped_skill_loadable(
+    tmp_path: Path, args: dict[str, object], status: str
+) -> None:
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir()
     state = {"registry": SkillRegistry.load(skills_dir)}
@@ -280,9 +300,11 @@ def test_rescan_makes_a_newly_dropped_skill_loadable(tmp_path: Path) -> None:
 
     tool = SkillTool(tmp_path, lambda _project_id, _agent_id: state["registry"], refresh)
 
-    result = tool.call({"name": "debugging"})
+    result = tool.call(args)
 
-    assert (result["data"]["name"], result["data"]["status"]) == ("debugging", "loaded")
+    assert (result["data"]["name"], result["data"]["status"]) == ("debugging", status)
+    if status == "file_loaded":
+        assert result["data"]["content"].startswith("---")
 
 
 def test_registry_is_resolved_per_project_and_only_identity_runs_pass_their_agent(
@@ -326,7 +348,12 @@ def test_unavailable_skill_fails_with_missing_requirements(tmp_path: Path) -> No
     )
     registry = SkillRegistry.load(tmp_path / "skills", environment={})
 
-    result = SkillTool(tmp_path, registry).call({"name": "openai-helper"})
+    tool = SkillTool(tmp_path, registry)
+    for allowed in (("skill",), ("skill", "skill_manage")):
+        message = tool.call({"name": "other"}, allowed_tools=allowed)["error"]["message"]
+        assert "openai-helper" not in message
+        assert ("skill_manage" in message) == ("skill_manage" in allowed)
+    result = tool.call({"name": "openai-helper"})
 
     assert result["ok"] is False
     assert result["error"]["code"] == "skill_unavailable"
@@ -363,6 +390,10 @@ def test_already_active_skill_is_not_loaded_again(tmp_path: Path) -> None:
         # The absolute script path from the activation's resource list.
         ({"name": "debugging", "file_path": "{directory}/scripts/run.py"}, "scripts/run.py"),
         ({"name": "debugging/references/guide.md"}, "references/guide.md"),
+        (
+            {"name": "debugging/references/guide.md", "file_path": "debugging/references/guide.md"},
+            "references/guide.md",
+        ),
         ({"file_path": "debugging/references/guide.md"}, "references/guide.md"),
         (
             {"name": "debugging", "file_path": "debugging/references/guide.md"},
@@ -430,6 +461,22 @@ def test_long_text_arrives_in_pages_that_end_with_the_next_call(
     )
     (skill_dir / "references" / "long.md").write_text(text, encoding="utf-8", newline="")
     tool = SkillTool(tmp_path, SkillRegistry.load(tmp_path / "skills"))
+    if "offset" in first_call:
+        bounded_calls: tuple[dict[str, object], ...] = (
+            {"name": "long", "limit": "2"},
+            {"name": "long", "offset": 1, "file_path": "SKILL.md", "limit": 2},
+            {"name": "long", "offset": "2", "limit": 2},
+        )
+        for args in bounded_calls:
+            bounded = tool.call(args)["data"]
+            assert _next_call(bounded["content"])["limit"] == 2
+            assert _next_call(bounded["content"])["offset"] == (
+                "4" if args.get("offset") == "2" else "3"
+            )
+        beyond = tool.call({"name": "long", "offset": "2:15"})["data"]
+        assert "step 15\n" in beyond["content"] and "step 16\n" not in beyond["content"]
+        capped = tool.call({"name": "long", "offset": "2:2400"})["data"]
+        assert _next_call(capped["content"])["offset"] == "2002"
     first_recorder = ActivationRecorder()
 
     first = tool.call(first_call, activation_hook=first_recorder)["data"]
@@ -446,6 +493,8 @@ def test_long_text_arrives_in_pages_that_end_with_the_next_call(
         assert "step 2000\n" in first_recorder.activations["long"]
         assert "step 2001" not in first_recorder.activations["long"]
     next_call = _next_call(content)
+    [definition] = tool.tools.provider_definitions(["skill"])
+    Draft202012Validator(definition["parameters"]).validate(next_call)
     assert {key: value for key, value in next_call.items() if key != "offset"} == {
         key: value for key, value in first_call.items() if key != "offset"
     }
@@ -466,6 +515,9 @@ def test_long_text_arrives_in_pages_that_end_with_the_next_call(
     "arguments",
     [
         {"name": "Debugging"},
+        {"name": "debugging", "file_path": "  ", "offset": None},
+        {"name": "debugging", "file_path": "./", "offset": "none"},
+        {"name": "debugging", "offset": ""},
         {"name": "/debugging"},
         {"name": "$debugging"},
         {"name": "debugging/SKILL.md"},
@@ -511,6 +563,7 @@ def test_contradictory_skill_addresses_are_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("arguments", "allowed_skills", "code"),
     [
+        ({"offset": 2}, None, "invalid_arguments"),
         (
             {"file_path": "references/guide.md"},
             None,
@@ -566,18 +619,41 @@ def test_missing_file_suggests_a_readable_path_without_reading_it(tmp_path: Path
     tool = debugging_tool(tmp_path)
     recorder = ActivationRecorder()
 
-    result = tool.call(
-        {"name": "debugging", "file_path": "references/guid.md"}, activation_hook=recorder
+    (Path(debugging_directory(tmp_path)) / "references/guide.md").write_text(
+        "one\ntwo\nthree\n", encoding="utf-8"
     )
+    addresses: list[dict[str, object]] = [
+        {"name": "debugging", "file_path": "references/guid.md"},
+        {"name": "debuggin", "file_path": "references/guide.md"},
+        {"name": "debuggin/references/guide.md"},
+    ]
+    for address in addresses:
+        result = tool.call({**address, "offset": 2, "limit": 1}, activation_hook=recorder)
+        assert not result["ok"]
+        assert recorder.activations == {}
+        assert GUIDE not in result["error"]["message"]
+        corrected = re.search(r"\bskill\((.*?)\)", result["error"]["message"])
+        assert corrected
+        args = {
+            key: json.loads(value)
+            for key, value in re.findall(r'(\w+)=("[^"]*"|\d+)', corrected[1])
+        }
+        fixed = tool.call(args, activation_hook=recorder)
+        assert fixed["data"]["content"].startswith("two\n")
+        assert "three" not in fixed["data"]["content"]
+        assert recorder.activations == {}
 
-    assert result["ok"] is False
-    assert result["error"]["code"] == "skill_read_error"
-    assert GUIDE not in result["error"]["message"]
-    assert recorder.activations == {}
-    call = re.search(r'skill\(name=("[^"]*"), file_path=("[^"]*")\)', result["error"]["message"])
-    assert call is not None
-    corrected = tool.call({"name": json.loads(call[1]), "file_path": json.loads(call[2])})
-    assert corrected["data"]["content"] == GUIDE
+    listing = tool.call({"name": "debugging", "file_path": "references"})["error"]["message"]
+    assert "directory" in listing and "references/guide.md" in listing
+    assert "scripts/run.py" not in listing
+    missing = tool.call({"name": "debugging", "file_path": "references/access.md"})["error"][
+        "message"
+    ]
+    assert "skill(" not in missing and "references/guide.md" in missing
+    write_skill(tmp_path / "empty", "solo", "---\nname: solo\ndescription: Solo.\n---\nGuide.")
+    solo = SkillTool(tmp_path, SkillRegistry.load(tmp_path / "empty"))
+    missing = solo.call({"name": "solo", "file_path": "references/skills.md"})["error"]["message"]
+    assert "SKILL.md" in missing and "file_path" not in missing
 
 
 @pytest.mark.parametrize("mode", ["load", "continue", "file"])
@@ -634,6 +710,18 @@ def test_names_matching_several_skills_in_form_are_not_guessed(tmp_path: Path) -
         "skill_not_found",
         'Skill not found: Deploy-App. Did you mean one of: "deploy-app", "deploy_app"?',
     )
+
+
+def test_absolute_skill_address_uses_the_registered_package(tmp_path: Path) -> None:
+    root = debugging_skills(tmp_path / "project")
+    write_skill(root, "other-folder", "---\nname: project\ndescription: Project.\n---\nProject.")
+    tool = SkillTool(tmp_path, SkillRegistry.load(root))
+    result = tool.call({"file_path": (root / "debugging" / "SKILL.md").as_posix()})
+    assert result["data"]["name"] == "debugging"
+    assert result["data"]["status"] == "file_loaded"
+    assert result["data"]["content"].startswith("---")
+    unregistered = tmp_path / "another" / "debugging" / "SKILL.md"
+    assert not tool.call({"file_path": unregistered.as_posix()})["ok"]
 
 
 @pytest.mark.parametrize(
