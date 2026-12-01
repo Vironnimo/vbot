@@ -27,6 +27,7 @@ from core.tools.tools import (
 
 if TYPE_CHECKING:
     from core.chat import ChatLoop
+    from core.chat.session_peers import SessionPeer
 
 SESSION_TOOL_NAME = "session"
 SESSION_TOOL_DESCRIPTION = (
@@ -161,7 +162,11 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
                         message.get("truncated") for message in data["messages"]
                     ):
                         note = "Messages marked truncated show only their beginning."
-                        if _can_send_to_peer(context):
+                        try:
+                            await _sender(context, peers)
+                        except SessionPeerError:
+                            pass
+                        else:
                             note += " If you need the missing passage, ask for it with send."
                         data["note"] = note
                 elif action == "wait":
@@ -208,19 +213,13 @@ def _limit(arguments: JsonObject, default: int) -> int:
     )
 
 
-def _can_send_to_peer(context: ToolContext) -> bool:
-    return (
-        not context.permissions.restricted
-        and context.tool_restriction is None
-        and context.tool_denial_resolver is None
-        and context.execution_owner is None
-    )
-
-
-async def _send(
-    context: ToolContext, peers: SessionPeers, chat: ChatLoop, target: str, content: str
-) -> JsonObject:
-    if not _can_send_to_peer(context):
+async def _sender(context: ToolContext, peers: SessionPeers) -> SessionPeer:
+    if (
+        context.permissions.restricted
+        or context.tool_restriction is not None
+        or context.tool_denial_resolver is not None
+        or context.execution_owner is not None
+    ):
         next_step = (
             "Use subagent to delegate work with your inherited limits."
             if context.can_call("subagent")
@@ -228,11 +227,16 @@ async def _send(
         )
         raise SessionPeerError(
             "permission_denied",
-            "Nothing was sent. Your execution limits cannot be transferred to an independent "
-            f"Session. {next_step}",
+            f"Your execution limits cannot be transferred to an independent Session. {next_step}",
         )
+    return await peers.own(context)
+
+
+async def _send(
+    context: ToolContext, peers: SessionPeers, chat: ChatLoop, target: str, content: str
+) -> JsonObject:
     try:
-        source = await peers.own(context)
+        source = await _sender(context, peers)
         recipient = await peers.resolve(context, target)
         # Capture before admission: a fast recipient can answer before submit returns.
         baseline = await peers.read(context, target, limit=1)

@@ -115,12 +115,13 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
     assert data["messages"][1]["truncated"] is True
     assert len(data["messages"][1]["text"]) == 2000
     assert "send" in data["note"]
-    restricted = await h.call(
-        {"action": "read", "id": h.reference(peer), "limit": 1},
-        context=h.context(tool_restriction=("session",)),
-    )
-    assert restricted["data"]["messages"][0]["truncated"]
-    assert "send" not in restricted["data"]["note"]
+    ephemeral = h.create("coder", "ephemeral", metadata={"ephemeral": True})
+    for reader in (h.context(tool_restriction=("session",)), h.context(ephemeral)):
+        restricted = await h.call(
+            {"action": "read", "id": h.reference(peer), "limit": 1}, context=reader
+        )
+        assert restricted["data"]["messages"][0]["truncated"]
+        assert "send" not in restricted["data"]["note"]
     for action, wrong, expected in (
         ("read", data["cursor"], "next_cursor"),
         ("wait", data["next_cursor"], "cursor"),

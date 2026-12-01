@@ -83,7 +83,7 @@ each other's input behind simultaneous waits.
 | `Coordinate with other Sessions in your Working Project.` | Distinguishes the peer Tool from delegation and historical recall, and identifies its scope. |
 | `Messages are visible to the user and wake idle recipients.` | Sending has visible and execution effects, which the caller needs before choosing it. |
 | `read shows the task and recent conversation.` | Explains the bounded coordination view rather than promising a full transcript. |
-| `Messages marked truncated show only their beginning.` / `If you need the missing passage, ask for it with send.` | Pagination retrieves older messages. A clipped passage can be requested from the peer when this caller can send. |
+| `Messages marked truncated show only their beginning.` / `If you need the missing passage, ask for it with send.` | Pagination retrieves older messages. The second sentence requires a reachable sender Session and unrestricted execution. An Ephemeral Session can read a peer but cannot act as a sender. |
 | `send queues a message for the next Model step. Reply with send.` | Avoids treating send as cancellation or assuming normal user-directed final answers reach the peer. |
 | `wait returns on new conversation, completion, or a message to you.` | Explains what wakes a blocked caller and permits progress without polling. |
 | `Session reference from list or a received message.` | Uses the returned, generation-bound target rather than an ambiguous bare Session id. |
