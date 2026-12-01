@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.runs import RunKind
 from core.sessions import SessionAddress
-from core.tools.call_syntax import normalize_call_arguments, spelling
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
     JsonObject,
@@ -31,18 +31,19 @@ CREATE_GOAL_TOOL_DESCRIPTION = (
     "Start automatic follow-up turns in this Session when the user's direct request "
     'takes more than one turn, even if the user did not say "goal".'
 )
-CREATE_GOAL_TOOL_PARAMETERS: JsonObject = {
-    "type": "object",
-    "properties": {
-        "objective": {
-            "type": "string",
-            "description": "The end result the user asked for.",
-        }
-    },
-    "required": ["objective"],
-}
-
-
+_TURN_LIMIT_ALIASES = SpellingAliases(
+    {
+        "max_turns": (
+            "turn_limit",
+            "turn_budget",
+            "turn_cap",
+            "max_automatic_turns",
+            "automatic_turn_limit",
+            "max_followup_turns",
+            "max_automatic_runs",
+        )
+    }
+)
 _TURN_LIMIT = re.compile(
     r"max|(?:max(?:imum)?)?(?:auto(?:matic)?|followup)?(?:turns?|runs?)(?:limit|budget|cap|count)?"
 )
@@ -57,8 +58,31 @@ _ARGUMENT_OBJECT_REQUIRED = "Nothing was changed. Send the goal in one JSON argu
 
 @cache
 def _contract() -> ToolContract:
+    from core.automation.goals import DEFAULT_GOAL_TURN_LIMIT, MAX_GOAL_TURN_LIMIT
+
     return compile_tool_contract(
-        name="create_goal", input_schema=CREATE_GOAL_TOOL_PARAMETERS, require_closed_input=False
+        name="create_goal",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "objective": {
+                    "type": "string",
+                    "description": "The end result the user asked for.",
+                },
+                "max_turns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_GOAL_TURN_LIMIT,
+                    "default": DEFAULT_GOAL_TURN_LIMIT,
+                    "description": (
+                        "Use only when the user limits automatic follow-up turns. "
+                        f"Omit for {DEFAULT_GOAL_TURN_LIMIT} on a new goal."
+                    ),
+                },
+            },
+            "required": ["objective"],
+        },
+        require_closed_input=False,
     )
 
 
@@ -68,7 +92,7 @@ def _decode_goal_arguments(arguments: Any, *, depth: int = 0) -> JsonObject:
         raise ValueError(_ARGUMENT_OBJECT_REQUIRED)
     while isinstance(arguments, str):
         try:
-            arguments = decode_json_argument(arguments, CREATE_GOAL_TOOL_PARAMETERS)
+            arguments = decode_json_argument(arguments, _contract().input_schema)
         except json.JSONDecodeError as error:
             raise ValueError(_ARGUMENT_OBJECT_REQUIRED) from error
     if not isinstance(arguments, dict):
@@ -81,23 +105,23 @@ def _decode_goal_arguments(arguments: Any, *, depth: int = 0) -> JsonObject:
 
 def _check_goal_limits(arguments: Any) -> Any:
     """An explicit limit cannot be discarded as an incidental call label."""
-    from core.automation.goals import DEFAULT_GOAL_TURN_LIMIT
-
-    arguments = normalize_call_arguments(_contract(), _decode_goal_arguments(arguments))
+    arguments = normalize_call_arguments(
+        _contract(),
+        _decode_goal_arguments(arguments),
+        field_aliases=_TURN_LIMIT_ALIASES,
+        empty_as_omitted=("max_turns",),
+    )
     for field, value in arguments.items():
-        if value in (None, "", [], {}):
+        if field == "max_turns" or value in (None, "", [], {}):
             continue
         name = spelling(field)
         if _TURN_LIMIT.fullmatch(name):
-            recovery = "The user can set a turn limit with /goal <objective> --max N."
+            recovery = "If the user specified a limit on automatic follow-up turns, pass max_turns."
         elif _OTHER_LIMIT.fullmatch(name):
             recovery = "Continue the task within the requested limit without creating a goal."
         else:
             continue
-        raise ValueError(
-            f"Nothing was changed. create_goal cannot apply {field!r}. "
-            f"It allows up to {DEFAULT_GOAL_TURN_LIMIT} automatic turns. {recovery}"
-        )
+        raise ValueError(f"Nothing was changed. create_goal cannot apply {field!r}. {recovery}")
     return arguments
 
 
@@ -126,6 +150,7 @@ def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
                 arguments["objective"],
                 run_id=context.run_id,
                 direct_user_input=context.direct_user_input,
+                max_turns=arguments.get("max_turns"),
             )
         except GoalOperationError as error:
             return tool_failure(error.code, str(error))
@@ -148,11 +173,12 @@ def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
     registry.register(
         "create_goal",
         CREATE_GOAL_TOOL_DESCRIPTION,
-        CREATE_GOAL_TOOL_PARAMETERS,
+        _contract().input_schema,
         create_goal,
         summary="Start a goal for a long-running user request.",
         open_input_schema=True,
         argument_normalizer=_check_goal_limits,
+        announce_changes=("parameters.max_turns",),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=lambda _arguments: "Start goal"),
     )

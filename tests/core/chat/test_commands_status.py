@@ -11,9 +11,11 @@ from typing import Any, cast
 
 import pytest
 
+from core.activity import IDLE, SessionActivityState
 from core.chat import ChatMessage, CommandDispatcher
 from core.chat.status_report import (
     STATUS_PLACEHOLDER,
+    ActivityStateLookup,
     ContextWindowResolver,
     ReasoningIntent,
     StatusModelDetails,
@@ -154,6 +156,7 @@ def _status_dispatcher(
     model: Model | None = None,
     wire_profile_describer: WireProfileDescriber | None = None,
     context_window_resolver: ContextWindowResolver | None = None,
+    activity_state: ActivityStateLookup = lambda _: IDLE,
 ) -> tuple[CommandDispatcher, _StubResolver, _RecordingModels]:
     resolver = resolver or _StubResolver(_make_agent())
     models = _RecordingModels(model or _make_model())
@@ -166,6 +169,7 @@ def _status_dispatcher(
         started_at=_APP_STARTED,
         wire_profile_describer=wire_profile_describer,
         context_window_resolver=context_window_resolver,
+        activity_state=activity_state,
     )
     return dispatcher, resolver, models
 
@@ -177,7 +181,8 @@ def test_status_without_services_is_a_degraded_detail_reply() -> None:
     assert result.feedback.kind == "detail"
     reply = result.feedback.text
     assert f"Agent: {STATUS_PLACEHOLDER}" in reply
-    assert "Activity: idle" in reply
+    assert f"Activity: {STATUS_PLACEHOLDER}" in reply
+    assert "Active Run: none" in reply
     assert f"Run created at: {STATUS_PLACEHOLDER}" in reply
     assert f"Run updated at: {STATUS_PLACEHOLDER}" in reply
     assert f"Last request cache: {STATUS_PLACEHOLDER}" in reply
@@ -357,7 +362,9 @@ async def test_status_reports_active_run_timestamps() -> None:
         SessionAddress(project_id=None, agent_id="coder", session_id="session-one"), execute
     )
     await started.wait()
-    dispatcher, _, _ = _status_dispatcher(manager)
+    dispatcher, _, _ = _status_dispatcher(
+        manager, activity_state=lambda _: SessionActivityState("working")
+    )
 
     result = await _execute(dispatcher, "/status")
     expected_updated_at = run.updated_at
@@ -365,7 +372,8 @@ async def test_status_reports_active_run_timestamps() -> None:
     await run.wait()
 
     assert result.feedback is not None
-    assert "Activity: running" in result.feedback.text
+    assert "Activity: working" in result.feedback.text
+    assert f"Active Run: {run.id}" in result.feedback.text
     assert f"Run created at: {run.created_at}" in result.feedback.text
     assert f"Run updated at: {expected_updated_at}" in result.feedback.text
 
@@ -404,6 +412,7 @@ def test_status_text_without_data_shows_placeholders() -> None:
         "Last request cache",
         "Session cache",
         "Activity",
+        "Active Run",
         "Run created at",
         "Run updated at",
         "Session started",

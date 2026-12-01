@@ -46,19 +46,8 @@ async def create_with_reminders(
 
     await cron.load_projection(allow_degraded=False)
 
-    async def bind(event: CalendarEvent) -> CronJob:
-        return await cron.create_job(
-            name=event.title[:80],
-            prompt=REMINDER_PROMPT,
-            schedule_type="event",
-            event_id=event.id,
-            event_edge="start",
-            event_offset_minutes=-minutes[0],
-            require_future_occurrence=True,
-            additional_event_offsets=tuple(-n for n in minutes[1:]),
-            actor=actor,
-            **job_fields,
-        )
+    async def bind(event: CalendarEvent) -> None:
+        await cron.set_calendar_reminders(event, minutes, actor=actor, **job_fields)
 
     event, _ = await calendar.create_bound_event(bind, **fields, actor=actor)
     return event, cron.list_jobs(event_id=event.id)

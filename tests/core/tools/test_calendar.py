@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
-from core.calendar import CalendarService, occurrence_id
+from core.automation.cron import CronStorageError
+from core.calendar import CalendarService, CalendarStorageError, occurrence_id
+from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.tools._calendar_arguments import STAND_INS
 from core.tools.calendar import CALENDAR_TOOL_NAME, CALENDAR_TOOL_PARAMETERS
 from tests.core.tools.scheduling_tool_support import CalendarTool, calendar_tool, clock_at
@@ -574,7 +576,7 @@ class TestUpdate:
 
         assert message == (
             "calendar was not run: update needs a field to change: title, start, end, "
-            'description, location, rrule or timezone. Send: {"action":"update",'
+            'description, location, rrule, timezone or reminder_minutes. Send: {"action":"update",'
             f'"id":"{event_id}",'
             '"start":"<2030-01-10T15:00 or 2030-01-10>"}'
         )
@@ -705,6 +707,185 @@ def test_failed_notification_storage_does_not_leave_the_requested_reminder(
     assert envelope["error"]["code"] == "cron_storage_error"
     assert str(tmp_path) not in text and "Zugriff" not in text
     assert tool.events() == [] and tool.cron.list_jobs() == []
+    existing = tool.service.create_event(title="Original", start="2032-01-10")
+    failed, text = tool.call(
+        {"action": "update", "id": existing.id, "title": "Changed", "reminder_minutes": [10]}
+    )
+    assert failed["error"]["code"] == "cron_storage_error" and "read or save" in text
+    assert tool.only_event() == existing and tool.cron.list_jobs() == []
+    assert calendar_tool(tmp_path).only_event() == existing
+
+
+@pytest.mark.parametrize("kind", ["event", "reminder"])
+def test_update_replaces_only_calendar_notifications(
+    tool: CalendarTool, kind: str, tmp_path: Path
+) -> None:
+    tool.succeeded(
+        {
+            "action": "create",
+            "kind": kind,
+            "title": "Call",
+            "start": "2032-01-10",
+            "reminder_minutes": [60, 15, 10, 8],
+        }
+    )
+    event = tool.only_event()
+    original = {job.event_offset_minutes: job for job in tool.cron.list_jobs()}
+    # A manually edited job, an older unmarked job and an independently scheduled job all survive.
+    edit = original[-60]
+    asyncio.run(tool.cron.update_job(edit.id, prompt="Send the agenda"))
+    manual = _bind_job(tool, event.id)
+    jobs_path = tmp_path / "cron" / "jobs.json"
+    payload = json.loads(jobs_path.read_text("utf-8"))
+    for row in payload["jobs"]:
+        if row["id"] == original[-8].id:
+            row["name"] = "Renamed by an older Cron writer"
+        if row["id"] == original[-10].id or (
+            kind == "reminder" and row["event_offset_minutes"] == 0
+        ):
+            row.pop("calendar_reminder", None)
+    jobs_path.write_text(json.dumps(payload), encoding="utf-8")
+    tool = calendar_tool(tmp_path)
+    prior = {job.id: job for job in tool.cron.list_jobs()}
+    preserved = {edit.id, manual, original[-8].id, original[-10].id} | (
+        {original[0].id} if kind == "reminder" else set()
+    )
+    call = {
+        "action": "update",
+        "id": event.id,
+        "title": "New title",
+        "reminder_minutes": [15, 5, 15],
+    }
+    result, text = tool.call(call)
+    assert result["ok"], text
+    assert result["data"]["reminder_minutes"] == [5, 15]
+    assert "Other cron jobs" in text
+    jobs = {job.id: job for job in tool.cron.list_jobs()}
+    assert original[-15].id in jobs and len(jobs) == len(preserved) + 2
+    assert all(jobs[key] == prior[key] for key in preserved)
+    assert tool.only_event().title == "New title"
+    tool.succeeded(call)
+    tool.succeeded({"action": "update", "id": event.id, "location": "Office"})
+    assert {job.id: job for job in tool.cron.list_jobs()} == jobs
+    cleared, text = tool.call({"id": event.id, "reminder_minutes": []})
+    assert cleared["ok"], text
+    assert cleared["data"]["reminder_minutes"] == []
+    assert {job.id: job for job in tool.cron.list_jobs()} == {key: prior[key] for key in preserved}
+
+
+def test_update_preserves_the_at_start_point_reminder_and_checks_scheduling_access(
+    tool: CalendarTool, tmp_path: Path
+) -> None:
+    tool.succeeded({"action": "create", "title": "Call", "kind": "reminder", "start": "2032-01-10"})
+    event = tool.only_event()
+    [point] = tool.cron.list_jobs()
+    boundary = PermissionBoundary.build(
+        normalize_permission_rules({"write": "scratch"}),
+        BoundaryContext(workdir=tmp_path, home=tmp_path, data_dir=tmp_path / "data"),
+    )
+    response, text = tool.call(
+        {"action": "update", "id": event.id, "reminder_minutes": [5]}, permissions=boundary
+    )
+    assert response["ok"], text
+    jobs = tool.cron.list_jobs()
+    advance = next(job for job in jobs if job.id != point.id)
+    assert advance.ceiling() == boundary.ceiling(source="cron")
+    unavailable = calendar_tool(tmp_path, cron_offered=False)
+    message = unavailable.refused(
+        {"action": "update", "id": event.id, "title": "Changed", "reminder_minutes": [15]}
+    )
+    assert "cannot schedule" in message and unavailable.cron.list_jobs() == jobs
+    tool.succeeded({"action": "update", "id": event.id, "reminder_minutes": []})
+    assert tool.cron.list_jobs() == [point]
+    asyncio.run(tool.cron.delete_job(point.id))
+    tool.succeeded({"action": "update", "id": event.id, "reminder_minutes": [5]})
+    assert sorted(
+        job.event_offset_minutes
+        for job in tool.cron.list_jobs()
+        if job.is_calendar_reminder and job.event_offset_minutes is not None
+    ) == [-5, 0]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_calendar_updates_keep_each_patch_together(tool: CalendarTool) -> None:
+    event = tool.service.create_event(title="Call", start="2032-01-10")
+    calls = [
+        tool.call_async(
+            {"action": "update", "id": event.id, "title": f"Notice {n}", "reminder_minutes": [n]}
+        )
+        for n in (10, 20)
+    ]
+    for response, text in await asyncio.gather(*calls):
+        assert response["ok"], text
+    [job] = tool.cron.list_jobs()
+    assert tool.only_event().title == f"Notice {-int(job.event_offset_minutes or 0)}"
+
+
+@pytest.mark.parametrize("replacement", [[30], []], ids=["add", "remove"])
+def test_mixed_reminder_update_restores_the_matching_event_and_jobs(
+    tool: CalendarTool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: list[int]
+) -> None:
+    tool.succeeded(
+        {"action": "create", "title": "Before", "start": "2032-01-10", "reminder_minutes": [15]}
+    )
+    event = tool.only_event()
+    calendar_path = tmp_path / "calendar" / "events.json"
+    cron_path = tmp_path / "cron" / "jobs.json"
+    before = cron_path.read_bytes()
+    staged = b""
+    write = tool.cron._write_jobs
+
+    def capture(rows: list[Any]) -> None:
+        nonlocal staged
+        staged = calendar_path.read_bytes()
+        assert json.loads(staged)["events"][0]["title"] == "Before"
+        write(rows)
+
+    def fail_after_replace(rows: list[Any]) -> None:
+        capture(rows)
+        raise CronStorageError("directory sync failed")
+
+    monkeypatch.setattr(tool.cron, "_write_jobs", fail_after_replace)
+    tool.succeeded(
+        {"action": "update", "id": event.id, "title": "After", "reminder_minutes": replacement}
+    )
+    assert tool.only_event().title == "After"
+    assert [-(job.event_offset_minutes or 0) for job in tool.cron.list_jobs()] == replacement
+    after = cron_path.read_bytes()
+    for durable, title in ((before, "Before"), (after, "After")):
+        calendar_path.write_bytes(staged)
+        cron_path.write_bytes(durable)
+        reopened = calendar_tool(tmp_path)
+        assert reopened.only_event().title == title
+        assert "pending_event" not in json.loads(calendar_path.read_bytes())
+        assert [-(job.event_offset_minutes or 0) for job in reopened.cron.list_jobs()] == (
+            [15] if durable == before else replacement
+        )
+
+
+def test_automation_edit_preserves_evidence_for_unconfirmed_calendar_change(
+    tool: CalendarTool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = tool.service.create_event(title="Before", start="2032-01-10")
+    write = tool.service._write_events
+
+    def fail_promotion(*args: Any, **kwargs: Any) -> None:
+        if "pending_event" not in kwargs:
+            raise CalendarStorageError("Calendar unavailable")
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(tool.service, "_write_events", fail_promotion)
+    failed, text = tool.call(
+        {"action": "update", "id": event.id, "title": "After", "reminder_minutes": [15]}
+    )
+    assert not failed["ok"] and "Cannot confirm" in text
+    [job] = tool.cron.list_jobs()
+    with pytest.raises(CronStorageError, match="pending notification"):
+        asyncio.run(tool.cron.delete_job(job.id))
+    recovered = calendar_tool(tmp_path)
+    assert recovered.only_event().title == "After"
+    asyncio.run(recovered.cron.delete_job(job.id))
+    assert recovered.cron.list_jobs() == []
 
 
 def test_a_deleted_event_whose_cron_jobs_cannot_be_deleted_says_so(

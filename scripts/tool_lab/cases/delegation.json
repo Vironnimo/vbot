@@ -353,7 +353,7 @@
    }
   },
   {
-   "name": "subagent: status with every field echoed runs as background_tasks status",
+   "name": "subagent: status refuses an unresolved id and session_id",
    "tool": "subagent",
    "arguments": {
     "action": "status",
@@ -367,13 +367,14 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "task_not_found",
+    "error_code": "invalid_arguments",
     "contains": [
-     "This call ran as background_tasks {\"action\": \"status\", \"id\": \"sub_aaaaaaaaaaaa\"}"
+     "sub_aaaaaaaaaaaa",
+     "ses_bbbbbbbbbbbb",
+     "do not identify the same reachable Sub-Agent"
     ],
     "absent": [
-     "Unknown argument",
-     "not run"
+     "This call ran as background_tasks"
     ]
    }
   },
@@ -394,7 +395,7 @@
    }
   },
   {
-   "name": "subagent: cancel with every field echoed runs as background_tasks stop",
+   "name": "subagent: cancel refuses an unresolved id and session_id",
    "tool": "subagent",
    "arguments": {
     "action": "cancel",
@@ -406,14 +407,14 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "task_not_found",
+    "error_code": "invalid_arguments",
     "contains": [
-     "This call ran as background_tasks {\"action\": \"stop\", \"id\": \"sub_aaaaaaaaaaaa\"}.",
-     "Nothing was stopped"
+     "sub_aaaaaaaaaaaa",
+     "ses_bbbbbbbbbbbb",
+     "do not identify the same reachable Sub-Agent"
     ],
     "absent": [
-     "Unknown argument",
-     "not run"
+     "This call ran as background_tasks"
     ]
    }
   },
@@ -459,7 +460,7 @@
     "ok": false,
     "error_code": "invalid_arguments",
     "contains": [
-     "\"action\": \"send\"",
+     "action \"send\"",
      "background_tasks {\"action\": \"stop\", \"id\": \"sub_aaaaaaaaaaaa\"}"
     ]
    }
@@ -566,8 +567,11 @@
    "tool": "status",
    "arguments": {},
    "expect": {
-    "ok": false,
-    "error_code": "session_not_found"
+    "ok": true,
+    "contains": [
+     "agent_id: main",
+     "session_id: ses_"
+    ]
    }
   },
   {
@@ -578,8 +582,11 @@
     "session_id": "current"
    },
    "expect": {
-    "ok": false,
-    "error_code": "session_not_found",
+    "ok": true,
+    "contains": [
+     "agent_id: main",
+     "session_id: ses_"
+    ],
     "absent": [
      "No Session current",
      "Agent none",
@@ -595,8 +602,11 @@
     "session_id": "???"
    },
    "expect": {
-    "ok": false,
-    "error_code": "session_not_found",
+    "ok": true,
+    "contains": [
+     "agent_id: main",
+     "session_id: ses_"
+    ],
     "absent": [
      "???"
     ]

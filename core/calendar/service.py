@@ -89,6 +89,8 @@ _EVENT_INPUT_FIELDS = frozenset(
 _DEFAULT_LENGTH = timedelta(minutes=DEFAULT_EVENT_DURATION_MINUTES)
 _DEFAULT_DAYS = timedelta(days=DEFAULT_ALL_DAY_DURATION_DAYS)
 _ONE_DAY = timedelta(days=1)
+type PrepareJobChange = Callable[[str, bool], Awaitable[None]]
+type ReminderChange = Callable[[CalendarEvent, PrepareJobChange], Awaitable[None]]
 
 __all__ = [
     "MAX_CALENDAR_EVENTS",
@@ -140,6 +142,7 @@ class CalendarService(CalendarProjection):
         self._changed_callbacks: set[Callable[[], None]] = set()
         self._event_jobs: EventJobs | None = None
         self._binding: CalendarEvent | None = None
+        self._pending_binding_id: str | None = None
         self._recovery_to_announce = False
         self._edits = asyncio.Lock()
         self._load_lock = asyncio.Lock()
@@ -319,7 +322,7 @@ class CalendarService(CalendarProjection):
                     try:
                         result = await bind(_clone_event(event))
                     except Exception as error:
-                        if await self._recover_bound_event(event.id):
+                        if await self._recover_bound_event(event):
                             raise CalendarServiceError(
                                 f"Calendar entry {event.id} and its jobs were saved. "
                                 "Check the entry before retrying."
@@ -328,7 +331,7 @@ class CalendarService(CalendarProjection):
                     try:
                         await self._commit_events({**self._events, event.id: event})
                     except CalendarStorageError:
-                        if not await self._recover_bound_event(event.id):
+                        if not await self._recover_bound_event(event):
                             raise
                     return result
                 finally:
@@ -343,7 +346,7 @@ class CalendarService(CalendarProjection):
         )
         return _clone_event(event), bound
 
-    async def _recover_bound_event(self, event_id: str) -> bool:
+    async def _recover_bound_event(self, event: CalendarEvent) -> bool:
         try:
             await _CALENDAR_WORKERS.run(self._load_catalog, allow_degraded=False)
         except CalendarStorageError as error:
@@ -351,11 +354,22 @@ class CalendarService(CalendarProjection):
             # Wake it into the scheduler's bounded retry path for unavailable calendars.
             self._notify_changed()
             raise CalendarServiceError(
-                f"Cannot confirm whether calendar entry {event_id} and its jobs were saved. "
+                f"Cannot confirm whether calendar entry {event.id} and its jobs were saved. "
                 "Check that entry after storage recovers before retrying."
             ) from error
         self._announce_recovery()
-        return event_id in self._events
+        return event == self._events.get(event.id)
+
+    async def check_binding_removal(self, event_id: str) -> None:
+        """Keep durable binding evidence until a prepared Calendar write settles."""
+        await self.load(allow_degraded=True)
+        if self._pending_binding_id == event_id or (
+            self._binding is not None and self._binding.id == event_id
+        ):
+            raise CalendarStorageError(
+                f"Calendar entry {event_id} has a pending notification change. "
+                "Wait for Calendar storage to recover before removing its job binding."
+            )
 
     def get_binding_event(self, event_id: str) -> CalendarEvent:
         """The target Cron validates or counts towards capacity, including the pending binding."""
@@ -376,6 +390,17 @@ class CalendarService(CalendarProjection):
         all-day carries them over by their local date. Colliding exceptions
         refuse the entire update.
         """
+        return await self.update_event_fields(event_id, fields, actor=actor)
+
+    async def update_event_fields(
+        self,
+        event_id: str,
+        fields: dict[str, Any],
+        *,
+        actor: str,
+        change_reminders: ReminderChange | None = None,
+    ) -> CalendarEvent:
+        """Apply one event patch and an optional coordinated change to its notifications."""
         await self.load()
         self._event(event_id)
         unknown_fields = sorted(set(fields) - _EVENT_INPUT_FIELDS)
@@ -387,10 +412,16 @@ class CalendarService(CalendarProjection):
             event = self._event(event_id)
             candidate = await _CALENDAR_WORKERS.run(self._updated_event, event, fields)
             changed = _changed_fields(event, candidate)
+            if changed:
+                candidate.updated_at = _utc_now_iso()
+            if change_reminders is not None:
+                await settle_before_cancelling(
+                    self._update_with_reminders(candidate, event, change_reminders)
+                )
+            elif changed:
+                await self._store_change(candidate, event)
             if not changed:
                 return _clone_event(event)
-            candidate.updated_at = _utc_now_iso()
-            await self._store_change(candidate, event)
         _LOGGER.info(
             "Calendar event updated (event=%s fields=%s actor=%s)",
             event_id,
@@ -398,6 +429,37 @@ class CalendarService(CalendarProjection):
             actor,
         )
         return _clone_event(candidate)
+
+    async def _update_with_reminders(
+        self, candidate: CalendarEvent, previous: CalendarEvent, change_reminders: ReminderChange
+    ) -> None:
+        """Prepare a two-catalog update only when both the event and its jobs change."""
+        _check_event(candidate)
+        staged = False
+
+        async def prepare(job_id: str, present: bool) -> None:
+            nonlocal staged
+            if previous != candidate:
+                staged = True
+                await _CALENDAR_WORKERS.run(
+                    self._write_events,
+                    self._events_payload(self._events),
+                    self._replace_legacy_document,
+                    pending_event=candidate.to_dict(),
+                    pending_job_change={"id": job_id, "present": present},
+                )
+
+        self._binding = candidate
+        try:
+            try:
+                await change_reminders(_clone_event(candidate), prepare)
+                if previous != candidate:
+                    await self._commit_events({**self._events, candidate.id: candidate})
+            except Exception:
+                if not staged or not await self._recover_bound_event(candidate):
+                    raise
+        finally:
+            self._binding = None
 
     async def delete_event(
         self, event_id: str, *, actor: str = _DEFAULT_ACTOR
@@ -777,7 +839,9 @@ class CalendarService(CalendarProjection):
             raise
         self._notify_changed()
 
-    def _load_events(self) -> tuple[dict[str, CalendarEvent], dict[str, Any] | None]:
+    def _load_events(
+        self,
+    ) -> tuple[dict[str, CalendarEvent], dict[str, Any] | None, dict[str, Any] | None]:
         self._ensure_storage_exists()
         document = _load_events_document(self._events_path) or {"events": []}
         self._invalid_event_entries = []
@@ -789,7 +853,7 @@ class CalendarService(CalendarProjection):
                 len(ignored) if isinstance(ignored, list) else 0,
             )
             self._replace_legacy_document = True
-            return {}, None
+            return {}, None, None
         events: dict[str, CalendarEvent] = {}
         for index, item in enumerate(document["events"]):
             diagnostics: list[JsonDiagnostic] = []
@@ -815,7 +879,7 @@ class CalendarService(CalendarProjection):
             raise CalendarStorageError(
                 "Invalid pending Calendar event; repair the Calendar catalog"
             )
-        return events, pending
+        return events, pending, document.get("pending_job_change")
 
     def _events_payload(self, events: dict[str, CalendarEvent]) -> list[Any]:
         return [
@@ -840,6 +904,7 @@ class CalendarService(CalendarProjection):
         replace_legacy: bool,
         *,
         pending_event: dict[str, Any] | None = None,
+        pending_job_change: dict[str, Any] | None = None,
     ) -> None:
         self._ensure_storage_exists()
         try:
@@ -848,6 +913,7 @@ class CalendarService(CalendarProjection):
                 {
                     "events": events,
                     **({"pending_event": pending_event} if pending_event is not None else {}),
+                    **({"pending_job_change": pending_job_change} if pending_job_change else {}),
                 },
                 CALENDAR_EVENTS_FORMAT,
                 reset=replace_legacy,
@@ -910,33 +976,46 @@ class CalendarService(CalendarProjection):
     def _load_catalog(self, *, allow_degraded: bool) -> None:
         retained: dict[str, CalendarEvent] | None = None
         try:
-            events, pending = self._load_events()
+            events, pending, witness = self._load_events()
             # The final atomic write may already have replaced the file before reporting failure.
-            recovered = self._binding is not None and self._binding.id in events
+            recovered = self._binding is not None and self._binding == events.get(self._binding.id)
             if pending is not None:
                 retained = events
                 event = _read_event([], "$.pending_event", pending)
                 if (
                     event is None
-                    or event.id in events
+                    or (event.id in events) != (witness is not None)
                     or has_retained_id(self._invalid_event_entries, event.id)
                 ):
                     raise CalendarStorageError(
                         "Invalid pending Calendar event; repair the Calendar catalog"
                     )
+                self._pending_binding_id = event.id
                 if self._event_jobs is None:
                     raise CalendarStorageError(
                         "Cannot recover the pending Calendar event until Automations are available"
                     )
-                bound = self._event_jobs.has_persisted_event_binding(event.id)
+                if witness is None:
+                    bound = self._event_jobs.has_persisted_event_binding(event.id)
+                else:
+                    bound = (
+                        self._event_jobs.has_persisted_event_binding(event.id, witness["id"])
+                        == witness["present"]
+                    )
                 payload = self._events_payload(events)
                 if bound:
                     # Keep unknown fields when the prepared event moves into the catalog.
+                    payload = [
+                        row
+                        for row in payload
+                        if not isinstance(row, dict) or row.get("id") != event.id
+                    ]
                     payload.append(pending)
                 self._write_events(payload, False)
                 if bound:
                     events[event.id] = event
                     recovered = True
+            self._pending_binding_id = None
             self._events = events
             self._storage_load_error = None
             self._events_loaded = True

@@ -296,6 +296,7 @@ class GoalService:
         *,
         run_id: str,
         direct_user_input: bool = False,
+        max_turns: int | None = None,
     ) -> dict[str, Any] | None:
         """Start a goal in a Run with direct user input; return None if already active."""
         await self._finish_restart_pause(address)
@@ -304,6 +305,13 @@ class GoalService:
             raise GoalOperationError(
                 "invalid_arguments",
                 "Nothing was changed. objective must name the requested result.",
+            )
+        limit = DEFAULT_GOAL_TURN_LIMIT if max_turns is None else max_turns
+        if type(limit) is not int or not 1 <= limit <= MAX_GOAL_TURN_LIMIT:
+            raise GoalOperationError(
+                "invalid_arguments",
+                "Nothing was changed. Set max_turns to a whole number "
+                f"from 1 to {MAX_GOAL_TURN_LIMIT}.",
             )
         created: dict[str, Any] = {}
 
@@ -330,19 +338,30 @@ class GoalService:
             current = _goal(metadata.get(SESSION_GOAL_META_KEY))
             if current is not None and current["status"] != "complete":
                 if current["objective"] == objective:
-                    if current["status"] == "active":
+                    current_limit = int(current.get("max_turns", DEFAULT_GOAL_TURN_LIMIT))
+                    if max_turns is not None and max_turns != current_limit:
+                        recovery = (
+                            f"Its automatic turn limit is {current_limit}. To change it to "
+                            f"{max_turns}, the user can replace the goal after this turn "
+                            f"with /goal <objective> --max {max_turns}."
+                        )
+                    elif current["status"] == "active":
                         return
-                    recovery = "The user can resume this goal with /goal resume."
+                    else:
+                        recovery = "The user can resume this goal with /goal resume."
                 else:
+                    replacement = "/goal <new objective>"
+                    if max_turns is not None:
+                        replacement += f" --max {max_turns}"
                     recovery = (
                         "The user can inspect it with /goal or replace it after this turn "
-                        "with /goal <new objective>."
+                        f"with {replacement}."
                     )
                 raise GoalOperationError(
                     "goal_exists",
                     f"Nothing was changed. This Session's goal is {current['status']}. {recovery}",
                 )
-            created.update(_new_goal(objective, DEFAULT_GOAL_TURN_LIMIT))
+            created.update(_new_goal(objective, limit))
             metadata[SESSION_GOAL_META_KEY] = created
 
         async with self._lock(address):
@@ -354,11 +373,11 @@ class GoalService:
             "Goal set (agent=%s session=%s max_turns=%d actor=tool)",
             address.agent_id,
             address.session_id,
-            DEFAULT_GOAL_TURN_LIMIT,
+            limit,
         )
         recorded = await self._record(
             address,
-            GoalEvent("set", objective=objective, max_turns=DEFAULT_GOAL_TURN_LIMIT),
+            GoalEvent("set", objective=objective, max_turns=limit),
             GOAL_SET_TEXT.format(objective=quote_external_value(objective)),
         )
         self._notify(address, history=recorded)
@@ -384,7 +403,19 @@ class GoalService:
             if goal["status"] == status:
                 outcome["changed"] = False
                 return
+            if goal["status"] == "complete":
+                raise GoalOperationError(
+                    "goal_complete",
+                    "Nothing was changed. This goal is already complete. "
+                    "The user can reopen it with /goal resume.",
+                )
             if status == "blocked":
+                if goal["status"] == "paused":
+                    raise GoalOperationError(
+                        "goal_paused",
+                        "Nothing was changed. This goal is paused. It stays paused until "
+                        "the user resumes it with /goal resume.",
+                    )
                 if int(goal.get("turns", 0)) < MIN_BLOCKED_GOAL_TURNS:
                     raise GoalOperationError(
                         "goal_blocked_too_early",

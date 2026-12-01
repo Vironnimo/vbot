@@ -84,8 +84,8 @@ class _Tool:
         return cast(str, goal["status"])
 
 
-def _goal(status: str = "active") -> dict[str, Any]:
-    return {"objective": "Ship the release", "status": status, "turns": 3, "max_turns": 30}
+def _goal(status: str = "active", *, max_turns: int = 30) -> dict[str, Any]:
+    return {"objective": "Ship the release", "status": status, "turns": 3, "max_turns": max_turns}
 
 
 @pytest.mark.parametrize(
@@ -101,6 +101,10 @@ def _goal(status: str = "active") -> dict[str, Any]:
         ),
         (
             {"status": "stuck", "blocked_reason": "Needs deployment credentials"},
+            "blocked",
+        ),
+        (
+            {"arguments": {"status": "BLOCK", "blockedReason": "Needs deployment credentials"}},
             "blocked",
         ),
         (
@@ -125,13 +129,13 @@ async def test_update_goal_sets_the_status_the_agent_means(
         assert "summary" in text
 
 
-async def test_the_same_status_changes_nothing(tmp_path: Path) -> None:
-    tool = _Tool(tmp_path, goal=_goal("blocked"))
+@pytest.mark.parametrize("status", ["blocked", "complete"])
+async def test_the_same_status_changes_nothing(tmp_path: Path, status: str) -> None:
+    tool = _Tool(tmp_path, goal=_goal(status))
 
-    assert await tool.call({"status": "blocked"}) == (
-        True,
-        "The goal is already blocked; nothing changed.",
-    )
+    ok, text = await tool.call({"status": status})
+    assert ok and f"already {status}" in text
+    assert tool.sessions.metadata_value(_ADDRESS, SESSION_GOAL_META_KEY) == _goal(status)
 
 
 @pytest.mark.parametrize(
@@ -154,6 +158,21 @@ async def test_the_same_status_changes_nothing(tmp_path: Path) -> None:
         ),
         (_goal(), {"status": "blocked"}, "invalid_arguments"),
         (_goal(), {"status": "blocked", "blocked_reason": " "}, "invalid_arguments"),
+        (_goal(), {"status": "complete", "dryRun": True}, "invalid_arguments"),
+        (_goal(), {"status": "complete", "session_id": "another"}, "invalid_arguments"),
+        (_goal(), {"status": "complete", "objective": "Another task"}, "invalid_arguments"),
+        (_goal(), {"status": "done", "request": "{"}, "invalid_arguments"),
+        (
+            _goal(),
+            {"status": "complete", "request": {"status": "paused"}},
+            "invalid_arguments",
+        ),
+        (_goal("complete"), {"status": "paused"}, "goal_complete"),
+        (
+            {**_goal("paused"), "pause_reason": "user"},
+            {"status": "blocked", "blocked_reason": "Missing approval"},
+            "goal_paused",
+        ),
     ],
 )
 async def test_update_goal_refuses_with_what_to_do(
@@ -166,27 +185,60 @@ async def test_update_goal_refuses_with_what_to_do(
     assert not result["ok"]
     assert result["error"]["code"] == code
     if goal is not None:
-        assert tool.status() == "active"
+        assert tool.status() == goal["status"]
 
 
 @pytest.mark.parametrize(
-    ("kind", "subagent", "goal", "arguments", "code"),
+    ("kind", "subagent", "goal", "arguments", "expected"),
     [
-        (RunKind.USER, False, None, {"objective": "Finish the report"}, None),
-        (RunKind.USER, False, _goal("complete"), {"objective": "Next report"}, None),
-        (RunKind.USER, False, _goal(), {"objective": "Ship the release"}, None),
+        (RunKind.USER, False, None, {"objective": "Finish the report"}, 30),
+        (RunKind.USER, False, _goal("complete"), {"objective": "Next report"}, 30),
+        (RunKind.USER, False, _goal(max_turns=5), {"objective": "Ship the release"}, 5),
+        (
+            RunKind.USER,
+            False,
+            _goal(max_turns=5),
+            {"objective": "Ship the release", "max_turns": 5},
+            5,
+        ),
+        (
+            RunKind.USER,
+            False,
+            _goal(max_turns=5),
+            {"objective": "Ship the release", "max_turns": 8},
+            "goal_exists",
+        ),
+        (
+            RunKind.USER,
+            False,
+            _goal("paused", max_turns=5),
+            {"objective": "Ship the release", "max_turns": 8},
+            "goal_exists",
+        ),
         (RunKind.USER, False, _goal("paused"), {"objective": "Ship the release"}, "goal_exists"),
-        (RunKind.USER, False, _goal(), {"objective": "Replace it"}, "goal_exists"),
+        (RunKind.USER, False, _goal(), {"objective": "Replace it", "max_turns": 2}, "goal_exists"),
         (RunKind.USER, False, None, {"objective": " "}, "invalid_arguments"),
-        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 1}, 1),
+        (RunKind.USER, False, None, {"objective": "Audit", "maxTurns": 200.0}, 200),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 201}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 0}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 1.5}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": True}, "invalid_arguments"),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "turn_limit": "2", "max_turns": 3},
+            "invalid_arguments",
+        ),
         (RunKind.USER, False, None, {"objective": "Audit", "max_runs": 1}, "invalid_arguments"),
-        (RunKind.USER, False, None, {"objective": "Audit", "turn_budget": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "turn_budget": "5"}, 5),
         (RunKind.USER, False, None, {"objective": "Audit", "limit": 1}, "invalid_arguments"),
         (
             RunKind.USER,
             False,
             None,
-            {"objective": "Audit", "max_runtime_seconds": 5},
+            {"objective": "Audit", "max_runtime_seconds": 5, "max_turns": 1},
             "invalid_arguments",
         ),
         (
@@ -201,14 +253,14 @@ async def test_update_goal_refuses_with_what_to_do(
             False,
             None,
             {"objective": "Audit", "arguments": json.dumps({"max_turns": 1})},
-            "invalid_arguments",
+            1,
         ),
         (
             RunKind.USER,
             False,
             None,
             {"objective": "Audit", "arguments": json.dumps(json.dumps({"max_turns": 1}))},
-            "invalid_arguments",
+            1,
         ),
         (
             RunKind.USER,
@@ -239,7 +291,7 @@ async def test_update_goal_refuses_with_what_to_do(
             False,
             None,
             {"objective": "Audit", "request": json.dumps(json.dumps({"budget_label": "release"}))},
-            None,
+            30,
         ),
         (RunKind.CRON, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
         (RunKind.SYSTEM, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
@@ -259,18 +311,20 @@ async def test_create_goal_starts_only_an_authorized_new_objective(
     subagent: bool,
     goal: dict[str, Any] | None,
     arguments: Any,
-    code: str | None,
+    expected: str | int,
 ) -> None:
     tool = _Tool(tmp_path, goal=goal)
     result = await tool.call_result(arguments, name="create_goal", kind=kind, subagent=subagent)
     stored = tool.sessions.metadata_value(_ADDRESS, SESSION_GOAL_META_KEY)
-    events = [m.goal_event.event for m in tool.sessions.get(_ADDRESS).load() if m.goal_event]
-    if code is not None:
-        assert not result["ok"] and result["error"]["code"] == code
+    events = [m.goal_event for m in tool.sessions.get(_ADDRESS).load() if m.goal_event]
+    if isinstance(expected, str):
+        assert not result["ok"] and result["error"]["code"] == expected
         assert stored == goal and not events
-        if code == "goal_exists" and goal is not None:
+        if expected == "goal_exists" and goal is not None:
             assert goal["status"] in result["error"]["message"]
-            if arguments["objective"] == goal["objective"]:
+            if "max_turns" in arguments:
+                assert f"--max {arguments['max_turns']}" in result["error"]["message"]
+            elif arguments["objective"] == goal["objective"]:
                 assert "/goal resume" in result["error"]["message"]
     elif goal and goal["status"] == "active":
         assert result["ok"] and stored == goal and not events
@@ -278,7 +332,7 @@ async def test_create_goal_starts_only_an_authorized_new_objective(
         assert result["ok"]
         assert stored["objective"] == arguments["objective"]
         assert stored["status"] == "active" and stored["turns"] == 0
-        assert stored["max_turns"] == 30
-        assert events == ["set"]
+        assert stored["max_turns"] == expected
+        assert [(event.event, event.max_turns) for event in events] == [("set", expected)]
         if "request" in arguments:
             assert "budget_label" in result["data"]["note"]

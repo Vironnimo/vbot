@@ -114,6 +114,14 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
     assert data["messages"][0]["source_session"] == h.reference(h.caller)
     assert data["messages"][1]["truncated"] is True
     assert len(data["messages"][1]["text"]) == 2000
+    assert "send" in data["note"]
+    ephemeral = h.create("coder", "ephemeral", metadata={"ephemeral": True})
+    for reader in (h.context(tool_restriction=("session",)), h.context(ephemeral)):
+        restricted = await h.call(
+            {"action": "read", "id": h.reference(peer), "limit": 1}, context=reader
+        )
+        assert restricted["data"]["messages"][0]["truncated"]
+        assert "send" not in restricted["data"]["note"]
     for action, wrong, expected in (
         ("read", data["cursor"], "next_cursor"),
         ("wait", data["next_cursor"], "cursor"),
@@ -126,6 +134,7 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
     )
     assert [message["text"] for message in older["data"]["messages"]] == ["Human task", "Progress"]
     assert "next_cursor" not in older["data"]
+    assert "note" not in older["data"]
 
 
 async def test_peer_read_permissions_match_recall_agent_and_inherited_tree(

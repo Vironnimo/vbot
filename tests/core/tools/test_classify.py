@@ -231,9 +231,16 @@ async def test_failed_items_are_named_while_the_others_are_kept(tmp_path):
         "item 1 (first): probability of yes 0.82\n"
         f"item 2 (second): not classified: {overloaded}\n"
         "item 3 (third): probability of yes 0.82\n"
-        "\nItem 2 was not classified; the others were. Repeat the call with only those items."
+        "\nFor another attempt, include only item 2."
     )
     assert failed == f"Error (provider_error): {overloaded}"
+    too_large = DecisionError("Shorten the item.", code="too_large")
+    mixed, details = await Classify(
+        tmp_path, errors={0: too_large, 1: overloaded, 2: too_large}
+    ).call({"items": ["long", "busy", "also long"], "questions": question})
+    assert mixed["error"]["code"] == "classification_failed"
+    assert f"Items 1, 3: {too_large}" in details and f"Item 2: {overloaded}" in details
+    assert details.count(str(too_large)) == 1
 
 
 class TestOtherShapes:
@@ -362,8 +369,66 @@ class TestOtherShapes:
 
         assert [state for state, _ in tool.received] == ["42", '{"title": "Crash"}']
 
+    @pytest.mark.asyncio
+    async def test_literal_evidence_and_question_labels_survive_dispatch(self, tmp_path):
+        tool = Classify(tmp_path, answers={"N/A": {"type": "noul", "noul": 0.9999}})
+        result, text = await tool.call(
+            {
+                "items": ["???", "N/A", "[]"],
+                "context": "TBD",
+                "questions": {
+                    "N/A": {"type": "yes_no", "instructions": "Is the status missing?"},
+                    "type": {"type": "yes_no", "instructions": "Is this a type name?"},
+                },
+            }
+        )
+        assert result["ok"]
+        assert [state for state, _ in tool.received] == [
+            {"context": "TBD", "item": item} for item in ["???", "N/A", "[]"]
+        ]
+        assert all("0.9999" in line for line in text.splitlines())
+        assert tuple(q["id"] for q in tool.received[0][1]) == ("N/A", "type")
+
 
 class TestRefusals:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "questions",
+        [
+            [{"id": [], "type": "yes_no", "instructions": "Ready?"}],
+            {"first": {"id": "second", "type": "yes_no", "instructions": "Ready?"}},
+            [{"type": "yes_no", "instructions": "Ready?", "criteria": {"true": "A"}, "yes": "B"}],
+            [{"type": "yes_no", "instructions": "Ready?", "yes": "B", "criteria": {"true": "A"}}],
+            [
+                {
+                    "type": "score",
+                    "instructions": "How much?",
+                    "levels": {"0": "Low", "00": "Medium", "1": "High"},
+                }
+            ],
+            [
+                {
+                    "type": "choice",
+                    "instructions": "Which?",
+                    "options": [
+                        {"label": "A", "meaning": "Low"},
+                        {"label": "A", "meaning": "High"},
+                        "B",
+                    ],
+                }
+            ],
+        ],
+    )
+    async def test_unclear_answer_keys_and_meanings_are_refused_before_classification(
+        self, tmp_path, questions
+    ):
+        tool = Classify(tmp_path)
+        result, _ = await tool.call({"items": ["x"], "questions": questions})
+        assert result["error"]["code"] == "invalid_arguments"
+        assert "classify was not run" in result["error"]["message"]
+        assert "unhashable" not in result["error"]["message"]
+        assert not tool.calls
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("question", "message"),
@@ -383,6 +448,15 @@ class TestRefusals:
                 'question "kind" is a choice, so "options" names at least two labels and what '
                 'each means. Send: {"id":"kind","type":"choice","instructions":"Which?",'
                 '"options":{"<label>":"<what it means>","<other label>":"<what it means>"}}',
+            ),
+            (
+                {
+                    "type": "choice",
+                    "instructions": "Which category fits?",
+                    "options": [{"label": "A", "meaning": "Vehicles", "exclude": "red cars"}, "B"],
+                },
+                'a choice option has an unsupported field "exclude". '
+                "Put the full meaning of the label in its description.",
             ),
             (
                 {

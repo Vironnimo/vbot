@@ -940,6 +940,7 @@ def bootstrap(runtime: Runtime) -> None:
             automation_references=runtime._automation_references,
             snapshot_barrier=runtime._snapshot_barrier,
             stop_all=lambda address: runtime.subagents.stop_tree(address),
+            activity_state=lambda address: runtime.session_activity.state(address),
             goals=runtime._goal_service,
             secrets=runtime._agent_secrets,
             secret_requests=runtime._secret_requests,
@@ -1122,6 +1123,7 @@ def bootstrap(runtime: Runtime) -> None:
             runtime._chat_loop.context_capacity,
             runtime.describe_agent_reasoning_render,
             runtime.timezone_name,
+            activity_state=runtime._session_activity.state,
         )
         # Built-ins are all registered now; apply extension tools last so a
         # collision with any built-in name is skipped (built-in wins), right

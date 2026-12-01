@@ -27,6 +27,7 @@ from core.tools.tools import (
 
 if TYPE_CHECKING:
     from core.chat import ChatLoop
+    from core.chat.session_peers import SessionPeer
 
 SESSION_TOOL_NAME = "session"
 SESSION_TOOL_DESCRIPTION = (
@@ -157,6 +158,17 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
                         cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
                         limit=_limit(arguments, 8),
                     )
+                    if data.get("task", {}).get("truncated") or any(
+                        message.get("truncated") for message in data["messages"]
+                    ):
+                        note = "Messages marked truncated show only their beginning."
+                        try:
+                            await _sender(context, peers)
+                        except SessionPeerError:
+                            pass
+                        else:
+                            note += " If you need the missing passage, ask for it with send."
+                        data["note"] = note
                 elif action == "wait":
                     data = await peers.wait(
                         context,
@@ -201,9 +213,7 @@ def _limit(arguments: JsonObject, default: int) -> int:
     )
 
 
-async def _send(
-    context: ToolContext, peers: SessionPeers, chat: ChatLoop, target: str, content: str
-) -> JsonObject:
+async def _sender(context: ToolContext, peers: SessionPeers) -> SessionPeer:
     if (
         context.permissions.restricted
         or context.tool_restriction is not None
@@ -217,11 +227,16 @@ async def _send(
         )
         raise SessionPeerError(
             "permission_denied",
-            "Nothing was sent. Your execution limits cannot be transferred to an independent "
-            f"Session. {next_step}",
+            f"Your execution limits cannot be transferred to an independent Session. {next_step}",
         )
+    return await peers.own(context)
+
+
+async def _send(
+    context: ToolContext, peers: SessionPeers, chat: ChatLoop, target: str, content: str
+) -> JsonObject:
     try:
-        source = await peers.own(context)
+        source = await _sender(context, peers)
         recipient = await peers.resolve(context, target)
         # Capture before admission: a fast recipient can answer before submit returns.
         baseline = await peers.read(context, target, limit=1)

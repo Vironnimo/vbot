@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import pytest
 
+from core.activity import SessionActivityState
 from core.agents.agents import Agent
 from core.chat import (
     CommandDispatcher,
@@ -285,12 +286,14 @@ def test_status_tool_reports_the_current_session_like_the_status_command(tmp_pat
     resolver = cast(AgentResolver, _StubResolver(_make_agent()))
     sessions = cast(ChatSessionManager, _StubSessions(messages))
     models = cast(ModelRegistry, _StubModels(_make_model(name="GPT-5.2 Registry")))
+    activity = {SessionAddress(None, "coder", "session-one"): SessionActivityState("waiting")}
     dispatcher = CommandDispatcher(
         ChatRunManager(),
         agent_resolver=resolver,
         sessions=sessions,
         models=models,
         started_at=started_at,
+        activity_state=activity.__getitem__,
     )
     prepared = dispatcher.prepare("/status")
     assert prepared is not None
@@ -306,7 +309,13 @@ def test_status_tool_reports_the_current_session_like_the_status_command(tmp_pat
         )
     )
     assert command_result.feedback is not None
-    registry = _registry(resolver=resolver, sessions=sessions, models=models, started_at=started_at)
+    registry = _registry(
+        resolver=resolver,
+        sessions=sessions,
+        models=models,
+        started_at=started_at,
+        activity_state=activity.__getitem__,
+    )
 
     result = _dispatch(registry, tmp_path)
 
@@ -335,7 +344,8 @@ def test_status_tool_reports_the_current_session_like_the_status_command(tmp_pat
     assert f"Wire profile: {STATUS_PLACEHOLDER}" in command_result.feedback.text.splitlines()
     assert not any(line.startswith(wire_lines) for line in data["text"].splitlines())
     assert "Agent: Coder (openai/gpt-5.2)" in data["text"]
-    assert "Activity: idle" in data["text"]
+    assert "Activity: waiting" in data["text"]
+    assert "Active Run: none" in data["text"]
     assert "Session cache: read 800 / 1234 (64.8% hit), write 100" in data["text"]
     assert "Context usage: 1276 / 128000" in data["text"]
 
@@ -720,7 +730,9 @@ def test_status_tool_accepts_recognizable_operation_shapes(
 
 
 @pytest.mark.asyncio
-async def test_status_tool_reports_running_target_session(tmp_path: Path) -> None:
+async def test_status_tool_reports_the_target_sessions_activity_and_active_run(
+    tmp_path: Path,
+) -> None:
     started = asyncio.Event()
     release = asyncio.Event()
     chat_runs = ChatRunManager()
@@ -730,16 +742,15 @@ async def test_status_tool_reports_running_target_session(tmp_path: Path) -> Non
         await release.wait()
         return "done"
 
-    run = await chat_runs.start(
-        SessionAddress(project_id=None, agent_id="reviewer", session_id="session-two"),
-        execute,
-    )
+    target = SessionAddress(project_id="vbot", agent_id="reviewer", session_id="session-two")
+    run = await chat_runs.start(target, execute)
     await started.wait()
-    registry = _registry(chat_runs=chat_runs)
+    activity = {target: SessionActivityState("working")}
+    registry = _registry(chat_runs=chat_runs, activity_state=activity.__getitem__)
+    context = _context(tmp_path, project_id="vbot")
+    arguments = {"agent_id": "reviewer", "session_id": "session-two"}
 
-    result = await dispatch_as_executor(
-        registry, _context(tmp_path), {"agent_id": "reviewer", "session_id": "session-two"}
-    )
+    result = await dispatch_as_executor(registry, context, arguments)
     expected_updated_at = run.updated_at
     release.set()
     await run.wait()
@@ -747,8 +758,15 @@ async def test_status_tool_reports_running_target_session(tmp_path: Path) -> Non
     assert result["ok"] is True
     data = cast(dict[str, Any], result["data"])
     text = cast(str, data["text"])
-    assert "Activity: running" in text
+    assert "Activity: working" in text
+    assert f"Active Run: {run.id}" in text
     assert f"Run created at: {run.created_at}" in text
     assert f"Run updated at: {expected_updated_at}" in text
     assert data["agent_id"] == "reviewer"
     assert data["session_id"] == "session-two"
+
+    activity[target] = SessionActivityState("waiting")
+    waiting = await dispatch_as_executor(registry, context, arguments)
+    assert waiting["ok"] is True
+    assert "Activity: waiting" in waiting["data"]["text"]
+    assert "Active Run: none" in waiting["data"]["text"]

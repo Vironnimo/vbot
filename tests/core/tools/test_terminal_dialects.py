@@ -505,6 +505,8 @@ async def test_input_accepts_key_spellings_and_explains_unknown_keys(
         ({"text": "print(1)", "submit": True, "key": "enter"}, ["print(1)", "\r"]),
         ({"data": "print(1)", "enter": True}, ["print(1)\r"]),
         ({"text": "print(1)", "enter": False}, ["print(1)"]),
+        ({"text": "print(1)", "pressEnter": "false"}, ["print(1)"]),
+        ({"text": "print(1)", "enter": "true", "submit": 1}, ["print(1)", "\r"]),
         # The line break that ends text is the Enter that submits it, with or
         # without key "enter"; every other line break is an Enter too.
         ({"text": "print(1)\n"}, ["print(1)", "\r"]),
@@ -527,7 +529,7 @@ async def test_enter_flags_and_ending_line_breaks_press_enter_after_the_input(
     assert result["ok"] is True
     assert manager[1].adapters[0].writes == writes
     # Only text typed without Enter carries the not-submitted note.
-    assert ("note" in result["data"]) is (fields.get("enter") is False)
+    assert ("note" in result["data"]) is (writes == ["print(1)"])
 
 
 @pytest.mark.asyncio
@@ -544,6 +546,17 @@ async def test_enter_flag_and_another_key_conflict(
         {"action": "input", "terminal_id": terminal_id, "text": "x", "enter": "y"}
     )
     assert "enter must be true or false" in _error(unclear)["message"]
+    for fields in (
+        {"text": "42", "enter": True, "submit": False},
+        {"action": "submit", "text": "42", "enter": "false"},
+        {"text": "42", "key": "Return", "enter": "false"},
+        {"text": "42", "key": [], "enter": True},
+        {"data": {"answer": 42}, "enter": True},
+        {"data": [], "enter": True},
+        {"text": [], "enter": True},
+    ):
+        refused = await terminal({"action": "input", "terminal_id": terminal_id, **fields})
+        assert _error(refused)["code"] == "invalid_arguments"
     assert manager[1].adapters[0].writes == []
 
 
@@ -949,6 +962,18 @@ async def test_omitted_action_reads_or_waits_only_when_unambiguous(
     for fields in ({"command": "other"}, {"args": ["--flag"]}, {"action": "unknown"}):
         refused = await terminal({"terminal_id": terminal_id, **fields})
         assert _error(refused)["code"] == "invalid_arguments"
+    invalid_actions: tuple[object, ...] = (None, [])
+    for invalid in invalid_actions:
+        assert (
+            _error(await terminal({"action": invalid, "command": "fake-tui"}))["code"]
+            == "invalid_arguments"
+        )
+        assert (
+            _error(await terminal({"action": invalid, "terminal_id": terminal_id, "text": "42"}))[
+                "code"
+            ]
+            == "invalid_arguments"
+        )
     assert len(manager[1].calls) == 1
     assert manager[1].adapters[0].writes == []
 

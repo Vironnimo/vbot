@@ -15,8 +15,8 @@ import pytest
 
 from core.access.devices import Device
 from core.secrets._agent_secret_model import SecretRecordError
-from core.secrets.agent_secrets import AgentSecrets, Lifetime
-from core.secrets.requests import SecretRequests
+from core.secrets.agent_secrets import AgentSecrets, Lifetime, SecretKind
+from core.secrets.requests import SecretRequestRefusedError, SecretRequests
 from core.secrets.sources import SourceStatus, UnlockField
 from core.sessions import SessionAddress
 from server.access import Principal, bound_principal
@@ -225,7 +225,7 @@ async def test_request_overviews_survive_concurrent_request_changes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "overlap", ["cancel", "answer", "decline", "replacement", "invalid", "timeout"]
+    "overlap", ["cancel", "answer", "decline", "replacement", "kind", "invalid", "timeout"]
 )
 async def test_an_accepted_answer_settles_once_before_another_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overlap: str
@@ -234,9 +234,11 @@ async def test_an_accepted_answer_settles_once_before_another_request(
     requests = state.runtime.secret_requests
     secrets = state.runtime.agent_secrets
     address = SessionAddress(None, "main", "s1")
-    secret = secrets.create(
-        name="API", kind="token", values={"value": "old"}, actor="user", agents=["main"]
-    )
+    secret = None
+    if overlap != "kind":
+        secret = secrets.create(
+            name="API", kind="token", values={"value": "old"}, actor="user", agents=["main"]
+        )
     deadline = asyncio.timeout(None)
     if overlap == "timeout":
         timeout = asyncio.timeout
@@ -246,13 +248,13 @@ async def test_an_accepted_answer_settles_once_before_another_request(
             lambda delay: deadline if delay == requests._timeout else timeout(delay),
         )
 
-    async def ask() -> Any:
+    async def ask(kind: SecretKind | None = "token") -> Any:
         return await requests.request(
             agent_id="main",
             session_id="s1",
             project_id=None,
             name="API",
-            kind="token",
+            kind=kind,
             description="",
             lifetime="session",
         )
@@ -305,11 +307,11 @@ async def test_an_accepted_answer_settles_once_before_another_request(
             error = await rpc_error(state, f"agent_secrets.{overlap}", id=pending.id, **params)
             assert error["code"] == "invalid_request"
             assert not asked.done()
-        elif overlap == "replacement":
-            replacement = asyncio.create_task(ask())
+        elif overlap in {"replacement", "kind"}:
+            replacement = asyncio.create_task(ask("login" if overlap == "kind" else None))
             await asyncio.sleep(0)
             assert requests.pending_for(address, "API") is pending
-            assert not asked.done()
+            assert not asked.done() and not replacement.done()
     finally:
         release.set()
     if overlap == "cancel":
@@ -322,16 +324,23 @@ async def test_an_accepted_answer_settles_once_before_another_request(
         await rpc_result(state, "agent_secrets.answer", id=pending.id, values={"value": PASSWORD})
     outcome = await asyncio.wait_for(asked, 2)
     assert outcome.status == "stored"
-    assert outcome.secret == secrets.get(secret.id)
-    current = secrets.get(secret.id)
+    assert outcome.secret is not None
+    if secret is not None:
+        assert outcome.secret == secrets.get(secret.id)
+    current = secrets.get(outcome.secret.id)
     assert current is not None
     target = current.field_named("value")
     assert target is not None and secrets.field_value(current, target) == PASSWORD
-    if replacement is not None:
+    if overlap == "kind":
+        assert replacement is not None
+        with pytest.raises(SecretRequestRefusedError) as refused:
+            await asyncio.wait_for(replacement, 2)
+        assert refused.value.code == "invalid_arguments"
+    elif replacement is not None:
         await asyncio.sleep(0)
         next_request = requests.pending_for(address, "API")
         assert next_request is not None and next_request.id != pending.id
-        assert next_request.replaces == secret.id
+        assert next_request.replaces == current.id
         await rpc_result(state, "agent_secrets.decline", id=next_request.id)
         assert (await replacement).status == "declined"
     assert requests.list() == []

@@ -96,10 +96,11 @@ CALENDAR_EVENT_SHAPE = json_object(
     },
 )
 CALENDAR_EVENTS_SHAPE = json_document(
-    {"events", "pending_event"},
+    {"events", "pending_event", "pending_job_change"},
     {
         "events": json_list(CALENDAR_EVENT_SHAPE, key="id", retains_rejected=True),
         "pending_event": CALENDAR_EVENT_SHAPE,
+        "pending_job_change": json_object({"id", "present"}),
     },
 )
 
@@ -351,6 +352,18 @@ def _validate_events_root(diagnostics: list[JsonDiagnostic], data: Any) -> list[
             )
         )
         return None
+    if isinstance(data, dict) and "pending_job_change" in data:
+        witness = data["pending_job_change"]
+        if (
+            not isinstance(witness, dict)
+            or not isinstance(witness.get("id"), str)
+            or not witness["id"]
+            or type(witness.get("present")) is not bool
+            or not isinstance(data.get("pending_event"), dict)
+        ):
+            add_error(
+                diagnostics, "$.pending_job_change", "needs a job id, presence and pending event"
+            )
     return validate_collection_root(
         diagnostics,
         data,

@@ -44,6 +44,7 @@ _FIELD_ALIASES = SpellingAliases(
         "workdir": ("cwd", "dir", "directory", "working_directory", "working_dir"),
         "text": ("input",),
         "data": ("chars", "raw"),
+        "enter": ("submit", "press_enter", "send_enter", "append_enter"),
         "columns": ("cols", "width"),
         "rows": ("height",),
         "lines": ("limit", "max_lines"),
@@ -127,8 +128,6 @@ _ACTION_VALUES = {
         "kill",
     ),
 }
-# Flags other harnesses use to press Enter after the input.
-_ENTER_FLAGS = frozenset({"enter", "submit", "pressenter", "sendenter", "appendenter"})
 # Background-shell id fields and the stop action of other harnesses (Claude Code
 # KillShell, Codex). They name a terminal only when they hold the id of a
 # background command or Sub-Agent: the handler then refuses it with the
@@ -227,6 +226,7 @@ def _repair_contract() -> ToolContract:
         "properties": {
             **TERMINAL_TOOL_PARAMETERS["properties"],
             **TERMINAL_UNADVERTISED_PARAMETERS,
+            "enter": {"type": "boolean"},
         },
     }
     return compile_tool_contract(
@@ -255,8 +255,25 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
     if not isinstance(normalized, dict):
         return normalized
     _read_background_ids(normalized)
-    press_enter = _pop_enter_flags(normalized)
+    enter_flag = normalized.pop("enter", None)
+    if enter_flag not in (None, "") and not isinstance(enter_flag, bool):
+        raise ValueError(_not_run("enter must be true or false."))
+    press_enter = enter_flag is True
+    if enter_flag is False and normalized.get("key") == "enter":
+        raise ValueError(
+            _not_run(
+                "key asks for Enter and enter is false. Omit key to type without "
+                "submitting, or omit enter to press the key."
+            )
+        )
     if normalized.get("action") == _SUBMIT:
+        if enter_flag is False:
+            raise ValueError(
+                _not_run(
+                    "submit asks for Enter and enter is false. Use input to type without "
+                    "submitting, or omit enter to submit."
+                )
+            )
         normalized["action"] = "input"
         press_enter = True
     _drop_placeholders(normalized)
@@ -309,7 +326,11 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
 
 def terminal_key_name(value: Any) -> Any:
     """Return the named key a spelling such as "Ctrl+C", "^C", or "Return" means."""
-    if not isinstance(value, str) or value in TERMINAL_INPUT_KEY_SEQUENCES:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(_not_run('Send one named key as text, such as "enter" or "escape".'))
+    if value in TERMINAL_INPUT_KEY_SEQUENCES:
         return value
     if value in _KEY_ALIASES:
         return _KEY_ALIASES[value]
@@ -391,27 +412,14 @@ def _infer_action(arguments: dict[str, Any], press_enter: bool) -> None:
         )
 
 
-def _pop_enter_flags(arguments: dict[str, Any]) -> bool:
-    press = False
-    for key in list(arguments):
-        if re.sub(r"[\s_-]+", "", key.casefold()) not in _ENTER_FLAGS:
-            continue
-        value = arguments.pop(key)
-        if value in (None, False, 0, ""):
-            continue
-        if value is True or value == 1 or (isinstance(value, str) and value.casefold() == "true"):
-            press = True
-            continue
-        raise ValueError(_not_run(f"{key} must be true or false."))
-    return press
-
-
 def _drop_placeholders(arguments: dict[str, Any]) -> None:
     for key in list(arguments):
+        if key == "action":
+            continue
         value = arguments[key]
         if (
             value is None
-            or value == []
+            or (value == [] and key not in {"text", "data"})
             or (key in {"text", "data"} and value == "")
             or (key in _ZERO_PLACEHOLDERS and value == 0 and not isinstance(value, bool))
         ):
@@ -441,6 +449,10 @@ def _normalize_input(arguments: dict[str, Any], press_enter: bool) -> None:
         key = arguments.get("key")
         if "data" in arguments and "text" not in arguments and key is None:
             # data is exact; Enter is the carriage return the enter key sends.
+            if not isinstance(arguments["data"], str):
+                raise ValueError(
+                    _not_run("data must be a string containing the exact characters to send.")
+                )
             arguments["data"] = f"{arguments['data']}{_ENTER}"
             return
         if key not in (None, "enter"):

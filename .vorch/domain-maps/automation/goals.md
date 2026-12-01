@@ -20,10 +20,11 @@ resuming clears it. A new `blocked` status requires three automatic turns and
 a non-empty reason. The Agent judges whether the same condition persisted;
 the kernel checks the turn count only.
 
-`create_from_agent` creates an active goal with the default 30-turn limit inside
-the exact current Run with direct user input, starting no second Run and
-refusing replacement of an open goal. Repeating the same active objective
-returns without recording another row or resetting the turn allowance. Chat supplies the host-authored
+`create_from_agent` creates an active goal with a limit of 1-200 automatic turns
+(default 30) inside the exact current Run with direct user input, starting no second Run and
+refusing replacement of an open goal. Repeating the same active objective with
+an omitted or matching limit preserves its allowance and records no second row.
+An explicitly different limit leaves the open goal untouched. Chat supplies the host-authored
 `direct_user_input` execution fact for real User/Channel input and delivered
 human steering; the Run's original kind/internal flag stays unchanged. The Tool refuses Sub-Agent Sessions
 and group conversations. Both creation paths share the existing lifecycle and
@@ -39,6 +40,11 @@ live accessors reload the new divider as well as the goal bar.
 | `blocked` | The Agent needs the user. | Explicit `/goal resume`, or the next completed `user` or `channel` Run that is not internal and is not the Run that blocked it: `active` with `turns` 0 |
 | `paused` | Stopped until `/goal resume`; `pause_reason` says why. | `/goal resume` (`turns` 0) |
 | `complete` | The Agent reported it done. | `/goal resume`, a new `/goal <objective>` |
+
+A stale `update_goal` call cannot change a completed goal to paused or blocked.
+Repeating completion still succeeds without another change. A paused goal
+cannot become blocked through the Tool: a later user reply would otherwise
+restart automatic turns without an explicit resume.
 
 Pause reasons: `user` (`/goal pause`), `agent` (`update_goal` `paused`), and the
 kernel's `stop`, `run_failed`, `limit`, `restart`, `takeover`.

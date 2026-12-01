@@ -10,16 +10,16 @@ The texts were written with the design of 2026-10-21 and have not yet been check
 |---|---|
 | Description: `Manage Secrets: passwords, API keys and other values you use by reference without seeing them.` | Names the resource and the one property every use depends on: the Agent never sees a value (F3: an Agent that expects to read the value tries to print it). |
 | Description: `When a task needs such a value you do not have, request it here instead of asking the user to write it in the chat.` | Without it Agents ask for a password in their reply, and the value lands in the Session history, the Provider request and logs (F1). |
-| `action`: `request shows the user a form and waits up to 10 minutes for the answer;` | The Agent must know the call blocks and is answered by the user, so it does not poll or ask again in its reply meanwhile (F4). |
-| `action`: `requesting a name you have replaces its value.` | The way to repair a wrong or expired value; otherwise Agents invent a second name (F3). |
-| `action`: `generate stores a new random password, for registering an account or changing a password.` | Agents otherwise make up passwords in the chat or with a shell one-liner whose output reaches the history (F1). |
+| `action`: `request asks the user for a value and waits up to 10 minutes where forms are available.` | Prevents polling an attended form or promising a form on a Channel (F4). |
+| `action`: `An answered request can replace a Secret you hold directly.` | Shows how to replace an expired value and whose Secret can change (F3). |
+| `action`: `generate permanently stores a random password under a new name.` | Makes persistence and the new-name requirement visible before the Agent chooses to generate (F1, F3). |
 | `name`: `Required for request and generate, such as GITHUB or STRIPE_API_KEY.` | Shows the form names take (upper case, underscores) so the reference the Agent writes later matches (F2). |
 | `kind`: `For request: token for one key or code, login for a username and password, text for multi-line values such as an SSH key. Omit for token.` | The form the user sees follows the kind; a login asked as token loses the username (F3). |
 | `description`: `For request and generate: what the Secret is for, shown to the user, ...` | The user decides whether to answer from this text; an empty form is hard to judge. The example shows a concrete purpose rather than a restated name. |
 | `lifetime`: `For request: the lifetime you suggest; the user decides. session ends with this session, once ends after the first use (one-time codes). Omit for session.` | User decision: `/secret` and requests default to this session. `the user decides` keeps the Agent from treating its suggestion as settled; `once` names its one use case so it is not used for ordinary keys. |
 | `username`: `For generate: the account's username or email. Omit if it has none.` | A generated login without its username cannot be used for a sign-in later. |
-| `length`: `For generate.` (`default` 24) | Scope only; the number and its default are in the schema. |
-| `symbols`: `For generate: the symbols the password can contain; "" for letters and digits only. Omit to allow common ASCII symbols.` | Many sign-up forms restrict symbols; the Agent needs the value that turns them off and a reason to leave the field out otherwise (F2, F3). |
+| `length`: `Password length for generate. Omit for 24 characters.` (range 8-128) | Names the unit and supported range before an Agent selects a password length (F2). |
+| `symbols`: `For generate, pass permitted printable ASCII symbols without spaces. Use "" for letters and digits only. Omit to allow common ASCII symbols.` | Sign-up forms can restrict punctuation; the requested alphabet has to survive generation (F2, F3). |
 | Summary: `Use passwords and API keys without seeing them.` | Lets an Agent that loads Tools on demand pick `secrets` when a task needs a credential. |
 
 ## `## Secrets` block and the Secret line
@@ -42,7 +42,7 @@ The texts were written with the design of 2026-10-21 and have not yet been check
 | Historical Secret catalog result or reminder: `[redacted]` | A revoked grant or a same-named replacement must keep the prior Secret's name, fields, account and source out of a later Model request. Old formatted rows lack record IDs. A current `secrets` list can supply the recipient's available records. |
 | `The call's output was withheld because vBot could not securely store an API key it contains.` (`secret_capture_failed`, `core/chat/_tool_registry.py`) | Explains why an executed Tool's content is unavailable instead of leaking the value or presenting an unusable Secret reference (F4). |
 | `The call may have taken effect; check its outcome before repeating it.` | Secret capture happens after execution, so retrying a mutation can duplicate an effect (F3, F5). |
-| list: `You have no Secrets. Use action request to ask the user for one.` | The empty result names the next call (F4). |
+| list: `You have no Secrets. Use action request to ask the user for one.` / `If you need one, name it and its purpose in your report.` | The empty result points to a form or Channel command where one is available. An unattended Run can report what it needs without a request that would fail (F4). |
 | list, request and generate results end with `Write a reference where the value belongs; vBot puts the value there, and output shows it to you as the reference.` | Results reach Agents whose System Prompt has no block (Session Secrets, Sub-Agents), so the use rule travels with the Secret. |
 | Source line: `It comes from <source>, which is <state>: ask the user to unlock it in Settings -> Secrets.` | A locked password manager fails at use time; the Agent learns the remedy before it tries. |
 | request stored: `The user stored <NAME>:` / `The user replaced the value of <NAME>:` + line | The outcome and the reference to use, without the value. |
@@ -56,8 +56,13 @@ The texts were written with the design of 2026-10-21 and have not yet been check
 | Invalid action, name, kind, lifetime and length refusals (`Nothing was ... Use one of: ...`) | Three-part errors per the vbot-agent-tools Skill (F5). |
 | `Nothing was changed. Session Secret cleanup is pending. Ask the user to resolve the pending cleanup in Archive before retrying.` | A reserved Session address cannot accept new grants until the archived bindings are removed. This sends the Agent to the owner who can resolve the pending cleanup. |
 | `Nothing was changed. The target Session is no longer available. Choose an active Session.` | A Session grant requires live generation evidence. A disappeared or changed target must be resolved before trying the same mutation again. |
-| Unknown field note: `<fields> had no effect.` + `Secrets get their values only from the user (request) or from generate.` for `value`, `password`, `secret_value` or `token` | An Agent that tries to store a value it knows learns the only two paths; the value itself is never echoed. |
-| `secrets_failed`: `The <action> call failed inside vBot, and nothing was stored. Try it once more; if it fails again, tell the user.` | An unexpected exception still produces a usable error. |
+| `Secret values come from the user through request or from generate. Send the Secret name without its value.` | Blocks a form or permanent creation that would silently discard supplied password material. The refusal does not quote it. |
+| `Use one argument object ... Aliases for the same field must agree.` / `Send action and its fields in one object.` | Refuses conflicting targets and contents or malformed wrappers without copying credential-bearing arguments into the error. |
+| `Set action to ...` / `Send ... as text.` / `Set ... to one of ...` / `Give the Secret a name that starts with a letter ...` | Names the repair without exposing the value of a malformed field. |
+| `Request accepts lifetime as ...` / `Generated passwords are permanent. Use request ...` | An explicit scope or expiry cannot be dropped in a call that creates a durable credential. |
+| `Generate stores a login. Use request for a token or text.` / `already holds a ... Secret. Request a new name ...` | A generated password or replacement form of another kind would give the user different fields from those requested. |
+| `Set length to a whole number ...` / `Send symbols as printable ASCII characters ...` | Keeps a malformed length or alphabet from producing an unusable password. |
+| `secrets_failed`: `Could not list the Secrets ...` / `Could not confirm whether the password was stored ...` / `Could not confirm the outcome of the Secret request ...` | Reading can be retried. After a mutation, checking the name or the user's form avoids issuing another password or replacement request on an uncertain outcome. |
 
 ## Substitution refusals (`secret_unavailable`)
 

@@ -33,11 +33,13 @@ from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress, WorkingProjectC
 from core.settings import ALLOWED_THINKING_EFFORTS
 from core.tools._cron_arguments import (
     CURRENT_SESSION,
+    DEDICATED_SESSION,
     DELIVER_PLATFORM_FIELD,
     ENABLED_FIELD,
     EVENT_REPEAT_REFUSAL,
     EVENT_TIME_STAND_IN,
     HERE,
+    JOB_STATUSES,
     NEW_SESSION,
     NO_WATCH,
     OMIT,
@@ -53,6 +55,7 @@ from core.tools._cron_arguments import (
     ambiguous_event_time,
     event_time_readings,
     normalize_cron_arguments,
+    pinned_session_choice,
     refusal,
     render_call,
 )
@@ -152,6 +155,11 @@ CRON_TOOL_PARAMETERS: JsonObject = {
                 "and disable. With list, shows that job only."
             ),
         },
+        "status": {
+            "type": "string",
+            "enum": list(JOB_STATUSES),
+            "description": "With list, show only jobs in this state. Omit to see all states.",
+        },
         "target": {
             "type": "string",
             "minLength": 1,
@@ -201,9 +209,9 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Session each run continues: current for this conversation, or a Session id. "
-                "Omit on create for a new Session per run without this conversation. "
-                "On update, new restores that behavior."
+                "Use current for this conversation, dedicated for one separate Session the job "
+                "reuses, or a Session id (id:current pins a Session named current). "
+                "new starts a fresh Session per run (default on create)."
             ),
         },
         "deliver": {
@@ -370,7 +378,12 @@ def register_cron_tool(
         open_input_schema=True,
         argument_normalizer=_normalize_cron_arguments,
         unadvertised_parameters=UNADVERTISED_PARAMETERS,
-        announce_changes=("description", "parameters.repeat"),
+        announce_changes=(
+            "description",
+            "parameters.repeat",
+            "parameters.session",
+            "parameters.status",
+        ),
         result_schema={"type": "object"},
         display=ToolDisplay(
             parts_builder=_cron_display_parts,
@@ -550,6 +563,7 @@ async def _handle_create(
         event_offset_minutes=parsed.event_offset_minutes,
         remaining_runs=repeat or None,
         session_id=session_id,
+        session_rule="same" if arguments.get("session") == DEDICATED_SESSION else None,
         status="paused" if paused else "active",
         project_id=project_id,
         delivery=delivery.stored(),
@@ -588,10 +602,10 @@ def _handle_list(cron_service: CronService, arguments: JsonObject) -> JsonObject
         jobs = [job]
     else:
         jobs = cron_service.list_jobs(event_id=arguments.get("event_id"))
+    if "status" in arguments:
+        jobs = [job for job in jobs if job.status == arguments["status"]]
     zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
-    if ENABLED_FIELD in arguments:
-        data["note"] = "The status filter was not applied. Use each listed job's status."
     if jobs:
         data["content"] = "\n\n".join(
             _job_block(cron_service, job, zone, full_prompt="id" in arguments) for job in jobs
@@ -665,6 +679,8 @@ async def _handle_update(
         )
         if "session" in arguments:
             updates["session_id"] = _session_id(context, arguments, agent_id, project_id)
+            if arguments["session"] == DEDICATED_SESSION:
+                updates["session_rule"] = "same"
         if "deliver" in arguments:
             delivery, _note = _delivery(context, arguments, agent_id, project_id)
             updates["delivery"] = delivery.stored()
@@ -858,12 +874,12 @@ def _target_agent(context: ToolContext, target: str) -> tuple[str, str | None]:
 def _session_id(
     context: ToolContext, arguments: JsonObject, agent_id: str, project_id: str | None
 ) -> str | None:
-    """The Session a call pins the job to; None starts each run in a new Session."""
+    """The Session a call pins the job to; new and dedicated have no pinned id."""
     session: str = arguments["session"]
-    if session == NEW_SESSION:
+    if session in (NEW_SESSION, DEDICATED_SESSION):
         return None
     if session != CURRENT_SESSION:
-        return session
+        return session.removeprefix("id:")
     if (agent_id, project_id) != (context.agent_id, context.project_id):
         raise CronCallRefusedError(
             refusal(
@@ -1281,9 +1297,9 @@ def _job_fields(cron_service: CronService, job: CronJob, zone: tzinfo) -> JsonOb
         data["next_run"] = "none; no occurrence of the event lies ahead"
     data["target"] = format_agent_address(job.agent_id, job.project_id)
     if job.session_rule == "same":
-        data["session"] = "same"
+        data["session"] = DEDICATED_SESSION
     if job.session_id:
-        data["session"] = job.session_id
+        data["session"] = pinned_session_choice(job.session_id)
     data.update(execution_fields(job))
     data["deliver"] = _delivery_text(job.delivery)
     data["notification_policy"] = job.notification_policy
@@ -1388,7 +1404,7 @@ def _cron_display_parts(raw_arguments: JsonObject) -> tuple[ToolDisplayPart, ...
     if not isinstance(action, str) or action not in CRON_ACTIONS:
         return ()
     parts = [ToolDisplayPart(action, truncate="never", tooltip="none")]
-    for field_name in ("name", "id", "target", "schedule", "event_id"):
+    for field_name in ("name", "id", "target", "schedule", "event_id", "status"):
         value = arguments.get(field_name)
         if isinstance(value, str) and value.strip():
             kind = "identifier" if field_name in {"id", "target", "event_id"} else "text"

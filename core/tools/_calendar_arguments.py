@@ -279,8 +279,7 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     original_start = _take_original_start(value, problems)
     if zone_name is not None:
         value["timezone"] = zone_name
-    # Translate personal reminders on create; explicit job instructions retain
-    # the event-job recovery path and occurrence-specific scope on update.
+    # Personal notifications take offsets; an explicit job instruction uses the Cron recovery.
     action_word = spelling(str(value.get("action") or ""))
     if (
         action_word in {"createreminder", "addreminder", "remind", "setreminder"}
@@ -297,7 +296,7 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         value["kind"] = "reminder"
     if value.get("kind") == "calendar#event":
         value.pop("kind")
-    if _action_word(value.get("action", "create")) == "create" and not any(
+    if _action_word(value.get("action", "create")) in {"create", "update"} and not any(
         spelling(key) in _PROMPT_KEYS for key in value
     ):
         _read_reminder_minutes(value, contract)
@@ -575,7 +574,7 @@ def _read_reminder_minutes(value: dict[str, Any], contract: ToolContract) -> Non
                 "Send the intended offsets together in one reminder_minutes list."
             )
         selected = list(dict.fromkeys(offsets))
-    if selected:
+    if selected is not None:
         value["reminder_minutes"] = selected
 
 

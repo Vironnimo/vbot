@@ -791,6 +791,7 @@
                 {playback}
                 cancelled={item.status === 'cancelled'}
                 autoplay={!viewState.readOnly &&
+                  speechArtifact?.autoplay !== false &&
                   item.source === 'live' &&
                   item.status !== 'cancelled' &&
                   viewState.claimAutoplay(

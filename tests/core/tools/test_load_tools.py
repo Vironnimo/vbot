@@ -184,12 +184,20 @@ async def test_already_available_tools_succeed_with_nothing_to_load() -> None:
     [
         pytest.param({"names": "web_search, web_fetch"}, id="comma-separated-text"),
         pytest.param({"names": '["web_search", "web_fetch"]'}, id="json-array-text"),
+        pytest.param(
+            {"names": '[{"name":"web_search","name":"web_search"}, "web_fetch"]'},
+            id="json-array-equal-keys",
+        ),
         pytest.param({"query": "select:web_search,web_fetch"}, id="claude-code-select"),
         pytest.param({"tools": ["web_search", "web_fetch"]}, id="tools-alias"),
         pytest.param({"name": "web_search\nweb_fetch"}, id="name-alias-lines"),
         pytest.param({"tool_names": ["`web_search`", "'web_fetch'"]}, id="quoted-names"),
         pytest.param({"names": ["functions.web_search", "Web-Fetch"]}, id="called-name-rules"),
         pytest.param({"names": [{"name": "web_search"}, {"tool": "web_fetch"}]}, id="objects"),
+        pytest.param(
+            {"names": [{"name": "web_search", "tool": "web_search"}, "web_fetch"]},
+            id="equal-selector-aliases",
+        ),
         pytest.param(["web_search", "web_fetch"], id="bare-list"),
         pytest.param("web_search web_fetch", id="bare-text"),
     ],
@@ -198,6 +206,23 @@ async def test_tolerated_call_forms_load_the_named_tools(arguments: Any) -> None
     result = await _load(arguments)
 
     assert _text(result).startswith("- web_search: loaded\n- web_fetch: loaded\n\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"name": "web_search", "tool": "web_fetch"},
+        {"name": "web_search", "filter": {"scope": "test"}},
+        {"filter": "web_search"},
+        '[{"name":"web_search","name":"web_fetch"}]',
+    ],
+)
+async def test_ambiguous_or_unrecognized_selector_refuses_the_whole_load(selector: Any) -> None:
+    result = await _load({"names": ["web_fetch", selector]})
+
+    assert not result["ok"]
+    assert result["error"]["code"] == "invalid_arguments"
 
 
 @pytest.mark.asyncio

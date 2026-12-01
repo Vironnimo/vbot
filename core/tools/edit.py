@@ -65,8 +65,8 @@ _REPLACE_TOOLS = frozenset({EDIT_TOOL_NAME, WRITE_TOOL_NAME})
 EditDialect = Literal["patch", "replace"]
 
 EDIT_TOOL_DESCRIPTION = (
-    "Replace text in a file. Calls that change different files never need each other "
-    "finished first; send them in the same response."
+    "Replace text in a file. Send changes to different files in the same response "
+    "when none needs another call's result."
 )
 
 WRITE_TOOL_DESCRIPTION = (
@@ -462,7 +462,8 @@ def _execute_multi_edit(
             effect = "nothing to change"
         else:
             effect = "applied"
-        target = f" ({entry['path']})" if "path" in entry else ""
+        path = entry.get("path", edit.get("path"))
+        target = f" ({path})" if path is not None else ""
         statuses.append(f"Edit {number} of {total}{target}: {effect}.")
         entries.append(entry)
     applied = total - len(failed) - len(unchanged)

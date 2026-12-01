@@ -573,7 +573,7 @@
    }
   },
   {
-   "name": "cron: Hermes delivery to origin is refused before any job exists",
+   "name": "cron: Hermes origin delivery reaches the app outside a Channel chat",
    "steps": [
     {
      "tool": "cron",
@@ -588,14 +588,16 @@
     {
      "tool": "cron",
      "arguments": {
-      "action": "list"
+      "action": "list",
+      "id": "$1.id"
      }
     }
    ],
    "expect": {
     "ok": true,
-    "absent": [
-     "name: Origin delivery"
+    "contains": [
+     "name: Origin delivery",
+     "deliver: app"
     ]
    }
   },
@@ -718,7 +720,9 @@
     "ok": false,
     "error_code": "invalid_arguments",
     "contains": [
-     "skills"
+     "skills",
+     "$skill-name",
+     "prompt"
     ]
    }
   },
@@ -905,7 +909,7 @@
    }
   },
   {
-   "name": "cron: real session_id is refused",
+   "name": "cron: missing Session id explains which Session can be pinned",
    "tool": "cron",
    "arguments": {
     "action": "create",
@@ -917,8 +921,8 @@
     "ok": false,
     "error_code": "invalid_arguments",
     "contains": [
-     "Session",
-     "\"schedule\":\"every 2h\""
+     "Session does not exist",
+     "Session id owned by the job's target"
     ]
    }
   },

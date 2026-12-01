@@ -175,12 +175,10 @@ def analysis_refusal_message(reason: str | None, *, filtered: bool = False) -> s
 
 
 def outcome_unknown_message(*, task: str, product: str) -> str:
-    """Say that a billed request ended without a readable answer and what that means."""
+    """Leave a possible second generation up to the user."""
     return (
-        f"Nothing was saved. The request to the {task} provider ended without a usable "
-        f"answer, so it is unknown whether the provider created the {product}. Repeating the "
-        f"call can create a second {product} at new cost. If you still need it, repeat the "
-        "call once; if that fails too, tell the user."
+        f"Nothing was saved. The {task} provider may already have created the {product}. "
+        "Ask the user whether to generate it again at possible additional cost."
     )
 
 
@@ -203,8 +201,8 @@ def output_failure_message(error: OutputDirectoryError | OutputWriteError, *, pr
     folder = model_path(error.directory)
     return (
         f"The provider generated the {product}, but saving to {folder} failed: "
-        f"{error.reason}. {saved} Repeating the call generates the {product} again at new "
-        "cost. Tell the user before you repeat it."
+        f"{error.reason}. {saved} Ask the user whether to generate the {product} "
+        "again at additional cost."
     )
 
 
@@ -213,6 +211,5 @@ def unfinished_job_message(*, task: str, product: str, job_id: str, reason: str)
     return (
         f"Nothing was saved. The {task} provider accepted the request as job {job_id}, but "
         f"{_shortened(' '.join(reason.split()))}. If the job finishes, the provider bills it. "
-        f"Repeating the call starts and bills a second {product} job. Tell the user, including "
-        "the job id, instead of repeating the call."
+        f"Give the user the job ID. Ask before starting a second {product} job at additional cost."
     )

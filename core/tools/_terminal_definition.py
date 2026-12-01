@@ -165,10 +165,9 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
         "pattern": {
             "type": "string",
             "description": (
-                "For wait: a case-insensitive regular expression (Python syntax), matched line "
-                "by line; the wait ends when the output matches it, such as a prompt. Output "
-                "printed before the call counts, except output before your last input and the "
-                "echo of that input. Omit to wait for the exit, or for the program to go idle."
+                "For wait: a case-insensitive Python regular expression for output such as a "
+                "prompt. ^ and $ match line boundaries. Earlier output counts, except output "
+                "before your last input and its echo. Omit to wait for exit or a new idle screen."
             ),
         },
         "timeout": {
@@ -177,8 +176,7 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "default": TERMINAL_WAIT_DEFAULT_SECONDS,
             "description": (
                 f"For wait: the longest wait in seconds, at most {TERMINAL_WAIT_MAX_SECONDS}; "
-                f"0 for {TERMINAL_WAIT_MAX_SECONDS}. The program keeps running when the wait "
-                "ends."
+                f"0 for {TERMINAL_WAIT_MAX_SECONDS}. A timeout leaves the program running."
             ),
         },
     },

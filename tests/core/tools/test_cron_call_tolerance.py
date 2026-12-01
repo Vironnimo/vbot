@@ -179,7 +179,7 @@ def test_finished_or_conflicting_states_are_refused(tool: CronTool) -> None:
     assert completed.endswith(
         'Send: {"action":"create","prompt":"' + JOB_PROMPT + '","schedule":"every 2h"}'
     )
-    assert "both enabled and paused" in both
+    assert "conflicting job statuses" in both
 
 
 def test_status_on_update_pauses_and_resumes(tool: CronTool) -> None:
@@ -221,10 +221,8 @@ def test_a_session_that_names_no_session_is_refused(tool: CronTool, session: Any
         {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h", "session": session}
     )
 
-    assert '"session" takes current for this conversation or a Session id' in message
-    assert message.endswith(
-        f'Send: {{"action":"create","prompt":"{JOB_PROMPT}","schedule":"every 2h"}}'
-    )
+    assert '"session" takes current, dedicated, new or a Session id' in message
+    assert '"action":"create"' not in message
 
 
 @pytest.mark.parametrize(
@@ -423,16 +421,31 @@ def test_refusal_names_other_fields_the_corrected_call_drops(tool: CronTool) -> 
             "prompt": JOB_PROMPT,
             "schedule": "every 2h",
             "deliver": "telegram:-100123",
-            "skills": ["ops"],
+            "region": "Europe",
             "max_delay": "1h",
         },
     )
 
-    assert '"skills" is not a parameter.' in message
+    assert '"region" is not a parameter.' in message
     assert '"max_delay" has no effect.' in message
 
 
 # -- Claude Code, Hermes, OpenClaw, scheduled-task Tools --------------------------------------
+
+
+def test_hermes_skill_selection_never_schedules_or_edits_without_the_requested_skills(
+    tool: CronTool,
+) -> None:
+    create = {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h"}
+    refused = tool.refused({**create, "skills": ["ops"], "max_delay": "1h"})
+    assert "$skill-name" in refused and "prompt" in refused
+    assert '"max_delay" has no effect.' in refused
+    assert tool.jobs() == []
+    job_id = tool.add_job(skills=[])
+    tool.refused({"update": {"id": job_id, "name": "Changed", "skill": "ops"}})
+    requested = "Use $ops to check the service."
+    tool.succeeded({"action": "update", "id": job_id, "prompt": requested})
+    assert tool.only_job().prompt == requested
 
 
 def test_claude_code_cron_create_shapes(tool: CronTool) -> None:
@@ -794,20 +807,54 @@ def test_list_reports_pagination_fields_without_effect(tool: CronTool, field: st
     assert field in result["data"]["note"]
 
 
-def test_list_discloses_inactive_status_filters_without_widening_the_scope(tool: CronTool) -> None:
+def test_list_filters_by_status_and_legacy_flags_without_widening_the_scope(tool: CronTool) -> None:
     active = tool.add_job(name="First")
     paused = tool.add_job(name="Second")
     tool.succeeded({"action": "disable", "id": paused})
-    for selector in ({"status": "paused"}, {"includeDisabled": False}):
+    for selector, expected in (
+        ({"status": "paused"}, paused),
+        ({"jobStatus": "Disabled", "isPaused": True}, paused),
+        ({"enabled": False}, paused),
+        ({"includeDisabled": False}, active),
+        ({"state": "scheduled", "includeDisabled": True}, active),
+    ):
         result, _ = tool.call({"action": "list", **selector})
-        assert result["data"]["jobs"] == 2
-        assert "status" in result["data"]["note"]
+        assert result["data"]["jobs"] == 1 and expected in result["data"]["content"]
         selected, _ = tool.call({"action": "list", "id": active, **selector})
-        assert selected["data"]["jobs"] == 1 and paused not in selected["data"]["content"]
-        assert "status" in selected["data"]["note"]
+        assert selected["data"]["jobs"] == (expected == active)
+        assert paused not in selected["data"].get("content", "")
     for fields in ({}, {"includeDisabled": True}):
         result, _ = tool.call({"action": "list", **fields})
         assert result["data"]["jobs"] == 2 and "note" not in result["data"]
+    display = tool.registry.display_for_call(CRON_TOOL_NAME, {"action": "list", "enabled": False})
+    assert [part["value"] for part in display["primary"]] == ["list", "paused"]
+
+    for state in ("completed", "failed", "missed"):
+        tool.service._jobs[paused].status = state
+        result, _ = tool.call({"status": state.upper()})
+        assert result["data"]["jobs"] == 1 and paused in result["data"]["content"]
+    assert "active, paused, completed, failed, missed" in tool.refused(
+        {"action": "list", "status": "broken"}
+    )
+    assert "includeDisabled" in tool.refused(
+        {"action": "list", "status": "paused", "includeDisabled": False}
+    )
+    assert "true or false" in tool.refused({"action": "list", "includeDisabled": "sometimes"})
+    ambiguous = tool.refused({"id": active, "status": "paused"})
+    assert '"action":"list"' in ambiguous and '"action":"update"' in ambiguous
+    for guard in ({"status": "paused"}, {"disabled": True}, {"enabled": False}):
+        guarded_delete = tool.refused({"action": "delete", "id": active, **guard})
+        assert f'{{"action":"list","id":"{active}","status":"paused"}}' in guarded_delete
+    for mutation in (
+        {"action": "delete", "id": active},
+        {"action": "disable", "id": active},
+        {"action": "enable", "id": paused},
+        {"action": "update", "id": active, "name": "Renamed"},
+        {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h"},
+    ):
+        assert "includeDisabled filters list" in tool.refused(
+            {**mutation, "includeDisabled": False}
+        )
 
 
 @pytest.mark.parametrize(
