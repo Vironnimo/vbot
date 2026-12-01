@@ -4,9 +4,21 @@ from __future__ import annotations
 
 import json
 from html.parser import HTMLParser
-from typing import override
+from typing import NamedTuple, override
 
 from core.tools.contracts import ToolContractError
+
+# The custom properties the frame host and theme set on the document root
+# (`resources/widgets/theme.css`, `ChatWidget.svelte::frameTheme`). A vbot-range
+# publishes its value as `--<name>` there, so these names would replace them.
+_THEME_NAMES = frozenset(
+    {"accent", "amber", "bg", "blue", "border", "font-ui", "green", "muted", "red", "text"}
+    | {"r-lg", "r-md", "surface", "surface-2"}
+)
+_THEME_PREFIXES = ("fs-", "series-")
+# Elements that hold a whole design. Several of them with data-variant outside a
+# comparison look like alternatives the host will not turn into tabs.
+_DESIGN_CONTAINERS = frozenset({"article", "div", "section"})
 
 
 def _invalid(line: int, detail: str) -> ToolContractError:
@@ -24,6 +36,7 @@ class _WidgetParser(HTMLParser):
         self.content: list[str] = []
         self.template_depth = 0
         self.groups: list[str] = []
+        self.loose_designs = 0
 
     @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -42,8 +55,21 @@ class _WidgetParser(HTMLParser):
             self.comparisons.append(self.active_comparison)
         if tag in {"vbot-compare", "vbot-tabs"}:
             self.groups.append(tag)
-        if tag == "section" and "data-variant" in values and not self.groups:
-            self.ungrouped.append((self.getpos(), (values["data-variant"] or "").strip()))
+        if "data-variant" in values and "vbot-compare" not in self.groups:
+            # Outside a comparison the attribute is ordinary markup, such as a
+            # button style; only sibling sections can form a comparison.
+            if tag in _DESIGN_CONTAINERS:
+                self.loose_designs += 1
+            if tag == "section" and not self.groups:
+                self.ungrouped.append((self.getpos(), (values["data-variant"] or "").strip()))
+        if tag == "vbot-range":
+            name = (values.get("name") or "").strip()
+            if name in _THEME_NAMES or name.startswith(_THEME_PREFIXES):
+                raise _invalid(
+                    line,
+                    f'vbot-range name "{name}" would replace the theme value --{name}; '
+                    "choose another name.",
+                )
         if (
             self.active_comparison is not None
             and tag not in {"vbot-compare", "vbot-tabs"}
@@ -51,8 +77,7 @@ class _WidgetParser(HTMLParser):
             and "data-variant" in values
         ):
             label = (values["data-variant"] or "").strip()
-            if not label or label in self.active_comparison:
-                raise _invalid(line, "Give each data-variant a distinct, nonempty name.")
+            _check_label(line, label, self.active_comparison)
             self.active_comparison.append(label)
         if tag == "script" and "data-vega-lite" in values:
             if (values.get("type") or "").lower() != "application/json":
@@ -95,11 +120,27 @@ class _WidgetParser(HTMLParser):
         self.block = None
 
 
+def _check_label(line: int, label: str, earlier: list[str]) -> None:
+    if not label:
+        raise _invalid(line, "A data-variant is empty; give each design a short name.")
+    if label in earlier:
+        raise _invalid(line, f'Two designs are named "{label}"; give each a distinct name.')
+
+
 def _non_json_number(value: str) -> None:
     raise ValueError(f"{value} is not a JSON number")
 
 
-def inspect_widget(code: str) -> list[list[str]]:
+class WidgetMarkup(NamedTuple):
+    """What the host will build from authored markup."""
+
+    comparisons: list[list[str]]
+    """The labels of each comparison with two or more designs, in document order."""
+    loose_variants: bool
+    """Whether several containers carry data-variant outside every comparison."""
+
+
+def inspect_widget(code: str) -> WidgetMarkup:
     parser = _WidgetParser()
     try:
         parser.feed(code)
@@ -124,10 +165,10 @@ def inspect_widget(code: str) -> list[list[str]]:
             if (section.sourceline, section.sourcepos) in names
         ]
         if len(sections) == len(names) and len({id(section.parent) for section in sections}) == 1:
-            labels = list(names.values())
-            if not all(labels) or len(set(labels)) != len(labels):
-                raise _invalid(
-                    parser.ungrouped[0][0][0], "Give each data-variant a distinct, nonempty name."
-                )
+            labels: list[str] = []
+            for (line, _column), label in parser.ungrouped:
+                _check_label(line, label, labels)
+                labels.append(label)
             parser.comparisons.append(labels)
-    return [labels for labels in parser.comparisons if len(labels) > 1]
+    comparisons = [labels for labels in parser.comparisons if len(labels) > 1]
+    return WidgetMarkup(comparisons, parser.loose_designs > 1)

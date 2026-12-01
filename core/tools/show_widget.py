@@ -191,7 +191,7 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
                 )
             else:
                 code = arguments[WIDGET_PAYLOAD_CODE]
-            comparisons = await run_tool_worker(inspect_widget, code)
+            markup = await run_tool_worker(inspect_widget, code)
             if "path" in arguments:
                 await context.revalidate_permissions(force_refresh=True)
                 if local_path is not None and context.permissions.restricted:
@@ -207,9 +207,13 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
         )
         context.show_display_widget(widget_id, title)
         content = _shown_text(title, context)
-        for names in comparisons:
+        for names in markup.comparisons:
             mapping = {_letter(i): name for i, name in enumerate(names)}
             content += "\nVariants: " + json.dumps(mapping, ensure_ascii=False)
+        if markup.loose_variants and not markup.comparisons:
+            content += (
+                "\nNo A/B/C tabs were added: data-variant outside <vbot-compare> is plain markup."
+            )
         return tool_success({"content": content})
 
     registry.register(
@@ -234,7 +238,9 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
 def _shown_text(title: str, context: ToolContext) -> str:
     text = (
         f'Showed the widget "{title}" in the chat. When the user changes it and sends a '
-        "message, its values arrive with that message."
+        "message, its values arrive with that message. You cannot see the widget; if it fails "
+        "to render, the user sees the error, and it arrives with their next message as "
+        '"widget_error".'
     )
     surface = context.reply_surface
     if surface is None or surface.kind == "webui":

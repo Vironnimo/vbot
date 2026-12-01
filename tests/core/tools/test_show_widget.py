@@ -161,17 +161,52 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
     source.write_text("revised", encoding="utf-8")
     assert result["ok"], result
     assert '{"A": "Timeline", "B": "Cards"}' in result["data"]["content"]
+    assert "No A/B/C tabs" not in result["data"]["content"]
     assert payloads.stored[0][1]["widget_code"] == code
 
 
 @pytest.mark.asyncio
-async def test_bad_chart_reports_the_source_line_without_publishing(tmp_path: Path) -> None:
-    code = '<script type="application/json" data-vega-lite>\n{"mark": }\n</script>'
+async def test_designs_outside_a_comparison_are_reported_as_plain_markup(tmp_path: Path) -> None:
+    # Sections in different parents form no comparison; the Agent learns that
+    # the user sees no A/B/C tabs.
+    code = '<div><section data-variant="Timeline"></section></div><section data-variant="Cards">'
+    context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=_Payloads())
+    result = await dispatch_as_executor(
+        _registry(), context, {"title": "Agenda", "widget_code": code}
+    )
+    assert result["ok"], result
+    assert "Variants" not in result["data"]["content"]
+    assert "No A/B/C tabs were added" in result["data"]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "named"),
+    [
+        (
+            '<script type="application/json" data-vega-lite>\n{"mark": }\n</script>',
+            "line 2: Invalid chart JSON",
+        ),
+        (
+            '<p>x</p>\n<vbot-range name="accent" min="0" max="1">',
+            'line 2: vbot-range name "accent" would replace the theme value --accent',
+        ),
+        (
+            '<section data-variant="Cards"></section><section data-variant=" Cards">',
+            'Two designs are named "Cards"',
+        ),
+    ],
+    ids=["chart-json", "theme-range-name", "duplicate-design-name"],
+)
+async def test_bad_markup_names_its_line_without_publishing(
+    tmp_path: Path, code: str, named: str
+) -> None:
     payloads = _Payloads()
     context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=payloads)
     result = await dispatch_as_executor(
         _registry(), context, {"title": "Trend", "widget_code": code}
     )
     assert result["error"]["code"] == "invalid_arguments"
-    assert "line 2: Invalid chart JSON" in result["error"]["message"]
+    assert result["error"]["message"].startswith("Nothing was shown.")
+    assert named in result["error"]["message"]
     assert not payloads.stored

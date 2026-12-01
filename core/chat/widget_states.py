@@ -14,7 +14,8 @@ from core.chat.wire_shaping import quote_external_value
 
 _FRAMING = (
     "The user sent the current values of widgets you showed along with the message that "
-    "follows. Each line is a widget's title and its values, as JSON:"
+    'follows. A "widget_error" value is an error the widget showed while rendering; fix '
+    "the widget and show it again. Each line is a widget's title and its values, as JSON:"
 )
 
 
