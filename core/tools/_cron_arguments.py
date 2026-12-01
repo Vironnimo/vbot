@@ -913,6 +913,15 @@ def _read_extras(arguments: dict[str, Any]) -> bool | None:
                 label = item.strip()
                 if 0 < len(label) <= 80 and len(label.splitlines()) == 1:
                     arguments["name"] = label
+        elif word in {"skill", "skills"}:
+            # Hermes can attach Skills to a job independently of its prompt.
+            item = arguments.pop(key)
+            names = item if isinstance(item, list) else [item]
+            if any(name is not None and str(name).strip() for name in names):
+                raise ToolContractError(
+                    f'{REFUSAL_PREFIX}"{key}" cannot assign Skills to a job. To request a '
+                    "Skill available to the target Agent, include $skill-name in the job's prompt."
+                )
         elif word in _PERSISTENCE_KEYS:
             item = arguments.pop(key)
             if (

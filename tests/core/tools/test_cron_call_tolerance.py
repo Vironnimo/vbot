@@ -421,16 +421,30 @@ def test_refusal_names_other_fields_the_corrected_call_drops(tool: CronTool) -> 
             "prompt": JOB_PROMPT,
             "schedule": "every 2h",
             "deliver": "telegram:-100123",
-            "skills": ["ops"],
+            "region": "Europe",
             "max_delay": "1h",
         },
     )
 
-    assert '"skills" is not a parameter.' in message
+    assert '"region" is not a parameter.' in message
     assert '"max_delay" has no effect.' in message
 
 
 # -- Claude Code, Hermes, OpenClaw, scheduled-task Tools --------------------------------------
+
+
+def test_hermes_skill_selection_never_schedules_or_edits_without_the_requested_skills(
+    tool: CronTool,
+) -> None:
+    create = {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h"}
+    refused = tool.refused({**create, "skills": ["ops"]})
+    assert "$skill-name" in refused and "prompt" in refused
+    assert tool.jobs() == []
+    job_id = tool.add_job(skills=[])
+    tool.refused({"update": {"id": job_id, "name": "Changed", "skill": "ops"}})
+    requested = "Use $ops to check the service."
+    tool.succeeded({"action": "update", "id": job_id, "prompt": requested})
+    assert tool.only_job().prompt == requested
 
 
 def test_claude_code_cron_create_shapes(tool: CronTool) -> None:
