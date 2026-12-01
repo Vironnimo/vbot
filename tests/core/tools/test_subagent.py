@@ -212,6 +212,7 @@ async def test_placeholder_fields_count_as_omitted(
         ({"id": "sub_abcdefghijkl", "agent_id": "worker"}, ("action", "content")),
         ({"goal": "Check links."}, ("description",)),
         ({"content": BRIEF, "action": "rn"}, ("action", "rn", "run", "send")),
+        ({"id": "sub_abcdefghijkl", "content": "?", "action": "?"}, ("action", "?", "run", "send")),
         ({"action": "wait", "id": "sub_abcdefghijkl"}, ("wait", "run", "send")),
         ({"action": "cancel", "content": "stop it"}, ("id",)),
         (
@@ -228,6 +229,14 @@ async def test_placeholder_fields_count_as_omitted(
         ({"goal": BRIEF, "toolsets": ["terminal", "web"]}, ("toolsets", "content")),
         ({"tasks": [{"goal": BRIEF}, {"goal": "Second task."}]}, ("tasks", "content")),
         ({"action": "resume", "content": "Go on."}, ("id", "run", "content")),
+        (
+            {"operation": "status", "request": {"action": "run", "content": BRIEF}},
+            ("action", "status", "run"),
+        ),
+        (
+            {"action": "send", "id": "sub_x", "content": BRIEF, "background_tasks_action": "list"},
+            ("action", "background_tasks_action"),
+        ),
     ],
 )
 async def test_unclear_or_unsupported_calls_are_refused_before_any_work(
@@ -337,7 +346,7 @@ async def test_a_shared_session_id_never_picks_the_first_subagent(
             "working",
         ),
         (
-            {"action": "status", "id": "{id}", "session_id": "{session_id}"},
+            {"operation": "STATUS", "action": "status", "id": "{id}", "session_id": "{session_id}"},
             _RAN_AS_LIST.format(call='{"action": "status", "id": "{id}"}'),
             "working",
         ),
@@ -461,6 +470,10 @@ async def test_refusals_name_background_tasks_only_while_it_is_callable(
             [("text", "send"), ("identifier", "sub_abcdefghijkl")],
         ),
         (
+            {"id": "sub_abcdefghijkl", "content": "?"},
+            [("text", "send"), ("identifier", "sub_abcdefghijkl")],
+        ),
+        (
             {"action": "cancel", "work_id": "sub_abcdefghijkl"},
             [("text", "stop"), ("identifier", "sub_abcdefghijkl")],
         ),
@@ -469,6 +482,7 @@ async def test_refusals_name_background_tasks_only_while_it_is_callable(
             [("text", "status"), ("identifier", "sub_abcdefghijkl")],
         ),
         ({"action": "status"}, [("text", "list")]),
+        ({"request": {"operation": "status"}}, [("text", "list")]),
     ],
 )
 async def test_display_labels_what_the_call_meant(
@@ -493,7 +507,7 @@ async def test_details_show_the_task_the_message_and_what_background_tasks_did(
         {"task": "Check links", "title": "Links"}, {"id": "sub_a", "status": "running"}
     ) == [{"type": "text", "label": "task", "text": "Check links"}]
     assert details(
-        {"action": "send", "id": "sub_a", "content": "Also docs."},
+        {"id": "sub_a", "content": "Also docs."},
         {"id": "sub_a", "status": "steered"},
     ) == [
         {"type": "text", "label": "content", "text": "Also docs."},

@@ -1055,13 +1055,14 @@ async def test_answer_names_the_parents_other_subagents_whose_answers_are_still_
     assert last.endswith(f"{FACTS_NOTHING_RUNNING_TEXT}\n{FACTS_NO_SIBLINGS_PENDING_TEXT}")
 
 
+@pytest.mark.parametrize("content", ["also tests", "?"])
 async def test_send_to_a_working_subagent_reaches_its_running_turn(
-    harness: SubAgentHarness,
+    harness: SubAgentHarness, content: str
 ) -> None:
     harness.loop.hold("review")
     data = await harness.spawn("review")
 
-    result = await harness.call({"action": "send", "id": data["id"], "content": "also tests"})
+    result = await harness.call({"id": data["id"], "content": content})
 
     assert result["ok"], result
     assert result["data"]["status"] == "steered"
@@ -1070,7 +1071,7 @@ async def test_send_to_a_working_subagent_reaches_its_running_turn(
         child.agent_id, child.session_id, project_id=child.project_id
     )
     assert queued.steering is True
-    assert queued.display_content == "also tests"
+    assert queued.display_content == content
 
 
 async def test_send_to_an_idle_subagent_starts_its_next_turn(harness: SubAgentHarness) -> None:

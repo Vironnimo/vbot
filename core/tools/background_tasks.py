@@ -202,7 +202,7 @@ class BackgroundTasksTool:
         if not isinstance(task_id, str) or not task_id:
             return tool_failure("invalid_arguments", self._missing_id(action, tree))
         if task_id.startswith(TERMINAL_ID_PREFIX):
-            return tool_failure("not_a_background_task", _terminal_refusal(task_id, names))
+            return tool_failure("not_a_background_task", _terminal_refusal(task_id, action, names))
         notes: list[str] = []
         if requested_page and action == "status" and task_id.startswith(COMMAND_ID_PREFIX):
             notes.append(
@@ -252,16 +252,25 @@ class BackgroundTasksTool:
         target = arguments.get("id")
         if not is_message_action(action) or not isinstance(target, str):
             return _no_input(names)
-        subagent_id: str | None = target
-        if target.startswith(SESSION_ID_PREFIX):
-            # A Session id names the Sub-Agent working in it, as for status and stop.
-            working = (await self._tree(caller)).working_in(target)
-            subagent_id = working.id if working is not None else None
+        can_send = context.can_call(SUBAGENT_TOOL_NAME)
+        if not can_send:
+            return _message_refusal(None, None, can_send=False)
+        tree = await self._tree(caller)
+        recipient = (
+            tree.working_in(target)
+            if target.startswith(SESSION_ID_PREFIX)
+            else tree.subagent(target)
+        )
+        if recipient is not None and recipient.parent_id is not None:
+            return (
+                f"Nothing was sent. Only its Parent {recipient.parent_id} can message "
+                f"{recipient.id}. Ask the Sub-Agent you started to pass the message down."
+            )
         content = arguments.get(MESSAGE_CONTENT)
         return _message_refusal(
-            subagent_id,
+            recipient.id if recipient is not None else None,
             content if isinstance(content, str) else None,
-            can_send=context.can_call(SUBAGENT_TOOL_NAME),
+            can_send=True,
         )
 
     async def _tree(self, caller: SessionAddress) -> _Tree:
@@ -396,6 +405,11 @@ class BackgroundTasksTool:
                 "your running commands as a new message; calling list again does not make them "
                 "finish faster."
             ]
+        if len(tree.subagents) > _SUBAGENT_ROWS_SHOWN:
+            data.setdefault("notes", []).append(
+                f"Showing the first {_SUBAGENT_ROWS_SHOWN} of {len(tree.subagents)} Sub-Agents. "
+                "Use status with a Sub-Agent id from its run result to check it directly."
+            )
         return data
 
     # status
@@ -749,7 +763,7 @@ def _no_effect_notes(
         if kind == NO_EFFECT_WAIT:
             continue
         if shown == "list":
-            notes.append(f"{key} has no effect: list shows every task.")
+            notes.append(f"{key} has no effect: the task list is unfiltered.")
         elif shown == "subagent":
             where = f" The Sub-Agent's activity log is {log}." if log is not None else ""
             notes.append(f"{key} has no effect.{where}")
@@ -760,12 +774,12 @@ def _no_effect_notes(
     return notes
 
 
-def _terminal_refusal(terminal_id: str, names: ToolNames) -> str:
+def _terminal_refusal(terminal_id: str, action: str, names: ToolNames) -> str:
     refusal = f"{terminal_id} is a terminal, not a background task. Nothing was changed."
     if not names(TERMINAL_TOOL_NAME):
         return refusal
-    call = f'{TERMINAL_TOOL_NAME} {{"action": "status", "terminal_id": "{terminal_id}"}}'
-    return f"{refusal} Use {TERMINAL_TOOL_NAME} for it, such as {call}."
+    call = {"action": "kill" if action == "stop" else "status", "terminal_id": terminal_id}
+    return f"{refusal} Call {TERMINAL_TOOL_NAME} {json.dumps(call, ensure_ascii=False)}."
 
 
 # Display

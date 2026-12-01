@@ -110,7 +110,6 @@ _BACKGROUND_TASKS_ACTIONS = SpellingAliases(
         "stop": ("cancel", "stop", "kill", "abort", "terminate", "halt", "interrupt"),
     }
 )
-_ACTION_KEYS = frozenset({"action", "operation"})
 # Placeholder vocabulary per optional field. ``"none"`` is a real thinking effort.
 _PLACEHOLDERS: dict[str, frozenset[str]] = {
     "id": PLACEHOLDER_WORDS,
@@ -142,7 +141,7 @@ def normalize_subagent_arguments(
 ) -> Any:
     """Return the canonical ``subagent`` arguments for one Model call."""
     if isinstance(arguments, dict):
-        arguments = _read_background_tasks_action(_task_text_request(arguments))
+        arguments = _task_text_request(arguments)
     normalized = normalize_call_arguments(
         contract,
         arguments,
@@ -152,13 +151,15 @@ def normalize_subagent_arguments(
     )
     if not isinstance(normalized, dict):
         return normalized
+    _move_background_tasks_action(normalized)
     if _field(normalized, "toolsets") is not None:
         raise ToolContractError(_TOOLSETS_MESSAGE)
     if _field(normalized, "tasks") is not None:
         raise ToolContractError(_TASKS_MESSAGE)
     _merge_context(normalized)
     _read_delivery_mode(normalized)
-    if is_placeholder(normalized.get("action", ""), words=()):
+    action = normalized.get("action")
+    if action is None or (isinstance(action, str) and not action.strip()):
         normalized.pop("action", None)
     for name, words in _PLACEHOLDERS.items():
         if name in normalized and is_placeholder(normalized[name], words):
@@ -176,16 +177,20 @@ def _task_text_request(arguments: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _read_background_tasks_action(arguments: dict[str, Any]) -> dict[str, Any]:
+def _move_background_tasks_action(arguments: dict[str, Any]) -> None:
     """Move an action that lists, checks or stops Sub-Agents out of ``action``.
 
     The handler runs it as ``background_tasks``. Waiting is refused with this
     Tool's own actions: nothing waits for a Sub-Agent.
     """
-    keys = [key for key in arguments if spelling(key) in _ACTION_KEYS]
-    if len(keys) != 1 or not isinstance(arguments[keys[0]], str):
-        return arguments
-    action = arguments[keys[0]]
+    if BACKGROUND_TASKS_ACTION in arguments:
+        raise ToolContractError(
+            'Nothing was run. Choose the operation with "action" and omit '
+            f'"{BACKGROUND_TASKS_ACTION}".'
+        )
+    action = arguments.get("action")
+    if not isinstance(action, str):
+        return
     if is_wait_action(action):
         raise ToolContractError(
             f'Nothing was run. Unknown action "{action}". Use one of: run, send. '
@@ -194,11 +199,8 @@ def _read_background_tasks_action(arguments: dict[str, Any]) -> dict[str, Any]:
             "turn: reply with a short status and no tool call. Your next turn starts when an "
             "answer arrives."
         )
-    if spelling(action) not in _BACKGROUND_TASKS_ACTIONS:
-        return arguments
-    result = {key: value for key, value in arguments.items() if key != keys[0]}
-    result[BACKGROUND_TASKS_ACTION] = action
-    return result
+    if spelling(action) in _BACKGROUND_TASKS_ACTIONS:
+        arguments[BACKGROUND_TASKS_ACTION] = arguments.pop("action")
 
 
 def background_tasks_action(action: str) -> str:
@@ -214,7 +216,11 @@ def _is_json_object(text: str) -> bool:
 
 
 def _action_word(value: Any) -> Any:
-    return _ACTION_SYNONYMS.get(value, value) if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    if value in _BACKGROUND_TASKS_ACTIONS:
+        return spelling(value)
+    return _ACTION_SYNONYMS.get(value, value)
 
 
 def _field(arguments: dict[str, Any], name: str) -> str | None:

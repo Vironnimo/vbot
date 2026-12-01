@@ -218,7 +218,7 @@ def output_file(text: str) -> Path:
 
 @pytest.mark.asyncio
 async def test_list_shows_the_subagents_then_the_commands_of_this_session_and_its_subagents(
-    tasks: Tasks,
+    tasks: Tasks, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     running, running_process = await tasks.background(command="serve")
     # A command on several lines is labelled on one line.
@@ -313,6 +313,13 @@ async def test_list_shows_the_subagents_then_the_commands_of_this_session_and_it
     tasks.subagents.child = dataclasses.replace(tasks.subagents.child, status="idle")
     tasks.subagents.grandchild = dataclasses.replace(tasks.subagents.grandchild, status="working")
     assert "notes" not in data(await tasks.call({"action": "list"}))
+    monkeypatch.setattr("core.tools.background_tasks._SUBAGENT_ROWS_SHOWN", 1)
+    limited = data(await tasks.call({"action": "list"}))
+    assert [row["id"] for row in limited["tasks"]] == ["sub_child", child, ended, running]
+    assert any("1 of 2 Sub-Agents" in note for note in limited["notes"])
+    assert (
+        data(await tasks.call({"action": "status", "id": "sub_grandchild"}))["status"] == "working"
+    )
 
 
 # --- status ------------------------------------------------------------------
@@ -938,6 +945,16 @@ async def test_a_subagents_session_id_names_that_subagent(tasks: Tasks) -> None:
     assert SUBAGENT in unknown_message["message"]
     assert SIBLING.session_id not in unknown_message["message"]
     assert "{" not in unknown_message["message"]
+    unknown_public = error(
+        await tasks.call({"action": "send", "id": "sub_unknown", "content": "go"})
+    )
+    assert "{" not in unknown_public["message"]
+    tasks.subagents.grandchild = dataclasses.replace(
+        tasks.subagents.child, id="sub_grandchild", parent_id="sub_child", session=GRANDCHILD
+    )
+    for target in ("sub_grandchild", GRANDCHILD.session_id):
+        indirect = error(await tasks.call({"action": "send", "id": target, "content": "go"}))
+        assert "sub_child" in indirect["message"] and "{" not in indirect["message"]
 
 
 @pytest.mark.asyncio
@@ -1104,9 +1121,6 @@ async def test_background_commands_are_never_terminals(
         listed = data(await call("terminal", {"action": "list"}))
         status = error(await call("terminal", {"action": "status", "terminal_id": command_id}))
         kill = error(await call("terminal", {"action": "kill", "terminal_id": command_id}))
-        refused = error(
-            await call(BACKGROUND_TASKS_TOOL_NAME, {"action": "status", "id": "term_abc123"})
-        )
 
         assert len(launcher.processes) == 1
         assert command_id not in json.dumps(listed)
@@ -1115,7 +1129,14 @@ async def test_background_commands_are_never_terminals(
             assert refusal["code"] == "not_a_terminal"
             assert calls(refusal["message"]) == [{"action": action, "id": command_id}]
         assert not runtime.command_manager.report(command_id).ended
-        assert refused["code"] == "not_a_background_task"
-        assert 'terminal {"action": "status", "terminal_id": "term_abc123"}' in refused["message"]
+        for action, corrected in (("status", "status"), ("stop", "kill")):
+            refused = error(
+                await call(BACKGROUND_TASKS_TOOL_NAME, {"action": action, "id": "term_abc123"})
+            )
+            assert refused["code"] == "not_a_background_task"
+            assert (
+                f'terminal {{"action": "{corrected}", "terminal_id": "term_abc123"}}'
+                in refused["message"]
+            )
     finally:
         await runtime.aclose()

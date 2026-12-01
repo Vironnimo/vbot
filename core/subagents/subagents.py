@@ -104,7 +104,9 @@ from core.subagents._delegation import (
 from core.subagents._interpretation import (
     SUBAGENT_ID_PATTERN,
     call_text,
+    has_message,
     has_text,
+    implies_send,
     is_generic_target,
     optional_text,
     quoted,
@@ -862,7 +864,7 @@ class SubAgentCoordinator:
                     or_stop=or_stop,
                 ),
             )
-        if not has_text(arguments, "content"):
+        if not has_message(arguments):
             return tool_failure(
                 "invalid_arguments",
                 SUBAGENT_SEND_WITHOUT_CONTENT_MESSAGE_TEMPLATE.format(id=link.id),
@@ -1128,10 +1130,10 @@ def _implied_action(arguments: JsonObject, *, can_stop: bool) -> str | JsonObjec
 
     *can_stop*: the caller can call ``background_tasks``, so the refusal names its stop.
     """
+    if implies_send(arguments):
+        return "send"
     subagent_id = arguments.get("id")
     if isinstance(subagent_id, str) and subagent_id.strip():
-        if has_text(arguments, "content"):
-            return "send"
         stop = (
             SUBAGENT_ID_WITHOUT_ACTION_STOP_TEMPLATE.format(
                 stop_call=call_text({"action": "stop", "id": subagent_id})

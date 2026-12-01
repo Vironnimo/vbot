@@ -71,6 +71,17 @@ def has_text(arguments: JsonObject, name: str) -> bool:
     return isinstance(value, str) and not is_placeholder(value, words=())
 
 
+def has_message(arguments: JsonObject) -> bool:
+    """A follow-up can consist entirely of punctuation or a symbol."""
+    value = arguments.get("content")
+    return isinstance(value, str) and bool(value.strip())
+
+
+def implies_send(arguments: JsonObject) -> bool:
+    subagent_id = arguments.get("id")
+    return isinstance(subagent_id, str) and bool(subagent_id.strip()) and has_message(arguments)
+
+
 def optional_text(arguments: JsonObject, name: str) -> str | None:
     """Return a string field, or ``None`` when omitted.
 
@@ -139,7 +150,9 @@ def _available_targets(
 __all__ = [
     "SUBAGENT_ID_PATTERN",
     "call_text",
+    "has_message",
     "has_text",
+    "implies_send",
     "is_generic_target",
     "optional_text",
     "quoted",

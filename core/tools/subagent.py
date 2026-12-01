@@ -9,6 +9,7 @@ from typing import Any
 
 from core.settings import ALLOWED_THINKING_EFFORTS
 from core.subagents import SubAgentCoordinator, SubAgentPromptTarget
+from core.subagents._interpretation import implies_send
 from core.tools._background_tasks_arguments import COMMAND_ID_PREFIX
 from core.tools._subagent_arguments import (
     BACKGROUND_TASKS_ACTION,
@@ -313,8 +314,12 @@ def _normalized(raw_arguments: JsonObject) -> JsonObject:
     try:
         arguments = _normalize_subagent_arguments(raw_arguments)
     except ValueError:
-        arguments = raw_arguments
-    return arguments if isinstance(arguments, dict) else {}
+        arguments = {k: v for k, v in raw_arguments.items() if k != BACKGROUND_TASKS_ACTION}
+    if not isinstance(arguments, dict):
+        return {}
+    if "action" not in arguments and implies_send(arguments):
+        return {**arguments, "action": "send"}
+    return arguments
 
 
 def _subagent_detail_blocks(
@@ -335,13 +340,11 @@ def _subagent_detail_blocks(
         return background_tasks_detail_blocks(ran, result)
     blocks: list[JsonObject] = []
     action = call.get("action", "run")
+    data = result.get("data") if isinstance(result, dict) and result.get("ok") is True else None
+    sent = _SEND_NOTICES.get(str(data.get("status"))) if isinstance(data, dict) else None
     content = call.get("content")
     if action in {"run", "send"} and isinstance(content, str) and content.strip():
-        blocks.append(display_text("task" if action == "run" else "content", text=content))
-    data = result.get("data") if isinstance(result, dict) and result.get("ok") is True else None
-    if not isinstance(data, dict):
-        return blocks
-    sent = _SEND_NOTICES.get(str(data.get("status")))
+        blocks.append(display_text("content" if action == "send" or sent else "task", text=content))
     if sent is not None:
         blocks.append(display_notice("info", sent))
     return blocks
