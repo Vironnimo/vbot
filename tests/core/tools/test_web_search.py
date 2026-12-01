@@ -24,9 +24,6 @@ from tests.core.permissions.command_check_support import restricted
 from tests.core.tools.web_search_test_support import (
     BRAVE_ENDPOINT,
     DUCKDUCKGO_ENDPOINT,
-    EXA_ENDPOINT,
-    FIRECRAWL_ENDPOINT,
-    PERPLEXITY_ENDPOINT,
     TAVILY_ENDPOINT,
     assert_failure_envelope,
     assert_success_envelope,
@@ -805,31 +802,19 @@ async def test_results_read_as_a_numbered_list_and_show_the_user_linked_entries(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("provider", "method", "endpoint", "empty", "label"),
-    [
-        ("tavily", "POST", TAVILY_ENDPOINT, {"results": []}, "Tavily"),
-        ("exa", "POST", EXA_ENDPOINT, {"results": []}, "Exa"),
-        (
-            "firecrawl",
-            "POST",
-            FIRECRAWL_ENDPOINT,
-            {"success": True, "data": {"web": []}},
-            "Firecrawl",
-        ),
-        ("perplexity", "POST", PERPLEXITY_ENDPOINT, {"results": []}, "Perplexity"),
-    ],
-)
-async def test_providers_without_paging_say_a_later_page_repeats_the_first(
-    tmp_path: Path, provider: str, method: str, endpoint: str, empty: dict[str, Any], label: str
+@pytest.mark.parametrize("provider", ["tavily", "exa", "firecrawl", "perplexity"])
+async def test_providers_without_paging_refuse_later_pages_before_searching(
+    tmp_path: Path, provider: str
 ) -> None:
     with respx.mock() as router:
-        route = router.request(method, endpoint).respond(200, json=empty)
-        result = await search(tmp_path, {"query": "vbot", "page": 2}, provider=provider)
+        result = await search(
+            tmp_path,
+            {"query": "vbot", "page": 2},
+            settings={"provider": provider, "fallback_provider": "brave"},
+        )
+        assert not router.calls
 
-    assert without_result_notice(assert_success_envelope(result)) == {
-        "note": f"{label} cannot page results; these are the first results again, not page 2.",
-        "content": "No results found. Try other or fewer search words.",
-    }
-    assert route.call_count == 1
-    assert "page" not in request_json(route.calls[0].request)
+    error = assert_failure_envelope(result, "invalid_arguments")
+    assert error["retryable"] is False
+    assert provider in error["message"].lower()
+    assert "Narrow the query and omit page." in error["message"]

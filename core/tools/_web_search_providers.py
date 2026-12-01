@@ -74,12 +74,6 @@ _EXA_RECENCY_WARNING = "Exa leaves out pages without a publication date when rec
 _EXA_RECENCY_WINDOW_DAYS = {"day": 1, "week": 7, "month": 30, "year": 365}
 
 
-def _no_paging_warning(provider_label: str, page: int) -> str:
-    return (
-        f"{provider_label} cannot page results; these are the first results again, not page {page}."
-    )
-
-
 _FIRECRAWL_RECENCY_MAP = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}
 
 
@@ -530,13 +524,7 @@ async def _search_exa(
     envelope: dict[str, Any] = {"results": results}
     if request.recency:
         envelope["recency"] = request.recency
-    warnings: list[str] = []
-    if request.recency:
-        warnings.append(_EXA_RECENCY_WARNING)
-    if request.page > 1:
-        warnings.append(_no_paging_warning("Exa", request.page))
-    if warnings:
-        envelope["warnings"] = warnings
+        envelope["warnings"] = [_EXA_RECENCY_WARNING]
     return envelope, None
 
 
@@ -651,8 +639,6 @@ async def _search_firecrawl(
     envelope: dict[str, Any] = {"results": results}
     if request.recency:
         envelope["recency"] = request.recency
-    if request.page > 1:
-        envelope["warnings"] = [_no_paging_warning("Firecrawl", request.page)]
     return envelope, None
 
 
@@ -809,8 +795,6 @@ async def _search_tavily(
     envelope: dict[str, Any] = {"results": results}
     if request.recency:
         envelope["recency"] = request.recency
-    if request.page > 1:
-        envelope["warnings"] = [_no_paging_warning("Tavily", request.page)]
     return envelope, None
 
 
@@ -874,6 +858,4 @@ async def _search_perplexity(
     envelope: dict[str, Any] = {"results": results}
     if request.recency:
         envelope["recency"] = request.recency
-    if request.page > 1:
-        envelope["warnings"] = [_no_paging_warning("Perplexity", request.page)]
     return envelope, None

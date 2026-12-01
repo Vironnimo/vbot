@@ -231,6 +231,13 @@ _PROVIDERS: dict[str, _Provider] = {
     )
 }
 
+_PAGING_PROVIDERS = {
+    WEB_SEARCH_PROVIDER_BRAVE,
+    WEB_SEARCH_PROVIDER_SERPER,
+    WEB_SEARCH_PROVIDER_SEARXNG,
+    WEB_SEARCH_PROVIDER_DUCKDUCKGO,  # Slices the full result list locally.
+}
+
 
 def _missing_key(provider: _Provider) -> JsonObject:
     return tool_failure(
@@ -537,6 +544,11 @@ async def web_search_handler(
     request, problem = request_for(primary)
     if problem:
         return _invalid(problem)
+    if page > 1 and settings["provider"] not in _PAGING_PROVIDERS:
+        return _invalid(
+            f"No search was run. {primary.label} only returns page 1. "
+            "Narrow the query and omit page."
+        )
     key = key_for(primary)
     if primary.credential_key and not key:
         return _missing_key(primary)
