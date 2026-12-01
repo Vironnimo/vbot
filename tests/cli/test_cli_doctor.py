@@ -294,3 +294,47 @@ def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
     assert "Provider request failed earlier" in recent
     assert any(section.startswith("Data store") for section in sections)
     assert any(section.startswith("Configuration check") for section in sections)
+
+
+def test_recovery_report_does_not_overwrite_uncheckable_existing_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import tempfile
+    from datetime import UTC, datetime
+
+    from cli._server_target import ServerInstance
+
+    moment = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+    reports = tmp_path / "recovery-reports"
+    reports.mkdir()
+    existing = reports / "20261128T120000Z.md"
+    existing.write_text("earlier report", encoding="utf-8")
+    fallback_tmp = tmp_path / "fallback-tmp"
+    fallback_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(fallback_tmp))
+    real_stat = os.stat
+    target = os.path.abspath(existing)
+
+    def blocked_stat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        if not isinstance(path, int) and os.path.abspath(os.fsdecode(path)) == target:  # type: ignore[arg-type]
+            raise PermissionError("access denied")
+        return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", blocked_stat)
+    instance = ServerInstance(
+        host="127.0.0.1",
+        port=22333,
+        url="http://127.0.0.1:22333",
+        data_dir=tmp_path,
+        log_path=tmp_path / "logs",
+    )
+
+    report = write_recovery_report(instance, trigger="manual", now=moment)
+
+    monkeypatch.undo()
+    assert report.path != existing
+    assert report.path.is_relative_to(fallback_tmp)
+    assert existing.read_text(encoding="utf-8") == "earlier report"
+    assert report.path.read_text(encoding="utf-8").strip() != "earlier report"

@@ -24,6 +24,7 @@ from cli._recovery import format_command
 from cli._server_target import CommandResult, ServerInstance
 from core.utils.atomic import atomic_write_text
 from core.utils.config import VBOT_ROOT
+from core.utils.file_status import exists_strict, is_dir_strict
 from core.utils.logging import get_logger
 
 Trigger = Literal["manual", "server_start", "update"]
@@ -605,8 +606,11 @@ def _write(text: str, moment: datetime, data_dir: Path, install: _Installation |
     """Write into the first directory that accepts the file, then prune older reports."""
 
     candidates = []
-    if data_dir.is_dir():
-        candidates.append(data_dir / REPORT_DIRECTORY)
+    try:
+        if is_dir_strict(data_dir):
+            candidates.append(data_dir / REPORT_DIRECTORY)
+    except OSError:
+        pass
     if install is not None:
         candidates.append(install.root / "logs" / REPORT_DIRECTORY)
     candidates.append(Path(tempfile.gettempdir()) / "vbot" / REPORT_DIRECTORY)
@@ -617,7 +621,7 @@ def _write(text: str, moment: datetime, data_dir: Path, install: _Installation |
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / f"{stamp}.md"
             suffix = 2
-            while path.exists():
+            while exists_strict(path):
                 path = directory / f"{stamp}-{suffix}.md"
                 suffix += 1
             atomic_write_text(path, text)
