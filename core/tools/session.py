@@ -157,6 +157,13 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
                         cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
                         limit=_limit(arguments, 8),
                     )
+                    if data.get("task", {}).get("truncated") or any(
+                        message.get("truncated") for message in data["messages"]
+                    ):
+                        note = "Messages marked truncated show only their beginning."
+                        if _can_send_to_peer(context):
+                            note += " If you need the missing passage, ask for it with send."
+                        data["note"] = note
                 elif action == "wait":
                     data = await peers.wait(
                         context,
@@ -201,15 +208,19 @@ def _limit(arguments: JsonObject, default: int) -> int:
     )
 
 
+def _can_send_to_peer(context: ToolContext) -> bool:
+    return (
+        not context.permissions.restricted
+        and context.tool_restriction is None
+        and context.tool_denial_resolver is None
+        and context.execution_owner is None
+    )
+
+
 async def _send(
     context: ToolContext, peers: SessionPeers, chat: ChatLoop, target: str, content: str
 ) -> JsonObject:
-    if (
-        context.permissions.restricted
-        or context.tool_restriction is not None
-        or context.tool_denial_resolver is not None
-        or context.execution_owner is not None
-    ):
+    if not _can_send_to_peer(context):
         next_step = (
             "Use subagent to delegate work with your inherited limits."
             if context.can_call("subagent")
