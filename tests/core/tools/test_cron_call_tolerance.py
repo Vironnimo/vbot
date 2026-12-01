@@ -437,8 +437,9 @@ def test_hermes_skill_selection_never_schedules_or_edits_without_the_requested_s
     tool: CronTool,
 ) -> None:
     create = {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h"}
-    refused = tool.refused({**create, "skills": ["ops"]})
+    refused = tool.refused({**create, "skills": ["ops"], "max_delay": "1h"})
     assert "$skill-name" in refused and "prompt" in refused
+    assert '"max_delay" has no effect.' in refused
     assert tool.jobs() == []
     job_id = tool.add_job(skills=[])
     tool.refused({"update": {"id": job_id, "name": "Changed", "skill": "ops"}})

@@ -400,7 +400,7 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     _read_webhook(normalized, problems)
     _read_email(normalized)
     late_limits = take_late_limits(normalized, _LATE_START)
-    include_disabled = _read_extras(normalized)
+    include_disabled = _read_extras(normalized, late_limits)
     _omit_placeholders(normalized, problems)
     _read_action(normalized, problems, status, include_disabled)
     if normalized.get("action") == "list" and include_disabled is False:
@@ -902,7 +902,7 @@ def _read_email(arguments: dict[str, Any]) -> None:
     arguments.update(choices)
 
 
-def _read_extras(arguments: dict[str, Any]) -> bool | None:
+def _read_extras(arguments: dict[str, Any], late_limits: str | None) -> bool | None:
     """Read extra fields, retaining the list dialect's explicit includeDisabled choice."""
     include_disabled = None
     for key in list(arguments):
@@ -918,10 +918,11 @@ def _read_extras(arguments: dict[str, Any]) -> bool | None:
             item = arguments.pop(key)
             names = item if isinstance(item, list) else [item]
             if any(name is not None and str(name).strip() for name in names):
-                raise ToolContractError(
+                message = (
                     f'{REFUSAL_PREFIX}"{key}" cannot assign Skills to a job. To request a '
                     "Skill available to the target Agent, include $skill-name in the job's prompt."
                 )
+                raise ToolContractError(f"{message} {late_limits}" if late_limits else message)
         elif word in _PERSISTENCE_KEYS:
             item = arguments.pop(key)
             if (
