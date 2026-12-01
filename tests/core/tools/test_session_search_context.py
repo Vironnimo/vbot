@@ -274,6 +274,11 @@ async def test_search_masks_original_message_ranges_for_the_receiving_session(
     backend = HybridRecallBackend(RecallBackendContext(tmp_path, sessions))
     try:
         data = success(await search(tmp_path, {"query": "needle"}, backend, secrets=secrets))
+        model_view = success(
+            await search(
+                tmp_path, {"query": "needle"}, backend, secrets=secrets, programmatic=False
+            )
+        )
     finally:
         backend.close()
     hits = data["items"]
@@ -287,6 +292,28 @@ async def test_search_masks_original_message_ranges_for_the_receiving_session(
     assert hits[0]["context"][0]["text"] == "a" * 789 + "[redacted]"
     assert hits[0]["context"][0]["truncated"]
     assert "SOURCE" not in data["sessions"][0]["title"]
+    # Both Passages need the same answer. The Model sees its masked prefix once.
+    assert model_view["content"].count("a" * 789 + "[redacted]") == 1
+    assert "origin-private-token" not in model_view["content"]
+    assert "SOURCE_ONLY" not in model_view["content"]
+
+
+async def test_context_keeps_text_outside_a_matching_excerpt(tmp_path: Path) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    session = sessions.create("coder", session_id="different-windows")
+    opening = "Original terms\n"
+    closing = "needle: updated terms"
+    session.append_many(
+        [
+            ChatMessage.user("Find the needle"),
+            ChatMessage.assistant(model="test", content=opening + " " * 2600 + closing),
+        ]
+    )
+    backend = SqliteFtsRecallBackend(RecallBackendContext(tmp_path, sessions))
+    data = success(await search(tmp_path, {"query": "needle"}, backend, programmatic=False))
+    assert data["content"].count(opening) == data["content"].count(closing) == 1
+    assert data["content"].count("Find the needle") == 1
+    assert "…" in data["content"]
 
 
 async def test_hybrid_query_keeps_partial_keyword_evidence_ahead_of_semantic_only_hits(

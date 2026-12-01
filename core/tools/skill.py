@@ -13,12 +13,14 @@ from typing import Any
 from core.projects import ProjectNotFoundError
 from core.runs import RunKind, is_unattended_run_kind
 from core.skills.authoring import ArchivedSkill, SkillActor, SkillWriter
+from core.skills.policy import SkillPackageRef
 from core.skills.requirements import environment_requirement_names
 from core.skills.skills import (
     SKILL_ORIGIN_AGENT,
     SkillCatalogEntry,
     SkillRegistry,
     format_skill_catalog_entries,
+    resolve_package_resource,
 )
 from core.tools._read_text import ReadPosition
 from core.tools._skill_reading import (
@@ -70,6 +72,7 @@ from core.tools.tools import (
     tool_failure,
     tool_success,
 )
+from core.utils.file_status import is_file_strict
 
 # Resolves the skill registry a call should use from its run's effective skill
 # project (``None`` → the global/identity registry) and its identity agent
@@ -697,11 +700,16 @@ def _not_found_message(
 
 
 async def skill_loadable(
-    resolve_registry: SkillRegistryResolver, context: ToolContext, name: str
+    resolve_registry: SkillRegistryResolver,
+    context: ToolContext,
+    name: str,
+    *,
+    bundled_resource: str | None = None,
 ) -> bool:
     """Whether this Run can load Skill *name* with the skill Tool now.
 
-    For a Tool result that names a Skill only while the Agent has it.
+    A result that points to a bundled Skill's instructions must also check its origin:
+    a private or Project Skill with the same name can contain different files.
     """
     if not context.can_call(SKILL_TOOL_NAME):
         return False
@@ -713,9 +721,20 @@ async def skill_loadable(
         return False
     if context.skill_ceiling is not None:
         registry = registry.restricted_to(context.skill_ceiling)
-    return _is_skill_allowed(registry, name, context.allowed_skills) and (
-        _unavailable_skill_message(registry, name, context.allowed_skills) is None
-    )
+    if not _is_skill_allowed(registry, name, context.allowed_skills) or (
+        _unavailable_skill_message(registry, name, context.allowed_skills) is not None
+    ):
+        return False
+    if bundled_resource is None:
+        return True
+    package = registry.get(name)
+    if package.package_ref != SkillPackageRef("bundled", name):
+        return False
+
+    def has_resource(resource: str) -> bool:
+        return is_file_strict(resolve_package_resource(package.path.parent, resource))
+
+    return await run_tool_worker(has_resource, bundled_resource)
 
 
 def _identity_agent_id(context: ToolContext) -> str | None:

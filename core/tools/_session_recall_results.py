@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, replace
 
 from core.recall import (
     RecallSearchHit,
@@ -51,6 +51,7 @@ class _RequestEcho:
     notes: tuple[str, ...]
     # A period or session_id narrowed the Sessions searched.
     filtered: bool = False
+    session_id: str | None = None
     # No agent_id was given and another Agent's Sessions could have been searched.
     other_agents_searchable: bool = False
     # Those other Agents as "id (name), ...", for an empty result.
@@ -71,7 +72,12 @@ def _no_match_guidance(request: _RequestEcho, *, searched: int) -> list[str]:
     """What an empty result tells the Agent to try next, and when to stop."""
     retry = "fewer or different query terms, or remove unneeded period/session_id filters."
     guidance: list[str] = []
-    if request.other_agents_searchable:
+    if request.session_id is not None:
+        guidance.append(
+            f'No matching text in Session "{request.session_id}". '
+            "Try different terms in this Session or adjust period."
+        )
+    elif request.other_agents_searchable:
         agents = f" Agents: {request.other_agents}." if request.other_agents else ""
         if searched == 0 and not request.filtered:
             guidance.append(
@@ -98,7 +104,7 @@ def _no_match_guidance(request: _RequestEcho, *, searched: int) -> list[str]:
     return guidance
 
 
-def _render_search_page(
+async def _render_search_page(
     page: RecallSearchPage,
     targets: list[JsonObject],
     session_contexts: dict[str, _SearchSessionContext],
@@ -109,18 +115,20 @@ def _render_search_page(
     limit: int = SESSION_SEARCH_DEFAULT_LIMIT,
     notes: Sequence[str] = (),
     filtered: bool = False,
+    session_id: str | None = None,
+    programmatic: bool = True,
     other_agents_searchable: bool = False,
     other_agents: str | None = None,
-    docs_skill: str | None = None,
+    lookup_docs_skill: Callable[[], Awaitable[str | None]] | None = None,
 ) -> JsonObject:
     request = _RequestEcho(
         period=period,
         limit=limit,
         notes=tuple(notes),
         filtered=filtered,
+        session_id=session_id,
         other_agents_searchable=other_agents_searchable,
         other_agents=other_agents,
-        docs_skill=docs_skill,
     )
     hits = list(page.hits)
     if len(targets) != len(hits):
@@ -129,58 +137,10 @@ def _render_search_page(
             "Search returned inconsistent results. Repeat the search; if it "
             "fails again, report the failure.",
         )
-    count = len(hits)
-    while count > 0:
-        items = [
-            _hit_item(
-                hit,
-                index + 1,
-                excerpt_chars=0,
-                project=session_contexts[hit.session_id].excerpts[hit],
-                target=targets[index],
-                context=session_contexts[hit.session_id].conversations.get(
-                    (hit.message_id, hit.message_index), []
-                ),
-            )
-            for index, hit in enumerate(hits[:count])
-        ]
-        has_more = count < len(hits) or page.has_more
-        data = _search_data(
-            page,
-            items,
-            _session_descriptors_for_hits(hits[:count], session_contexts),
-            has_more=has_more,
-            project_id=project_id,
-            agent_id=agent_id,
-            request=request,
-        )
-        if _serialized_result_bytes(data) <= SESSION_SEARCH_RESULT_MAX_BYTES:
-            break
-        count -= 1
-    if count == 0 and hits:
-        raise _SessionSearchError(
-            "session_search_error",
-            "Search results exceed the output limit. Narrow the query or "
-            "restrict it to one session_id.",
-        )
-    selected = hits[:count]
-    if not selected:
-        return _search_data(
-            page,
-            [],
-            [],
-            has_more=page.has_more,
-            project_id=project_id,
-            agent_id=agent_id,
-            request=request,
-        )
 
-    maximum = max(len(hit.text) for hit in selected)
-    low = 1
-    high = min(maximum, SESSION_SEARCH_EXCERPT_MAX_CHARS)
-    best: JsonObject | None = None
-    while low <= high:
-        excerpt_chars = (low + high) // 2
+    async def make_page(count: int, excerpt_chars: int) -> JsonObject:
+        nonlocal lookup_docs_skill, request
+        selected = hits[:count]
         items = [
             _hit_item(
                 hit,
@@ -194,28 +154,65 @@ def _render_search_page(
             )
             for index, hit in enumerate(selected)
         ]
-        has_more = count < len(hits) or page.has_more
-        candidate = _search_data(
+        incomplete = any(
+            item["excerpt"].get("leading_truncated")
+            or item["excerpt"].get("trailing_truncated")
+            or item["excerpt"].get("source_boundaries_unknown")
+            for item in items
+        ) or any(part["truncated"] for part in _additional_context(items).values())
+        mixed = any(item.get("content_kind") == "conversation_excerpt" for item in items)
+        if lookup_docs_skill is not None and (not items or incomplete or mixed):
+            # Clipping to the byte budget can introduce the first incomplete
+            # excerpt. Resolve the read path once, before sizing that page.
+            request = replace(request, docs_skill=await lookup_docs_skill())
+            lookup_docs_skill = None
+        return _search_data(
             page,
             items,
             _session_descriptors_for_hits(selected, session_contexts),
-            has_more=has_more,
+            has_more=count < len(hits) or page.has_more,
             project_id=project_id,
             agent_id=agent_id,
             request=request,
+            incomplete=incomplete,
+            mixed=mixed,
         )
-        if _serialized_result_bytes(candidate) <= SESSION_SEARCH_RESULT_MAX_BYTES:
-            best = candidate
-            low = excerpt_chars + 1
-        else:
-            high = excerpt_chars - 1
-    if best is None:
-        raise _SessionSearchError(
-            "session_search_error",
-            "Search results exceed the output limit. Narrow the query or "
-            "restrict it to one session_id.",
-        )
-    return best
+
+    def fits(candidate: JsonObject) -> bool:
+        emitted = candidate if programmatic else _search_result_text(candidate)
+        return _serialized_result_bytes(emitted) <= SESSION_SEARCH_RESULT_MAX_BYTES
+
+    # Try full excerpts first. A complete hit can also cover the context of
+    # another hit, so the compact page can cost less than one with shorter hits.
+    count = min(len(hits), limit)
+    maximum = min(
+        max((len(hit.text) for hit in hits[:count]), default=0), SESSION_SEARCH_EXCERPT_MAX_CHARS
+    )
+    candidate = await make_page(count, maximum)
+    if fits(candidate):
+        return candidate
+    while count > 0:
+        low, high = 1, maximum - 1
+        best: JsonObject | None = None
+        while low <= high:
+            width = (low + high) // 2
+            candidate = await make_page(count, width)
+            if fits(candidate):
+                best = candidate
+                low = width + 1
+            else:
+                high = width - 1
+        if best is not None:
+            return best
+        count -= 1
+        if count:
+            candidate = await make_page(count, maximum)
+            if fits(candidate):
+                return candidate
+    raise _SessionSearchError(
+        "session_search_error",
+        "Search results exceed the output limit. Narrow the query or restrict it to one Session.",
+    )
 
 
 def _search_data(
@@ -227,6 +224,8 @@ def _search_data(
     project_id: str | None,
     agent_id: str,
     request: _RequestEcho,
+    incomplete: bool,
+    mixed: bool,
 ) -> JsonObject:
     data: JsonObject = {"agent_id": agent_id, "project_id": project_id}
     if request.period is not None:
@@ -240,25 +239,15 @@ def _search_data(
     guidance: list[str] = list(request.notes)
     if not items:
         guidance.extend(_no_match_guidance(request, searched=page.total_candidate_sessions))
-    else:
+    if any(item["context"] for item in items):
         guidance.append(
-            "These are selected excerpts, not a full transcript. Context contains the "
-            "enclosing User Message and the last Assistant answer before the next User "
-            "Message, when available. It is partial; later Messages can revise it. "
-            "Within a Session, message_index gives conversation order. "
-            "When supplied, excerpt start_char and end_char are zero-based character positions "
-            "in the source Message; end_char is exclusive."
+            "Context shows the enclosing User question and last Assistant answer in that turn. "
+            "Later turns can revise them."
         )
-    if any(item["excerpt"].get("source_boundaries_unknown") for item in items):
-        guidance.append(
-            "Source-Message boundaries are unknown for some excerpts; omitted positions or "
-            "truncation flags do not mean the source is complete."
-        )
+        if request.period is not None:
+            guidance.append("Context can fall outside the search period.")
     if any(item.get("match_kind") == "semantic_candidate" for item in items):
-        guidance.append(
-            "Semantic candidates can be unrelated to the query. Use an excerpt as evidence "
-            "only when its text supports the answer."
-        )
+        guidance.append("Use semantic candidates only when their text supports the answer.")
     if has_more:
         wider = (
             f" Omit limit for up to {SESSION_SEARCH_DEFAULT_LIMIT} matches, or refine"
@@ -269,26 +258,119 @@ def _search_data(
             f"Additional search candidates are not shown.{wider} query, period or session_id; "
             "there is no next-page parameter."
         )
-    if any(
-        item["excerpt"].get("leading_truncated") or item["excerpt"].get("trailing_truncated")
-        for item in items
-    ):
+    if mixed:
         guidance.append(
-            "Some excerpts are cut short. A trailing_truncated excerpt does not show the "
-            "ending of the source text: do not quote its last visible sentence as the "
-            "Message's last sentence. Read the complete Message when its ending or full "
-            "wording is needed. If that is unavailable, state what you cannot verify."
+            "Conversation excerpts can span speakers. Verify attribution before quoting."
         )
-    if any(item.get("content_kind") == "conversation_excerpt" for item in items):
-        guidance.append(
-            "Conversation excerpts can span several speakers. Read original "
-            "Messages before attributing quotations."
-        )
+    if incomplete:
+        guidance.append("Only the marked portion of a Message is shown. Its ending can be missing.")
+    if incomplete or mixed:
+        if request.docs_skill:
+            guidance.append(
+                'For the full wording, call skill with name "'
+                + request.docs_skill
+                + '" and file_path "references/session-search.md".'
+            )
+        else:
+            guidance.append("If the excerpt lacks the evidence, say what you could verify.")
     data["guidance"] = " ".join(guidance)
     if page.degraded:
         data["degraded"] = True
-        data["degradation_reason"] = page.degradation_reason
+        data["degradation_reason"] = (
+            page.degradation_reason or "Reduced search coverage can miss matches."
+        )
     return data
+
+
+def _search_result_text(data: JsonObject) -> JsonObject:
+    """Project the structured page for a Model. Programs retain the Message records."""
+    items = data["items"]
+    result = {
+        key: data[key]
+        for key in ("agent_id", "project_id", "period", "degradation_reason", "guidance")
+        if data.get(key)
+    }
+    if not items:
+        result["searched_sessions"] = data["searched_sessions"]
+        return result
+
+    titles = {session["session_id"]: session.get("title") for session in data["sessions"]}
+    blocks: list[str] = []
+    previous_session = None
+    for item in items:
+        session_id = item["session_id"]
+        if session_id != previous_session:
+            heading = f"Session {session_id}"
+            if title := titles.get(session_id):
+                heading += f" · {title}"
+            if item.get("include_subagents"):
+                heading += " · Sub-Agent"
+            blocks.append(heading)
+            previous_session = session_id
+
+        excerpt = item["excerpt"]
+        label = _message_label(item)
+        if item.get("match_kind") == "semantic_candidate":
+            label += " · semantic candidate"
+        if excerpt.get("source_boundaries_unknown"):
+            label += " · unknown source boundaries"
+        elif excerpt.get("leading_truncated") or excerpt.get("trailing_truncated"):
+            label += f" · chars [{excerpt['start_char']},{excerpt['end_char']})"
+        refs = [f"[{part['message_index']}]" for part in item["context"]]
+        if refs:
+            label += " · context " + ", ".join(refs)
+        text = excerpt["text"]
+        if excerpt.get("leading_truncated"):
+            text = "…" + text
+        if excerpt.get("trailing_truncated"):
+            text += "…"
+        blocks.append(label + "\n" + text)
+
+    previous_session = None
+    for (session_id, _, _), part in _additional_context(items).items():
+        if session_id != previous_session:
+            blocks.append(f"Context in Session {session_id}")
+            previous_session = session_id
+        blocks.append(
+            _message_label(part) + "\n" + part["text"] + ("…" if part["truncated"] else "")
+        )
+    result["content"] = "\n\n".join(blocks)
+    return result
+
+
+def _additional_context(items: list[JsonObject]) -> dict[tuple[str, int, str], JsonObject]:
+    """Return each context Message once unless its visible text is already in a hit."""
+    prefixes: dict[tuple[str, int, str], list[str]] = {}
+    for item in items:
+        excerpt = item["excerpt"]
+        # Canonical context starts at character zero. A middle Passage sharing
+        # the Message's identity cannot stand in for the start of that Message.
+        if item.get("message_index") is not None and excerpt.get("start_char") == 0:
+            key = (item["session_id"], item["message_index"], item["message_id"])
+            prefixes.setdefault(key, []).append(excerpt["text"])
+
+    neighbors: dict[tuple[str, int, str], JsonObject] = {}
+    for item in items:
+        for part in item["context"]:
+            key = (item["session_id"], part["message_index"], part["message_id"])
+            if key not in neighbors and not any(
+                text.startswith(part["text"]) for text in prefixes.get(key, ())
+            ):
+                neighbors[key] = part
+    return neighbors
+
+
+def _message_label(item: JsonObject) -> str:
+    """The sequence is also the reference for this Message in the transcript."""
+    role = {
+        "conversation_excerpt": "Conversation",
+        "compaction_summary": "Compaction summary",
+    }.get(str(item.get("content_kind")), str(item.get("role", "Message")).capitalize())
+    index = item.get("message_index")
+    reference = str(index) if index is not None else f"Message id {item['message_id']}"
+    if item.get("content_kind") == "conversation_excerpt":
+        reference += f" through Message id {item['end_message_id']}"
+    return f"[{reference}] {role} · {item['timestamp']}"
 
 
 def _hit_item(

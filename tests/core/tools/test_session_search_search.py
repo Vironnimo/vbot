@@ -7,10 +7,13 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core.chat import ChatMessage
+from core.permissions import PermissionBoundary
+from core.providers._tool_result_text import render_tool_result_envelope
 from core.recall import (
     CanonicalSessionRecallBackend,
     RecallBackendContext,
@@ -32,7 +35,8 @@ from core.tools.session_search import (
 )
 from core.tools.tools import ToolRegistry
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture
-from tests.core.tools.session_search_test_support import search, success, timestamp
+from tests.core.tools.session_search_test_support import _context, search, success, timestamp
+from tests.core.tools.tools_test_support import dispatch_as_executor
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
 
@@ -85,14 +89,24 @@ async def test_unscoped_search_keeps_repeated_hits_and_one_session_descriptor(
     data = success(result)
     registry = ToolRegistry()
     register_session_search_tool(registry, backend, sessions)
-    payload = registry.display_for_call(SESSION_SEARCH_TOOL_NAME, {"query": "x"}, result=result)
+    context = _context(tmp_path, project_id=None, permissions=PermissionBoundary.UNRESTRICTED)
+    arguments = {"query": "needle"}
+    model_result = await dispatch_as_executor(registry, context, arguments)
+    text = render_tool_result_envelope(model_result)
+    assert text.count("needle opening context") == text.count("needle answer") == 1
+    assert text.index("needle answer") < text.index("needle opening context")
+    assert "context [0]" in text and "context [1]" in text
+    payload = registry.display_for_call(
+        SESSION_SEARCH_TOOL_NAME, arguments, context=context, result=model_result
+    )
     details = payload["details"]
     empty = await search(tmp_path, {"query": "absent"}, backend)
 
     assert [item["message_id"] for item in data["items"]] == [second.id, first.id]
     # The row shows the query itself, not the name of the argument carrying it.
-    assert payload["summary"] == "x"
-    assert [part["value"] for part in payload["primary"]] == ["x"]
+    assert payload["summary"] == "needle"
+    assert [part["value"] for part in payload["primary"]] == ["needle"]
+    assert payload["facts"] == [{"kind": "count", "value": 2, "unit": "results", "at_least": False}]
     # The user sees the query and each match with its conversation, speaker and time.
     assert details == [
         {"type": "text", "label": "query", "source": {"from": "arguments", "path": ["query"]}},
@@ -255,6 +269,32 @@ async def test_fts_search_keeps_backend_relevance(tmp_path: Path) -> None:
     assert [item["session_id"] for item in data["items"]] == ["dense", "sparse"]
 
 
+async def test_search_understands_unambiguous_keyword_syntax(tmp_path: Path) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    target = sessions.create("coder", session_id="target")
+    messages = [
+        ChatMessage.user("webhook delivery"),
+        ChatMessage.user("webhook retries before delivery"),
+        ChatMessage.user("polling and code a*b"),
+    ]
+    target.append_many(messages)
+    backend = SqliteFtsRecallBackend(RecallBackendContext(tmp_path, sessions))
+    cases = {
+        '"webhook"': (0, 1),
+        '"webhook delivery"': (0,),
+        "webhook*": (0, 1),
+        "delivery OR polling": (0, 1, 2),
+        "delivery OR poll*": (0, 1, 2),
+        "a*b": (2,),
+    }
+    for query, matches in cases.items():
+        data = success(await search(tmp_path, {"query": query}, backend))
+        assert {hit["message_id"] for hit in data["items"]} == {messages[i].id for i in matches}
+    # A backend that only takes a topic description keeps its own query syntax.
+    _, request = await _search_recorded(tmp_path, {"query": '"webhook delivery"'})
+    assert request.query == '"webhook delivery"'
+
+
 @pytest.mark.parametrize("tool_name", ["session_search", "session_read"])
 async def test_search_excludes_its_own_persisted_results(
     tmp_path: Path,
@@ -304,24 +344,52 @@ async def test_sync_extension_search_runs_outside_event_loop(tmp_path: Path) -> 
     assert backend.search_thread != caller_thread
 
 
-async def test_multiple_large_excerpts_stay_within_result_limit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("programmatic", [True, False])
+async def test_multiple_large_excerpts_stay_within_result_limit(
+    tmp_path: Path, programmatic: bool
+) -> None:
     sessions = ChatSessionManager(tmp_path)
-    for index in range(3):
+    for index in range(10):
         session = sessions.create("coder", session_id=f"large-excerpt-{index}")
         session.append(
             ChatMessage.user(
-                f"needle-{index} " + (chr(65 + index) * 30_000),
+                f"needle-{index} " + ("🌲" * 1600),
                 timestamp=timestamp(index + 1),
             )
         )
 
-    result = await search(tmp_path, {"query": "needle"}, CanonicalSessionRecallBackend(sessions))
-    data = success(result)
-
-    assert len(data["items"]) == 3
-    assert all(
-        len(item["excerpt"]["text"]) <= SESSION_SEARCH_EXCERPT_MAX_CHARS for item in data["items"]
+    lookup = AsyncMock(return_value=True)
+    registry = ToolRegistry()
+    register_session_search_tool(
+        registry, CanonicalSessionRecallBackend(sessions), sessions, skill_check=lookup
     )
+    context = _context(
+        tmp_path,
+        project_id=None,
+        permissions=PermissionBoundary.UNRESTRICTED,
+        programmatic=programmatic,
+    )
+    allowed = ["session_search", "skill", "bash"]
+    # Each individual Message fits. Only clipping the combined page needs a read path.
+    success(
+        await dispatch_as_executor(
+            registry, context, {"query": "needle", "session_id": "large-excerpt-0"}, allowed
+        )
+    )
+    lookup.assert_not_awaited()
+    result = await dispatch_as_executor(registry, context, {"query": "needle"}, allowed)
+    data = success(result)
+    lookup.assert_awaited_once()
+    assert "references/session-search.md" in data["guidance"]
+
+    if programmatic:
+        assert len(data["items"]) == 10
+        assert all(
+            len(item["excerpt"]["text"]) <= SESSION_SEARCH_EXCERPT_MAX_CHARS
+            for item in data["items"]
+        )
+    else:
+        assert all(f"needle-{index} " in data["content"] for index in range(10))
     encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
     assert len(encoded) <= SESSION_SEARCH_RESULT_MAX_BYTES
 
@@ -431,6 +499,14 @@ async def test_period_without_a_timezone_setting_reads_utc(tmp_path: Path) -> No
     assert request.since == datetime(2026, 7, 1, tzinfo=UTC)
     assert data["period"] == "2026-07-01T00:00:00+00:00/2026-07-01T23:59:59+00:00 (UTC)"
 
+    # A start expressed both in UTC and in local time is one range.
+    _, local = await _search_recorded(
+        tmp_path,
+        {"query": "needle", "period": "2026-07-01T02:00/", "since": "2026-07-01T00:00Z"},
+        timezone="Europe/Berlin",
+    )
+    assert local.since == request.since
+
 
 async def test_search_without_period_states_none(tmp_path: Path) -> None:
     data, request = await _search_recorded(tmp_path, {"query": "needle"}, timezone="Europe/Berlin")
@@ -439,16 +515,26 @@ async def test_search_without_period_states_none(tmp_path: Path) -> None:
     assert "period" not in data
 
 
-async def test_single_timestamp_period_names_the_open_range_call(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "value,valid_timestamp",
+    [
+        ("2026-07-01T09:00", True),
+        ("letzte Woche", False),
+        ("2026", False),
+        ("2026-07-01..2026-07-31", False),
+    ],
+)
+async def test_single_timestamp_period_names_the_open_range_call(
+    tmp_path: Path, value: str, valid_timestamp: bool
+) -> None:
     result = await search(
         tmp_path,
-        {"query": "needle", "period": "2026-07-01T09:00"},
+        {"query": "needle", "period": value},
         _RecordingBackend(),
         sessions=ChatSessionManager(tmp_path),
     )
 
     assert result["ok"] is False
-    assert result["error"]["message"] == (
-        "period must use start/end, such as 2026-07-01/2026-07-31. Omit period to search all "
-        'dates. For everything from 2026-07-01T09:00 on, use "2026-07-01T09:00/".'
-    )
+    message = result["error"]["message"]
+    assert value in message
+    assert (f'"{value}/"' in message) is valid_timestamp

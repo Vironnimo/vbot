@@ -13,8 +13,6 @@ from datetime import time as datetime_time
 from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
-from jsonschema import Draft202012Validator
-
 from core.recall import (
     RECALL_BACKEND_CANONICAL_SCAN,
     CanonicalSessionRecallBackend,
@@ -31,8 +29,8 @@ from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions import (
     ChatSessionManager,
     SessionAddress,
+    recall_visibilities,
 )
-from core.tools._argument_repair import load_json_value, normalize_schema_value
 from core.tools._session_recall_results import (
     SESSION_SEARCH_DEFAULT_LIMIT as SESSION_SEARCH_DEFAULT_LIMIT,
 )
@@ -42,10 +40,18 @@ from core.tools._session_recall_results import (
 from core.tools._session_recall_results import (
     _render_search_page,
     _search_context_for_hits,
+    _search_result_text,
     _serialized_result_bytes,
     _SessionSearchError,
 )
-from core.tools.contracts import ToolContractError
+from core.tools._session_search_arguments import (
+    alias_interval,
+    keyword_query,
+)
+from core.tools._session_search_arguments import (
+    normalize_search_arguments as _normalize_search_arguments,
+)
+from core.tools.contracts import ToolContractError, compile_tool_contract, ignored_fields_note
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -66,18 +72,18 @@ from core.utils.timestamps import named_timezone
 _LOGGER = get_logger("tools.session_search")
 
 SESSION_SEARCH_TOOL_NAME = "session_search"
-_TOLERATED_VALUE_SCHEMAS = {
-    "limit": {"type": "integer"},
-    "include_subagents": {"type": "boolean"},
+_HIDDEN_PARAMETERS: dict[str, JsonObject] = {
+    "limit": {"type": "integer", "minimum": 1},
+    "since": {"type": "string"},
+    "until": {"type": "string"},
 }
 _SEARCH_INCLUDE_SUBAGENTS_DESCRIPTION = (
-    "Include delegated Sessions owned by the selected Agent. To search another Agent, "
-    "set agent_id too. Omit to exclude delegated Sessions."
+    "Include the selected Agent's Sub-Agent Sessions. Omit to exclude them, except when "
+    "Permission Rules confine the search to a conversation tree."
 )
 _DESCRIPTION_SUFFIX = (
-    "Searches User and Assistant text and labeled conversation summaries in past Sessions. "
-    "Returns matching excerpts with selected conversation context, not full transcripts. "
-    "Tool Results and reasoning are not searched."
+    "Returns excerpts from User and Assistant Messages and labeled summaries with selected "
+    "context. Excludes the current Session, Tool Results and reasoning."
 )
 SESSION_SEARCH_TOOL_DESCRIPTION = (
     f"{SqliteFtsRecallBackend.search_capabilities().tool_summary} {_DESCRIPTION_SUFFIX}"
@@ -99,12 +105,10 @@ def build_session_search_parameters(recall_backend: Any | None = None) -> JsonOb
             },
             "period": {
                 "type": "string",
-                "minLength": 2,
                 "description": (
-                    "Time range as ISO-8601 start/end, for example 2026-07-01/2026-07-31. "
-                    "Both ends are included and either may be empty; a single date or month "
-                    "means all of it. Dates and times without an offset are local time. Omit "
-                    "for all dates. Filters matches; selected context may fall outside the range."
+                    "Inclusive ISO-8601 start/end, such as 2026-07-01/. Either end can be open. "
+                    "A date or month alone covers all of it. Values without an offset use local "
+                    "time. Omit for all dates."
                 ),
             },
             "agent_id": {
@@ -117,9 +121,8 @@ def build_session_search_parameters(recall_backend: Any | None = None) -> JsonOb
                 "type": "string",
                 "minLength": 1,
                 "description": (
-                    "Session id from a result or the user, to search within that past "
-                    "conversation. "
-                    "Omit to search across Sessions. The current Session cannot be searched."
+                    "Exact Session id from a result or the user. "
+                    "Omit to search across past Sessions."
                 ),
             },
             "include_subagents": {
@@ -132,13 +135,18 @@ def build_session_search_parameters(recall_backend: Any | None = None) -> JsonOb
 
 
 SESSION_SEARCH_TOOL_PARAMETERS = build_session_search_parameters()
+_DIRECT_CALL_CONTRACT = compile_tool_contract(
+    name=SESSION_SEARCH_TOOL_NAME,
+    input_schema=SESSION_SEARCH_TOOL_PARAMETERS,
+    require_closed_input=False,
+)
 
 
 def build_session_search_description(recall_backend: Any) -> str:
     capabilities = _search_capabilities(recall_backend)
     if capabilities.tool_summary is not None:
         return f"{capabilities.tool_summary} {_DESCRIPTION_SUFFIX}"
-    return f"Search past conversations. {_DESCRIPTION_SUFFIX} {capabilities.guidance}"
+    return f"Search past conversations. {_DESCRIPTION_SUFFIX}"
 
 
 @dataclass(frozen=True)
@@ -160,8 +168,8 @@ class _Period:
     text: str
 
 
-# Each Identity Agent as (id, display name), built-in Agents included; read off the Event Loop.
-AgentRoster = Callable[[], Sequence[tuple[str, str]]]
+# Agent ids and display names in the requested Project or Identity scope.
+AgentRoster = Callable[[str | None], Sequence[tuple[str, str]]]
 # Whether the calling Run can load the named Skill now; wired to ``skill_loadable``.
 SkillCheck = Callable[[ToolContext, str], Awaitable[bool]]
 # The Skill that searches Sessions beyond session_search, Tool Results included.
@@ -175,6 +183,8 @@ def make_session_search_handler(
     agent_roster: AgentRoster | None = None,
     skill_check: SkillCheck | None = None,
     secret_masker_for: Callable[[ToolContext], SecretMasker] | None = None,
+    *,
+    _arguments_prepared: bool = False,
 ):
     resolved_sessions = sessions or _backend_sessions(recall_backend)
 
@@ -188,6 +198,7 @@ def make_session_search_handler(
             agent_roster=agent_roster,
             skill_check=skill_check,
             secret_masker_for=secret_masker_for,
+            _arguments_prepared=_arguments_prepared,
         )
 
     return handler
@@ -203,29 +214,35 @@ async def session_search_handler(
     agent_roster: AgentRoster | None = None,
     skill_check: SkillCheck | None = None,
     secret_masker_for: Callable[[ToolContext], SecretMasker] | None = None,
+    _arguments_prepared: bool = False,
 ) -> JsonObject:
     """Search past Sessions.
 
     ``timezone_name_loader`` returns the configured IANA timezone that reads
     period dates and times without an offset; without it they read as UTC.
-    ``agent_roster`` lets ``agent_id`` name an Identity Agent by its display
-    name; without it only Agent ids that own Sessions are accepted.
-    ``skill_check`` lets an empty result name the Skill that searches further.
+    ``agent_roster`` resolves display names in the caller's Agent scope.
+    ``skill_check`` checks availability of the extended Session inspection Skill.
     """
     started = time.perf_counter()
     resolved_sessions = sessions or _backend_sessions(recall_backend)
     resolved_name = _backend_name(recall_backend)
     try:
+        ignored: tuple[str, ...] = ()
+        if not _arguments_prepared:
+            # Direct handler callers do not pass through ToolRegistry.dispatch.
+            repaired = _DIRECT_CALL_CONTRACT.normalize_arguments(
+                _normalize_search_arguments(arguments)
+            )
+            arguments, ignored = _DIRECT_CALL_CONTRACT.drop_inert_fields(
+                repaired, unadvertised=_HIDDEN_PARAMETERS
+            )
+            _DIRECT_CALL_CONTRACT.validate_arguments(arguments, unadvertised=_HIDDEN_PARAMETERS)
         # The loader reads Settings; keep that file access off the Event Loop.
         zone = (
             await run_tool_worker(_local_zone, timezone_name_loader)
             if timezone_name_loader is not None
             else _UTC_ZONE
         )
-        arguments = _normalize_search_arguments(arguments, zone)
-        if not isinstance(arguments, dict):
-            raise _SessionSearchError("invalid_arguments", "arguments must be an object")
-        _validate_session_search_fields(arguments, zone)
         capabilities = _search_capabilities(recall_backend)
         data = await _search_sessions(
             context,
@@ -238,47 +255,85 @@ async def session_search_handler(
             skill_check,
             secret_masker_for,
         )
-        result = tool_success(data)
+        if context.programmatic:
+            emitted = data
+        else:
+            context.add_display_count(
+                len(data["items"]), "results", at_least=bool(data["items"] and data["has_more"])
+            )
+            context.presentation_details.extend(_search_display_results(data))
+            emitted = _search_result_text(data)
         _LOGGER.debug(
             "Searched Sessions (backend=%s count=%s has_more=%s formatted_bytes=%s duration_ms=%s)",
             resolved_name,
             len(data.get("items", [])) if isinstance(data.get("items"), list) else 0,
             data.get("has_more", False),
-            _serialized_result_bytes(data),
+            _serialized_result_bytes(emitted),
             round((time.perf_counter() - started) * 1000),
         )
-        return result
+        if ignored:
+            emitted["note"] = ignored_fields_note(SESSION_SEARCH_TOOL_NAME, ignored)
+        return tool_success(emitted)
+    except ToolContractError as error:
+        return tool_failure("invalid_arguments", str(error))
     except RecallSearchError as error:
-        return tool_failure(error.code, _backend_error_message(error))
+        message = _backend_error_message(error)
+        if error.code != "stale_cursor":
+            message += await _read_hint(context, skill_check)
+        return tool_failure(error.code, message)
     except _SessionSearchError as error:
-        return tool_failure(error.code, str(error))
+        message = str(error)
+        if error.code in {
+            "current_session_unavailable",
+            "session_search_unavailable",
+            "invalid_backend_result",
+            "invalid_backend",
+        }:
+            message += await _read_hint(context, skill_check)
+        return tool_failure(error.code, message)
     except Exception:
         _LOGGER.error("session_search failed unexpectedly", exc_info=True)
         return tool_failure(
             "session_search_error",
-            "Session search failed to read saved conversations. This is not a no-match result. "
-            "Use another available way to inspect the saved conversations, or report the failure.",
+            "Session search failed to read saved conversations."
+            + await _read_hint(context, skill_check),
         )
 
 
 def _backend_error_message(error: RecallSearchError) -> str:
     if error.code == "semantic_unavailable":
-        return (
-            "Semantic search is unavailable. Changing query terms will not restore it. "
-            "Use another available way to read saved conversations, or ask for the search "
-            "configuration or service to be checked."
-        )
+        return "Semantic search is unavailable. Changing the query cannot restore it."
     if error.code == "hybrid_unavailable":
-        return (
-            "Both keyword and semantic search are unavailable. Use another available way "
-            "to read saved conversations, or report that search is unavailable."
-        )
+        return "Both keyword and semantic search are unavailable."
     if error.code == "stale_cursor":
         return "Saved conversations changed during search. Repeat the search to use current data."
-    return (
-        "Session search failed. Use another available way to read saved "
-        "conversations, or report the failure."
-    )
+    return "Session search failed to read saved conversations."
+
+
+async def _docs_skill(context: ToolContext, skill_check: SkillCheck | None) -> str | None:
+    if (
+        skill_check is None
+        or context.permissions.restricted
+        or context.ssh_directory is not None
+        or not context.can_call("bash")
+        or not context.can_call("skill")
+    ):
+        return None
+    try:
+        if await skill_check(context, _SESSION_DOCS_SKILL):
+            return _SESSION_DOCS_SKILL
+    except Exception:
+        _LOGGER.warning("Could not check the Session inspection Skill", exc_info=True)
+    return None
+
+
+async def _read_hint(context: ToolContext, skill_check: SkillCheck | None) -> str:
+    if await _docs_skill(context, skill_check):
+        return (
+            ' To read saved Messages, call skill with name "vbot-docs" '
+            'and file_path "references/session-search.md".'
+        )
+    return " Tell the user which part of the saved conversation you could not verify."
 
 
 def register_session_search_tool(
@@ -304,17 +359,19 @@ def register_session_search_tool(
             agent_roster,
             skill_check,
             registry.secret_masker_for,
+            _arguments_prepared=True,
         ),
         summary="Search past conversations.",
         family="sessions",
         open_input_schema=True,
-        handler_validates_arguments=True,
+        argument_normalizer=_normalize_search_arguments,
+        unadvertised_parameters=_HIDDEN_PARAMETERS,
         result_schema={
             "type": "object",
-            "required": ["items", "has_more"],
+            "required": ["agent_id"],
         },
         parallel_safe=True,
-        announce_changes=("description", "parameters.query"),
+        announce_changes=("description", "parameters.query", "parameters.include_subagents"),
         display=ToolDisplay(
             parts_builder=_display_search_parts,
             fact_builder=result_count_fact_builder("items", at_least_field="has_more"),
@@ -358,24 +415,35 @@ async def _search_sessions(
         raise _SessionSearchError(
             "current_session_unavailable",
             "session_id refers to the current conversation, which session_search excludes. "
-            "Use the Messages already in your context. To find past conversations, omit "
-            "session_id or use a past Session id.",
+            "Use the Messages still in context if they contain the requested passage.",
         )
     roles = SESSION_RECALL_DEFAULT_ROLES
-    match_mode = capabilities.default_match
+    query, match_mode, query_note = keyword_query(query, capabilities)
     raw_order = capabilities.default_order
     period = _parse_period(arguments.get("period"), zone)
+    if "since" in arguments or "until" in arguments:
+        interval = _parse_period(alias_interval(arguments), zone)
+        if (
+            period is None
+            or interval is None
+            or (period.since, period.until) != (interval.since, interval.until)
+        ):
+            raise _SessionSearchError(
+                "invalid_arguments",
+                "period and since/until specify different times. Send only the intended range.",
+            )
     since, until = (period.since, period.until) if period is not None else (None, None)
     limit, notes = _limit(arguments.get("limit"))
+    if query_note is not None:
+        notes.append(query_note)
     if agent_note is not None:
         notes.append(agent_note)
     if sessions is None:
         raise _SessionSearchError(
             "session_search_unavailable",
-            "Saved Session data is unavailable. Changing the query will not restore access; "
-            "report this limitation if no other way to read the saved conversations is available.",
+            "Saved Session data is unavailable. Changing the query cannot restore access.",
         )
-    include_subagents = arguments.get("include_subagents") is True
+    include_subagents = arguments.get("include_subagents", confined) is True
     # Backends admit only Recall-visible Sessions; the current conversation is
     # excluded explicitly because it belongs to the searching Agent.
     excluded_session_ids = (context.session_id,) if agent_id == context.agent_id else ()
@@ -383,19 +451,16 @@ async def _search_sessions(
     if confined:
         members, outside = await sessions.run_async(_own_tree, sessions, context)
         tree = members
-        if session_id is not None and session_id not in members:
-            raise _SessionSearchError(
-                "permission_denied",
-                f'session_id "{session_id}" is outside this conversation. {_TREE_SCOPE} '
-                "Omit session_id.",
-            )
         # The tree is mostly Sub-Agent Sessions; every other Session stays out
         # through the exclusions every backend applies, and the recheck below.
-        include_subagents = True
         excluded_session_ids = (*excluded_session_ids, *outside)
         notes.append(
             "Under the permission rules you inherited, this search covered only your own "
             "Agent's Sessions in this conversation's Sub-Agent tree."
+        )
+    if session_id is not None:
+        session_id = await sessions.run_async(
+            _searchable_session, sessions, context, agent_id, session_id, include_subagents, tree
         )
     request = RecallSearchRequest(
         agent_id=agent_id,
@@ -405,7 +470,7 @@ async def _search_sessions(
         since=since,
         until=until,
         roles=roles,
-        match_mode=match_mode,  # type: ignore[arg-type]
+        match_mode=match_mode,
         order=str(raw_order),  # type: ignore[arg-type]
         offset=0,
         limit=limit,
@@ -422,31 +487,37 @@ async def _search_sessions(
         sessions=sessions,
         include_subagents=include_subagents,
         excluded_session_ids=excluded_session_ids,
-        allowed_session_ids=tree,
+        allowed_session_ids=frozenset({session_id}) if session_id is not None else tree,
         masker=secret_masker_for(context) if secret_masker_for else EMPTY_MASKER,
     )
+    if session_id is not None and not hits:
+        # A Session can disappear or change visibility while the backend ranks its Messages.
+        await sessions.run_async(
+            _searchable_session,
+            sessions,
+            context,
+            agent_id,
+            session_id,
+            include_subagents,
+            tree,
+            allow_placeholder=False,
+        )
     if len(hits) != len(page.hits):
         page = replace(page, hits=tuple(hits))
     # Another Agent's Sessions are open to this search: say so when it finds nothing.
     other_agents_searchable = (
-        requested is None and context.project_id is None and not context.permissions.restricted
+        requested is None
+        and session_id is None
+        and context.project_id is None
+        and not context.permissions.restricted
     )
     other_agents: str | None = None
-    docs_skill: str | None = None
-    if not hits:
-        if other_agents_searchable and agent_roster is not None:
-            roster = await run_tool_worker(agent_roster)
-            other_agents = _agent_choices(
-                [agent for agent, _ in roster if agent != context.agent_id], dict(roster)
-            )
-        # Permission Rules keep the Skill's script from the Session database.
-        if (
-            skill_check is not None
-            and not context.permissions.restricted
-            and await skill_check(context, _SESSION_DOCS_SKILL)
-        ):
-            docs_skill = _SESSION_DOCS_SKILL
-    data = _render_search_page(
+    if not hits and other_agents_searchable and agent_roster is not None:
+        roster = await run_tool_worker(agent_roster, context.project_id)
+        other_agents = _agent_choices(
+            [agent for agent, _ in roster if agent != context.agent_id], dict(roster)
+        )
+    return await _render_search_page(
         page,
         targets,
         session_contexts,
@@ -458,9 +529,66 @@ async def _search_sessions(
         filtered=period is not None or session_id is not None,
         other_agents_searchable=other_agents_searchable,
         other_agents=other_agents or None,
-        docs_skill=docs_skill,
+        lookup_docs_skill=lambda: _docs_skill(context, skill_check),
+        session_id=session_id,
+        programmatic=context.programmatic,
     )
-    return data
+
+
+def _searchable_session(
+    sessions: ChatSessionManager,
+    context: ToolContext,
+    agent_id: str,
+    session_id: str,
+    include_subagents: bool,
+    tree: frozenset[str] | None,
+    *,
+    allow_placeholder: bool = True,
+) -> str | None:
+    """Check the explicit target without disclosing Sessions outside the caller's visibility."""
+    target = SessionAddress(project_id=context.project_id, agent_id=agent_id, session_id=session_id)
+    admitted = recall_visibilities(include_subagents=include_subagents)
+    placeholder = allow_placeholder and session_id.casefold() in {"none", "null"}
+    in_scope = tree is None or session_id in tree
+    source = sessions.descriptor_sources([target]).get(target) if in_scope else None
+    if source is not None and source.recall_visibility in admitted:
+        return session_id
+    if source is not None and source.recall_visibility == "subagent":
+        raise _SessionSearchError(
+            "session_unavailable",
+            f'Session "{session_id}" is a Sub-Agent Session of {agent_id}. '
+            "To search it, set include_subagents to true.",
+        )
+    if tree is not None:
+        if placeholder:
+            return None
+        raise _SessionSearchError(
+            "permission_denied",
+            f'Session "{session_id}" is unavailable in this conversation tree. {_TREE_SCOPE} '
+            "Check the Session id.",
+        )
+    hint = "Check session_id and the selected Agent."
+    owners: list[str] = []
+    if not context.permissions.restricted:
+        # Only name owners whose exact target the caller could search with the same filters.
+        alternatives = [
+            address
+            for address in sessions.addresses_by_id(session_id)
+            if address.project_id == target.project_id and address.agent_id != agent_id
+        ]
+        owners = sorted(
+            address.agent_id
+            for address, entry in sessions.descriptor_sources(alternatives).items()
+            if entry.recall_visibility in admitted
+        )
+        if owners:
+            hint = "To search this id, set agent_id to " + " or ".join(owners) + "."
+    if placeholder and not owners:
+        return None
+    raise _SessionSearchError(
+        "session_unavailable",
+        f'No searchable Session with id "{session_id}" was found for Agent {agent_id}. {hint}',
+    )
 
 
 async def _resolve_agent_id(
@@ -472,22 +600,25 @@ async def _resolve_agent_id(
     """Return the Agent id *requested* names, with a note when a display name was read.
 
     An exact or case-folded id of an Agent or Session owner wins; otherwise one
-    Identity Agent whose display name matches, ignoring case. A value nothing
+    scoped Agent whose display name matches, ignoring case. A value nothing
     matches is returned unchanged under restrictive permission rules, whose
     refusal follows, and refused otherwise with the Agents it could name.
     """
     if requested is None or requested == context.agent_id:
         return context.agent_id, None
-    roster: Sequence[tuple[str, str]] = ()
-    if agent_roster is not None and context.project_id is None:
-        roster = await run_tool_worker(agent_roster)
     owners: list[str] = []
     if sessions is not None:
         owners = await sessions.run_async(
             sessions.list_agent_ids, context.project_id, exclude_owner_managed=True
         )
-    ids = {agent_id.casefold(): agent_id for agent_id in [*owners, *(a for a, _ in roster)]}
+    ids = {owner.casefold(): owner for owner in owners}
     ids.setdefault(context.agent_id.casefold(), context.agent_id)
+    if requested.casefold() in ids:
+        return ids[requested.casefold()], None
+    roster: Sequence[tuple[str, str]] = ()
+    if agent_roster is not None:
+        roster = await run_tool_worker(agent_roster, context.project_id)
+    ids.update((agent.casefold(), agent) for agent, _ in roster)
     if requested.casefold() in ids:
         return ids[requested.casefold()], None
     named = [
@@ -496,6 +627,8 @@ async def _resolve_agent_id(
     if len(named) == 1:
         agent_id, name = named[0]
         return agent_id, f'agent_id "{requested}" was read as the Agent {agent_id} ({name}).'
+    if not named and requested.casefold() in {"none", "null"}:
+        return context.agent_id, None
     if context.permissions.restricted:
         return requested, None
     if named:
@@ -512,8 +645,8 @@ async def _resolve_agent_id(
         )
     raise _SessionSearchError(
         "unknown_agent",
-        f'Nothing was searched. No Agent of this Project has Sessions under the id "{requested}". '
-        f"Agents with Sessions here: {choices}.",
+        f'Nothing was searched. No Agent here has the id or name "{requested}". '
+        f"Agents in this Project: {choices}.",
     )
 
 
@@ -632,145 +765,6 @@ def _backend_name(backend: Any) -> str:
     return known.get(class_name, class_name.removesuffix("RecallBackend").lower() or "backend")
 
 
-def _normalize_search_arguments(arguments: Any, zone: _Zone = _UTC_ZONE) -> JsonObject:
-    """Recover clear search intent without dropping meaningful instructions."""
-    if isinstance(arguments, str):
-        try:
-            arguments = load_json_value(arguments)
-        except ValueError as error:
-            raise _SessionSearchError(
-                "invalid_arguments", "Provide search arguments as an object with query text."
-            ) from error
-    if not isinstance(arguments, dict):
-        raise _SessionSearchError(
-            "invalid_arguments", "Provide search arguments as an object with query text."
-        )
-    values = dict(arguments)
-    entries: list[tuple[str, Any]] = []
-    for wrapper in ("request", "search"):
-        if wrapper in values:
-            entries.extend(_normalize_search_arguments(values.pop(wrapper), zone).items())
-    entries.extend(values.items())
-    fields = (
-        "query",
-        "period",
-        "agent_id",
-        "session_id",
-        "include_subagents",
-        "limit",
-        "since",
-        "until",
-    )
-    spellings = {key.replace("_", ""): key for key in fields}
-    spellings.update(
-        q="query",
-        qurey="query",
-        searchquery="query",
-        agent="agent_id",
-        session="session_id",
-        maxresults="limit",
-        topk="limit",
-    )
-    normalized: JsonObject = {}
-    supplied: dict[str, tuple[str, Any]] = {}
-    for key, value in entries:
-        given = value
-        spelling = str(key).strip().casefold().replace("_", "").replace("-", "").replace(" ", "")
-        if spelling in {"action", "operation"}:
-            if isinstance(value, str) and value.strip().casefold() == "search":
-                continue
-            raise _SessionSearchError(
-                "invalid_arguments",
-                "This Tool searches conversation text. Use query for search; use another "
-                "available way to list Sessions or read a full transcript.",
-            )
-        field = spellings.get(spelling)
-        if field is None:
-            field = str(key)
-        if field in _TOLERATED_VALUE_SCHEMAS:
-            schema = _TOLERATED_VALUE_SCHEMAS[field]
-            value = normalize_schema_value(
-                value, schema, root_schema=schema, root_validator=Draft202012Validator(schema)
-            )
-        if (
-            field in {"query", "agent_id", "session_id"}
-            and isinstance(value, int)
-            and not isinstance(value, bool)
-        ):
-            value = str(value)
-        if field in {"query", "agent_id", "session_id"} and isinstance(value, str):
-            value = value.strip()
-        if field in normalized and normalized[field] != value:
-            raise _SessionSearchError(
-                "invalid_arguments",
-                str(
-                    ToolContractError.conflicting_values(
-                        field, supplied[field], (key, given), tool_name="session_search"
-                    )
-                ),
-            )
-        normalized[field] = value
-        supplied.setdefault(field, (key, given))
-    # Empty known selections have an owner-defined omission meaning, but only
-    # after every alias has been compared. Unknown effects remain present.
-    for field in fields:
-        if field != "query" and field in normalized and normalized[field] in (None, ""):
-            del normalized[field]
-    if "since" in normalized or "until" in normalized:
-        start, end = normalized.pop("since", ""), normalized.pop("until", "")
-        if not isinstance(start, str) or not isinstance(end, str):
-            raise _SessionSearchError(
-                "invalid_arguments", "Use ISO-8601 dates for the search period."
-            )
-        interval = f"{start}/{end}"
-        if "period" in normalized and _period_bounds(normalized["period"], zone) != (
-            _period_bounds(interval, zone)
-        ):
-            raise _SessionSearchError(
-                "invalid_arguments",
-                "Provide one time range using period; remove the competing since/until range.",
-            )
-        normalized["period"] = interval
-    return normalized
-
-
-_PAGING_FIELDS = frozenset({"page", "offset", "cursor", "next_cursor"})
-
-
-def _validate_session_search_fields(arguments: JsonObject, zone: _Zone = _UTC_ZONE) -> None:
-    allowed = {"query", "period", "agent_id", "session_id", "include_subagents", "limit"}
-    unsupported = sorted(set(arguments) - allowed)
-    if unsupported:
-        paging = (
-            " There are no result pages; narrow query, period or session_id to see other matches."
-            if _PAGING_FIELDS.intersection(unsupported)
-            else ""
-        )
-        raise _SessionSearchError(
-            "invalid_arguments",
-            f"Unsupported arguments: {', '.join(unsupported)}. Use query with optional period, "
-            "agent_id, session_id and include_subagents. This Tool searches text; it cannot "
-            f"list Sessions or read a full transcript.{paging}",
-        )
-    _required_string(arguments, "query")
-    for key in ("agent_id", "session_id"):
-        if key in arguments:
-            _required_string(arguments, key)
-    if "period" in arguments:
-        _parse_period(arguments["period"], zone)
-    if "include_subagents" in arguments and not isinstance(arguments["include_subagents"], bool):
-        raise _SessionSearchError("invalid_arguments", "include_subagents must be a boolean")
-    limit = arguments.get("limit")
-    if "limit" in arguments and (
-        not isinstance(limit, int) or isinstance(limit, bool) or limit < 1
-    ):
-        raise _SessionSearchError(
-            "invalid_arguments",
-            f"limit must be a whole number from 1 to {SESSION_SEARCH_DEFAULT_LIMIT}; omit it "
-            f"for up to {SESSION_SEARCH_DEFAULT_LIMIT} matches.",
-        )
-
-
 def _required_string(arguments: JsonObject, key: str) -> str:
     value = _optional_string(arguments.get(key))
     if value is None:
@@ -843,21 +837,33 @@ def _parse_period(value: Any, zone: _Zone = _UTC_ZONE) -> _Period | None:
         return None
     if not isinstance(value, str) or not value.strip():
         raise _SessionSearchError(
-            "invalid_arguments", "period must be an ISO-8601 start/end interval"
+            "invalid_arguments",
+            f"Received period {value!r}. Use an ISO-8601 range such as 2026-07-01/2026-07-31.",
         )
     raw = value.strip()
     if "/" not in raw and (_MONTH.fullmatch(raw) or _DAY.fullmatch(raw)):
         raw = f"{raw}/{raw}"
     if raw.count("/") != 1:
-        hint = f' For everything from {raw} on, use "{raw}/".' if "/" not in raw else ""
+        hint = ""
+        if "/" not in raw:
+            try:
+                _parse_datetime(raw, "period", end_of_range=False, zone=zone)
+            except _SessionSearchError:
+                pass  # The proposed open range would still have an invalid endpoint.
+            else:
+                hint = f' For everything from {raw} on, use "{raw}/".'
         raise _SessionSearchError(
             "invalid_arguments",
-            "period must use start/end, such as 2026-07-01/2026-07-31. Omit "
+            f"Received period {raw!r}. Use start/end, such as 2026-07-01/2026-07-31. Omit "
             f"period to search all dates.{hint}",
         )
     start_raw, end_raw = (part.strip() for part in raw.split("/", 1))
     if not start_raw and not end_raw:
-        raise _SessionSearchError("invalid_arguments", "period must contain at least one endpoint")
+        raise _SessionSearchError(
+            "invalid_arguments",
+            f"Received period {raw!r} without a start or end. Supply a date, "
+            "or omit period to search all dates.",
+        )
     start = _endpoint(start_raw, "period start", end_of_range=False, zone=zone)
     end = _endpoint(end_raw, "period end", end_of_range=True, zone=zone)
     if start is not None and end is not None and start[0] > end[0]:
@@ -883,11 +889,6 @@ def _endpoint(
     return _parse_datetime(raw, name, end_of_range=end_of_range, zone=zone)
 
 
-def _period_bounds(value: Any, zone: _Zone) -> tuple[datetime | None, datetime | None]:
-    period = _parse_period(value, zone)
-    return (period.since, period.until) if period is not None else (None, None)
-
-
 def _display_search_parts(arguments: JsonObject) -> tuple[ToolDisplayPart, ...]:
     """Show the query the call searched for as the row's value."""
     query = arguments.get("query")
@@ -904,8 +905,13 @@ def _session_search_details(arguments: JsonObject, result: JsonObject | None) ->
     """Show the user the query and each match with its conversation, time and excerpt."""
     blocks = [display_text("query", source="arguments", path=("query",))]
     data = result.get("data") if isinstance(result, dict) and result.get("ok") is True else None
-    if not isinstance(data, dict):
-        return blocks
+    if isinstance(data, dict) and "items" in data:
+        blocks.extend(_search_display_results(data))
+    return blocks
+
+
+def _search_display_results(data: JsonObject) -> list[JsonObject]:
+    blocks: list[JsonObject] = []
     raw_items = data.get("items")
     items = (
         [item for item in raw_items if isinstance(item, dict)]
