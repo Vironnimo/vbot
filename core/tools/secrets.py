@@ -651,6 +651,7 @@ async def _generate(
             session_id=context.session_id,
             passed_only=context.subagent_session,
             require_unused_name=True,
+            expected_session_generation_id=context.session_generation_id,
             agents=[format_agent_address(context.agent_id, context.project_id)],
             description=(arguments.get("description") or "").strip(),
         )

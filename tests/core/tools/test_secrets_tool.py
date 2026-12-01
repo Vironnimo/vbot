@@ -50,11 +50,13 @@ class _Tool:
         surface: ReplySurface | None = None,
         address: SessionAddress = _ADDRESS,
         subagent_session: bool = False,
+        generation_id: str | None = None,
     ) -> tuple[bool, str]:
         context = ToolContext(
             agent_id=address.agent_id,
             project_id=address.project_id,
             session_id=address.session_id,
+            session_generation_id=generation_id,
             subagent_session=subagent_session,
             run_id="run-1",
             tool_call_id="call",
@@ -227,7 +229,9 @@ async def test_generated_session_login_follows_only_its_live_session_and_grants(
         tool = _Tool(tmp_path)
         tool.secrets.bind_session_generations(sessions.live_generations())
         args: dict[str, object] = {"action": "generate", "name": "SHOP", "lifetime": "session"}
-        ok, receipt = await tool.call(args, address=owner.address, subagent_session=True)
+        ok, receipt = await tool.call(
+            args, address=owner.address, subagent_session=True, generation_id=owner.generation_id
+        )
         assert ok and "SHOP (login, this session)" in receipt
         (login,) = tool.secrets.usable(owner.address, passed_only=True)
         reference = "{{secret:SHOP}}"
@@ -259,6 +263,15 @@ async def test_generated_session_login_follows_only_its_live_session_and_grants(
         ok, listed = await restarted.call({"action": "list"}, address=child, subagent_session=True)
         assert ok and "SHOP" not in listed
         assert restarted.secrets.lookup(namesake, login.name) is not None
+        replacement = sessions.create("main", session_id="same", project_id="alpha")
+        assert replacement.generation_id != owner.generation_id
+        before = restarted.secrets.all()
+        ok, refusal = await restarted.call(
+            args, address=owner.address, subagent_session=True, generation_id=owner.generation_id
+        )
+        assert not ok and "Session" in refusal
+        assert restarted.secrets.all() == before
+        assert restarted.secrets.lookup(replacement.address, login.name) is None
     finally:
         sessions.close()
 
