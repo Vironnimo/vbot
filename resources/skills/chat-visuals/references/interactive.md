@@ -1,6 +1,6 @@
 # Interactive explanations
 
-Use a labeled `vbot-range` when seeing the effect of an adjustment is the point. Its input, numeric readout, presets, reported value and CSS property use the same source. Give it a unique CSS-safe name. Use the CSS property inside the preview. This needs no script.
+Use a labeled `vbot-range` when seeing the effect of an adjustment is the point. Its input, numeric readout, presets, reported value and CSS property use the same source. Give it a unique CSS-safe name that is not a theme name such as `accent` or `text`. Use the CSS property inside the preview. This needs no script.
 
 ```html
 <div class="stack">

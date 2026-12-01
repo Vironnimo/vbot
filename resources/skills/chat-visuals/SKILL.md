@@ -16,6 +16,8 @@ Use the user's language and recognizable sample content. Pick the guide for the 
 - [Interactive explanations](references/interactive.md) — controls, presets and live effects.
 - [Style and components](references/components.md) — classes, status colors, tabs and icons.
 
-Pass a short title and the HTML fragment to `show_widget`. For a design you expect to revise, write the HTML file and show it once with `path`. If the user later asks for changes, edit that file and show the new snapshot. Each call keeps its own snapshot. Size content to the chat width and let the document grow vertically. Avoid viewport heights, fixed positioning and nested scroll panes.
+Pass a short title and the HTML fragment to `show_widget`. For a design you expect to revise, write the HTML file and show it once with `path`. If the user later asks for changes, edit that file and show the new snapshot. Each call keeps its own snapshot. Avoid viewport heights, fixed positioning and nested scroll panes.
 
-Keep the interpretation in your reply. If the user says “B”, use the label from the Tool result. In a Channel or terminal, include the information the user needs on that surface.
+The frame is as wide as the chat column, phone width on mobile, and grows with its content. Text uses the chat's typeface and colors unless you set your own; your CSS and libraries take precedence, so a mockup of another product uses that product's style. Scripts, styles and fonts load only from cdnjs, jsdelivr, unpkg, esm.sh and Google Fonts, images from any HTTPS URL; embed everything else. The host's components, charts and diagrams need no render test of your own. You cannot see the widget: rendering errors show to the user and arrive with their next message as `widget_error`.
+
+Your reply carries the interpretation, such as what differs between the designs and which you recommend. If the user says “B”, use the label from the Tool result. On a Channel or in the terminal the user sees no widget: describe each option in your reply.

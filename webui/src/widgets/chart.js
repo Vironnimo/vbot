@@ -2,7 +2,7 @@ import { parse, View } from 'vega';
 import { compile } from 'vega-lite';
 import { expressionInterpreter } from 'vega-interpreter';
 
-// The widget sandbox disallows network data and generated JavaScript.
+// The widget sandbox reaches only allowlisted CDNs and runs no generated JavaScript.
 // The interpreter keeps ordinary Vega-Lite transforms and selections usable.
 export async function render(target, spec) {
   const styles = getComputedStyle(target);
