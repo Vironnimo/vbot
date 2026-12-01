@@ -21,6 +21,7 @@ import pytest
 import respx
 from PIL import Image
 
+from core.providers._messages_wire import mark_recent_cache_turns
 from core.providers._wire_profile_files import parse_wire_profile_file
 from core.providers.wire_profile import thaw_json
 
@@ -327,3 +328,18 @@ async def test_messages_image_preparation_preserves_opaque_overrides() -> None:
     assert thaw_json(adapter.wire_profile(anthropic.MODEL_ID).request.extra_body) == {
         "messages": original
     }
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_mark_recent_cache_turns_marks_nothing_without_budget(limit: int) -> None:
+    messages = [
+        {"role": "user", "content": "one"},
+        {"role": "assistant", "content": "two"},
+        {"role": "user", "content": "three"},
+    ]
+    original = copy.deepcopy(messages)
+
+    marked = mark_recent_cache_turns(messages, limit, lambda message: {**message, "marked": True})
+
+    assert marked == 0
+    assert messages == original

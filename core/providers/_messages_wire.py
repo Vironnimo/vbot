@@ -325,6 +325,8 @@ def mark_recent_cache_turns(
     mark: Callable[[dict[str, Any]], dict[str, Any] | None],
 ) -> int:
     """Mark at most one boundary per turn. A block of Tool Results is one user turn."""
+    if limit <= 0:
+        return 0
     marked = 0
     previous_role = None
     marked_turn = False
