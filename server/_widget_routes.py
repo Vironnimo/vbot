@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from core.tools import builtin_payload_owner
 from core.tools.show_widget import (
     SHOW_WIDGET_TOOL_NAME,
@@ -40,8 +42,23 @@ def register_widget_routes(app: FastAPIType) -> None:
                 media_type="text/html",
                 headers=headers,
             )
+        components = payload.get("runtime_version") == 2
+        inline_libraries = ":" in (request.url.hostname or "")
+        if components:
+            headers = delivery.widget_headers(
+                widget_assets=""
+                if inline_libraries
+                else str(request.base_url).rstrip("/") + "/assets/widgets/"
+            )
+        document = await asyncio.to_thread(
+            widget_document,
+            payload[WIDGET_PAYLOAD_TITLE],
+            payload[WIDGET_PAYLOAD_CODE],
+            components=components,
+            inline_libraries=inline_libraries,
+        )
         return Response(
-            widget_document(payload[WIDGET_PAYLOAD_TITLE], payload[WIDGET_PAYLOAD_CODE]),
+            document,
             media_type="text/html",
             headers=headers,
         )

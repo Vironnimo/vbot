@@ -9,7 +9,10 @@ reports the widget's state and height to the WebUI frame host
 from __future__ import annotations
 
 import html
+import json
 import re
+from functools import cache
+from pathlib import Path
 
 # The WebUI's dark theme, as the plain names the Tool description promises.
 _BASE_STYLE = """<style>
@@ -50,145 +53,26 @@ input[type=range], input[type=checkbox], input[type=radio] { accent-color: var(-
 a { color: var(--accent); }
 </style>"""
 
-# Defines ``window.vbot`` before any widget script runs. Messages go only to
-# the parent frame host, which checks their source window and nonce.
-_BRIDGE_SCRIPT = """<script>
-(() => {
-  'use strict';
-  const SKIPPED = new Set(['button', 'submit', 'reset', 'image', 'file', 'password']);
-  let nonce = null;
-  let custom = {};
-  let initialSent = false;
-  let scheduled = false;
-  let lastHeight = -1;
-  const post = (message) => {
-    try { window.parent.postMessage(message, '*'); } catch (_error) { /* detached */ }
-  };
-  const plain = (value) => {
-    try { return JSON.parse(JSON.stringify(value)); } catch (_error) { return undefined; }
-  };
-  const controls = () => Array.from(
-    document.querySelectorAll('input[name], select[name], textarea[name]')
-  ).filter((el) => el.name && !(el.tagName === 'INPUT' && SKIPPED.has(el.type)));
-  const single = (el) => {
-    if (el.tagName === 'SELECT' && el.multiple) {
-      return Array.from(el.selectedOptions, (option) => option.value);
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+@cache
+def _asset(name: str) -> str:
+    return (_ROOT / "resources" / "widgets" / name).read_text(encoding="utf-8")
+
+
+def _libraries() -> dict[str, str]:
+    try:
+        manifest = json.loads((_ROOT / "webui/dist/widget-libraries.json").read_bytes())
+    except OSError, ValueError:
+        return {}
+    return {
+        name: "/assets/widgets/" + filename
+        for name, filename in manifest.items()
+        if name in {"chart", "mermaid", "icons"}
+        and re.fullmatch(r"[a-z]+-[a-f0-9]{8}\.js", filename)
     }
-    if (el.tagName === 'INPUT' && (el.type === 'range' || el.type === 'number')) {
-      return Number.isFinite(el.valueAsNumber) ? el.valueAsNumber : el.value;
-    }
-    return el.value;
-  };
-  const groupValue = (els) => {
-    const first = els[0];
-    if (first.tagName === 'INPUT' && first.type === 'radio') {
-      const checked = els.find((el) => el.checked);
-      return checked ? checked.value : null;
-    }
-    if (first.tagName === 'INPUT' && first.type === 'checkbox') {
-      if (els.length === 1) return first.checked;
-      return els.filter((el) => el.checked).map((el) => el.value);
-    }
-    const values = els.map(single);
-    const same = values.every((value) => JSON.stringify(value) === JSON.stringify(values[0]));
-    return same ? values[0] : values;
-  };
-  const collect = () => {
-    const groups = new Map();
-    for (const el of controls()) {
-      if (!groups.has(el.name)) groups.set(el.name, []);
-      groups.get(el.name).push(el);
-    }
-    const state = {};
-    for (const [name, els] of groups) state[name] = groupValue(els);
-    return Object.assign(state, custom);
-  };
-  const report = () => {
-    scheduled = false;
-    if (nonce === null) return;
-    post({ type: 'vbot-widget-state', nonce, state: collect(), initial: !initialSent });
-    initialSent = true;
-  };
-  const schedule = () => {
-    if (nonce === null || scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(report);
-  };
-  const restoreField = (els, value) => {
-    for (const el of els) {
-      if (el.tagName === 'INPUT' && el.type === 'radio') {
-        el.checked = el.value === String(value);
-      } else if (el.tagName === 'INPUT' && el.type === 'checkbox') {
-        el.checked = Array.isArray(value) ? value.map(String).includes(el.value) : Boolean(value);
-      } else if (el.tagName === 'SELECT' && el.multiple && Array.isArray(value)) {
-        const chosen = value.map(String);
-        for (const option of el.options) option.selected = chosen.includes(option.value);
-      } else if (value !== null && value !== undefined) {
-        el.value = String(Array.isArray(value) ? value[els.indexOf(el)] ?? value[0] : value);
-      }
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  };
-  const restore = (state) => {
-    const groups = new Map();
-    for (const el of controls()) {
-      if (!groups.has(el.name)) groups.set(el.name, []);
-      groups.get(el.name).push(el);
-    }
-    for (const [key, value] of Object.entries(state)) {
-      if (groups.has(key)) restoreField(groups.get(key), value);
-      else custom[key] = value;
-    }
-    window.dispatchEvent(new CustomEvent('vbot-restore', { detail: plain(state) }));
-  };
-  const measure = () => {
-    if (nonce === null || !document.body) return;
-    const style = getComputedStyle(document.body);
-    const height = Math.ceil(
-      document.body.offsetHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom)
-    );
-    if (height === lastHeight) return;
-    lastHeight = height;
-    post({ type: 'vbot-widget-size', nonce, height });
-  };
-  window.vbot = Object.freeze({
-    setState(values) {
-      const copy = plain(values);
-      if (!copy || typeof copy !== 'object' || Array.isArray(copy)) return;
-      Object.assign(custom, copy);
-      schedule();
-    },
-    get state() {
-      return plain(collect());
-    },
-  });
-  document.addEventListener('input', schedule, true);
-  document.addEventListener('change', schedule, true);
-  // Forms cannot submit (form-action 'none'); Enter in a field must not try.
-  document.addEventListener('submit', (event) => event.preventDefault(), true);
-  window.addEventListener('message', (event) => {
-    const data = event.data;
-    if (event.source !== window.parent || nonce !== null) return;
-    if (!data || data.type !== 'vbot-widget-init' || typeof data.nonce !== 'string') return;
-    nonce = data.nonce;
-    const state = data.state;
-    if (state && typeof state === 'object' && !Array.isArray(state)) restore(state);
-    schedule();
-    measure();
-    if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(document.body);
-  });
-  let hellos = 0;
-  const hello = () => {
-    if (nonce !== null || hellos >= 20) return;
-    hellos += 1;
-    post({ type: 'vbot-widget-hello' });
-    setTimeout(hello, 500);
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hello);
-  else hello();
-})();
-</script>"""
+
 
 _DOCUMENT_TAG = re.compile(r"<html[\s>]", re.IGNORECASE)
 _HEAD_OPEN = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
@@ -200,9 +84,33 @@ _UNAVAILABLE = (
 )
 
 
-def widget_document(title: str, widget_code: str) -> bytes:
+def _inline_libraries(code: str, libraries: dict[str, str]) -> str:
+    # CSP cannot express an IPv6 literal as a host source. Embed only declared
+    # libraries in that case. Inert JSON keeps execution lazy in hidden panels.
+    markers = {"chart": "data-vega-lite", "mermaid": "mermaid", "icons": "data-lucide"}
+    source = {}
+    lowered = code.lower()
+    for name, url in libraries.items():
+        if markers[name] in lowered:
+            source[name] = (_ROOT / "webui/dist" / url.lstrip("/")).read_text(encoding="utf-8")
+    data = json.dumps(source, ensure_ascii=False).replace("<", "\\u003c")
+    return f'<script type="application/json" id="vbot-local-libraries">{data}</script>'
+
+
+def widget_document(
+    title: str, widget_code: str, *, components: bool = False, inline_libraries: bool = False
+) -> bytes:
     """Return the complete document for one widget's stored HTML."""
-    shell = _BASE_STYLE + _BRIDGE_SCRIPT
+    shell = _BASE_STYLE
+    if components:
+        assets = _libraries()
+        embedded = _inline_libraries(widget_code, assets) if inline_libraries else ""
+        libraries = html.escape(json.dumps(assets), quote=True)
+        shell = (
+            f"<style>{_asset('theme.css')}</style>{embedded}"
+            f'<script data-libraries="{libraries}">{_asset("runtime.js")}</script>'
+        )
+    shell += f"<script>{_asset('bridge.js')}</script>"
     if _DOCUMENT_TAG.search(widget_code) is not None:
         # The Agent wrote a whole document: keep it, adding the shell first.
         for opening in (_HEAD_OPEN, _HTML_OPEN):

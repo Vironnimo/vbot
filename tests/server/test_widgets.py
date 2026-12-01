@@ -94,6 +94,7 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
     policy = served.headers["content-security-policy"]
     assert "sandbox allow-scripts;" in policy and "allow-downloads" not in policy
     assert "connect-src 'none'" in policy and "frame-ancestors 'self'" in policy
+    assert "/assets/widgets/" in policy and "script-src https:" not in policy
     assert served.headers["cache-control"] == "no-store"
     assert forged.status_code == 404
     # A new Session shows no widget, so the send is refused before anything is stored.

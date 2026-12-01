@@ -1,7 +1,7 @@
 <script module>
   // The frame may grow to this height; taller content scrolls inside it.
   const MIN_HEIGHT_PX = 48;
-  const MAX_HEIGHT_PX = 720;
+  const MAX_HEIGHT_PX = 65536;
   const DEFAULT_HEIGHT_PX = 120;
   const MAX_MESSAGE_BYTES = 16 * 1024;
   // The server refuses larger states, so they are never kept.
@@ -55,6 +55,7 @@
   import {
     reportWidgetState,
     storedWidgetState,
+    storedWidgetView,
   } from '$lib/widgetStates.svelte.js';
   import { timelineViewState } from './timelineViewState.svelte.js';
 
@@ -91,6 +92,47 @@
     connected = false;
   });
 
+  function frameTheme() {
+    const style = getComputedStyle(frame);
+    const tokens = [
+      'bg',
+      'surface',
+      'surface-2',
+      'accent',
+      'green',
+      'amber',
+      'red',
+      'blue',
+      'r-md',
+      'r-lg',
+      'fs-display',
+      'fs-heading-lg',
+      'fs-heading-md',
+      'fs-body-md',
+      'fs-body-sm',
+      'fs-label-sm',
+      'font-ui',
+      'series-1',
+      'series-2',
+      'series-3',
+      'series-4',
+      'series-5',
+      'series-6',
+    ];
+    const names = Object.fromEntries(tokens.map((name) => [name, name]));
+    Object.assign(names, {
+      text: 'text-hi',
+      muted: 'text-med',
+      border: 'border-2',
+    });
+    return Object.fromEntries(
+      Object.entries(names).map(([key, source]) => [
+        '--' + key,
+        style.getPropertyValue('--' + source).trim(),
+      ]),
+    );
+  }
+
   // The bridge repeats its hello until an init reaches it and adopts only
   // the first init, so a repeated hello gets the same nonce again. A hello
   // after the document used its nonce comes from a new document.
@@ -104,6 +146,9 @@
       {
         type: INIT,
         nonce: bridge.nonce,
+        theme: frameTheme(),
+        lang: document.documentElement.lang,
+        view: storedWidgetView(sessionKey, widget.id),
         state: restore ? JSON.parse(JSON.stringify(restore)) : null,
       },
       '*',
@@ -122,6 +167,7 @@
       title: widget.title,
       state: JSON.parse(JSON.stringify(data.state)),
       initial: data.initial === true,
+      view: data.view,
     });
   }
 

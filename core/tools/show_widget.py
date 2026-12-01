@@ -9,10 +9,18 @@ row; values the user sends back arrive as a note before their message
 
 from __future__ import annotations
 
+import json
+import stat
 from functools import cache
+from pathlib import Path
 from typing import Any
 
+from core.permissions import PermissionDenied
+from core.tools._permission_preflight import authorize_paths
+from core.tools._ssh_files import FileTarget, file_access
 from core.tools._tool_display import display_text
+from core.tools._tool_workers import run_tool_worker_guarded
+from core.tools._widget_markup import inspect_widget
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import (
@@ -20,6 +28,7 @@ from core.tools.tools import (
     ToolContext,
     ToolDisplay,
     ToolRegistry,
+    run_tool_worker,
     tool_failure,
     tool_success,
 )
@@ -33,29 +42,27 @@ MAX_WIDGET_TITLE_LENGTH = 120
 REFUSAL_PREFIX = "show_widget was not run: "
 
 SHOW_WIDGET_DESCRIPTION = (
-    "Show an HTML preview, comparison or interactive visual inline in the user's chat. "
-    "Embed the data in the HTML. The sandbox blocks network requests but can load scripts, "
-    "styles, fonts and images from HTTPS URLs."
+    "Show design options, UI previews, charts, diagrams or interactive explanations directly "
+    "in the chat. When the user wants to see designs or compare layouts, show the HTML here. "
+    "Pass widget_code or path. The chat-visuals Skill has component examples."
 )
 SHOW_WIDGET_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
-        "title": {
-            "type": "string",
-            "description": "Short label shown above the widget.",
-        },
+        "title": {"type": "string", "description": "Short label above the visual."},
         "widget_code": {
             "type": "string",
-            "description": (
-                "HTML for the widget body. Form controls are themed. Use --bg, --surface, "
-                "--text, --muted, --border and --accent for custom styles. Named form fields "
-                "restore automatically. When the widget changes, the user's next message carries "
-                "their values and any data saved with vbot.setState({key: value}). Redraw custom "
-                "controls from event.detail on the window's vbot-restore event."
-            ),
+            "description": 'HTML fragment. Use <script type="application/json" data-vega-lite> '
+            'for a chart, <pre class="mermaid"> for a diagram, and <vbot-compare> with '
+            "data-variant children for alternatives. Named controls send their values with "
+            "the user's next message. Embed data and images; external assets cannot load.",
+        },
+        "path": {
+            "type": "string",
+            "description": "Snapshot a UTF-8 HTML file from the current workspace.",
         },
     },
-    "required": ["title", "widget_code"],
+    "required": ["title"],
 }
 
 _FIELD_ALIASES = SpellingAliases(
@@ -84,6 +91,10 @@ def _normalize_arguments(arguments: Any) -> Any:
         normalized[WIDGET_PAYLOAD_TITLE] = " ".join(title.split())[:MAX_WIDGET_TITLE_LENGTH]
         if not normalized[WIDGET_PAYLOAD_TITLE]:
             raise ToolContractError(f"{REFUSAL_PREFIX}title is empty; pass a short label.")
+    if (WIDGET_PAYLOAD_CODE in normalized) == ("path" in normalized):
+        raise ToolContractError(f"{REFUSAL_PREFIX}give exactly one of widget_code or path.")
+    if "path" in normalized and not str(normalized["path"]).strip():
+        raise ToolContractError(f"{REFUSAL_PREFIX}path is empty; pass an HTML file.")
     code = normalized.get(WIDGET_PAYLOAD_CODE)
     if isinstance(code, str):
         if not code.strip():
@@ -98,33 +109,102 @@ def _normalize_arguments(arguments: Any) -> Any:
     return normalized
 
 
+async def _preflight(context: ToolContext, arguments: JsonObject) -> None:
+    if "path" not in arguments:
+        return
+    if context.ssh_directory is not None:
+        context.permissions.require_ssh_access()
+        return
+    await authorize_paths(context, [(arguments["path"], "read", {})], arguments=arguments)
+
+
+def _read_html(context: ToolContext, name: str) -> tuple[str, Path | None]:
+    path: FileTarget
+    with file_access(context) as ssh:
+        if ssh is None:
+            path = context.resolve_path(name, access="read")
+            mode = path.stat().st_mode
+        else:
+            path = ssh.resolve(name)
+            mode = path.info().mode
+        if not stat.S_ISREG(mode):
+            raise ToolContractError("Widget path must name a regular HTML file.")
+        with path.open("rb") as source:
+            raw = source.read(MAX_WIDGET_CODE_BYTES + 1)
+        if len(raw) > MAX_WIDGET_CODE_BYTES:
+            raise ToolContractError(
+                "Widget file exceeds 1 MiB. Shorten the HTML or aggregate the data."
+            )
+        code = raw.decode("utf-8-sig")
+        if not code.strip():
+            raise ToolContractError("Widget file is empty.")
+        return code, path if isinstance(path, Path) else None
+
+
+def _letter(index: int) -> str:
+    label = ""
+    while True:
+        index, digit = divmod(index, 26)
+        label = chr(65 + digit) + label
+        if not index:
+            return label
+        index -= 1
+
+
 def register_show_widget_tool(registry: ToolRegistry) -> None:
     """Register ``show_widget``; it needs nothing beyond the calling Session."""
 
     async def handler(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
         title = arguments[WIDGET_PAYLOAD_TITLE]
-        code = arguments[WIDGET_PAYLOAD_CODE]
         if not context.result_payloads_available:
             return tool_failure(
                 "session_required",
                 "Nothing was shown. Widgets show in a chat Session, and this call runs "
                 "outside one.",
             )
+        local_path = None
+        try:
+            if "path" in arguments:
+
+                async def check() -> None:
+                    await context.revalidate_permissions(force_refresh=True)
+
+                code, local_path = await run_tool_worker_guarded(
+                    check, _read_html, context, arguments["path"]
+                )
+            else:
+                code = arguments[WIDGET_PAYLOAD_CODE]
+            comparisons = await run_tool_worker(inspect_widget, code)
+            if "path" in arguments:
+                await context.revalidate_permissions(force_refresh=True)
+                if local_path is not None and context.permissions.restricted:
+                    refusal = context.permission_access.check_path(local_path, "read")
+                    if refusal is not None:
+                        raise PermissionDenied(refusal)
+        except UnicodeDecodeError:
+            return tool_failure("invalid_arguments", "Save the widget file as UTF-8 and try again.")
+        except (OSError, ValueError) as error:
+            return tool_failure("invalid_arguments", f"Could not show widget: {error}")
         widget_id = context.attach_result_payload(
-            {WIDGET_PAYLOAD_TITLE: title, WIDGET_PAYLOAD_CODE: code}
+            {WIDGET_PAYLOAD_TITLE: title, WIDGET_PAYLOAD_CODE: code, "runtime_version": 2}
         )
         context.show_display_widget(widget_id, title)
-        return tool_success({"content": _shown_text(title, context)})
+        content = _shown_text(title, context)
+        for names in comparisons:
+            mapping = {_letter(i): name for i, name in enumerate(names)}
+            content += "\nVariants: " + json.dumps(mapping, ensure_ascii=False)
+        return tool_success({"content": content})
 
     registry.register(
         SHOW_WIDGET_TOOL_NAME,
         SHOW_WIDGET_DESCRIPTION,
         SHOW_WIDGET_PARAMETERS,
         handler,
-        summary="Show a preview, compare designs or let the user try values visually in the chat.",
+        summary="Show design options, UI previews, charts or diagrams directly in the chat.",
         family="media",
         open_input_schema=True,
         argument_normalizer=_normalize_arguments,
+        preflight=_preflight,
         result_schema={"type": "object", "required": ["content"]},
         display=ToolDisplay(
             summary_fields=(WIDGET_PAYLOAD_TITLE,),
@@ -150,4 +230,6 @@ def _shown_text(title: str, context: ToolContext) -> str:
 
 
 def _details(arguments: JsonObject, _result: JsonObject | None) -> list[JsonObject]:
+    if WIDGET_PAYLOAD_CODE not in arguments:
+        return []
     return [display_text("content", source="arguments", path=(WIDGET_PAYLOAD_CODE,))]
