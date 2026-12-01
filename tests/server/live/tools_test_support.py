@@ -163,9 +163,6 @@ class FakeApp:
         return {"sessions": rows[: params["limit"]]}
 
     def _chat_stream(self, params: JsonObject) -> JsonObject:
-        if str(params["content"]).startswith("/"):
-            # A slash command runs without a Run; for a new Session it creates none.
-            return {"command_handled": True, "reply": "Commands: /help, /status"}
         session_id = params.get("session_id")
         if "new_session" in params:
             # The server creates the new Session together with the task's Run.

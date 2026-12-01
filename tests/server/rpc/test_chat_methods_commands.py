@@ -423,13 +423,16 @@ async def test_retry_keeps_plain_input_after_its_text_becomes_an_extension_comma
 
 
 @pytest.mark.asyncio
-async def test_new_command_creates_no_session_and_clears_the_current_one(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [{}, {"content_mode": "command"}], ids=["human", "explicit"])
+async def test_new_command_creates_no_session_and_clears_the_current_one(
+    tmp_path: Path, mode: JsonObject
+) -> None:
     state = make_state(tmp_path, StubAdapter())
     state.runtime.chat_sessions.create("coder", session_id="session-one")
     state.runtime.agents.update("coder", current_session_id="session-one")
 
     response = await call(
-        state, "chat.send", agent_id="coder", session_id="session-one", content="/new"
+        state, "chat.send", agent_id="coder", session_id="session-one", content="/new", **mode
     )
 
     # The accessor opens a new conversation; its first message creates the Session.
@@ -442,6 +445,56 @@ async def test_new_command_creates_no_session_and_clears_the_current_one(tmp_pat
     assert state.runtime.agents.get("coder").current_session_id == ""
     assert [session.id for session in state.runtime.chat_sessions.list("coder")] == ["session-one"]
     assert resource_changes(state, "agents") == [{"kind": "agents"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [{"input_origin": "live_voice"}, {"content_mode": "message"}])
+async def test_slash_prefixed_messages_are_delivered_literally_to_new_and_existing_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: JsonObject
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    state = make_state(tmp_path, StubAdapter())
+    sessions = state.runtime.chat_sessions
+    try:
+
+        async def send(target: JsonObject, text: str) -> JsonObject:
+            response = await call(
+                state, "chat.send", agent_id="coder", content=text, **target, **source
+            )
+            result = response["result"]
+            assert response["ok"] and isinstance(result, dict) and "command_handled" not in result
+            return result
+
+        first = await send({"new_session": {}}, "/new")
+        session_id = first["session_id"]
+        second = await send({"session_id": session_id}, "  /rename Private  ")
+        assert second["session_id"] == session_id
+        session = sessions.get(SessionAddress(None, "coder", session_id))
+        assert [m.content for m in session.load() if m.role == "user"] == [
+            "/new",
+            "  /rename Private  ",
+        ]
+        assert len(session.run_records()) == 2
+        assert state.runtime.agents.get("coder").current_session_id == session_id
+    finally:
+        await state.chat_runs.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_explicit_command_never_falls_back_to_a_message() -> None:
+    loop = _RecordingLoop()
+    state = chat_state(loop)
+    response = await call(
+        state,
+        "chat.stream",
+        agent_id="coder",
+        new_session={},
+        content="/absent",
+        content_mode="command",
+    )
+    assert response["error"]["code"] == "command_not_found"
+    assert not loop.start_calls and not loop.submission_calls
 
 
 @pytest.mark.asyncio

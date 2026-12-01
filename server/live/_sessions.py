@@ -1,7 +1,7 @@
 """The Session side of the Live Tools: starting, messaging, reading and stopping.
 
 Live starts ordinary top-level Sessions (never subagents) and talks to them
-through ``chat.stream`` like the user would, marked as passed on by Live voice.
+through ``chat.stream`` as literal messages passed on by Live voice.
 A target naming an Agent selects its one clear Session; a Terminal target goes
 to the Terminal side (``_terminals.py``). Session lines for ``overview`` are
 built here too.
@@ -213,30 +213,18 @@ class LiveSessions:
                 return self._start_failure(agent, count, started, exc)
             session_id = result.get("session_id")
             if not isinstance(session_id, str) or not session_id:
-                # A task starting with "/" runs as a slash command, which may start no Session.
                 return self._start_failure(
                     agent,
                     count,
                     started,
                     LiveToolError(
                         "start_failed",
-                        (
-                            "The task ran as a slash command and started no Session. "
-                            "To start a Session with it, send the task without the leading slash."
-                            if result.get("command_handled") is True
-                            else f"vBot returned no Session id. {UNCERTAIN_DELIVERY}"
-                        ),
+                        f"vBot returned no Session id. {UNCERTAIN_DELIVERY}",
                     ),
                 )
             key = SessionKey(address=agent.address, session_id=session_id)
             ref = self._refs.touch(key, session_title(agent.label))
             started.append(ref)
-            if result.get("command_handled") is True:
-                return live_failure(
-                    "partial",
-                    f"vBot handled the text as a Slash Command. Sessions created at "
-                    f"{agent.label}: {join_words(started)}. No task Run started in {ref}.",
-                )
             if result.get("queued") is True:
                 queued.append(ref)
         if count == 1:
@@ -350,10 +338,6 @@ class LiveSessions:
                 "send_failed",
                 f"Sending to {ref} ({name}) failed unexpectedly. {UNCERTAIN_DELIVERY}",
             )
-        if result.get("command_handled") is True:
-            reply = str(result.get("reply") or "").strip()
-            message = f"vBot handled the text as a Slash Command in {ref} ({name})."
-            return live_success(f"{message} Result: {_excerpt(reply)}" if reply else message)
         if result.get("queued") is True:
             return live_success(
                 f"Queued the message for {ref} ({name}). An update follows when it finishes."

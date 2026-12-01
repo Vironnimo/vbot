@@ -294,7 +294,7 @@ def live_tool_definitions() -> list[JsonObject]:
                 {
                     "agent": _text("The Agent's name, as overview lists it.", minLength=1),
                     "task": _text(
-                        "The task in the user's words. Recognized slash commands execute directly.",
+                        "The task in the user's words.",
                         minLength=1,
                         maxLength=MAX_LIVE_TEXT_CHARS,
                     ),
@@ -336,8 +336,8 @@ def live_tool_definitions() -> list[JsonObject]:
             "name": TOOL_SEND_MESSAGE,
             "description": (
                 "Send the user's answer or follow-up to an existing Session or coding Terminal. "
-                "A Session can queue the message or handle a slash command. A Terminal sends "
-                "the text to the running Codex or Claude Code program."
+                "Sessions receive literal text, including a leading slash. Terminals pass the "
+                "text to the running Codex or Claude Code program."
             ),
             "parameters": _object(
                 {

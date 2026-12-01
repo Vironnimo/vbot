@@ -288,6 +288,23 @@ async def test_submission_parses_content_blocks_and_forwards_the_input_origin(
             {"session_id": "s1", "content": "Hi", "input_origin": "paste"},
             "input_origin",
         ),
+        (
+            "chat.stream",
+            {"new_session": {}, "content_mode": "message", "content": "/secret EXAMPLE test-value"},
+            "Secret",
+        ),
+        ("chat.stream", {"new_session": {}, "content_mode": None}, "content_mode"),
+        ("chat.send", {"session_id": "s1", "content_mode": "automatic"}, "content_mode"),
+        (
+            "chat.stream",
+            {
+                "new_session": {},
+                "content": "/new",
+                "input_origin": "live_voice",
+                "content_mode": "command",
+            },
+            "Live voice",
+        ),
         ("chat.send", {"agent_id": "builder@bad project", "session_id": "s1"}, None),
         # Exactly one target: an existing Session or a new one.
         ("chat.send", {}, "exactly one of session_id"),
