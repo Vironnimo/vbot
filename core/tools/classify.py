@@ -16,12 +16,9 @@ from core.tools.contracts import ToolContract, compile_tool_contract
 from core.tools.tools import ToolContext, ToolDisplay, ToolRegistry, tool_failure, tool_success
 
 CLASSIFY_DESCRIPTION = (
-    "Classify texts with a separate decision model. For each item it answers your "
-    "questions with a probability of yes, one of your options, or an expected level on your "
-    "scale. Use "
-    "it to filter, sort or label many texts, or to get a probability instead of judging "
-    "yourself. It sees only what you pass and gives no reasons. Use code for exact counts, "
-    "calculations and date comparisons."
+    "Classify texts with a separate decision model to filter, sort or label many items, "
+    "or estimate a probability of yes. It sees only what you pass and gives no reasons. "
+    "Use code for exact counts, calculations and date comparisons."
 )
 CLASSIFY_PARAMETERS: dict[str, Any] = {
     "type": "object",
@@ -44,13 +41,14 @@ CLASSIFY_PARAMETERS: dict[str, Any] = {
         },
         "questions": {
             "type": "array",
-            "description": "Questions asked about every item.",
             "items": {
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "string",
-                        "description": "Name of this answer in the result. Omit to use q1, q2, ...",
+                        "description": (
+                            "Labels answers when asking several questions. Omit to use q1, q2, ..."
+                        ),
                     },
                     "type": {
                         "type": "string",
@@ -70,9 +68,9 @@ CLASSIFY_PARAMETERS: dict[str, Any] = {
                         "type": "object",
                         "description": (
                             "Required for choice: each label mapped to what it means, e.g. "
-                            '{"bug":"Broken functionality","other":"Anything else"}. Include '
-                            "an unknown option for insufficient information and a separate "
-                            "catch-all label for cases outside your categories."
+                            '{"bug":"Broken functionality","other":"Anything else"}. When '
+                            "both are possible, distinguish insufficient information from a "
+                            "known case outside your categories."
                         ),
                     },
                     "levels": {
@@ -129,9 +127,7 @@ def register_classify_tool(registry: ToolRegistry, service: DecisionService) -> 
             return tool_failure(exc.code, str(exc))
         errors = [outcome for outcome in outcomes if isinstance(outcome, DecisionError)]
         if len(errors) == len(outcomes):
-            first = errors[0]
-            prefix = "" if len(outcomes) == 1 else "No item was classified. "
-            return tool_failure(first.code, prefix + str(first))
+            return _failed_batch(errors)
         masker = registry.secret_masker_for(context)
         return tool_success({"content": _result_text(items, questions, outcomes, masker)})
 
@@ -148,6 +144,24 @@ def register_classify_tool(registry: ToolRegistry, service: DecisionService) -> 
         readiness_hint=NOT_CONFIGURED_MESSAGE,
         result_schema={"type": "object", "required": ["content"]},
         display=ToolDisplay(summary_builder=_summary),
+    )
+
+
+def _failed_batch(errors: list[DecisionError]) -> dict[str, Any]:
+    by_cause: dict[tuple[str, str], list[int]] = {}
+    for number, error in enumerate(errors, 1):
+        by_cause.setdefault((error.code, str(error)), []).append(number)
+    if len(by_cause) == 1:
+        code, message = next(iter(by_cause))
+        prefix = "No item was classified. " if len(errors) > 1 else ""
+        return tool_failure(code, prefix + message)
+    codes = {code for code, _ in by_cause}
+    lines = ["No item was classified."]
+    for (_, message), numbers in by_cause.items():
+        label = "Item" if len(numbers) == 1 else "Items"
+        lines.append(f"{label} {', '.join(map(str, numbers))}: {message}")
+    return tool_failure(
+        codes.pop() if len(codes) == 1 else "classification_failed", "\n".join(lines)
     )
 
 
@@ -187,11 +201,8 @@ def _result_text(
         lines.append(prefix + "; ".join(answers))
     if failed:
         numbers = ", ".join(str(number) for number in failed)
-        noun = "Item" if len(failed) == 1 else "Items"
-        lines.append(
-            f"\n{noun} {numbers} {'was' if len(failed) == 1 else 'were'} not classified; the "
-            "others were. Repeat the call with only those items."
-        )
+        noun = "item" if len(failed) == 1 else "items"
+        lines.append(f"\nFor another attempt, include only {noun} {numbers}.")
     return "\n".join(lines)
 
 
@@ -247,5 +258,8 @@ def _answer_text(question: dict[str, Any], answer: dict[str, Any], masker: Secre
 
 def _number(value: Any) -> str:
     if isinstance(value, float):
-        return f"{value:.3g}"
+        rounded = f"{value:.3g}"
+        if float(rounded).is_integer() and not value.is_integer():
+            return str(value)
+        return rounded
     return str(value)

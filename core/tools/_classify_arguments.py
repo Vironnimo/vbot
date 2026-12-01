@@ -79,6 +79,12 @@ _TYPE_WORDS = SpellingAliases(
     }
 )
 _YES_NO_KEYS = {"true": "true", "yes": "true", "false": "false", "no": "false"}
+_OPTION_FIELDS = SpellingAliases(
+    {
+        "label": ("label", "name", "id", "value"),
+        "meaning": ("description", "meaning", "definition", "when"),
+    }
+)
 _EXAMPLE_DESCRIPTIONS = {
     "choice": {"<label>": "<what it means>", "<other label>": "<what it means>"},
     "score": ["<lowest level>", "<next level>", "<highest level>"],
@@ -115,10 +121,11 @@ def normalize_classify_arguments(contract: ToolContract, arguments: Any) -> Any:
         for key in loose:
             del normalized[key]
         normalized["questions"] = _with_loose_fields(contract, normalized.get("questions"), loose)
-    if is_placeholder(normalized.get("context")):
+    context = normalized.get("context")
+    if context is None or (isinstance(context, str) and not context.strip()):
         normalized.pop("context", None)
     items = normalized.get("items")
-    if not items or not isinstance(items, list) or all(is_placeholder(item) for item in items):
+    if not items or not isinstance(items, list):
         raise ToolContractError(
             f'{REFUSAL_PREFIX}it needs "items": the texts to classify, such as '
             '["<first text>", "<second text>"].'
@@ -139,7 +146,7 @@ def _place_state(normalized: dict[str, Any]) -> None:
     if "state" not in normalized:
         return
     state = normalized.pop("state")
-    if is_placeholder(state):
+    if state is None or state == "":
         return
     if "items" not in normalized:
         normalized["items"] = [state]
@@ -222,22 +229,40 @@ def _question_list(value: Any) -> Any:
         except ValueError:
             decoded = None
         value = decoded if isinstance(decoded, list | dict) else {"instructions": value}
-    if isinstance(value, dict):
-        if (
-            value
-            and all(isinstance(item, dict) for item in value.values())
-            and not any(_QUESTION_ALIASES.get(key, key) in QUESTION_FIELDS for key in value)
-        ):
-            value = [{"id": key, **item} for key, item in value.items()]
-        else:
-            value = [value]
-    if not isinstance(value, list):
+    if (
+        isinstance(value, dict)
+        and value
+        and all(isinstance(q, dict) for q in value.values())
+        and (
+            not any(_QUESTION_ALIASES.get(k, k) in QUESTION_FIELDS for k in value)
+            or any(
+                _QUESTION_ALIASES.get(k, k) in ("type", "instructions")
+                for q in value.values()
+                for k in q
+            )
+        )
+    ):
+        questions = []
+        for key, entry in value.items():
+            question = _question(entry)
+            if question.get("id") not in (None, "", key):
+                raise ToolContractError(
+                    f'{REFUSAL_PREFIX}the question keyed "{key}" gives a different id. '
+                    "Use the same id in both places, or omit the inner id."
+                )
+            questions.append({**question, "id": key})
+    elif isinstance(value, list | dict):
+        questions = [_question(item) for item in (value if isinstance(value, list) else [value])]
+    else:
         return value
-    questions = [_question(item) for item in value]
-    taken = {item.get("id") for item in questions if isinstance(item, dict)}
+    taken = {
+        item["id"]
+        for item in questions
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
     number = 0
     for item in questions:
-        if isinstance(item, dict) and is_placeholder(item.get("id")):
+        if isinstance(item, dict) and item.get("id") in (None, ""):
             number += 1
             while f"q{number}" in taken:
                 number += 1
@@ -251,12 +276,11 @@ def _question(item: Any) -> Any:
     if not isinstance(item, dict):
         return item
     question: dict[str, Any] = {}
+    boolean_criteria: dict[str, Any] = {}
     for key, entry in item.items():
         if spelling(key) in ("yes", "no", "true", "false"):
-            criteria = question.setdefault("criteria", {})
-            if isinstance(criteria, dict):
-                criteria[_YES_NO_KEYS[spelling(key)]] = entry
-                continue
+            _add_meaning(boolean_criteria, _YES_NO_KEYS[spelling(key)], entry)
+            continue
         name = _QUESTION_ALIASES.get(key, key)
         if name in question and question[name] != entry:
             raise ToolContractError(
@@ -265,6 +289,15 @@ def _question(item: Any) -> Any:
                 f"{question_call(question, **{name: entry})}"
             )
         question[name] = entry
+    if boolean_criteria:
+        criteria = question.get("criteria", {})
+        if not isinstance(criteria, dict):
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}put the yes and no descriptions together in the instructions."
+            )
+        for key, entry in criteria.items():
+            _add_meaning(boolean_criteria, _YES_NO_KEYS.get(spelling(str(key)), str(key)), entry)
+        question["criteria"] = boolean_criteria
     kind = question.get("type")
     if isinstance(kind, str):
         question["type"] = _TYPE_WORDS.get(
@@ -299,19 +332,29 @@ def _place_descriptions(question: dict[str, Any]) -> None:
         )
     if not values:
         return
-    levels = _numbered_levels(values[0]) if question["type"] == "score" else None
-    if levels and "0" not in {str(key) for key in values[0]}:
+    numbered = _numbered_levels(values[0]) if question["type"] == "score" else None
+    if numbered and numbered[0] != 0:
         # Levels numbered from another start: shifting them would change the answer.
+        levels = numbered[1]
         raise ToolContractError(
             f'{REFUSAL_PREFIX}question "{question.get("id")}" is a score, and levels are '
             f'numbered from 0, so level 0 would be "{levels[0]}". If that is meant, send: '
             f"{question_call(question, levels=levels)}"
         )
-    question[field] = _descriptions(question["type"], values[0])
+    question[field] = numbered[1] if numbered else _descriptions(question["type"], values[0])
 
 
 def _empty(value: Any) -> bool:
     return is_placeholder(value) or value in ([], {})
+
+
+def _add_meaning[K](meanings: dict[K, Any], key: K, value: Any) -> None:
+    if key in meanings and meanings[key] != value:
+        raise ToolContractError(
+            f'{REFUSAL_PREFIX}"{key}" has two different meanings. Give each label or level '
+            "one meaning."
+        )
+    meanings[key] = value
 
 
 def _descriptions(kind: str, value: Any) -> Any:
@@ -324,39 +367,29 @@ def _descriptions(kind: str, value: Any) -> Any:
         labels: dict[str, Any] = {}
         for entry in value:
             if isinstance(entry, str):
-                labels[entry] = entry  # A bare label describes itself.
+                _add_meaning(labels, entry, entry)  # A bare label describes itself.
             elif isinstance(entry, dict):
-                fields = {spelling(key): item for key, item in entry.items()}
-                label = next(
-                    (fields[key] for key in ("label", "name", "id", "value") if key in fields),
-                    None,
-                )
-                meaning = next(
-                    (
-                        fields[key]
-                        for key in ("description", "meaning", "definition", "when")
-                        if key in fields
-                    ),
-                    label,
-                )
+                fields: dict[str, Any] = {}
+                for key, item in entry.items():
+                    if key in _OPTION_FIELDS:
+                        _add_meaning(fields, _OPTION_FIELDS[key], item)
+                    elif item not in (None, "", [], {}):
+                        raise ToolContractError(
+                            f'{REFUSAL_PREFIX}a choice option has an unsupported field "{key}". '
+                            "Put the full meaning of the label in its description."
+                        )
+                label = fields.get("label")
                 if not isinstance(label, str):
                     return value
-                labels[label] = meaning
+                _add_meaning(labels, label, fields.get("meaning", label))
             else:
                 return value
         return labels
-    if kind == "score" and isinstance(value, dict):
-        try:
-            levels = {int(str(key)): item for key, item in value.items()}
-        except ValueError:
-            return value
-        if sorted(levels) == list(range(len(levels))):
-            return [levels[index] for index in range(len(levels))]
-        return value
     if kind == "yes_no" and isinstance(value, dict):
-        mapped = {_YES_NO_KEYS.get(spelling(str(key)), key): item for key, item in value.items()}
-        if len(mapped) == len(value):
-            return mapped
+        mapped: dict[str, Any] = {}
+        for key, item in value.items():
+            _add_meaning(mapped, _YES_NO_KEYS.get(spelling(str(key)), str(key)), item)
+        return mapped
     return value
 
 
@@ -370,6 +403,8 @@ def _checked(questions: list[Any]) -> list[Any]:
                 '{"type":"yes_no","instructions":"<the question>"}.'
             )
         identifier = question.get("id")
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ToolContractError(f"{REFUSAL_PREFIX}give the question a text id or omit its id.")
         name = f'question "{identifier}"'
         kind = question.get("type")
         allowed = {"id", "type", "instructions"}
@@ -449,18 +484,22 @@ def _check_descriptions(question: dict[str, Any], name: str) -> None:
         )
 
 
-def _numbered_levels(levels: Any) -> list[Any] | None:
-    """Levels numbered from another start than 0, in order; None when not numbered."""
+def _numbered_levels(levels: Any) -> tuple[int, list[Any]] | None:
+    """First level number and all meanings in order, if numbered consecutively."""
     if not isinstance(levels, dict) or not levels:
         return None
-    try:
-        numbered = {int(str(key)): value for key, value in levels.items()}
-    except ValueError:
+    numbered: dict[int, Any] = {}
+    for key, value in levels.items():
+        try:
+            index = int(key)
+        except ValueError:
+            return None
+        _add_meaning(numbered, index, value)
+    indices = sorted(numbered)
+    first = indices[0]
+    if indices != list(range(first, first + len(indices))):
         return None
-    first = min(numbered)
-    if sorted(numbered) != list(range(first, first + len(numbered))):
-        return None
-    return [numbered[number] for number in sorted(numbered)]
+    return first, [numbered[number] for number in indices]
 
 
 def wire_question(question: Mapping[str, Any]) -> dict[str, Any]:
