@@ -732,6 +732,28 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
             id="artifacts-field",
         ),
         pytest.param(
+            _content(
+                tool_success(
+                    {"artifact": {"kind": "speech", "id": "a1", "path": "audio.wav"}},
+                    [{"kind": "speech", "id": "a1"}],
+                )
+            ),
+            (),
+            'artifact: {"kind":"speech","id":"a1","path":"audio.wav"}',
+            id="speech-player-and-delivery-share-one-record",
+        ),
+        pytest.param(
+            _content(
+                tool_success(
+                    {"artifact": {"kind": "speech", "id": "a1"}},
+                    [{"kind": "speech", "id": "a2"}],
+                )
+            ),
+            (),
+            'artifact: {"kind":"speech","id":"a1"}\nartifacts: [{"kind":"speech","id":"a2"}]',
+            id="distinct-speech-artifact-is-preserved",
+        ),
+        pytest.param(
             _content(tool_success({"content": "image"})),
             ({"type": "media", "base64": "aW1n"}, {"type": "text", "text": "[Image path: a.png]"}),
             "image\n\n[Image path: a.png]",

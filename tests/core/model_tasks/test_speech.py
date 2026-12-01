@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import logging
@@ -29,6 +30,7 @@ from core.model_tasks import (
     SpeechTranscriptionResult,
     TaskModelError,
 )
+from core.model_tasks.artifacts import OutputWriteError
 from core.model_tasks.constants import TASK_SPEECH_TO_TEXT, TASK_TEXT_TO_SPEECH
 from core.model_tasks.speech_input import (
     PreparedTranscriptionAudio,
@@ -92,6 +94,13 @@ async def test_synthesize_artifact_persists_metadata(tmp_path: Path) -> None:
     artifact.file_path.unlink()
     with pytest.raises(SpeechArtifactNotFoundError):
         service.get_artifact(artifact.id)
+    with (
+        patch.object(service._artifacts, "write", side_effect=OSError(errno.ENOSPC, "")),
+        pytest.raises(OutputWriteError) as saving,
+    ):
+        await service.synthesize_artifact("hello")
+    assert saving.value.directory == DataDirectoryLayout(tmp_path).speech
+    assert saving.value.reason == "the disk is full"
 
 
 @pytest.mark.asyncio

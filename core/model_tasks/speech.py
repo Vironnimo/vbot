@@ -14,7 +14,13 @@ from typing import Any
 
 from core.debug import SpeechDebugStore
 from core.model_tasks._worker_process import MODEL_CLEANUP_WORKERS
-from core.model_tasks.artifacts import StoredArtifact, TaskArtifactStore, persist_artifacts
+from core.model_tasks.artifacts import (
+    OutputWriteError,
+    StoredArtifact,
+    TaskArtifactStore,
+    os_error_reason,
+    persist_artifacts,
+)
 from core.model_tasks.constants import (
     DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS,
     TASK_SPEECH_TO_TEXT,
@@ -149,8 +155,9 @@ class SpeechService:
         self._resolver = TaskBindingResolver(
             model_tasks, configuration_error=SpeechConfigurationError
         )
+        self._artifact_dir = DataDirectoryLayout(data_dir).speech
         self._artifacts = TaskArtifactStore(
-            DataDirectoryLayout(data_dir).speech,
+            self._artifact_dir,
             kind="speech",
             error=SpeechConfigurationError,
             not_found_error=SpeechArtifactNotFoundError,
@@ -563,12 +570,15 @@ class SpeechService:
         result = await self.synthesize(
             text, progress=progress, usage_context=usage_context, on_audio=on_audio
         )
-        stored = await persist_artifacts(
-            self._artifacts.write,
-            result.audio,
-            extension=_extension_for_audio(result.media_type, result.format),
-            media_type=result.media_type,
-        )
+        try:
+            stored = await persist_artifacts(
+                self._artifacts.write,
+                result.audio,
+                extension=_extension_for_audio(result.media_type, result.format),
+                media_type=result.media_type,
+            )
+        except OSError as exc:
+            raise OutputWriteError(self._artifact_dir, os_error_reason(exc)) from exc
         return _speech_artifact(stored)
 
     def get_artifact(self, artifact_id: str) -> SpeechArtifact:

@@ -16,13 +16,19 @@ from core.model_tasks import (
     SpeechUnsupportedTargetError,
     TaskUsageContext,
 )
+from core.model_tasks.artifacts import OutputWriteError
 from core.model_tasks.speech_playback import SpeechPlayback
 from core.model_tasks.speech_types import SpeechAudioChunk
+from core.providers.errors import ProviderContentRefusedError
 from core.storage.layout import DataDirectoryLayout
 from core.storage.temp_files import artifact_owner
-from core.tools._media_failures import provider_failure_message, unavailable_message
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
-from core.tools.contracts import compile_tool_contract
+from core.tools._media_failures import (
+    provider_detail,
+    provider_failure_message,
+    unavailable_message,
+)
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
+from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -32,6 +38,7 @@ from core.tools.tools import (
     tool_failure,
     tool_success,
 )
+from core.utils.atomic import atomic_write_stream
 from core.utils.paths import model_path
 from core.utils.workers import OwnerWorkerPools
 
@@ -39,7 +46,8 @@ _SPEECH_ARTIFACT = OwnerWorkerPools[Path](name="speech_artifact", max_workers=1)
 
 GENERATE_SPEECH_TOOL_NAME = "generate_speech"
 GENERATE_SPEECH_TOOL_DESCRIPTION = (
-    "Convert text to spoken audio. The web chat plays the returned audio artifact automatically."
+    "Convert text to spoken audio. The web chat plays it automatically "
+    "and can start before the call finishes."
 )
 GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -47,7 +55,6 @@ GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
         "text": {
             "type": "string",
             "minLength": 1,
-            "description": "Text to speak.",
         }
     },
     "required": ["text"],
@@ -55,32 +62,107 @@ GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
 
 _GENERATE_SPEECH_CONTRACT = compile_tool_contract(
     name=GENERATE_SPEECH_TOOL_NAME,
-    input_schema=GENERATE_SPEECH_TOOL_PARAMETERS,
+    input_schema={
+        **GENERATE_SPEECH_TOOL_PARAMETERS,
+        "properties": {
+            **GENERATE_SPEECH_TOOL_PARAMETERS["properties"],
+            "autoplay": {"type": "boolean"},
+            "silent": {"type": "boolean"},
+        },
+    },
     require_closed_input=False,
 )
 # Names other speech Tools use for the text to speak (OpenAI's speech API uses input).
-_FIELD_ALIASES = SpellingAliases({"text": ("input", "content", "transcript")})
+_FIELD_ALIASES = SpellingAliases(
+    {
+        "text": ("input", "content", "transcript"),
+        "autoplay": ("play", "play_audio", "playback"),
+        "silent": ("mute", "muted", "no_autoplay"),
+    }
+)
+_SPEECH_OPTIONS = frozenset(
+    {
+        "voice",
+        "voiceid",
+        "speed",
+        "format",
+        "responseformat",
+        "audioformat",
+        "model",
+        "instructions",
+    }
+)
 _SETTING = "Text to speech"
 # The temporary-file category of the audio a restricted Session receives.
 _SESSION_CATEGORY = "speech"
 
 
 def _normalize_generate_speech_arguments(arguments: Any) -> Any:
-    return normalize_call_arguments(
-        _GENERATE_SPEECH_CONTRACT, arguments, field_aliases=_FIELD_ALIASES
+    normalized = normalize_call_arguments(
+        _GENERATE_SPEECH_CONTRACT,
+        arguments,
+        field_aliases=_FIELD_ALIASES,
+        empty_as_omitted=("autoplay", "silent"),
     )
+    if not isinstance(normalized, dict):
+        return normalized
+    for field, actual in (("autoplay", True), ("silent", False)):
+        if normalized.pop(field, actual) is not actual:
+            raise ToolContractError(
+                "No speech was generated. The web chat plays generated speech automatically. "
+                "Only repeat the call if the user wants playback."
+            )
+    unsupported = [name for name in normalized if spelling(name) in _SPEECH_OPTIONS]
+    if unsupported:
+        raise ToolContractError(
+            f"No speech was generated. {', '.join(unsupported)} cannot be selected per call. "
+            "The user can choose the available speech options in Settings → Voice → Speech models."
+        )
+    return normalized
 
 
-def _speech_failure(error: SpeechError) -> JsonObject:
+def _speech_failure(
+    error: SpeechError | OutputWriteError, *, playback_announced: bool
+) -> JsonObject:
     """Project an expected speech failure with wording the Agent can act on."""
+    code = "speech_error"
     if isinstance(error, SpeechOutcomeUnknownError):
-        return tool_failure(error.code, str(error), retryable=False)
-    message = str(error)
-    if isinstance(error, SpeechExecutionError):
+        code = error.code
+        message = (
+            "No complete recording was returned. The provider could have completed or billed "
+            f"the request (operation key {error.operation_key}). Tell the user before repeating "
+            "the call, which could generate and bill the speech again."
+        )
+    elif isinstance(error, OutputWriteError):
+        code = error.code
+        message = (
+            f"The speech was generated, but saving the recording failed because {error.reason}. "
+            "Tell the user to fix audio storage before generating it again."
+        )
+    elif playback_announced:
+        message = (
+            f"No complete recording was returned ({provider_detail(error)}). "
+            "Tell the user before starting the speech again."
+        )
+    elif isinstance(error.__cause__, ProviderContentRefusedError):
+        message = (
+            f"No audio was generated. {provider_detail(error.__cause__).rstrip('.!?')}. "
+            "Tell the user the requested words could not be spoken."
+        )
+    elif isinstance(error, SpeechExecutionError):
         message = provider_failure_message(error, task="text-to-speech", setting=_SETTING)
     elif isinstance(error, (SpeechConfigurationError, SpeechUnsupportedTargetError)):
         message = unavailable_message(error, setting=_SETTING)
-    return tool_failure("speech_error", message, retryable=bool(getattr(error, "retryable", False)))
+    else:
+        message = str(error)
+    if playback_announced:
+        message += " The web chat could already have played part of the speech."
+    retryable = (
+        not playback_announced
+        and not isinstance(error, SpeechOutcomeUnknownError)
+        and bool(getattr(error, "retryable", False))
+    )
+    return tool_failure(code, message, retryable=retryable)
 
 
 def make_generate_speech_handler(speech_service: Any):
@@ -92,7 +174,7 @@ def make_generate_speech_handler(speech_service: Any):
         if not isinstance(text, str) or not text.strip():
             return tool_failure(
                 "invalid_arguments",
-                'Pass the words to speak as text, for example {"text": "Your build finished."}.',
+                "No speech was generated. Pass the words to speak in text.",
                 retryable=False,
             )
 
@@ -101,6 +183,8 @@ def make_generate_speech_handler(speech_service: Any):
 
         async def publish_audio(chunk: SpeechAudioChunk) -> None:
             nonlocal playback, announced
+            if context.emit_hook is None or not chunk.audio:
+                return
             if playback is None:
                 playback = speech_service.playbacks.create()
             if playback is None:
@@ -128,10 +212,10 @@ def make_generate_speech_handler(speech_service: Any):
                     group_id=context.execution_owner.group_id if context.execution_owner else None,
                 ),
             )
-        except SpeechError as exc:
+        except (SpeechError, OutputWriteError) as exc:
             if playback is not None:
                 playback.finish("failed")
-            return _speech_failure(exc)
+            return _speech_failure(exc, playback_announced=announced)
         except BaseException as exc:
             if playback is not None:
                 playback.finish(
@@ -152,9 +236,19 @@ def make_generate_speech_handler(speech_service: Any):
         if context.permissions.restricted:
             # The shared audio store is no place a restricted Session may read.
             owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
-            audio = await _SPEECH_ARTIFACT.for_owner(audio).run(
+            session_audio = await _SPEECH_ARTIFACT.for_owner(audio).run(
                 _session_audio, audio, context.data_root, owner
             )
+            if session_audio is None:
+                return tool_success(
+                    {
+                        "artifact": artifact_payload,
+                        "note": "The recording is available in the web chat. This Session "
+                        "could not make a copy for its file tools.",
+                    },
+                    artifacts=[artifact_payload],
+                )
+            audio = session_audio
         file_path = model_path(audio)
         return tool_success(
             {"artifact": {**artifact_payload, "path": file_path}},
@@ -164,23 +258,27 @@ def make_generate_speech_handler(speech_service: Any):
     return handler
 
 
-def _session_audio(audio: Path, data_root: Path, owner: str) -> Path:
+def _session_audio(audio: Path, data_root: Path, owner: str) -> Path | None:
     """Blocking: *audio* in the Session's own temporary-file folder, linked or copied.
 
     The folder keeps the file for the ``speech`` retention; the shared audio
-    store keeps its own. Where neither a link nor a copy can be made, the
-    original path is returned.
+    store keeps its own. Only return a path after the link or copy succeeds.
     """
-    target = DataDirectoryLayout(data_root).temporary / _SESSION_CATEGORY / owner / audio.name
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
-            try:
-                os.link(audio, target)
-            except OSError:
-                shutil.copyfile(audio, target)
+        folder = DataDirectoryLayout(data_root.resolve()).temporary / _SESSION_CATEGORY / owner
+        target = folder / audio.name
+        if folder.resolve() != folder:
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(audio, target)
+        except FileExistsError:
+            return target if not target.is_symlink() and target.samefile(audio) else None
+        except OSError:
+            with audio.open("rb") as source:
+                atomic_write_stream(target, lambda out: shutil.copyfileobj(source, out))
     except OSError:
-        return audio
+        return None
     return target
 
 
