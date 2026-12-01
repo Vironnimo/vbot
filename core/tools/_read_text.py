@@ -82,7 +82,7 @@ def _open_text(
         return resolved.open(
             "r",
             encoding=encoding or "utf-8",
-            errors="replace" if encoding is not None else _UTF8_ERRORS,
+            errors=_UTF8_ERRORS if encoding in (None, "utf-8", "utf-8-sig") else "replace",
             newline="",
         )
     raw = io.BufferedReader(log.open(resolved), _DECODING_CHUNK_BYTES)
@@ -448,6 +448,7 @@ def render_text_page(
     number: bool,
     start_character: int = 1,
     continuation: str = READ_CONTINUATION,
+    max_bytes: int = MAX_FILE_BYTES,
 ) -> ReadPage:
     """Render a bounded text page, keeping the continuation as data."""
     max_lines = limit or DEFAULT_LINE_LIMIT
@@ -470,7 +471,14 @@ def render_text_page(
         if isinstance(fallback, str):
             return ReadPage(fallback)
         note, line, count = fallback
-        page = render_text_page(text, line, count, number=number, continuation=continuation)
+        page = render_text_page(
+            text,
+            line,
+            count,
+            number=number,
+            continuation=continuation,
+            max_bytes=max_bytes - len(note.encode("utf-8")),
+        )
         return page.prefixed(note)
 
     selected_lines = [
@@ -485,7 +493,7 @@ def render_text_page(
         add_line_numbers(selected_lines, start_line, start_character) if number else selected_lines
     )
     output = "".join(rendered_lines)
-    byte_limited = len(output.encode("utf-8")) > MAX_FILE_BYTES
+    byte_limited = len(output.encode("utf-8")) > max_bytes
 
     if not (line_limited or byte_limited):
         return ReadPage(output)
@@ -498,6 +506,7 @@ def render_text_page(
         byte_limited=byte_limited,
         number=number,
         continuation=continuation,
+        max_bytes=max_bytes,
     )
     return page
 
@@ -518,15 +527,24 @@ def finalize_limited_text(
 
     shown_line_count = len(rendered_lines)
     continuation_offset: str | None = None
+    if not byte_limited:
+        hint = _build_read_hint(
+            start_line,
+            start_line + shown_line_count - 1,
+            total_lines,
+            byte_limited=False,
+            continuation=continuation,
+        )
+        byte_limited = len((output + "\n\n" + hint).encode("utf-8")) > max_bytes
     if byte_limited:
-        long_first_line = len(rendered_lines[0].encode("utf-8")) > max_bytes
+        first_size = len(rendered_lines[0].encode("utf-8"))
         provisional_count = max(1, min(len(rendered_lines), shown_line_count))
         while True:
             provisional_end = start_line + provisional_count - 1
             if total_lines is not None:
                 provisional_end = min(total_lines, provisional_end)
             possible_continuation = (
-                f"{start_line}:{start_character + max_bytes}" if long_first_line else None
+                f"{start_line}:{start_character + max_bytes}" if provisional_count == 1 else None
             )
             hint = _build_read_hint(
                 start_line,
@@ -545,9 +563,7 @@ def finalize_limited_text(
             )
             if fitted_count == provisional_count:
                 shown_line_count = fitted_count
-                first_line_was_cut = (
-                    fitted_count == 1 and len(rendered_lines[0].encode("utf-8")) > available_bytes
-                )
+                first_line_was_cut = fitted_count == 1 and first_size > available_bytes
                 if first_line_was_cut:
                     gutter = _line_gutter(start_line, start_character) if number else ""
                     shown_source = output[len(gutter) :]
@@ -603,9 +619,7 @@ def render_text_path(
     """
     encoding = arguments.get("encoding")
     log = _LogDecoding() if command_log and encoding is None else None
-    output, shown = _render_path(resolved, arguments, log, encoding)
-    note = log.note(shown) if log is not None else None
-    return output if note is None else output.prefixed(f"{note}\n")
+    return _render_path(resolved, arguments, log, encoding)
 
 
 def _render_path(
@@ -613,8 +627,9 @@ def _render_path(
     arguments: JsonObject,
     log: _LogDecoding | None,
     encoding: str | None,
-) -> tuple[ReadPage, range]:
-    """Render like ``render_text_path`` and return the line numbers shown."""
+    max_bytes: int = MAX_FILE_BYTES,
+) -> ReadPage:
+    """Render a page including its decoding notes inside the byte budget."""
     position = read_position(arguments)
     limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
     max_lines = limit or DEFAULT_LINE_LIMIT
@@ -622,7 +637,7 @@ def _render_path(
     if position.line < 0:
         known_total = count_lines(resolved, log=log, encoding=encoding)
         if not known_total:
-            return ReadPage(""), range(0)
+            return ReadPage("")
         position = ReadPosition(_start_line(position.line, known_total), position.character)
     rendered_lines: list[str] = []
     notes = _Utf8Notes()
@@ -646,7 +661,7 @@ def _render_path(
         nonlocal rendered_bytes
         if not text:
             return True
-        remaining_bytes = MAX_FILE_BYTES + 1 - rendered_bytes
+        remaining_bytes = max_bytes + 1 - rendered_bytes
         if remaining_bytes <= 0:
             return False
         invalid_at = text.find(_INVALID_UTF8)
@@ -700,7 +715,7 @@ def _render_path(
                     rendered_bytes += len(gutter.encode("utf-8"))
                 if (
                     not append_bounded(selected_fragment, source_character + skip_characters)
-                    or rendered_bytes > MAX_FILE_BYTES
+                    or rendered_bytes > max_bytes
                 ):
                     byte_limited = True
                     return False
@@ -748,10 +763,16 @@ def _render_path(
     if character_offset_beyond_end or (target_line_seen and not target_character_reached):
         fallback = _past_line_end(position, limit)
         if isinstance(fallback, str):
-            return ReadPage(fallback), range(0)
+            return ReadPage(fallback)
         note, line, count = fallback
-        page, shown = _render_path(resolved, {"offset": line, "limit": count}, log, encoding)
-        return page.prefixed(note), shown
+        page = _render_path(
+            resolved,
+            {"offset": line, "limit": count},
+            log,
+            encoding,
+            max_bytes - len(note.encode("utf-8")),
+        )
+        return page.prefixed(note)
 
     reached_eof = not (line_limited or byte_limited or character_offset_beyond_end)
     total_lines = (
@@ -760,13 +781,13 @@ def _render_path(
         else None
     )
     if total_lines == 0:
-        return ReadPage(""), range(0)
+        return ReadPage("")
     if not target_line_seen:
         return ReadPage(
             f"[Offset {position.line} is beyond end of file "
             f"({total_lines or 0} {'line' if total_lines == 1 else 'lines'}). "
             "Nothing to show.]"
-        ), range(0)
+        )
 
     output = "".join(rendered_lines)
     if not (line_limited or byte_limited):
@@ -785,16 +806,21 @@ def _render_path(
             total_lines=known_total,
             byte_limited=byte_limited,
             number=True,
+            max_bytes=max_bytes,
         )
-    budget = MAX_FILE_BYTES
-    while decoding_note := notes.note(range(position.line, shown_end + 1), page.next_offset):
+    budget = max_bytes
+    while True:
+        shown = range(position.line, shown_end + 1)
+        decoding_note = log.note(shown) if log else notes.note(shown, page.next_offset)
+        if not decoding_note:
+            break
         prefix = decoding_note + "\n"
-        if len((prefix + page.content).encode("utf-8")) <= MAX_FILE_BYTES:
+        if len((prefix + page.content).encode("utf-8")) <= max_bytes:
             page = page.prefixed(prefix)
             break
         # Fit again in memory, only shrinking the budget. A changed range note
         # cannot re-admit text or repeat the pagination oscillation.
-        budget = min(budget - 1, MAX_FILE_BYTES - len(prefix.encode("utf-8")))
+        budget = min(budget - 1, max_bytes - len(prefix.encode("utf-8")))
         page, shown_end = finalize_limited_text(
             rendered_lines,
             start_line=position.line,
@@ -804,7 +830,7 @@ def _render_path(
             number=True,
             max_bytes=budget,
         )
-    return page, range(position.line, shown_end + 1)
+    return page
 
 
 def count_lines(
@@ -830,7 +856,11 @@ def count_lines(
         handle = log.open(resolved) if log else resolved.open("rb")
     with handle:
         while decoded := handle.read(_COUNT_CHUNK_BYTES):
-            chunk = decoded.encode("utf-8") if isinstance(decoded, str) else decoded
+            chunk = (
+                decoded.replace(_INVALID_UTF8, "\ufffd").encode("utf-8")
+                if isinstance(decoded, str)
+                else decoded
+            )
             if not size:
                 first = chunk[: len(UTF8_BOM_BYTES)]
             size += len(chunk)
@@ -868,25 +898,18 @@ def render_matching_path(
     encoding = arguments.get("encoding")
     log = _LogDecoding() if command_log and encoding is None else None
     with _open_text(resolved, log, encoding) as text:
-        output, shown = _matching_lines(_without_bom(text), arguments, label)
-    note = log.note(shown) if log is not None else None
-    return output if note is None else output.prefixed(f"{note}\n")
+        return render_matching_lines(_without_bom(text), arguments, label, log=log)
 
 
-def render_matching_lines(lines: Iterable[str], arguments: JsonObject, label: str) -> ReadPage:
-    """Show the lines that match ``pattern``, numbered like a read, with optional context.
-
-    A call that sends search fields to read asks for this file's matching lines.
-    The first line states the filter, so the result never reads as the whole file.
-    """
-    output, _ = _matching_lines(lines, arguments, label)
-    return output
-
-
-def _matching_lines(
-    lines: Iterable[str], arguments: JsonObject, label: str
-) -> tuple[ReadPage, list[int]]:
-    """Render like ``render_matching_lines`` and return the line numbers shown."""
+def render_matching_lines(
+    lines: Iterable[str],
+    arguments: JsonObject,
+    label: str,
+    *,
+    prefix: str = "",
+    log: _LogDecoding | None = None,
+) -> ReadPage:
+    """Show numbered matching lines with their filter, context and decoding notes."""
     pattern = arguments["pattern"]
     flags = re.IGNORECASE if arguments.get("ignore_case") is True else 0
     note = ""
@@ -971,22 +994,25 @@ def _matching_lines(
 
     scope = f" from line {position.line} on" if position.line > 1 else ""
     quoted = json.dumps(pattern, ensure_ascii=False)
+    if len(quoted.encode("utf-8")) > 4096:
+        quoted = _truncate_utf8(quoted, 4096) + '..."'
     if matches:
         noun = "line" if matches == 1 else "lines"
-        header = f"{matches} {noun} of {label}{scope} match {quoted}{note}:\n"
+        verb = "matches" if matches == 1 else "match"
+        header = f"{matches} {noun} of {label}{scope} {verb} {quoted}{note}:\n"
     elif shown:
         header = f"Showing context in {label}{scope} for earlier matches of {quoted}{note}.\n"
     else:
-        return ReadPage(f"No line of {label}{scope} matches {quoted}{note}."), []
+        return ReadPage(f"{prefix}No line of {label}{scope} matches {quoted}{note}.")
     while True:
-        decoding_note = notes.note(shown_numbers)
-        output = (decoding_note + "\n" if decoding_note else "") + header + "".join(shown)
+        decoding_note = log.note(shown_numbers) if log else notes.note(shown_numbers)
+        output = prefix + (decoding_note + "\n" if decoding_note else "") + header + "".join(shown)
         if resume_at is not None:
             output += (
                 f"[Output stopped before line {resume_at}. Use offset={resume_at} to continue.]"
             )
         if len(output.encode("utf-8")) <= MAX_FILE_BYTES or not shown:
-            return ReadPage(output, resume_at), shown_numbers
+            return ReadPage(output, resume_at)
         shown.pop()
         resume_at = shown_numbers.pop()
 
@@ -1005,7 +1031,7 @@ class ListingEntry(Protocol):
 
 
 def render_directory_listing(
-    entries: Sequence[ListingEntry], arguments: JsonObject, label: str
+    entries: Sequence[ListingEntry], arguments: JsonObject, label: str, *, note: str = ""
 ) -> ReadPage:
     """List directory entries one per line, paged like the lines of a file.
 
@@ -1016,7 +1042,7 @@ def render_directory_listing(
     listed = sorted(((_entry_name(entry), entry) for entry in entries), key=_listing_order)
     total = len(listed)
     if not total:
-        return ReadPage(f"{directory} is an empty directory.")
+        return ReadPage(note or f"{directory} is an empty directory.")
     position = read_position(arguments)
     if position.character != 1:
         raise ValueError(
@@ -1024,28 +1050,37 @@ def render_directory_listing(
             f"offset={position.line} without a character."
         )
     start = _start_line(position.line, total)
+    suffix = "\n" + note if note else ""
     if start > total:
         return ReadPage(
-            f"[Offset {start} is beyond the {total} entries of {directory}. Nothing to show.]"
+            f"[Offset {start} is beyond the {total} entries of {directory}. "
+            f"Nothing to show.]{suffix}"
         )
     max_entries = (
         optional_int(arguments.get("limit"), field_name="limit", minimum=1) or DEFAULT_LINE_LIMIT
     )
     shown: list[str] = []
-    used = 0
+    noun = "entry" if total == 1 else "entries"
+    header = f"Directory {directory} ({total} {noun}):"
+    used = len((header + suffix).encode("utf-8"))
     for name, entry in listed[start - 1 : start - 1 + max_entries]:
         line = name if name.endswith("/") else _with_size(name, entry)
         size = len(line.encode("utf-8")) + 1
-        if shown and used + size > MAX_FILE_BYTES:
+        last = start + len(shown)
+        hint = (
+            f"\n[Showing entries {start}-{last} of {total}. Use offset={last + 1} to continue.]"
+            if last < total
+            else ""
+        )
+        if shown and used + size + len(hint.encode("utf-8")) > MAX_FILE_BYTES:
             break
         shown.append(line)
         used += size
     end = start + len(shown) - 1
-    noun = "entry" if total == 1 else "entries"
-    output = f"Directory {directory} ({total} {noun}):\n" + "\n".join(shown)
+    output = "\n".join([header, *shown])
     if end < total:
         output += f"\n[Showing entries {start}-{end} of {total}. Use offset={end + 1} to continue.]"
-    return ReadPage(output, end + 1 if end < total else None)
+    return ReadPage(output + suffix, end + 1 if end < total else None)
 
 
 def _entry_name(entry: ListingEntry) -> str:

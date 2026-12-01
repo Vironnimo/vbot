@@ -30,7 +30,7 @@ from core.tools._patch_requests import (
 from core.tools._patch_syntax import _HEADER, _Operation, _PatchError, quoted
 from core.tools._permission_preflight import authorize_paths
 from core.tools._ssh_files import SshFile, SshFiles, file_access
-from core.tools.arguments import split_text_lines
+from core.tools.arguments import TEXT_LINE_BREAK, split_text_lines
 from core.tools.contracts import ToolContractError
 from core.tools.file_state import FileReadState
 from core.tools.fuzzy_match import FuzzyReplacement, replace_fuzzy
@@ -99,7 +99,10 @@ def _locate_context(
             "new, start it with +."
         ]
     spans = [
-        (content.count("\n", 0, start) + 1, content.count("\n", 0, max(start, end - 1)) + 1)
+        (
+            len(TEXT_LINE_BREAK.findall(content, 0, start)) + 1,
+            len(TEXT_LINE_BREAK.findall(content, 0, max(start, end - 1))) + 1,
+        )
         for start, end in found.before_spans
     ]
     around = _CONTEXT_EXCERPT_LINES
@@ -111,11 +114,14 @@ def _locate_context(
     if len(spans) == 1:
         first, last = spans[0]
         where = f"line {first}" if first == last else f"lines {first}-{last}"
-        return [f"The unchanged lines match {label} {where}:", *_excerpts(excerpts, label)]
+        return [
+            f"The unchanged lines match {label} {where}:",
+            *_excerpts(excerpts, label if batch.offers("read") else None),
+        ]
     shown = "" if len(spans) <= 3 else ", the first 3 of them"
     return [
         f"The unchanged lines occur {len(spans)} times in {label}{shown}:",
-        *_excerpts(excerpts, label),
+        *_excerpts(excerpts, label if batch.offers("read") else None),
         "Add unchanged lines until they occur only at the place you mean.",
     ]
 
@@ -250,7 +256,7 @@ def register_apply_patch_tool(registry: ToolRegistry, *, file_state: FileReadSta
         argument_normalizer=_normalize_call,
         preflight=_preflight_patch,
         unadvertised_parameters=PATCH_HIDDEN_PARAMETERS,
-        secret_sinks={"patch": "files"},
+        secret_sinks={"patch": "files", "edits": "files", "content": "files"},
         result_schema={"type": "object", "required": ["content"]},
         display=ToolDisplay(
             parts_builder=_display_parts, hidden_argument_keys=_HIDDEN_ARGUMENT_KEYS, details=True

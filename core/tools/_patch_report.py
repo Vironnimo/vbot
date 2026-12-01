@@ -467,9 +467,10 @@ def _break_text(difference: JsonObject, source: str, after: str) -> str:
 
 def _read_hint(error: JsonObject) -> str:
     """Name the read call that shows the file, after a space; empty without a path."""
-    if not error.get("path_label"):
+    if not error.get("path_label") or not error.get("can_read", True):
         return ""
-    return f' {model_tool_name("read")}(path="{error["path_label"]}") shows its current content.'
+    path_arg = json.dumps(error["path_label"], ensure_ascii=False)
+    return f" {model_tool_name('read')}(path={path_arg}) shows its current content."
 
 
 def _written_text(error: JsonObject, shown: set[int]) -> list[str]:
@@ -535,6 +536,7 @@ def failure_text(error: JsonObject) -> str:
     lines = [str(error["message"])]
     code = error.get("code")
     candidates = error.get("candidates") or []
+    read_path = error.get("path_label") if error.get("can_read", True) else None
     after = str(error.get("after") or "")
     held = f"in the file after {after}" if after else "in the file"
     shown: set[int] = set()
@@ -544,7 +546,7 @@ def failure_text(error: JsonObject) -> str:
     if code in _NOT_FOUND_CODES or code == "eof_not_found":
         if error.get("split"):
             lines.append(_split_text(error["split"], held))
-            lines.extend(_excerpts(candidates, error.get("path_label")))
+            lines.extend(_excerpts(candidates, read_path))
         elif candidates:
             if len(candidates) == 1:
                 first = int(candidates[0]["line"])
@@ -553,7 +555,7 @@ def failure_text(error: JsonObject) -> str:
                 lines.append(f"The closest text {held}, {where}:")
             else:
                 lines.append(f"The closest texts {held}:")
-            lines.extend(_excerpts(candidates, error.get("path_label")))
+            lines.extend(_excerpts(candidates, read_path))
             difference = error.get("difference")
             if difference:
                 lines.extend(_difference_text(difference, after))
@@ -567,7 +569,7 @@ def failure_text(error: JsonObject) -> str:
                 f"The patch line {quoted(text)} is only part of "
                 f"{part['lines']}. Each patch line is a whole line, so copy {whole}:"
             )
-            lines.extend(_excerpts(part["excerpts"], error.get("path_label")))
+            lines.extend(_excerpts(part["excerpts"], read_path))
         elif error.get("absent"):
             absent = error["absent"]
             text = absent["text"] if len(absent["text"]) <= 80 else absent["text"][:77] + "..."
@@ -584,7 +586,7 @@ def failure_text(error: JsonObject) -> str:
                 f"The patch line {quoted(text)} is not in the file. {cause}{_read_hint(error)}"
             )
         elif error.get("path_label"):
-            lines.append(f"No similar text is {held};{_read_hint(error)}")
+            lines.append(f"No similar text is {held}." + _read_hint(error))
         present = error.get("already_present")
         if present:
             lead = f"After {after}, the new text" if after else "The new text"
@@ -596,7 +598,7 @@ def failure_text(error: JsonObject) -> str:
         lines.extend(_written_text(error, shown))
     elif code in _AMBIGUOUS_CODES and candidates:
         lines.append(f"Where it occurs after {after}:" if after else "Where it occurs:")
-        lines.extend(_excerpts(candidates, error.get("path_label")))
+        lines.extend(_excerpts(candidates, read_path))
         lines.extend(_written_text(error, shown))
     if error.get("content"):
         lines.append(str(error["content"]))
@@ -634,7 +636,8 @@ def _no_op_text(entry: JsonObject) -> str:
 
 def _partial_lead(entries: list[JsonObject], failed: list[JsonObject]) -> str:
     total = len(entries)
-    done = total - len(failed)
+    done = sum(entry["status"] == "applied" for entry in entries)
+    unchanged = total - done - len(failed)
     incomplete = sum(entry["status"] == "partial" for entry in failed)
     missed = len(failed) - incomplete
     if incomplete:
@@ -643,6 +646,8 @@ def _partial_lead(entries: list[JsonObject], failed: list[JsonObject]) -> str:
             counts += f"; {missed} not at all"
     else:
         counts = f"{done} of {total} changes applied; {missed} did not"
+    if unchanged:
+        counts += f"; {unchanged} already satisfied"
     return (
         f"{counts}. The applied changes stay in place: resend only the changes listed "
         "below as not done, based on the current text shown here."

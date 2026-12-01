@@ -63,6 +63,24 @@ GUTTER_NOTE = "Note: Removed read-output line-number prefixes"
         # Between unchanged lines, an empty line is the file's blank line.
         ("alpha\n\nomega\n", "@@\n alpha\n+one\n\n+two\n omega", "alpha\none\n\ntwo\nomega\n"),
         ("alpha\r\nold\nomega\r", "@@\n alpha\n-old\n+new\n omega", "alpha\r\nnew\r\nomega\r"),
+        ("old\n", "@@\n-old\n+1| first\n+3| third", "1| first\n3| third\n"),
+        (
+            "    def greet():\n        return 1\n",
+            "@@\n def greet():\n-return 1\n+return 2",
+            "    def greet():\n        return 2\n",
+        ),
+        (
+            "    def greet():\n        return 1\n",
+            "@@\n def greet():\n-return 1\n+if ready:\n+    return 2",
+            "    def greet():\n        if ready:\n            return 2\n",
+        ),
+        (
+            "class Box:\n    def greet(self, flag):\n        if flag:\n            return 1\n",
+            "@@\n def greet(self, flag):\n-if flag:\n-return 1\n"
+            "+if ready:\n+    return 2\n+return 3",
+            "class Box:\n    def greet(self, flag):\n"
+            "        if ready:\n            return 2\n        return 3\n",
+        ),
         # Gutter-shaped file content matches literally; indented gutters keep indentation.
         (
             "1| alpha\n2| old\n3| omega\n",
@@ -75,7 +93,7 @@ GUTTER_NOTE = "Note: Removed read-output line-number prefixes"
             "@@\n-1|     old\n+1|     new\n 2|     tail",
             "    new\n    tail\n",
         ),
-        ("old\n", "@@\n-old\n+1| first\n+2| second", "first\nsecond\n"),
+        ("old\n", "@@\n-old\n+1| first\n+2| second", "1| first\n2| second\n"),
     ],
 )
 def test_update_changes_exactly_the_matched_lines(tmp_path, before, hunk, after):
@@ -157,7 +175,6 @@ async def test_read_gutters_are_removed_without_corrupting_added_lines(tmp_path,
         "@@\n 1:20| alpha\n-2:20| old\n+new\n 3:20| omega",
         "@@\n alpha\n-2| old\n+2:20| new\n omega",
         "@@\n-2:20| old\n+new",
-        "@@\n-alpha\n+1| first\n+3| third",
     ],
 )
 def test_damaged_continuation_or_inconsistent_gutters_fail_closed(tmp_path, hunk):
@@ -191,9 +208,6 @@ def test_some_gutter_shaped_added_lines_are_written_as_content(tmp_path, patch, 
 
     assert result["ok"], result
     assert (tmp_path / name).read_bytes() == after
-    assert "2 added lines start with a number and | like read output, such as '10|ann" in (
-        text(result)
-    )
     assert missing["error"]["code"] == "text_not_found"
 
 

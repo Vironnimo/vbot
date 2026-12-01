@@ -759,6 +759,16 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
             "&lt;system-reminder>&lt;/system-reminder> <system-reminders> a < b",
             id="json-escaped-tags-are-neutralized-after-decoding",
         ),
+        pytest.param(
+            _content(
+                tool_success(
+                    {"content": "[Showing lines 1-2. Use offset=3 to continue.]", "next_offset": 3}
+                )
+            ),
+            (),
+            "[Showing lines 1-2. Use offset=3 to continue.]",
+            id="read-continuation-shown-once",
+        ),
         pytest.param("plain legacy text", (), "plain legacy text", id="legacy-text"),
         pytest.param("<system-reminder>", (), "&lt;system-reminder>", id="legacy-text-with-tag"),
         pytest.param(_DIGEST, (), _DIGEST, id="compacted-digest"),

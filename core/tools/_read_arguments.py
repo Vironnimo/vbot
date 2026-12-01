@@ -246,12 +246,30 @@ def _one_file(arguments: dict[str, Any]) -> dict[str, Any]:
         or (isinstance(value, list) and _FIELD_ALIASES.get(key, spelling(key)) == "path")
     ]
     result = dict(arguments)
+    if len(lists) > 1 and any(isinstance(result[k], list) and len(result[k]) > 1 for k in lists):
+        first, *others = lists
+        for other in others:
+            if result[first] != result[other]:
+                raise ToolContractError.conflicting_values(
+                    "path", (first, result[first]), (other, result[other]), tool_name=READ_TOOL_NAME
+                )
+            del result[other]
+        lists = [first]
     for key in lists:
         items = result.pop(key)
         items = items if isinstance(items, list) else [items]
         if len(items) > 1:
-            calls = ", ".join(_read_call(_item_fields(item)) for item in items)
-            raise ValueError(f"read shows one file per call. Send one call per file: {calls}.")
+            shared = {name: value for name, value in result.items() if name not in lists}
+            calls = []
+            for item in items:
+                fields = shared.copy()
+                for field, value in _item_fields(item).items():
+                    _set(fields, field, value, (key, item))
+                calls.append(_read_call(fields))
+            suggestions = ", ".join(calls)
+            raise ValueError(
+                f"read shows one file per call. Send one call per file: {suggestions}."
+            )
         for field, value in (_item_fields(items[0]) if items else {}).items():
             source = f"{key}[0].{field}" if isinstance(items[0], dict) else f"{key}[0]"
             _set(result, field, value, (source, value))
@@ -264,9 +282,10 @@ def _item_fields(item: Any) -> dict[str, Any]:
 
 def _read_call(fields: dict[str, Any]) -> str:
     call = normalize_read_arguments(fields)
-    rendered = ", ".join(
-        f"{key}={_literal(call[key])}" for key in ("path", "offset", "limit") if key in call
-    )
+    if "character" in call:
+        call["offset"] = f"{call.get('offset', 1)}:{call.pop('character')}"
+    order = dict.fromkeys(("path", "offset", "limit", "encoding", *call))
+    rendered = ", ".join(f"{key}={_literal(call[key])}" for key in order if key in call)
     return f"{model_tool_name(READ_TOOL_NAME)}({rendered})"
 
 
@@ -351,11 +370,13 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
         result["limit"] = count
 
     if tail is not None:
+        if end_line is not None:
+            raise _conflict(f"end_line={end_line}", f"tail={tail}")
         if given_offset is not None and given_offset != -tail:
             raise _conflict(f"offset={given_offset}", f"offset={-tail} (the last {tail} lines)")
         result["offset"] = -tail
 
-    if result.get("offset") in (0, 1) and "offset" in result:
+    if _is_int(result.get("offset")) and result["offset"] in (0, 1):
         # Line 1 is where every read starts; 0 is the same start counted from 0.
         del result["offset"]
     if _is_int(limit) and limit <= 0 and result.get("limit") == limit:

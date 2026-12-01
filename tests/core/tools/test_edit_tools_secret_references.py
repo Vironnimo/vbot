@@ -73,7 +73,8 @@ async def test_old_text_with_a_reference_matches_the_value_or_the_reference_text
 
 
 @pytest.mark.asyncio
-async def test_an_escaped_reference_writes_the_reference_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tool", ["write", "apply_patch"])
+async def test_an_escaped_reference_writes_the_reference_text(tmp_path: Path, tool: str) -> None:
     tools = secret_tools(tmp_path)
 
     written = await call(
@@ -84,13 +85,13 @@ async def test_an_escaped_reference_writes_the_reference_text(tmp_path: Path) ->
             "{{!!secret:API}} shows the escape.\n",
         },
         tools=tools,
-        name="write",
+        name=tool,
     )
     refused = await call(
         tmp_path,
         {"path": "other.md", "content": "Set {{secret:MISSING}}.\n"},
         tools=tools,
-        name="write",
+        name=tool,
     )
 
     assert written["ok"] is True, text(written)

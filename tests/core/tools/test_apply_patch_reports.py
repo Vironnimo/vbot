@@ -173,12 +173,12 @@ UNPREFIXED = (
 )
 def test_context_only_patch_changes_nothing_and_shows_where_it_matches(tmp_path, locator, tail):
     path = tmp_path / "file.txt"
-    path.write_bytes(b"start();\nsummary();\n")
+    path.write_bytes(b"start();\rsummary();\r")
 
     result = apply(tmp_path, f"*** Update File: file.txt\n@@\n{locator}\n*** End Patch")
 
     assert result["error"]["code"] == "no_changes"
-    assert path.read_bytes() == b"start();\nsummary();\n"
+    assert path.read_bytes() == b"start();\rsummary();\r"
     if tail is not None:
         assert text(result).startswith(
             "No file was changed.\nThe patch changes nothing: it has no - or + line"

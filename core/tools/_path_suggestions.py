@@ -246,7 +246,12 @@ def _repair_components(missing: Path, permissions: PermissionBoundary) -> Path |
 
 
 def missing_file_message(
-    missing: Path, cwd: Path, *, permissions: PermissionBoundary, elsewhere: str | None = None
+    missing: Path,
+    cwd: Path,
+    *,
+    permissions: PermissionBoundary,
+    elsewhere: str | None = None,
+    can_read: bool = True,
 ) -> str:
     """Build a not-found error that names paths the next call can use.
 
@@ -267,6 +272,8 @@ def missing_file_message(
     if not _readable(permissions, parent):
         return f"File not found: {label}."
     if parent.is_dir():
+        if not can_read:
+            return f"File not found: {label}.{refused} Check the file name in {shown}."
         call = f"{model_tool_name('read')}(path={json.dumps(shown, ensure_ascii=False)})"
         return f"File not found: {label}.{refused} {call} lists its directory."
     return f"File not found: {label}. Its directory {shown} does not exist.{refused}"

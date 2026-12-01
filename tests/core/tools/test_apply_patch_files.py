@@ -84,7 +84,7 @@ def test_update_and_replacement_preserve_encoding_endings_and_permissions(
     assert path.read_bytes() == bom + before.replace(b"old = 1", b"new = 2") + (
         ending if final else b""
     )
-    patch = "*** Add File: file.txt\n+new\n+content"
+    patch = "*** Delete File: file.txt\n*** Add File: file.txt\n+new\n+content"
     if not final:
         patch += "\n\\ No newline at end of file"
     replaced = apply(tmp_path, patch, state=state)
@@ -114,6 +114,7 @@ def test_add_and_append_use_lf_when_a_file_has_only_unicode_separators(tmp_path)
     ("read_session", "arguments", "ending"),
     [
         (None, {"file_path": "file.txt", "content": "new\n"}, b"\r\n"),
+        (None, {"patch": "*** Delete File: file.txt\n*** Add File: ./file.txt\n+new"}, b"\r\n"),
         # A recovered Add body without + still needs this Session's read.
         ("another-session", {"patch": "*** Add File: file.txt\nnew"}, b"\r"),
         ("session-test", {"patch": "*** Add File: file.txt\n+new"}, b"\n"),
@@ -213,9 +214,33 @@ def test_overwrite_guard_names_read_for_large_or_binary_files(tmp_path, payload)
     state = FileReadState()
     result = apply(tmp_path, "*** Add File: file.txt\n+new", state=state)
     assert result["error"]["code"] == "file_not_read"
-    assert 'Read it with read(path="file.txt"), then send the call again.' in text(result)
+    assert 'read(path="file.txt")' in text(result)
     assert state.check_stale("session-test", path) is not None
     assert path.read_bytes() == payload
+    without_read = context(tmp_path, offered_tools=("apply_patch",))
+    denied = apply(tmp_path, "*** Add File: file.txt\n+new", state=state, ctx=without_read)
+    assert denied["error"]["code"] == "file_not_read"
+    assert "read(path=" not in text(denied)
+    assert "targeted change" in text(denied)
+
+
+def test_partial_overwrite_retry_keeps_prior_additions_once(tmp_path):
+    state = FileReadState()
+    (tmp_path / "a.txt").write_bytes(b"start\n")
+    (tmp_path / "b.txt").write_bytes(b"present\n")
+    replacement = "*** Add File: b.txt\n+replacement"
+    patch = (
+        "*** Update File: a.txt\n@@\n+appended\n"
+        "*** Add File: a.txt\n+start\n+appended\n" + replacement
+    )
+    result = apply(tmp_path, patch, state=state)
+    assert edit_outcome(text(result)) == "partial"
+    assert "1 of 3 changes applied; 1 did not; 1 already satisfied" in text(result)
+    assert "resend only the replacement for b.txt" in text(result)
+    assert "send the same call" not in text(result)
+    assert apply(tmp_path, replacement, state=state)["ok"]
+    assert (tmp_path / "a.txt").read_bytes() == b"start\nappended\n"
+    assert (tmp_path / "b.txt").read_bytes() == b"replacement\n"
 
 
 @pytest.mark.asyncio
@@ -385,22 +410,34 @@ def test_moves_preserve_bytes_permissions_and_prevent_overwrite(tmp_path, operat
     dest = tmp_path / "moved.txt"
     assert dest.read_bytes() == (b"new\r\n" if "+new" in operation else b"old\r\n")
     assert stat.S_IMODE(dest.stat().st_mode) == mode
-    source.write_bytes(b"other\n")
+    source.write_bytes(b"old\n")
     blocked = apply(tmp_path, operation)
     assert not blocked["ok"]
-    if "+new" in operation:
-        assert blocked["error"]["code"] == "all_changes_failed"
-    else:
-        assert blocked["error"]["code"] == "destination_exists"
-    assert source.read_bytes() == b"other\n"
+    assert blocked["error"]["code"] == "destination_exists"
+    assert source.read_bytes() == b"old\n"
 
 
-@pytest.mark.parametrize("payload", [b"a\x00b", b"\xff\xfeabc"])
+@pytest.mark.parametrize(
+    "payload", [b"a\x00b", "original".encode("utf-16"), "original".encode("utf-32"), b"caf\xe9"]
+)
 def test_binary_and_non_utf8_update_rejected_but_move_delete_supported(tmp_path, payload):
     path = tmp_path / "file.txt"
     path.write_bytes(payload)
-    assert not apply(tmp_path, update("@@\n-a\n+b"))["ok"]
-    assert path.read_bytes() == payload
+    state = FileReadState()
+    state.record_read("session-test", path)
+    patches = [update("@@\n-a\n+b")]
+    if payload.startswith(b"\xff\xfe"):
+        refused = apply(tmp_path, "*** Add File: file.txt\n+new")
+        assert refused["error"]["code"] == "unsupported_encoding"
+        patches.extend(
+            [
+                "*** Add File: file.txt\n+new",
+                "*** Delete File: file.txt\n*** Add File: file.txt\n+new",
+            ]
+        )
+    for patch in patches:
+        assert not apply(tmp_path, patch, state=state)["ok"]
+        assert path.read_bytes() == payload
     assert apply(tmp_path, "*** Move File: file.txt -> other.bin")["ok"]
     assert (tmp_path / "other.bin").read_bytes() == payload
     assert apply(tmp_path, "*** Delete File: other.bin")["ok"]
@@ -935,14 +972,21 @@ def test_failed_add_blocks_dependent_update_but_not_other_file(tmp_path):
     assert (tmp_path / "independent.txt").read_bytes() == b"done\n"
 
 
-def test_failed_move_never_edits_existing_destination(tmp_path):
+@pytest.mark.parametrize(
+    "move",
+    [
+        "*** Move File: source.txt -> destination.txt",
+        "*** Update File: source.txt\n*** Move to: destination.txt\n@@\n-source\n+changed",
+    ],
+)
+def test_failed_move_never_edits_existing_destination(tmp_path, move):
     source = tmp_path / "source.txt"
     destination = tmp_path / "destination.txt"
     source.write_bytes(b"source\n")
     destination.write_bytes(b"destination\n")
     result = apply(
         tmp_path,
-        "*** Move File: source.txt -> destination.txt\n"
+        move + "\n"
         "*** Update File: destination.txt\n@@\n-destination\n+clobbered\n"
         "*** Add File: independent.txt\n+done",
     )

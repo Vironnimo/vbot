@@ -33,8 +33,8 @@ The explicit target is preflighted before any file change.
   lines); content without a final line break gets one when the file is new or empty
   and keeps a replaced file's lack of one (Models drop the final line break from
   JSON strings; a probe case lost it), while `apply_patch` marks a missing final
-  line break explicitly; content whose every line carries a consecutive `read`
-  gutter loses the gutters with a note, as in Add File; NUL text fails `binary_file`. Results:
+  line break explicitly. Numbered content is literal. Replacing a UTF-16/32 BOM file
+  fails with `unsupported_encoding`, and NUL in new text fails with `binary_file`. Results:
   `Created X (N lines).`,
   `Replaced the content of X (N lines).`, `X already has this content. No file was
   changed.` Content that leaves a Python, JSON, YAML or TOML file unparsable adds

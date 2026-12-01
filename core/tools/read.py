@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import base64
 import codecs
+import hashlib
 import io
+import json
 import os
 import stat
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from core.attachments import AttachmentError, AttachmentTooLargeError, sniff_media_type
@@ -95,6 +98,7 @@ class _RemoteObservation:
 class _PreparedAudio:
     resolved: FileTarget
     label: str
+    digest: bytes
     raw: bytes
     media_type: str
     # Read stamp captured before the bytes; recorded after a successful transcription.
@@ -103,10 +107,9 @@ class _PreparedAudio:
 
 READ_TOOL_NAME = "read"
 READ_TOOL_DESCRIPTION = (
-    "Read a text file with line numbers, list a directory, view an image, transcribe "
-    "an audio file, or extract the text of a PDF, Word, Excel or Jupyter file. Text "
-    'lines start with "N| " (the line number, not file content). Use this instead '
-    "of cat, head, tail, Get-Content or ls in the shell."
+    "Read a text file, list a directory, view an image, transcribe audio, "
+    "or extract text from PDF, DOCX, XLSX or IPYNB files. "
+    'Text file lines start with "N| " (line number, not file content).'
 )
 READ_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -118,23 +121,24 @@ READ_TOOL_PARAMETERS: JsonObject = {
         "offset": {
             "type": "integer",
             "description": (
-                "Line to start at, counting from 1. A negative number counts back from "
-                "the end: -50 shows the last 50 lines. Omit to read from the start."
+                "First line or directory entry, counting from 1. "
+                "Negative offsets count from the end: "
+                "-50 shows the last 50. Omit to start at the beginning."
             ),
         },
         "limit": {
             "type": "integer",
             "minimum": 1,
             "description": (
-                "Maximum number of lines to show. Omit to show up to 2000 lines. "
-                "Output is capped at 50 KB."
+                "Maximum lines or directory entries to show. Omit for up to 2000. "
+                "Text pages are capped at 50 KB."
             ),
         },
         "encoding": {
             "type": "string",
             "description": (
-                "Read as text in this encoding, such as utf-8 or utf-16. Omit to detect "
-                "command-log encodings and use UTF-8 for other text files."
+                "Read as text in a specific encoding, such as utf-16 or cp1252. "
+                "Omit unless automatic decoding misreads the file."
             ),
         },
     },
@@ -224,6 +228,10 @@ def make_read_handler(
     ):
         raise ValueError("speech_max_size_bytes must be a positive integer")
 
+    # Recent paged transcripts keep a continuation on the same recognition result.
+    # Only the same Session and identical recording bytes can reuse one.
+    transcripts: OrderedDict[tuple[str, str, bytes], str] = OrderedDict()
+
     def prepare_read(
         context: ToolContext, arguments: JsonObject, observation: _RemoteObservation | None = None
     ) -> JsonObject | _PreparedAudio:
@@ -235,7 +243,12 @@ def make_read_handler(
                 raise
             reason = os_error_reason(error).rstrip(".")
             if isinstance(error, PermissionError):
-                return tool_failure("permission_denied", reason + ".", retryable=False)
+                return tool_failure(
+                    "permission_denied",
+                    f"Could not read {arguments['path']} over SSH: {reason}. "
+                    "Check the SSH account's access to this path.",
+                    retryable=False,
+                )
             return tool_failure(
                 "file_read_error",
                 f"Could not read {arguments['path']} over SSH: {reason}. "
@@ -264,6 +277,7 @@ def make_read_handler(
                 )
             arguments = {**arguments, "encoding": encoding}
         if ssh is not None:
+            remote = None
             try:
                 remote = ssh.resolve(arguments["path"])
                 info = remote.info()
@@ -285,15 +299,24 @@ def make_read_handler(
                     observation.stamp = content_stamp(remote.read_snapshot)
                 return read_resolved(context, arguments, remote, label, observation.media)
             except FileNotFoundError:
-                return tool_failure("file_not_found", f"File not found: {arguments['path']}.")
+                parent = ssh.shown(remote.parent) if remote is not None else "."
+                parent_arg = json.dumps(parent, ensure_ascii=False)
+                return tool_failure(
+                    "file_not_found",
+                    f"File not found: {arguments['path']}. "
+                    f"Check its directory with read(path={parent_arg}).",
+                )
             except ValueError as error:
                 return tool_failure("invalid_path", str(error))
+            except PermissionError:
+                raise  # Report access failures at the SSH boundary.
             except SshError:
                 raise  # Report the connection failure at the SSH boundary.
             except OSError as error:
                 return tool_failure(
                     "file_read_error",
-                    f"Could not read {arguments['path']}: {os_error_reason(error)}.",
+                    f"Could not read {arguments['path']} over SSH: {os_error_reason(error)}. "
+                    "Check that the SSH account can read this path and try again.",
                 )
         try:
             resolved = context.resolve_path(arguments["path"], access="read")
@@ -306,9 +329,13 @@ def make_read_handler(
             status = stat_or_none(resolved)
         except OSError as error:
             return tool_failure(
-                "file_read_error", f"Could not read {label}: {os_error_reason(error)}."
+                "file_read_error",
+                f"Could not read {label}: {os_error_reason(error)}. "
+                "Check that the file is accessible, then retry.",
             )
         if status is None:
+            if any(char in arguments["path"] for char in "*?"):
+                return tool_failure("file_not_found", _glob_help(arguments["path"], context))
             positions = {
                 name: arguments[name]
                 for name in ("offset", "limit")
@@ -357,7 +384,10 @@ def make_read_handler(
             reason = os_error_reason(
                 error, reading=resolved if isinstance(resolved, Path) else None
             )
-            return tool_failure("file_read_error", f"Could not read {label}: {reason}.")
+            return tool_failure(
+                "file_read_error",
+                f"Could not read {label}: {reason}. Check that the file is accessible, then retry.",
+            )
 
         filtering = arguments.get("pattern") is not None
 
@@ -400,8 +430,7 @@ def make_read_handler(
         except OSError as error:
             return read_error(error)
 
-        # A BOM identifies a text encoding reliably; keep the ordinary UTF-8
-        # default and name the exact explicit read instead of a binary/shell hint.
+        # Test UTF-32 first because its little-endian BOM begins with the UTF-16 BOM.
         bom_encoding = next(
             (
                 encoding
@@ -414,15 +443,8 @@ def make_read_handler(
             None,
         )
         if bom_encoding is not None:
-            notice = (
-                f'{label} uses {bom_encoding.upper()}. Pass encoding="{bom_encoding}" '
-                "to read it as text."
-            )
-            return (
-                tool_failure("invalid_arguments", notice)
-                if filtering
-                else tool_success({"content": f"[{notice}]"})
-            )
+            arguments = {**arguments, "encoding": bom_encoding}
+            return read_text(command_log=False)
 
         media_type = sniff_media_type(probe, resolved.name)
         kind = detect_extractable_document(resolved.name, media_type)
@@ -437,6 +459,11 @@ def make_read_handler(
                 f"Read it without pattern.",
             )
         if media_type.startswith("image/"):
+            if any(key in arguments for key in ("offset", "limit", "character")):
+                return tool_failure(
+                    "invalid_arguments",
+                    f"{label} is an image. Omit offset and limit to view the whole image.",
+                )
             try:
                 input_limit = _attachment_input_limit(attachment_store, file_size)
                 raw = _read_file_bytes_with_limit(resolved, input_limit)
@@ -460,7 +487,7 @@ def make_read_handler(
                 )
             except OSError as error:
                 return read_error(error)
-            return _read_image(context, resolved, raw, media_type, media)
+            return _read_image(context, resolved, raw, media_type, media, label)
         if media_type.startswith("audio/"):
             if file_size > speech_max_size_bytes:
                 return tool_failure(
@@ -482,7 +509,13 @@ def make_read_handler(
                 )
             except OSError as error:
                 return read_error(error)
-            return _PreparedAudio(resolved=resolved, label=label, raw=raw, media_type=media_type)
+            return _PreparedAudio(
+                resolved=resolved,
+                label=label,
+                digest=hashlib.sha256(raw).digest(),
+                raw=raw,
+                media_type=media_type,
+            )
         if media_type.startswith("video/"):
             return _read_video(label, media_type)
         # PDF/Office/notebook extraction runs before the binary check: pdf/docx/xlsx
@@ -492,17 +525,22 @@ def make_read_handler(
             try:
                 input_limit = ensure_document_input_size(file_size)
                 raw = _read_file_bytes_with_limit(resolved, input_limit)
-            except (ExtractionLimitExceededError, _FileInputTooLargeError) as error:
-                if isinstance(error, _FileInputTooLargeError):
-                    try:
-                        ensure_document_input_size(error.max_bytes + 1)
-                    except ExtractionLimitExceededError as limit_error:
-                        error = limit_error
-                return tool_failure("document_too_large", str(error))
+            except _FileInputTooLargeError as error:
+                return tool_failure(
+                    "document_too_large",
+                    f"Could not extract {label}: the file grew beyond the "
+                    f"{_size_text(error.max_bytes)} extraction limit while reading. "
+                    "Split the document or provide a smaller copy.",
+                )
+            except ExtractionLimitExceededError as error:
+                return tool_failure(
+                    "document_too_large",
+                    f"Could not extract {label} ({_size_text(file_size)}): {error}. "
+                    "Split the document or provide a smaller copy.",
+                )
             except OSError as error:
                 return read_error(error)
             extracted = _read_extracted_document(
-                resolved.name,
                 raw,
                 kind,
                 arguments,
@@ -546,15 +584,30 @@ def make_read_handler(
             )
             await check_ssh_access()
         if isinstance(prepared, _PreparedAudio):
-            result = await _read_audio(
-                speech_service,
-                prepared.resolved,
-                prepared.raw,
-                prepared.media_type,
+            key = (
+                context.session_generation_id or context.session_id,
                 prepared.label,
+                prepared.digest,
             )
+            transcript = (
+                transcripts.get(key) if "offset" in arguments or "character" in arguments else None
+            )
+            if transcript is None:
+                recognized = await _read_audio(speech_service, prepared)
+                if isinstance(recognized, str):
+                    transcript = recognized
+                else:
+                    if observation is not None:
+                        await check_ssh_access()
+                    return recognized
+            result = await run_tool_worker(_transcription_page, prepared, transcript, arguments)
             if observation is not None:
                 await check_ssh_access()
+            if result["data"].get("next_offset") is not None and len(transcript) <= 2_000_000:
+                transcripts[key] = transcript
+                transcripts.move_to_end(key)
+                if len(transcripts) > 8:
+                    transcripts.popitem(last=False)
             if result.get("ok") is True and prepared.stamp is not None:
                 file_state.record_stamp(
                     context.session_generation_id, prepared.resolved, prepared.stamp
@@ -574,7 +627,7 @@ def make_read_handler(
 
 
 def _read_extracted_document(
-    name: str, raw: bytes, kind: str, arguments: JsonObject, label: str, *, identified: bool
+    raw: bytes, kind: str, arguments: JsonObject, label: str, *, identified: bool
 ) -> JsonObject | None:
     """Return rendered text for a PDF/Office/notebook file, or ``None`` to fall through.
 
@@ -589,7 +642,11 @@ def _read_extracted_document(
     try:
         extracted = extract_document_text(raw, kind)
     except ExtractionLimitExceededError as error:
-        return tool_failure("document_too_large", str(error))
+        return tool_failure(
+            "document_too_large",
+            f"Could not extract {label} ({_size_text(len(raw))} on disk): {error}. "
+            "Split the document or provide a smaller copy.",
+        )
     except ExtractionError as error:
         if not identified:
             return None
@@ -600,12 +657,12 @@ def _read_extracted_document(
             "Report the file to the user instead of retrying.",
         )
 
-    header = f"[Extracted text from {name} ({document_label(kind)})]:"
+    header = f"[Extracted text from {label} ({document_label(kind)})]:"
     try:
         if arguments.get("pattern") is not None:
             lines = split_text_lines(extracted, keepends=True)
-            page = render_matching_lines(lines, arguments, label)
-            return tool_success(page.prefixed(f"{header}\n").data())
+            page = render_matching_lines(lines, arguments, label, prefix=f"{header}\n")
+            return tool_success(page.data())
         position = read_position(arguments)
         limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
     except ValueError as error:
@@ -617,6 +674,7 @@ def _read_extracted_document(
         limit,
         number=False,
         start_character=position.character,
+        max_bytes=MAX_FILE_BYTES - len((header + "\n").encode("utf-8")),
     )
     if not page.content.strip():
         page = replace(page, content="(no extractable text)")
@@ -629,6 +687,7 @@ def _read_image(
     raw: bytes,
     media_type: str,
     media: list[JsonObject],
+    label: str,
 ) -> JsonObject:
     """Pass loaded pixels to Chat without creating a persistent attachment."""
     if isinstance(resolved, Path):
@@ -643,38 +702,40 @@ def _read_image(
             "base64": base64.b64encode(raw).decode("ascii"),
         }
     )
-    return tool_success({"content": f"Loaded image {resolved.name} ({media_type})."})
+    return tool_success({"content": f"Loaded image {label} ({media_type})."})
 
 
-async def _read_audio(
-    speech_service: Any,
-    resolved: FileTarget,
-    raw: bytes,
-    media_type: str,
-    label: str,
-) -> JsonObject:
-    """Transcribe an audio file to text via speech-to-text.
-
-    Transcription is plain text, which is a legal tool result on every provider,
-    so no message injection is needed. STT failures return a failure envelope;
-    a completed transcription without words is a successful no-speech result.
-    """
+async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> str | JsonObject:
     try:
-        result = await speech_service.transcribe(raw, filename=resolved.name, media_type=media_type)
+        result = await speech_service.transcribe(
+            audio.raw, filename=audio.resolved.name, media_type=audio.media_type
+        )
     except SpeechError as error:
         return tool_failure(
             "transcription_failed",
-            f"Could not transcribe {label} ({_size_text(len(raw))}): {str(error).rstrip('.')}. "
+            f"Could not transcribe {audio.label} ({_size_text(len(audio.raw))}): "
+            f"{str(error).rstrip('.')}. "
             "Ask the user to check speech-to-text availability or provide a transcript.",
         )
+    return result.text or ""
 
-    text = getattr(result, "text", None)
-    if not isinstance(text, str) or not text.strip():
+
+def _transcription_page(audio: _PreparedAudio, text: str, arguments: JsonObject) -> JsonObject:
+    if not text.strip():
         return tool_success(
-            {"content": f"[No speech recognized in {label} ({_size_text(len(raw))}).]"}
+            {"content": f"[No speech recognized in {audio.label} ({_size_text(len(audio.raw))}).]"}
         )
-
-    return tool_success({"content": f"[Transcription of {resolved.name} ({media_type})]:\n{text}"})
+    position = read_position(arguments)
+    header = f"[Transcription of {audio.label} ({audio.media_type})]:\n"
+    page = render_text_page(
+        text,
+        position.line,
+        arguments.get("limit"),
+        number=False,
+        start_character=position.character,
+        max_bytes=MAX_FILE_BYTES - len(header.encode("utf-8")),
+    )
+    return tool_success(page.prefixed(header).data())
 
 
 def _is_command_log(context: ToolContext, resolved: Path) -> bool:
@@ -759,7 +820,11 @@ def _list_directory(
         with os.scandir(resolved) as scan:
             entries = list(scan)
     except OSError as error:
-        return tool_failure("file_read_error", f"Could not list {label}: {os_error_reason(error)}.")
+        return tool_failure(
+            "file_read_error",
+            f"Could not list {label}: {os_error_reason(error)}. "
+            "Check directory access before retrying.",
+        )
     readable = context.permissions.readable_entries(resolved, entries)
     root = context.path_target(arguments["path"], access="read")
     known = {entry.path for entry in readable}
@@ -769,20 +834,18 @@ def _list_directory(
         if entry.path not in known
         and context.permission_access.listing_read_allowed(root / entry.name, root)
     )
-    try:
-        page = render_directory_listing(readable, arguments, label)
-    except ValueError as error:
-        return tool_failure("invalid_arguments", str(error))
     kept = {entry.path for entry in readable}
     # Folders first: when the note counts the rest, it still names what holds the most.
     hidden = sorted(
         (_entry_label(entry) for entry in entries if entry.path not in kept),
         key=lambda name: (not name.endswith("/"), name.casefold()),
     )
-    if hidden:
-        note = listing_note(hidden)
-        content = "\n".join((page.content, note)) if readable else note
-        page = replace(page, content=content)
+    try:
+        page = render_directory_listing(
+            readable, arguments, label, note=listing_note(hidden) if hidden else ""
+        )
+    except ValueError as error:
+        return tool_failure("invalid_arguments", str(error))
     return tool_success(page.data())
 
 
@@ -841,11 +904,37 @@ def _display_line_number(value: object) -> int | None:
     return None
 
 
+def _glob_help(path: str, context: ToolContext) -> str:
+    windows = (
+        context.ssh_directory.platform == "windows" if context.ssh_directory else os.name == "nt"
+    )
+    kind = PureWindowsPath if windows else PurePosixPath
+    directory = kind(path).parent
+    while any(c in directory.as_posix() for c in "*?") and directory != directory.parent:
+        directory = directory.parent
+    listed = json.dumps(directory.as_posix(), ensure_ascii=False)
+    return (
+        f"read takes one literal path. To find files matching {path!r}, "
+        f"list the directory with read(path={listed}) and read a matching file."
+    )
+
+
 async def _preflight_read(context: ToolContext, arguments: JsonObject) -> None:
+    path = arguments.get("path")
+    if (
+        isinstance(path, str)
+        and any(char in path for char in "*?")
+        and not path.replace("\\", "/").startswith("//?/")
+        and (
+            context.ssh_directory.platform == "windows"
+            if context.ssh_directory
+            else os.name == "nt"
+        )
+    ):
+        raise ToolContractError(_glob_help(path, context))
     if context.ssh_directory is not None:
         context.permissions.require_ssh_access()
         return
-    path = arguments.get("path")
     if isinstance(path, str) and path:
         await authorize_paths(context, [(path, "read", {})], arguments=arguments)
 
@@ -869,7 +958,7 @@ def register_read_tool(
             file_state,
             speech_max_size_bytes=speech_max_size_bytes,
         ),
-        summary="Read files, directories, images and documents.",
+        summary="Read files, list directories, view images and transcribe audio.",
         family="files",
         result_schema={"type": "object", "required": ["content"]},
         display=ToolDisplay(parts_builder=_display_parts, fact_builder=_read_line_range_facts),

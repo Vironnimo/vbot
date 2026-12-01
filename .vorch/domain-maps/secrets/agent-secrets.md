@@ -60,7 +60,7 @@ Generation-bound records seal the local `session_binding` or `generation_grants`
 |---|---|
 | `environment` | the shell Tool itself, without a declaration (below) |
 | `terminal` | `terminal` `text` and `data` |
-| `files` | `write` `content`, `edit` `edits` (`old_string` too, so an edit around a masked line still matches), `apply_patch` `patch` |
+| `files` | `write` `content`, `edit` `edits` (`old_string` too, so an edit around a masked line still matches), `apply_patch` `patch` and its accepted `edits` and `content` forms |
 | `typing` | Computer Use `computer` `text` and `computer_batch` `actions` |
 | `external_tools` | the MCP connection Tool's `arguments` and every root parameter of a remote MCP Tool, root `allOf` and `$ref` branches included (`contracts.declared_parameters`) |
 

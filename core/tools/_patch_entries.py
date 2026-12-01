@@ -42,7 +42,11 @@ def _snapshot(path: FileTarget) -> _Snapshot:
             if stat.S_ISLNK(remote.mode):
                 return _Snapshot(None, link=path.files.client.readlink(str(path)))
             if not stat.S_ISREG(remote.mode):
-                raise _PatchError("not_a_file", path=path)
+                raise _PatchError(
+                    "not_a_file",
+                    template="directory" if stat.S_ISDIR(remote.mode) else None,
+                    path=path,
+                )
             payload = path.read_bytes()
             return _Snapshot(payload, stat.S_IMODE(remote.mode), stamp=content_stamp(payload))
         info = path.lstat()
@@ -51,7 +55,9 @@ def _snapshot(path: FileTarget) -> _Snapshot:
     if is_link_entry(path):
         return _Snapshot(None, link=os.readlink(path))
     if not stat.S_ISREG(info.st_mode):
-        raise _PatchError("not_a_file", path=path)
+        raise _PatchError(
+            "not_a_file", template="directory" if stat.S_ISDIR(info.st_mode) else None, path=path
+        )
     try:
         payload = path.read_bytes()
     except OSError as error:

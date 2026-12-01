@@ -16,6 +16,7 @@ others are written.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from collections.abc import Callable, Mapping
@@ -28,7 +29,6 @@ from core.permissions import PermissionBoundary, PermissionDenied
 from core.sessions import SessionAddress
 from core.tools._edit_engine import (
     apply_hunks,
-    clean_additions,
     line_ending,
     with_literal_readings,
 )
@@ -114,22 +114,20 @@ _GUARD_CONTENT_MAX_BYTES = 16 * 1024
 _GUARD_CONTENT_MAX_LINES = 400
 
 
-def decode_text(payload: bytes, path: object) -> str:
-    """Decode file bytes as UTF-8 text, refusing binary and other encodings."""
-    # A BOM identifies these encodings without guessing from their NUL bytes.
-    # Test UTF-32 first: its little-endian BOM starts with the UTF-16 BOM.
+def _require_editable_encoding(payload: bytes, path: object) -> None:
     for marks, encoding in (
         ((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"), "UTF-32"),
         ((b"\xff\xfe", b"\xfe\xff"), "UTF-16"),
     ):
         if payload.startswith(marks):
             raise _PatchError(
-                "unsupported_encoding",
-                template="bom_encoding",
-                path=path,
-                encoding=encoding,
-                read_encoding=encoding.lower(),
+                "unsupported_encoding", template="bom_encoding", path=path, encoding=encoding
             )
+
+
+def decode_text(payload: bytes, path: object) -> str:
+    """Decode file bytes as UTF-8 text, refusing binary and other encodings."""
+    _require_editable_encoding(payload, path)
     if b"\x00" in payload:
         raise _PatchError("binary_file", path=path)
     try:
@@ -195,9 +193,6 @@ def _plan(
                 raise _PatchError(
                     "invalid_patch", template="add_minus_line", path=path, line=line, text=text
                 )
-            for index, hunk in enumerate(operation.hunks):
-                operation.hunks[index], notes = clean_additions(hunk, path)
-                warnings.setdefault(path, []).extend(notes)
             content = "\n".join(t for h in operation.hunks for _, t in h.lines)
             ends = bool(operation.hunks) and not operation.hunks[-1].no_newline
             if operation.hunks and operation.keeps_final_break:
@@ -215,7 +210,7 @@ def _plan(
             payload = content.encode("utf-8")
             if b"\x00" in payload:
                 raise _PatchError("binary_file", template="nul_text", path=path)
-            pending[path] = _Snapshot(payload, source.mode)
+            pending[path] = _Snapshot(payload, None if source.link is not None else source.mode)
             continue
         if not source.exists:
             raise _PatchError("file_not_found", path=path)
@@ -371,10 +366,15 @@ def _error_data(error: _PatchError | OSError | PermissionDenied, batch: ChangeBa
     path = error.values.get("path")
     if isinstance(path, (Path, SshFile)):
         data["path_label"] = batch.shown(path)
+        data["can_read"] = batch.offers("read")
         if isinstance(path, Path) and batch.cwd is not None and error.code == "file_not_found":
             page = wiki_page_call(path, batch.cwd, batch.offers, change=True)
             data["message"] = missing_file_message(
-                path, batch.cwd, permissions=batch.permissions, elsewhere=page
+                path,
+                batch.cwd,
+                permissions=batch.permissions,
+                elsewhere=page,
+                can_read=batch.offers("read"),
             )
     label = error.values.get("label")
     if isinstance(label, str) and label:
@@ -577,6 +577,7 @@ def _guard_failure(
         else "it changed after this Session last read it"
     )
     lead = f"{label} already exists and {why}, so it was not replaced."
+    retry = f"resend only the replacement for {label}"
     text = _text(snapshot)
     payload = snapshot.payload or b""
     lines = split_text_lines(text or "", keepends=True)
@@ -596,15 +597,23 @@ def _guard_failure(
         return {
             "code": code,
             "message": (
-                f"{lead} Its current content follows and now counts as read: send the same "
-                f"call again to replace it, or {partial}."
+                f"{lead} Its current content follows and now counts as read: {retry}, or {partial}."
             ),
             "content": shown,
         }
+    if not batch.offers("read"):
+        return {
+            "code": code,
+            "message": (
+                f"{lead} A full replacement needs read access. Use a targeted change with "
+                "current text, or ask the user for access to the read Tool."
+            ),
+        }
     read = model_tool_name("read")
+    path_arg = json.dumps(label, ensure_ascii=False)
     return {
         "code": code,
-        "message": f'{lead} Read it with {read}(path="{label}"), then send the call again.',
+        "message": f"{lead} Read it with {read}(path={path_arg}), then {retry}.",
     }
 
 
@@ -752,12 +761,14 @@ def _run_step(
                 # Every change failed or left the text as it was: nothing to write.
                 outcome.update(status="failed", error=skipped[0], failures=skipped)
                 return
+            original = before[source].payload
             if (
                 adds
-                and before[source].payload is not None
+                and original is not None
                 and pending[source] != before[source]
-                and not _is_empty(before[source].payload)
+                and not _is_empty(original)
             ):
+                _require_editable_encoding(original, source)
                 stale = _staleness(state, context, source, before[source])
                 if stale is not None:
                     error = _guard_failure(context, state, batch, stale, source, before[source])
@@ -861,6 +872,65 @@ def _steps(operation: _Operation) -> list[_Operation]:
     return steps
 
 
+def _same_entry(context: ToolContext, left: str, right: str, batch: ChangeBatch) -> bool:
+    """Compare the entries named by adjacent Delete and Add without following a final link."""
+    if left == right:
+        return True
+    try:
+        source = _resolve(context, left, access="write", follow_final_link=False, ssh=batch.ssh)
+        target = _resolve(context, right, access="write", follow_final_link=False, ssh=batch.ssh)
+        if (
+            isinstance(source, Path)
+            and isinstance(target, Path)
+            and source == target
+            and str(source) != str(target)
+        ):
+            try:
+                return os.path.samestat(source.lstat(), target.lstat())
+            except FileNotFoundError:
+                return False
+        return source == target
+    except _PatchError, PermissionDenied, OSError:
+        # An unusable spelling has its own recorded resolution failure.
+        return False
+
+
+def _move_destination_error(
+    context: ToolContext,
+    batch: ChangeBatch,
+    source_name: str,
+    target_name: str,
+    locked: set[FileTarget],
+) -> JsonObject | None:
+    """Refuse an occupied move destination before any hunk changes the source."""
+    try:
+        target = _current_path(
+            context, target_name, entry=True, destination=True, locked=locked, ssh=batch.ssh
+        )
+        source = _current_path(
+            context, source_name, entry=True, destination=False, locked=locked, ssh=batch.ssh
+        )
+        if isinstance(target, SshFile):
+            if target == source:
+                return None
+            target.info(follow_links=False)
+        else:
+            info = target.lstat()
+            if (
+                isinstance(source, Path)
+                and source == target
+                and os.path.samestat(source.lstat(), info)
+            ):
+                return None
+        raise _PatchError("destination_exists", path=target)
+    except FileNotFoundError:
+        return None
+    except SshOutcomeUnknown:
+        raise
+    except (_PatchError, OSError, PermissionDenied) as error:
+        return _error_data(error, batch)
+
+
 def run_operations(
     context: ToolContext,
     state: FileReadState,
@@ -926,9 +996,41 @@ def run_operations(
         # Order by the same platform path identity used by FileReadState locks.
         for path in sorted(all_paths):
             locks.enter_context(state.lock_path(path))
+        paired = 0
         for number, group in enumerate(groups, 1):
+            if number == paired:
+                continue
+            if not one_write and group[0].action == "delete" and number < len(groups):
+                added = groups[number][0]
+                if added.action == "add" and _same_entry(context, group[0].path, added.path, batch):
+                    group = [replace(added, replace_entry=True)]
+                    paired = number + 1
             # Occurrences are ordered by earlier changes of the same Update only.
             batch.change_ends.clear()
+            op = group[0]
+            if op.action == "update" and op.destination and op.hunks:
+                # A known move failure invalidates this compound operation before its first edit.
+                error_data = resolution_errors.get(op.destination) or _move_destination_error(
+                    context, batch, op.path, op.destination, all_paths
+                )
+                if error_data:
+                    for name in (op.path, op.destination):
+                        if name in resolved:
+                            batch.blocked.add(resolved[name])
+                        entry = entries.get((name, name == op.destination))
+                        if entry is not None:
+                            batch.blocked.add(entry)
+                    batch.results.append(
+                        {
+                            "operation": number,
+                            "action": "update",
+                            "path": op.path,
+                            "where": op.path,
+                            "status": "failed",
+                            "error": error_data,
+                        }
+                    )
+                    continue
             steps = [group] if one_write else [[step] for step in _steps(group[0])]
             operation_failed = False
             for step in steps:
@@ -947,7 +1049,7 @@ def run_operations(
                         paths[name] = _current_path(
                             context,
                             name,
-                            entry=first.action in {"delete", "move"},
+                            entry=first.action in {"delete", "move"} or first.replace_entry,
                             destination=name == first.destination,
                             locked=all_paths,
                             ssh=batch.ssh,

@@ -356,6 +356,9 @@ async def test_write_shapes_create_replace_and_empty_files(tmp_path):
                 {"input": {"path": "other.txt"}},
                 {"input": {"path": "new.txt", "colour": "red"}},
                 {"dry_run": True},
+                {"instructions": "Only apply to a draft."},
+                {"workdir": "src"},
+                {"cwd": "src"},
                 {"arguments": {"patch": "*** Add File: other.txt\n+different"}},
             )
         ),

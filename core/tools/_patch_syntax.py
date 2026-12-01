@@ -24,6 +24,13 @@ _HEADERS_HELP = (
 
 _MESSAGES = {
     "invalid_patch": "Patch line {line} cannot be read: {text}",
+    "unified_diff": (
+        "Patch line {line} starts a unified diff: {text}\nUse *** Update File: <path> "
+        "with @@ and the changed lines between *** Begin Patch and *** End Patch."
+    ),
+    "empty_path": (
+        "Patch line {line} has no usable file path: {text}. Put the file name after the header."
+    ),
     "before_header": (
         "Patch line {line} comes before any file header: {text}\n"
         "A patch names each file in a header before its changes, like this:\n"
@@ -37,7 +44,10 @@ _MESSAGES = {
         "Patch line {line} is not a patch instruction: {text}\n"
         f"File headers are {_HEADERS_HELP}."
     ),
-    "no_body": "Patch line {line} follows *** {action} File, which takes no lines: {text}",
+    "no_body": (
+        "Patch line {line} follows *** {action} File, which takes no lines: {text}. "
+        "Put content changes under *** Update File: <path>."
+    ),
     "after_eof": (
         "Patch line {line} follows the end-of-file marker of its @@ block: {text}\n"
         "Start a new @@ block for further changes."
@@ -45,7 +55,10 @@ _MESSAGES = {
     "move_syntax": (
         "Patch line {line} needs a source and a destination: *** Move File: <from> -> <to>."
     ),
-    "open_fence": "The patch opens a ``` fence but does not close it.",
+    "open_fence": (
+        "The patch opens a ``` fence but does not close it. "
+        "Close the fence or send plain patch text."
+    ),
     "empty_update": (
         "*** Update File: {path} has no changes below it. Add @@ and the lines to change: "
         "- for removed lines, + for added lines, a leading space for unchanged lines."
@@ -72,7 +85,8 @@ _MESSAGES = {
     ),
     "invalid_path": "Cannot use path {path}: {reason}.",
     "file_not_found": "File not found: {path}.",
-    "not_a_file": "{path} is not a regular file.",
+    "directory": "{path} is a directory. Give the path of the file inside it.",
+    "not_a_file": "{path} is not a regular file. Give the path of a regular file.",
     "destination_exists": (
         "Cannot move to {path}: it already exists. Delete it earlier in the same patch or "
         "choose another destination."
@@ -100,8 +114,11 @@ _MESSAGES = {
     ),
     "bom_encoding": (
         "{path} uses {encoding} with a byte order mark; text edits require UTF-8. "
-        'Pass encoding="{read_encoding}" to read, then use an editor that preserves '
-        "{encoding} to change this file."
+        "Use an editor that preserves {encoding} to change this file."
+    ),
+    "ambiguous_indent": (
+        "{where}: the copied lines lost different amounts of indentation. "
+        "Copy the current lines with their indentation and resend this block."
     ),
     "ambiguous_match": (
         "{where}: the lines to replace occur {occurrences} times ({lines}). Add unchanged "
@@ -178,7 +195,8 @@ _MESSAGES = {
         "has content. Send the current text to replace, or Add File to replace the whole file."
     ),
     "no_newline_position": (
-        "{where}: the no-newline marker applies only to the last line of a file."
+        "{where}: the no-newline marker applies only to the last line of a file. "
+        "Remove the marker to keep the following lines."
     ),
     "conflicting_move": (
         "Patch line {line} moves the file to {second}, but an earlier line moves it to "
@@ -301,6 +319,8 @@ class _Operation:
     hunk_number: int = 1
     # Add only when the file is missing or empty (an empty old_string).
     only_if_empty: bool = False
+    # Adjacent Delete + Add replaces this directory entry, including a final link.
+    replace_entry: bool = False
     # Names the change in a failure of the whole operation, such as "edit 2".
     label: str = ""
     # Line ending for a file this Add creates; existing files keep their own.
@@ -382,6 +402,16 @@ def _parse(patch: str, default_path: str | None = None) -> list[_Operation]:
     without file headers then changes that file, and headers must agree with it.
     """
     lines = _patch_lines(patch)
+    for number, line in enumerate(lines, 1):
+        if _BEGIN.fullmatch(line) or not line.strip():
+            continue
+        if line.startswith("diff --git ") or (
+            line.startswith("--- ") and number < len(lines) and lines[number].startswith("+++ ")
+        ):
+            raise _PatchError(
+                "invalid_patch", template="unified_diff", line=number, text=_clip(line)
+            )
+        break
     headers = any(_HEADER.fullmatch(line) for line in lines)
     operations = _parse_v4a(lines, None if headers else default_path)
     if default_path is not None:
@@ -469,7 +499,9 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
                 if not separator or not destination:
                     raise _PatchError("invalid_patch", template="move_syntax", line=number)
             if not path or "\x00" in path or (destination and "\x00" in destination):
-                raise _PatchError("invalid_patch", line=number, text=_clip(line))
+                raise _PatchError(
+                    "invalid_patch", template="empty_path", line=number, text=_clip(line)
+                )
             repeated = duplicate if duplicate is not None else current
             duplicate = None
             # A repeated header before any body adds no operation.
@@ -493,7 +525,9 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
         if move_to and current and current.action in {"update", "move"}:
             destination = _clean_path(move_to[1])
             if not destination or "\x00" in destination:
-                raise _PatchError("invalid_patch", line=number, text=_clip(line))
+                raise _PatchError(
+                    "invalid_patch", template="empty_path", line=number, text=_clip(line)
+                )
             if current.destination is not None and current.destination != destination:
                 raise _PatchError(
                     "conflicting_move", line=number, first=current.destination, second=destination

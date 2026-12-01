@@ -14,7 +14,7 @@ Text replacements (``old_string``/``new_string``) match as substrings:
 
 V4A line hunks (`` ``/``-``/``+`` lines, ``@@`` hints, ``*** End of File``):
 
-1. Gutter-shaped added lines are cleaned (``clean_additions``).
+1. Added lines are taken literally unless copied locators establish read gutters.
 2. The ``@@`` hints are located one after another as whole lines.
 3. An addition-only hunk goes after the hint, or at the end of the file.
 4. The old lines match precisely, as whole lines, from the hint on.
@@ -41,7 +41,6 @@ from dataclasses import replace
 from os.path import commonprefix
 
 from core.tools._edit_hunks import _apply_line_hunk
-from core.tools._edit_hunks import clean_additions as clean_additions
 from core.tools._edit_locations import _BREAK, _change_end_line
 from core.tools._edit_locations import AlreadyApplied as AlreadyApplied
 from core.tools._edit_locations import DeviationNote as DeviationNote
