@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Mapping
 from dataclasses import replace
+from functools import cache
 from typing import TYPE_CHECKING, Any, Final
 
 from core.projects.address import format_agent_address
@@ -22,9 +24,11 @@ from core.secrets.agent_secrets import (
     normalize_secret_name,
 )
 from core.secrets.commands import secret_command_example
-from core.secrets.requests import REQUEST_TIMEOUT_SECONDS
+from core.secrets.requests import REQUEST_TIMEOUT_SECONDS, SecretRequestRefusedError
 from core.secrets.sources import SourceStatus
 from core.sessions import SessionAddress
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
+from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -59,9 +63,9 @@ SECRETS_TOOL_PARAMETERS: Final[JsonObject] = {
             "type": "string",
             "enum": ["list", "request", "generate"],
             "description": (
-                "request shows the user a form and waits up to 10 minutes for the answer; "
-                "requesting a name you have replaces its value. generate stores a new random "
-                "password, for registering an account or changing a password."
+                "request asks the user for a value and waits up to 10 minutes where forms are "
+                "available. An answered request can replace a Secret you hold directly. "
+                "generate permanently stores a random password under a new name."
             ),
         },
         "name": {
@@ -95,12 +99,18 @@ SECRETS_TOOL_PARAMETERS: Final[JsonObject] = {
             "type": "string",
             "description": "For generate: the account's username or email. Omit if it has none.",
         },
-        "length": {"type": "integer", "default": 24, "description": "For generate."},
+        "length": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 128,
+            "default": 24,
+            "description": "Password length for generate. Omit for 24 characters.",
+        },
         "symbols": {
             "type": "string",
             "description": (
-                'For generate: the symbols the password can contain; "" for letters and digits '
-                "only. Omit to allow common ASCII symbols."
+                'For generate, pass permitted printable ASCII symbols without spaces. Use "" '
+                "for letters and digits only. Omit to allow common ASCII symbols."
             ),
         },
     },
@@ -142,17 +152,14 @@ _LIFETIMES: Final[dict[str, Lifetime]] = {
     "onetime": "once",
     "single_use": "once",
 }
-_ALIASES: Final = {
-    "secret": "name",
-    "secret_name": "name",
-    "key": "name",
-    "type": "kind",
-    "reason": "description",
-    "purpose": "description",
-    "user": "username",
-    "email": "username",
-    "login": "username",
-}
+_ALIASES: Final = SpellingAliases(
+    {
+        "name": ("secret", "secret_name", "key"),
+        "kind": ("type",),
+        "description": ("reason", "purpose"),
+        "username": ("user", "email", "login"),
+    }
+)
 _SINK_TEXT: Final = {
     "environment": "shell env_keys",
     "terminal": "terminal input",
@@ -203,7 +210,7 @@ def register_secrets_tool(
         handler,
         summary=SECRETS_TOOL_SUMMARY,
         open_input_schema=True,
-        handler_validates_arguments=True,
+        argument_normalizer=_prepare_call,
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary),
     )
@@ -288,65 +295,195 @@ def _summary(arguments: JsonObject) -> str | None:
 
 
 async def _handle(
-    secrets: AgentSecrets, requests: SecretRequests, context: ToolContext, raw: JsonObject
+    secrets: AgentSecrets, requests: SecretRequests, context: ToolContext, arguments: JsonObject
 ) -> JsonObject:
-    arguments, unknown = _canonical(raw)
-    action_text = str(arguments.get("action") or "").strip()
-    action = _ACTIONS.get(action_text.lower())
-    if action is None:
-        received = f'Unknown action "{action_text}". ' if action_text else "action is missing. "
-        return tool_failure("invalid_arguments", f"{received}Use one of: list, request, generate.")
+    action = arguments["action"]
     try:
         if action == "list":
-            result = tool_success({"content": await _list_text(secrets, context)})
-        elif action == "request":
-            result = await _request(secrets, requests, context, arguments)
-        else:
-            result = await _generate(secrets, context, arguments)
-        return _with_note(result, unknown)
-    except Exception:
+            return tool_success({"content": await _list_text(secrets, context)})
+        if action == "request":
+            return await _request(secrets, requests, context, arguments)
+        return await _generate(secrets, context, arguments)
+    except SecretRequestRefusedError as error:
+        return tool_failure(error.code, str(error))
+    except Exception as error:
         _LOGGER.error(
-            "secrets %s failed (agent=%s session=%s)",
+            "secrets %s failed (agent=%s session=%s error=%s)",
             action,
             context.agent_id,
             context.session_id,
-            exc_info=True,
+            type(error).__name__,
         )
-        return tool_failure(
-            "secrets_failed",
-            f"The {action} call failed inside vBot, and nothing was stored. Try it once more; "
-            "if it fails again, tell the user.",
+        recovery = {
+            "list": "Could not list the Secrets. Try list again. If it fails, tell the user.",
+            "generate": "Could not confirm whether the password was stored. Use list to check "
+            "the Secret name before generating another password.",
+            "request": "Could not confirm the outcome of the Secret request. Ask the user to "
+            "check the form or Settings -> Secrets before requesting it again.",
+        }
+        return tool_failure("secrets_failed", recovery[action])
+
+
+@cache
+def _syntax_contract() -> ToolContract:
+    # Only length needs type repair. Keep other supplied values intact until we know their
+    # action, so an object or a number cannot turn into string metadata or a symbol alphabet.
+    fields: JsonObject = {key: {} for key in SECRETS_TOOL_PARAMETERS["properties"]}
+    fields["length"] = {"type": "integer"}
+    return compile_tool_contract(
+        name=SECRETS_TOOL_NAME,
+        input_schema={"type": "object", "properties": fields},
+        require_closed_input=False,
+    )
+
+
+def _word(value: Any, choices: Mapping[str, str]) -> Any:
+    if isinstance(value, str):
+        return choices.get(value.strip().lower().replace("-", "_").replace(" ", "_"), value)
+    return value
+
+
+def _name_spelling(value: Any) -> Any:
+    if isinstance(value, str) and value.strip():
+        try:
+            return normalize_secret_name(value)
+        except SecretRecordError:
+            pass  # Only actions that use a name need it to be valid.
+    return value
+
+
+def _prepare_call(raw: Any) -> JsonObject:
+    try:
+        arguments = normalize_call_arguments(
+            _syntax_contract(),
+            raw,
+            field_aliases=_ALIASES,
+            field_normalizers={
+                "action": lambda v: _word(v, _ACTIONS),
+                "kind": lambda v: _word(v, _KINDS),
+                "lifetime": lambda v: _word(v, _LIFETIMES),
+                "name": _name_spelling,
+                "username": lambda v: v.strip() if isinstance(v, str) else v,
+                "description": lambda v: v.strip() if isinstance(v, str) else v,
+            },
         )
+    except ValueError:
+        # Shared conflict diagnostics can contain the supplied values.
+        raise ToolContractError(
+            "Nothing was changed. Use one argument object with a valid Secret name "
+            "and one value per parameter. Aliases for the same field must agree."
+        ) from None
+    if not isinstance(arguments, dict):
+        raise ToolContractError(
+            "Nothing was changed. Send one JSON object with action and its fields."
+        )
+    for field in ("name", "kind", "lifetime", "username", "length"):
+        if arguments.get(field) in (None, ""):
+            arguments.pop(field, None)
+    action = arguments.get("action")
+    if not isinstance(action, str) or action not in ("list", "request", "generate"):
+        raise ToolContractError("Nothing was changed. Set action to list, request or generate.")
+    for field in arguments:
+        name = spelling(field)
+        if name in {
+            "value",
+            "values",
+            "credential",
+            "credentials",
+            "plaintext",
+            "code",
+            "pin",
+            "pwd",
+            "pass",
+            "passwd",
+            "accesskey",
+            "authorization",
+            "bearer",
+            "otp",
+            "totp",
+        } or name.endswith(
+            ("password", "passphrase", "apikey", "token", "privatekey", "secret", "secretvalue")
+        ):
+            raise ToolContractError(
+                "Nothing was changed. Secret values come from the user through request or from "
+                "generate. Send the Secret name without its value."
+            )
+        if name in {
+            "ttl",
+            "ttlseconds",
+            "ttlminutes",
+            "scope",
+            "persist",
+            "persistent",
+            "temporary",
+            "permanent",
+            "sessiononly",
+            "onetime",
+            "save",
+            "expires",
+            "expiresat",
+            "expiresin",
+            "expiry",
+            "expirydate",
+            "expiration",
+        }:
+            raise ToolContractError(
+                "Nothing was changed. Request accepts lifetime as session, once or permanent. "
+                "Generate stores permanent passwords."
+            )
+        if name in {"request", "arguments"}:
+            raise ToolContractError(
+                "Nothing was changed. Send action and its fields in one object."
+            )
+    unused = {
+        "list": SECRETS_TOOL_PARAMETERS["properties"].keys() - {"action"},
+        "request": {"symbols", "length", "username"},
+        "generate": set(),
+    }
+    for field in unused[action]:
+        arguments.pop(field, None)
+    if arguments.get("description") is None:
+        arguments.pop("description", None)
+    for field in ("name", "description", "username"):
+        if field in arguments and not isinstance(arguments[field], str):
+            raise ToolContractError(f"Nothing was changed. Send {field} as text.")
+    for field, choices in (("kind", _KINDS), ("lifetime", _LIFETIMES)):
+        if field in arguments and arguments[field] not in choices.values():
+            options = ", ".join(dict.fromkeys(choices.values()))
+            raise ToolContractError(f"Nothing was changed. Set {field} to one of {options}.")
+    if action == "generate":
+        if arguments.get("lifetime", "permanent") != "permanent":
+            raise ToolContractError(
+                "Nothing was generated. Generated passwords are permanent. Use request to "
+                "obtain a Secret for this Session or one use."
+            )
+        if arguments.get("kind", "login") != "login":
+            raise ToolContractError(
+                "Nothing was generated. Generate stores a login. Use request for a token or text."
+            )
+        length = arguments.get("length", 24)
+        if type(length) is not int or not 8 <= length <= 128:
+            raise ToolContractError(
+                "Nothing was generated. Set length to a whole number from 8 to 128."
+            )
+        symbols = arguments.get("symbols")
+        if symbols is None:
+            arguments.pop("symbols", None)
+        elif isinstance(symbols, bool):
+            arguments["symbols"] = DEFAULT_PASSWORD_SYMBOLS if symbols else ""
+        elif not isinstance(symbols, str) or any(not "!" <= ch <= "~" for ch in symbols):
+            raise ToolContractError(
+                "Nothing was generated. Send symbols as printable ASCII characters without spaces. "
+                'Use "" for letters and digits only.'
+            )
+    return arguments
 
 
-def _canonical(raw: Any) -> tuple[dict[str, Any], list[str]]:
-    """The arguments under their canonical names, and the fields without effect."""
-    if not isinstance(raw, dict):
-        return {}, []
-    properties = SECRETS_TOOL_PARAMETERS["properties"]
-    arguments: dict[str, Any] = {}
-    unknown: list[str] = []
-    for key, value in sorted(raw.items(), key=lambda item: item[0] not in properties):
-        field = key if key in properties else _ALIASES.get(key)
-        if field is None:
-            if value not in (None, ""):
-                unknown.append(key)
-            continue
-        if value is None or (value == "" and field not in {"symbols", "description"}):
-            continue
-        arguments.setdefault(field, value)
-    return arguments, unknown
-
-
-def _with_note(result: JsonObject, unknown: list[str]) -> JsonObject:
-    if not unknown or not result.get("ok"):
-        return result
-    data = result["data"]
-    note = f"{', '.join(unknown)} had no effect."
-    if any(key.lower() in {"value", "password", "secret_value", "token"} for key in unknown):
-        note += " Secrets get their values only from the user (request) or from generate."
-    data["content"] = f"{data['content']}\n{note}"
-    return result
+def _has_request_form(context: ToolContext) -> bool:
+    surface = context.reply_surface
+    if surface is None:
+        return context.run_kind in _ATTENDED_RUN_KINDS
+    return surface.kind in {"webui", "tui"}
 
 
 async def _list_text(secrets: AgentSecrets, context: ToolContext) -> str:
@@ -355,7 +492,10 @@ async def _list_text(secrets: AgentSecrets, context: ToolContext) -> str:
         passed_only=context.subagent_session,
     )
     if not usable:
-        return "You have no Secrets. Use action request to ask the user for one."
+        surface = context.reply_surface
+        if _has_request_form(context) or (surface is not None and surface.kind == "channel"):
+            return "You have no Secrets. Use action request to ask the user for one."
+        return "You have no Secrets. If you need one, name it and its purpose in your report."
     lines = ["Your Secrets:"]
     names = tuple(
         dict.fromkeys(secret.source.source for secret in usable if secret.source is not None)
@@ -399,24 +539,12 @@ def _name(arguments: dict[str, Any], action: str) -> str | JsonObject:
         )
     try:
         return normalize_secret_name(raw)
-    except SecretRecordError as error:
-        return tool_failure("invalid_arguments", f"Nothing was changed. {error}")
-
-
-def _choice[T](
-    arguments: dict[str, Any], field: str, choices: dict[str, T], default: T
-) -> T | JsonObject:
-    raw = arguments.get(field)
-    if raw is None:
-        return default
-    chosen = choices.get(str(raw).strip().lower().replace("-", "_").replace(" ", "_"))
-    if chosen is None:
-        options = ", ".join(dict.fromkeys(str(item) for item in choices.values()))
+    except SecretRecordError:
         return tool_failure(
             "invalid_arguments",
-            f'Nothing was changed. Unknown {field} "{raw}". Use one of: {options}.',
+            "Nothing was changed. Give the Secret a name that starts with a letter, "
+            "such as GITHUB.",
         )
-    return chosen
 
 
 async def _request(
@@ -428,42 +556,32 @@ async def _request(
     name = _name(arguments, "request")
     if isinstance(name, dict):
         return name
-    kind = _choice(arguments, "kind", _KINDS, "token")
-    if isinstance(kind, dict):
-        return kind
-    lifetime = _choice(arguments, "lifetime", _LIFETIMES, "session")
-    if isinstance(lifetime, dict):
-        return lifetime
-    description = str(arguments.get("description") or "").strip()
-    existing = secrets.replacement_target(
-        SessionAddress(context.project_id, context.agent_id, context.session_id),
-        name,
-        passed_only=context.subagent_session,
-    )
-    if existing is not None and existing.source is not None:
-        return tool_failure(
-            "secret_from_source",
-            f"Nothing was requested. {name} comes from "
-            f"{secrets.source_label(existing.source.source)}; ask the user "
-            "in your reply to correct it there or to unlock it in Settings -> Secrets.",
-        )
+    kind = arguments.get("kind")
+    lifetime = arguments.get("lifetime", "session")
+    description = (arguments.get("description") or "").strip()
     surface = context.reply_surface
-    example = secret_command_example(name, existing.kind if existing else kind, lifetime)
-    if surface is not None and surface.kind == "channel":
-        return tool_success(
-            {
-                "content": (
-                    f"Nothing was requested yet: the user is on {surface.platform_display_name}, "
-                    f"where vBot cannot show a form. Ask them in your reply to send {example} "
-                    "as a message of its own. vBot stores it without showing you the value; you "
-                    "can use it from your next turn."
-                )
-            }
+    if not _has_request_form(context):
+        existing = requests.target(
+            SessionAddress(context.project_id, context.agent_id, context.session_id),
+            name,
+            kind,
+            passed_only=context.subagent_session,
         )
-    attended = (surface is not None and surface.kind in {"webui", "tui"}) or (
-        surface is None and context.run_kind in _ATTENDED_RUN_KINDS
-    )
-    if not attended:
+        example = secret_command_example(
+            name, existing.kind if existing else kind or "token", lifetime
+        )
+        if surface is not None and surface.kind == "channel":
+            return tool_success(
+                {
+                    "content": (
+                        "Nothing was requested yet: the user is on "
+                        f"{surface.platform_display_name}, where vBot cannot show a form. "
+                        f"Ask them in your reply to send {example} "
+                        "as a message of its own. vBot stores it without showing you the value; "
+                        "you can use it from your next turn."
+                    )
+                }
+            )
         return tool_failure(
             "no_user",
             f"Nothing was requested: nobody can answer in this run. Say in your reply or report "
@@ -496,6 +614,7 @@ async def _request(
             }
         )
     minutes = int(REQUEST_TIMEOUT_SECONDS // 60)
+    example = secret_command_example(name, outcome.expired_kind or "token", lifetime)
     return tool_success(
         {
             "content": (
@@ -513,17 +632,7 @@ async def _generate(
     if isinstance(name, dict):
         return name
     length = arguments.get("length", 24)
-    if isinstance(length, str) and length.strip().isdigit():
-        length = int(length.strip())
-    if isinstance(length, float) and length.is_integer():
-        length = int(length)
-    if isinstance(length, bool) or not isinstance(length, int) or not 8 <= length <= 128:
-        return tool_failure(
-            "invalid_arguments",
-            f"Nothing was generated. length must be a whole number from 8 to 128; got {length}.",
-        )
-    symbols = arguments.get("symbols")
-    symbols = DEFAULT_PASSWORD_SYMBOLS if symbols is None else str(symbols)
+    symbols = arguments.get("symbols", DEFAULT_PASSWORD_SYMBOLS)
     if (
         secrets.lookup(
             SessionAddress(context.project_id, context.agent_id, context.session_id),
@@ -538,7 +647,7 @@ async def _generate(
             f"stored one. Use another name, such as {name}_NEW, or ask the user to delete {name} "
             "in Settings -> Secrets.",
         )
-    username = str(arguments.get("username") or "").strip()
+    username = (arguments.get("username") or "").strip()
     values = {"password": secrets.generate_password(length, symbols)}
     if username:
         values["username"] = username
@@ -552,7 +661,7 @@ async def _generate(
             session_id=context.session_id,
             passed_only=context.subagent_session,
             agents=[format_agent_address(context.agent_id, context.project_id)],
-            description=str(arguments.get("description") or "").strip(),
+            description=(arguments.get("description") or "").strip(),
         )
     except SecretRecordError as error:
         return tool_failure("invalid_arguments", f"Nothing was generated. {error}")

@@ -23,6 +23,7 @@ from core.secrets._agent_secret_model import (
     Lifetime,
     SecretKind,
     SecretRecordError,
+    check_description,
     normalize_secret_name,
 )
 from core.secrets.agent_secrets import AgentSecrets
@@ -34,6 +35,7 @@ from core.utils.workers import settle_before_cancelling
 __all__ = [
     "REQUEST_TIMEOUT_SECONDS",
     "PendingSecretRequest",
+    "SecretRequestRefusedError",
     "SecretRequestOutcome",
     "SecretRequests",
 ]
@@ -46,11 +48,20 @@ REQUEST_TIMEOUT_SECONDS: Final = 600.0
 RequestStatus = Literal["stored", "declined", "expired"]
 
 
+class SecretRequestRefusedError(SecretRecordError):
+    """A form that cannot be opened for this target or its requested fields."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class SecretRequestOutcome:
     status: RequestStatus
     secret: AgentSecret | None = None
     replaced: bool = False
+    expired_kind: SecretKind | None = None
 
 
 @dataclass
@@ -121,6 +132,26 @@ class SecretRequests:
     def set_change_listener(self, on_change: Callable[[str], None] | None) -> None:
         self._on_change = on_change
 
+    def target(
+        self, address: SessionAddress, name: str, kind: SecretKind | None, *, passed_only: bool
+    ) -> AgentSecret | None:
+        """Return the directly held Secret a request can replace, or refuse before any form."""
+        existing = self._secrets.replacement_target(address, name, passed_only=passed_only)
+        if existing is not None and existing.source is not None:
+            raise SecretRequestRefusedError(
+                "secret_from_source",
+                f"Nothing was requested. {name} comes from "
+                f"{self._secrets.source_label(existing.source.source)}; ask the user "
+                "in your reply to correct it there or to unlock it in Settings -> Secrets.",
+            )
+        if existing is not None and kind is not None and existing.kind != kind:
+            raise SecretRequestRefusedError(
+                "invalid_arguments",
+                f"Nothing was requested. {name} already holds a {existing.kind} Secret. "
+                f"Request a new name for a {kind} Secret.",
+            )
+        return existing
+
     async def request(
         self,
         *,
@@ -128,7 +159,7 @@ class SecretRequests:
         session_id: str,
         project_id: str | None,
         name: str,
-        kind: SecretKind,
+        kind: SecretKind | None,
         description: str,
         lifetime: Lifetime,
         passed_only: bool = False,
@@ -144,7 +175,13 @@ class SecretRequests:
         # replacement snapshot only after that write has settled.
         while (answer := self._answers.get((address, secret_name))) is not None:
             await asyncio.shield(answer)
-        existing = self._secrets.replacement_target(address, secret_name, passed_only=passed_only)
+        existing = self.target(address, secret_name, kind, passed_only=passed_only)
+        try:
+            description = check_description(description)
+        except SecretRecordError as error:
+            raise SecretRequestRefusedError(
+                "invalid_arguments", f"Nothing was requested. {error}"
+            ) from None
         now = self._clock()
         pending = PendingSecretRequest(
             id=new_id("sreq", claim=lambda item: item not in self._pending),
@@ -152,7 +189,7 @@ class SecretRequests:
             session_id=session_id,
             project_id=project_id,
             name=secret_name,
-            kind=existing.kind if existing is not None else kind,
+            kind=existing.kind if existing is not None else kind or "token",
             description=description or (existing.description if existing is not None else ""),
             lifetime=lifetime,
             created_at=now,
@@ -178,7 +215,7 @@ class SecretRequests:
             if pending.outcome.done():
                 return pending.outcome.result()
             _LOGGER.info("Secret request for %s expired unanswered", secret_name)
-            return SecretRequestOutcome("expired")
+            return SecretRequestOutcome("expired", expired_kind=pending.kind)
         finally:
             if self._pending.pop(pending.id, None) is not None:
                 self._changed(pending.id)

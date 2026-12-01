@@ -181,7 +181,16 @@ async def test_generate_stores_a_password_the_agent_never_sees(tmp_path: Path) -
     tool = _Tool(tmp_path)
 
     ok, text = await tool.call(
-        {"action": "generate", "name": "SHOP", "username": "julian@example.com", "symbols": ""}
+        {
+            "action": "generate",
+            "name": "SHOP",
+            "secret_name": "shop",
+            "username": "julian@example.com",
+            "email": "julian@example.com",
+            "symbols": False,
+            "length": "12",
+            "context_label": "signup",
+        }
     )
     again_ok, again = await tool.call({"action": "generate", "name": "shop"})
 
@@ -190,7 +199,8 @@ async def test_generate_stores_a_password_the_agent_never_sees(tmp_path: Path) -
         SessionAddress(None, "main", "s1"), "{{secret:SHOP.password}}", "terminal"
     )[0]
     assert ok and password not in text and "{{secret:SHOP.password}}" in text
-    assert len(password) == 24 and password.isalnum()
+    assert len(password) == 12 and password.isalnum()
+    assert "context_label" in text
     assert secret.lifetime == "permanent" and secret.agents == ("main",)
     assert not again_ok and "already exists" in again
 
@@ -198,21 +208,51 @@ async def test_generate_stores_a_password_the_agent_never_sees(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
-        ({"action": "remove"}, 'Unknown action "remove". Use one of: list, request, generate.'),
+        ({"action": "remove"}, "list, request or generate"),
         ({"action": "request"}, "request needs name"),
-        ({"action": "request", "name": "X1", "lifetime": "weekly"}, 'Unknown lifetime "weekly"'),
+        ({"action": "request", "name": "X1", "lifetime": "weekly"}, "lifetime"),
         ({"action": "generate", "name": "X1", "length": 4}, "from 8 to 128"),
+        ({"action": "generate", "name": "X1", "secret_name": "X2"}, "Aliases"),
+        ({"action": "generate", "name": "X1", "username": "alice", "email": PASSWORD}, "Aliases"),
+        ({"action": "request", "name": "X1", "dryRun": True}, "dryRun"),
+        ({"action": "generate", "name": "X1", "password": PASSWORD}, "value"),
+        ({"action": "request", "name": "X1", "api_key": PASSWORD}, "value"),
+        ({"action": "generate", "name": "X1", "pwd": PASSWORD}, "value"),
+        ({"action": "generate", "name": "X1", "symbols": [PASSWORD]}, "symbols"),
+        ({"action": "generate", "name": "X1", "symbols": "é"}, "ASCII"),
+        ({"action": "generate", "name": "X1", "lifetime": "once"}, "permanent"),
+        ({"action": "generate", "name": "X1", "lifetime": []}, "lifetime"),
+        ({"action": "generate", "name": "X1", "length": [""]}, "length"),
+        ({"action": "generate", "name": "X1", "ttl": 60}, "permanent"),
+        ({"action": "request", "name": "X1", "description": "x" * 501}, "500"),
+        ({"action": "generate", "name": "X1", "kind": "token"}, "login"),
     ],
 )
 async def test_invalid_calls_are_refused_with_what_to_do(
     tmp_path: Path, arguments: dict[str, object], expected: str
 ) -> None:
-    tool = _Tool(tmp_path)
+    tool = _Tool(tmp_path, timeout=0)
 
     ok, text = await tool.call(arguments)
 
-    assert not ok and expected in text
-    assert tool.secrets.all() == []
+    assert not ok and expected in text and PASSWORD not in text
+    assert tool.secrets.all() == [] and tool.requests.list() == []
+
+
+async def test_uncertain_generation_preserves_the_saved_password_and_points_to_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tool = _Tool(tmp_path)
+    create = tool.secrets.create
+
+    def lose_confirmation(**kwargs: Any) -> Any:
+        create(**kwargs)
+        raise OSError(PASSWORD)
+
+    monkeypatch.setattr(tool.secrets, "create", lose_confirmation)
+    ok, text = await tool.call({"action": "generate", "name": "SHOP"})
+    assert not ok and "list" in text and PASSWORD not in text and PASSWORD not in caplog.text
+    assert [secret.name for secret in tool.secrets.all()] == ["SHOP"]
 
 
 async def test_the_prompt_block_lists_only_the_agents_own_secrets_without_values(
