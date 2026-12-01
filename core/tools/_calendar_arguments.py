@@ -273,8 +273,10 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         return normalize_call_arguments(contract, arguments)
     problems = _Problems()
     value = _lift_wrappers(value, problems)
-    value = _read_time_objects(value, problems)
-    zone_name, original_start = _take_zone(value, problems), _take_original_start(value, problems)
+    value, date_zones = _read_time_objects(value, problems)
+    zones = [value.pop(key) for key in list(value) if spelling(key) in _ZONE_KEYS]
+    zone_name = _read_zone(zones, problems)
+    original_start = _take_original_start(value, problems)
     if zone_name is not None:
         value["timezone"] = zone_name
     # Translate personal reminders on create; explicit job instructions retain
@@ -319,6 +321,8 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         normalized.pop("query", None)
     _omit_placeholders(normalized)
     action = _read_action(normalized, reminder)
+    if date_zones and action in {"create", "update"}:
+        zone_name = _read_zone([zone_name, *date_zones], problems)
     _read_extras(normalized, action)
     attendees = _take_attendees(normalized, changing=action in {"create", "update"})
     if attendees:
@@ -419,9 +423,12 @@ def _lift_wrappers(arguments: dict[str, Any], problems: _Problems) -> dict[str, 
     return result
 
 
-def _read_time_objects(arguments: dict[str, Any], problems: _Problems) -> dict[str, Any]:
+def _read_time_objects(
+    arguments: dict[str, Any], problems: _Problems
+) -> tuple[dict[str, Any], list[Any]]:
     """Unpack Google ``{"dateTime" | "date", "timeZone"}`` objects into their time text."""
     result = dict(arguments)
+    date_zones = []
     for key, item in arguments.items():
         if spelling(key) not in _TIME_OBJECT_KEYS or not isinstance(item, dict):
             continue
@@ -449,12 +456,12 @@ def _read_time_objects(arguments: dict[str, Any], problems: _Problems) -> dict[s
             else:
                 result[key] = _in_zone(moment.strip(), zone, problems)
         elif isinstance(day, str) and day.strip():
-            if spelling(key) in {"start", "starttime"} and zone:
-                _merge(result, "timezone", zone, problems)
+            if spelling(key) in {"start", "starttime", "end", "endtime"} and zone:
+                date_zones.append(zone)
             result[key] = day.strip()
         else:
             problems.add(f'"{key}" needs a date or dateTime.')
-    return result
+    return result, date_zones
 
 
 def _in_zone(text: str, zone_name: Any, problems: _Problems) -> str:
@@ -474,12 +481,11 @@ def _in_zone(text: str, zone_name: Any, problems: _Problems) -> str:
     return moment.replace(tzinfo=zone).isoformat(timespec="seconds")
 
 
-def _take_zone(arguments: dict[str, Any], problems: _Problems) -> str | None:
-    zones = [arguments.pop(key) for key in list(arguments) if spelling(key) in _ZONE_KEYS]
+def _read_zone(zones: list[Any], problems: _Problems) -> str | None:
     if any(zone not in (None, "") and not isinstance(zone, str) for zone in zones):
         problems.add("timezone needs an IANA zone such as America/New_York.")
     if len({str(zone).strip() for zone in zones if zone not in (None, "")}) > 1:
-        problems.add("time zones disagree; send one time zone.")
+        raise ToolContractError(REFUSAL_PREFIX + "time zones disagree; send one time zone.")
     return next((zone for zone in zones if isinstance(zone, str) and zone.strip()), None)
 
 

@@ -201,7 +201,12 @@ def _repair_contract() -> ToolContract:
         name=CALENDAR_TOOL_NAME,
         input_schema={
             **CALENDAR_TOOL_PARAMETERS,
-            "properties": {**CALENDAR_TOOL_PARAMETERS["properties"], **UNADVERTISED_PARAMETERS},
+            "properties": {
+                **CALENDAR_TOOL_PARAMETERS["properties"],
+                **UNADVERTISED_PARAMETERS,
+                # Read Google objects and JSON text before validating the resulting names.
+                ATTENDEES_FIELD: {},
+            },
         },
         require_closed_input=False,
     )
@@ -402,21 +407,9 @@ class _CalendarTool(_CalendarRead):
                     **{name: STAND_INS[name] for name in missing},
                 )
             )
-        _check_event_times(arguments)
         kind = arguments.get("kind", "event")
         minutes = reminder_offsets(kind, arguments.get("reminder_minutes", []))
-        fields = {key: arguments[key] for key in CHANGE_FIELDS if key in arguments}
-        if kind == "reminder" and len(fields["start"]) == 10 and "timezone" in fields:
-            zone = self._calendar.system_timezone_name()
-            if fields["timezone"] != zone:
-                raise CalendarCallRefusedError(
-                    f"calendar was not run: date-only reminders use {zone}. "
-                    f"For midnight in {fields['timezone']}, send "
-                    f"{render_call(arguments, start=fields['start'] + 'T00:00')}. "
-                    f"For the calendar date in {zone}, send "
-                    f"{render_call(arguments, timezone=OMIT)}."
-                )
-            del fields["timezone"]
+        fields = self._change_fields(arguments)
         if minutes:
             if self._cron is None or not context.can_call("cron"):
                 raise CalendarCallRefusedError(
@@ -450,9 +443,45 @@ class _CalendarTool(_CalendarRead):
         reader = _CalendarRead(self._calendar.projection(), self._jobs, self._now)
         return tool_success(await _CALENDAR_READS.run(reader._event_result, event))
 
+    def _change_fields(self, arguments: JsonObject) -> JsonObject:
+        _check_event_times(arguments)
+        fields = {name: arguments[name] for name in CHANGE_FIELDS if name in arguments}
+        if "timezone" not in fields:
+            return fields
+        endpoint = fields.get("start", fields.get("end"))
+        if endpoint is None:
+            # A patch without dates keeps the target's stored date or date-time.
+            item_id = arguments["id"]
+            stored = (
+                self._calendar.get_occurrence(item_id)
+                if parse_occurrence_id(item_id)
+                else self._calendar.get_event(item_id)
+            )
+            all_day = stored.all_day
+        else:
+            all_day = len(endpoint) == 10
+        if all_day:
+            zone = self._calendar.system_timezone_name()
+            requested = fields.pop("timezone")
+            if requested != zone:
+                if arguments.get("kind") == "reminder" and "end" not in fields:
+                    raise CalendarCallRefusedError(
+                        f"{REFUSAL_PREFIX}date-only reminders use {zone}. "
+                        f"For midnight in {requested}, send "
+                        f"{render_call(arguments, start=fields['start'] + 'T00:00')}. "
+                        f"For the calendar date in {zone}, send "
+                        f"{render_call(arguments, timezone=OMIT)}."
+                    )
+                raise CalendarCallRefusedError(
+                    f"{REFUSAL_PREFIX}calendar dates use {zone}. "
+                    f"Omit timezone if the date in {zone} is intended. "
+                    f"To specify a time in {requested}, use a timed entry."
+                )
+        return fields
+
     async def _update(self, arguments: JsonObject) -> JsonObject:
         item_id = arguments["id"]
-        fields = {name: arguments[name] for name in CHANGE_FIELDS if name in arguments}
+        fields = self._change_fields(arguments)
         if not fields:
             raise CalendarCallRefusedError(
                 refusal(
@@ -462,7 +491,6 @@ class _CalendarTool(_CalendarRead):
                     start=STAND_INS["start"],
                 )
             )
-        _check_event_times(arguments)
         parsed = parse_occurrence_id(item_id)
         if parsed is None:
             if "timezone" not in fields and any(name in fields for name in ("start", "end")):
