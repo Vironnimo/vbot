@@ -701,7 +701,7 @@ class FileDelivery:
                     f"script-src 'unsafe-inline' {local}{_WIDGET_CDNS}",
                     f"style-src 'unsafe-inline' {_WIDGET_CDNS} {_WIDGET_FONT_CSS}",
                     "img-src https: data: blob:",
-                    f"font-src data: {_WIDGET_CDNS} {_WIDGET_FONT_FILES}",
+                    f"font-src data: {local}{_WIDGET_CDNS} {_WIDGET_FONT_FILES}",
                     f"connect-src {_WIDGET_CDNS}",
                     "base-uri 'none'",
                     "form-action 'none'",

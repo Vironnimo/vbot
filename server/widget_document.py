@@ -61,17 +61,33 @@ def _asset(name: str) -> str:
     return (_ROOT / "resources" / "widgets" / name).read_text(encoding="utf-8")
 
 
-def _libraries() -> dict[str, str]:
+def _manifest() -> dict[str, str]:
     try:
         manifest = json.loads((_ROOT / "webui/dist/widget-libraries.json").read_bytes())
     except OSError, ValueError:
         return {}
+    return manifest if isinstance(manifest, dict) else {}
+
+
+def _libraries(manifest: dict[str, str]) -> dict[str, str]:
     return {
         name: "/assets/widgets/" + filename
         for name, filename in manifest.items()
         if name in {"chart", "mermaid", "icons"}
         and re.fullmatch(r"[a-z]+-[a-f0-9]{8}\.js", filename)
     }
+
+
+def _font_face(manifest: dict[str, str]) -> str:
+    # The chat's typeface, so widgets without their own fonts match the chat.
+    # On an IPv6 literal CSP cannot name the asset host; text falls back to system-ui.
+    filename = manifest.get("font")
+    if not isinstance(filename, str) or not re.fullmatch(r"font-[a-f0-9]{8}\.woff2", filename):
+        return ""
+    return (
+        "@font-face{font-family:'Geist';font-style:normal;font-weight:100 900;"
+        f"font-display:swap;src:url(/assets/widgets/{filename}) format('woff2')}}"
+    )
 
 
 _DOCUMENT_TAG = re.compile(r"<html[\s>]", re.IGNORECASE)
@@ -103,11 +119,13 @@ def widget_document(
     """Return the complete document for one widget's stored HTML."""
     shell = _BASE_STYLE
     if components:
-        assets = _libraries()
+        manifest = _manifest()
+        assets = _libraries(manifest)
         embedded = _inline_libraries(widget_code, assets) if inline_libraries else ""
+        font = "" if inline_libraries else _font_face(manifest)
         libraries = html.escape(json.dumps(assets), quote=True)
         shell = (
-            f"<style>{_asset('theme.css')}</style>{embedded}"
+            f"<style>{font}{_asset('theme.css')}</style>{embedded}"
             f'<script data-libraries="{libraries}">{_asset("runtime.js")}</script>'
         )
     shell += f"<script>{_asset('bridge.js')}</script>"

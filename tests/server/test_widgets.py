@@ -100,6 +100,7 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
     assert "https://cdn.jsdelivr.net" in policy and "https://fonts.gstatic.com" in policy
     assert "connect-src https://cdnjs.cloudflare.com" in policy
     assert "img-src https: " in policy
+    assert "font-src data: http" in policy and "/assets/widgets/ https://cdnjs" in policy
     assert served.headers["cache-control"] == "no-store"
     assert forged.status_code == 404
     # A new Session shows no widget, so the send is refused before anything is stored.

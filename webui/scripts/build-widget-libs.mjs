@@ -10,11 +10,12 @@ const dist = path.join(root, 'dist');
 const assets = path.join(dist, 'assets', 'widgets');
 await mkdir(assets, { recursive: true });
 const manifest = {};
-async function publish(name, content) {
+async function publish(name, content, extension = '.js') {
   const hash = createHash('sha256').update(content).digest('hex').slice(0, 8);
-  const filename = name + '-' + hash + '.js';
+  const filename = name + '-' + hash + extension;
   await writeFile(path.join(assets, filename), content);
-  await writeFile(path.join(assets, filename + '.gz'), gzipSync(content));
+  if (extension === '.js')
+    await writeFile(path.join(assets, filename + '.gz'), gzipSync(content));
   manifest[name] = filename;
 }
 const result = await build({
@@ -40,6 +41,12 @@ await publish(
 await publish(
   'icons',
   await readFile(path.join(root, 'node_modules/lucide/dist/umd/lucide.min.js')),
+);
+// The chat's own typeface, the default for widget text.
+await publish(
+  'font',
+  await readFile(path.join(root, 'src/styles/fonts/geist-sans-variable.woff2')),
+  '.woff2',
 );
 await writeFile(
   path.join(dist, 'widget-libraries.json'),

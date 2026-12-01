@@ -24,6 +24,10 @@ ORIGIN_HEADER_NAME = b"origin"
 
 HOST_HEADER_NAME = b"host"
 
+# Agent widgets load the chat typeface in CORS mode from their opaque origin
+# (`tools/show_widget.md` -> Widget document and bridge).
+_WIDGET_FONT_PREFIX = "/assets/widgets/font-"
+
 
 class _BrowserOriginGuardMiddleware:
     """Reject browser transports whose Origin is not a configured server origin."""
@@ -47,11 +51,14 @@ class _BrowserOriginGuardMiddleware:
         scope_type = scope.get("type")
         # Sandboxed documents have an opaque Origin. Only read-only preview
         # asset routes admit it; their handler still validates the capability.
+        # The widget typeface is a public build asset.
+        path = str(scope.get("path", ""))
         if (
             scope_type == "http"
             and scope.get("method") in {"GET", "HEAD"}
-            and str(scope.get("path", "")).startswith(
-                (PREVIEW_URL_PREFIX, EXTENSION_ASSET_URL_PREFIX)
+            and (
+                path.startswith((PREVIEW_URL_PREFIX, EXTENSION_ASSET_URL_PREFIX))
+                or (path.startswith(_WIDGET_FONT_PREFIX) and path.endswith(".woff2"))
             )
             and _scope_header_values(scope, ORIGIN_HEADER_NAME) == ["null"]
         ):

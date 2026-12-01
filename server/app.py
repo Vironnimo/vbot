@@ -910,6 +910,10 @@ class _WebUIAssetFiles(StaticFiles):
         if response is None:
             response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        if path.replace(os.sep, "/").startswith("widgets/") and path.endswith(".woff2"):
+            # Fonts load in CORS mode; an Agent widget's opaque origin sends Origin: null.
+            # The typeface is a public build asset (`tools/show_widget.md`).
+            response.headers["Access-Control-Allow-Origin"] = "*"
         if media_type:
             response.headers["Vary"] = "Accept-Encoding"
         return response

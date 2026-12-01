@@ -296,6 +296,8 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
         cached = client.get(
             hashed, headers={"Accept-Encoding": "gzip", "If-None-Match": compressed.headers["etag"]}
         )
+        # An Agent widget's opaque origin loads the chat typeface in CORS mode.
+        widget_font = client.get("/assets/widgets/font-a1b2c3d4.woff2", headers={"Origin": "null"})
         health = client.get("/health")
         missing_run = client.get("/api/runs/missing/events")
         unknown_method = client.post("/api/rpc", json={"method": "unknown.method"})
@@ -326,6 +328,8 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
         assert "immutable" in response.headers["cache-control"]
         assert "Accept-Encoding" in response.headers["vary"]
     assert '<script type="module" src="/assets/app.js"></script>' in fallback.text
+    assert widget_font.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-origin" not in compressed.headers
     assert health.json() == {"status": "ok"}
     assert missing_run.status_code == 404
     assert unknown_method.json()["error"]["code"] == "method_not_found"
@@ -396,4 +400,6 @@ def _write_webui_build(tmp_path: Path) -> Path:
     hashed = assets_dir / "app-a1b2c3d4.js"
     hashed.write_bytes((assets_dir / "app.js").read_bytes())
     (assets_dir / (hashed.name + ".gz")).write_bytes(gzip.compress(hashed.read_bytes()))
+    (assets_dir / "widgets").mkdir()
+    (assets_dir / "widgets" / "font-a1b2c3d4.woff2").write_bytes(b"wOF2")
     return dist_dir

@@ -32,7 +32,7 @@ A preview revision includes the same file stat identity as original-file URLs, s
 
 ## Opaque-origin exceptions
 
-- Opaque-origin exceptions are GET/HEAD under `/api/preview-assets/` and `/api/extension-assets/`; each verifies its own domain-separated capability and file boundary. Responses allow CORS only for `Origin: null`, without credentials. Extension assets additionally bind the current owner/page registration and permit only their exact built static subtree; external connections, nested frames, forms and workers remain blocked. Website previews retain their HTTPS presentation allowance. Opaque-origin RPC, ordinary file delivery, health and WebSocket access remains rejected.
+- Opaque-origin exceptions are GET/HEAD under `/api/preview-assets/` and `/api/extension-assets/`; each verifies its own domain-separated capability and file boundary. Responses allow CORS only for `Origin: null`, without credentials. Extension assets additionally bind the current owner/page registration and permit only their exact built static subtree; external connections, nested frames, forms and workers remain blocked. Website previews retain their HTTPS presentation allowance. The built Agent-widget typeface (`/assets/widgets/font-*.woff2`, GET/HEAD) also admits `Origin: null` (`server/_origins.py`) and carries `Access-Control-Allow-Origin: *`, since fonts load in CORS mode; they are public build assets (`tools/show_widget.md`). Opaque-origin RPC, ordinary file delivery, health and WebSocket access remains rejected.
 
 ## Extension pages
 
