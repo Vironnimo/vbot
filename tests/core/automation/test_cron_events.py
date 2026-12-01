@@ -969,19 +969,18 @@ async def test_reminder_recovery_uses_only_durable_job_bindings(
     )
     before = b""
     staged = b""
-    apply = cron.update_job if conversion else cron.create_job
+    write = cron._write_jobs
 
-    async def capture(*args: Any, **kwargs: Any) -> CronJob:
+    def capture(rows: list[Any]) -> None:
         nonlocal before, staged
         before, staged = cron_path.read_bytes(), calendar_path.read_bytes()
         target = json.loads(staged)["pending_event"]["id"]
         assert [item.id for item in calendar.projection().list_events()] == [existing.id]
-        result = await apply(*args, **kwargs)
-        assert result.event_id == target and cron.can_fire(result)
-        return result
+        assert any(row.get("event_id") == target for row in rows)
+        write(rows)
 
     with monkeypatch.context() as patch:
-        patch.setattr(cron, "update_job" if conversion else "create_job", capture)
+        patch.setattr(cron, "_write_jobs", capture)
         if job is not None:
             event, _ = await convert_to_reminder(calendar, cron, job.id, actor="rpc", operator=True)
         else:

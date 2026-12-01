@@ -66,6 +66,10 @@ class EventCalendar(EventCalendarRead, Protocol):
         """The target for admission checks, including one still being set up."""
         ...
 
+    async def check_binding_removal(self, event_id: str) -> None:
+        """Refuse removal of a binding needed to resolve a pending Calendar change."""
+        ...
+
     async def load(self, *, allow_degraded: bool = False) -> None:
         """Load or recover the live event catalog off the Event Loop."""
         ...

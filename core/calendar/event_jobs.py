@@ -27,7 +27,7 @@ class BoundJob:
 class EventJobs(Protocol):
     """The owner of the jobs bound to calendar events."""
 
-    def has_persisted_event_binding(self, event_id: str) -> bool:
+    def has_persisted_event_binding(self, event_id: str, job_id: str | None = None) -> bool:
         """Read durable jobs on a worker; raise CalendarStorageError if unknown."""
         ...
 

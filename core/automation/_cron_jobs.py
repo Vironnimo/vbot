@@ -176,6 +176,7 @@ _MUTABLE_FIELDS = frozenset(
 
 _CRON_JOB_FIELDS = _MUTABLE_FIELDS | {
     "operator_approval",
+    "calendar_reminder",
     "same_session_id",
     "same_session_generation",
     "system_owned",
@@ -660,11 +661,12 @@ def _validate_cron_job_data(diagnostics: list[JsonDiagnostic], item_path: str, i
     silent = item.get("last_run_silent")
     if silent is not None and not isinstance(silent, bool):
         add_error(diagnostics, f"{item_path}.last_run_silent", "must be a boolean")
-    approval = item.get("operator_approval")
-    if approval is not None and (
-        not isinstance(approval, str) or not re.fullmatch(r"[a-f0-9]{64}", approval)
-    ):
-        add_error(diagnostics, f"{item_path}.operator_approval", "must be a SHA-256 scope digest")
+    for name in ("operator_approval", "calendar_reminder"):
+        scope = item.get(name)
+        if scope is not None and (
+            not isinstance(scope, str) or not re.fullmatch(r"[a-f0-9]{64}", scope)
+        ):
+            add_error(diagnostics, f"{item_path}.{name}", "must be a SHA-256 scope digest")
     ceiling = item.get("permission_ceiling")
     if ceiling is not None:
         try:
@@ -810,6 +812,8 @@ class CronJob:
     # The operator supplied or explicitly enabled this exact task configuration.
     # Tool changes to its scope revoke this provenance; old files have none.
     operator_approval: str | None = None
+    # Creation provenance bound to this exact notification configuration.
+    calendar_reminder: str | None = None
     # Absence keeps legacy jobs' Agent-default behavior; explicit None is Workspace.
     working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT
     run_overrides: AgentOverrides | None = None
@@ -888,19 +892,34 @@ class CronJob:
 
     def approval_scope(self) -> str:
         """Bind operator provenance to task configuration, including across older writers."""
-        data = self.to_dict()
-        scope = {
-            key: data[key]
-            for key in _MUTABLE_FIELDS
+        return self._configuration_digest(
+            _MUTABLE_FIELDS
             - {"name", "notification_policy", "status", "remaining_runs", "owner_schedule"}
-            if key in data
-        }
+        )
+
+    def calendar_reminder_scope(self) -> str:
+        """An older writer may keep the marker when editing the job. Verify its full settings."""
+        return self._configuration_digest(_MUTABLE_FIELDS | {"owner", "system_owned"})
+
+    def _configuration_digest(self, fields: frozenset[str]) -> str:
+        data = self.to_dict()
+        scope = {key: data[key] for key in fields if key in data}
+        if "status" in fields:
+            # Pausing is an explicit edit. A failed Run may change active to failed by itself.
+            scope["status"] = "paused" if self.status == "paused" else "enabled"
         if self.ssh_target is not None:
             scope["ssh_target"] = self.ssh_target.identity_dict()
         scope["id"] = self.id
         return hashlib.sha256(
             json.dumps(scope, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
+
+    @property
+    def is_calendar_reminder(self) -> bool:
+        return (
+            self.calendar_reminder is not None
+            and self.calendar_reminder == self.calendar_reminder_scope()
+        )
 
     @property
     def operator_approved(self) -> bool:
@@ -1002,6 +1021,8 @@ class CronJob:
             data["permission_ceiling"] = deepcopy(self.permission_ceiling)
         if self.permission_rules is not None:
             data["permission_rules"] = deepcopy(self.permission_rules)
+        if self.calendar_reminder is not None:
+            data["calendar_reminder"] = self.calendar_reminder
         if self.operator_approval is not None:
             data["operator_approval"] = self.operator_approval
         if self.working_project_id is not AGENT_DEFAULT_PROJECT:
@@ -1140,6 +1161,7 @@ class CronJob:
                 else deepcopy(dict(payload["permission_rules"]))
             ),
             operator_approval=payload.get("operator_approval"),
+            calendar_reminder=payload.get("calendar_reminder"),
             owner=None if payload.get("owner") is None else CronOwner.from_dict(payload["owner"]),
             owner_schedule=payload.get("owner_schedule"),
         )

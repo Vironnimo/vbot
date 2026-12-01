@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 from core.automation import _cron_events as _events
 from core.automation import _cron_timing as _timing
 from core.automation._cron_jobs import (
+    MAX_STORED_CRON_JOBS,
     TERMINAL_CRON_JOB_STATUSES,
+    CronDelivery,
     CronJob,
     CronJobValidationError,
     CronStorageError,
 )
+from core.automation.reminders import REMINDER_PROMPT
 from core.calendar import (
     BoundJob,
     CalendarEventNotFoundError,
@@ -21,20 +26,23 @@ from core.calendar import (
     CalendarValidationError,
     EventJobTargetMissingError,
 )
+from core.json_documents import has_retained_id
 from core.utils.file_status import exists_strict
+from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.automation.cron import CronService
     from core.calendar import CalendarEvent
+    from core.computers.ssh import SshDirectory
 
 
 class CronEventBinding:
     def __init__(self, owner: CronService) -> None:
         self._owner = owner
 
-    def has_persisted_event_binding(self, event_id: str) -> bool:
+    def has_persisted_event_binding(self, event_id: str, job_id: str | None = None) -> bool:
         """Recover a pending Calendar record using committed jobs, never an in-flight edit."""
         try:
             if not exists_strict(self._owner._jobs_path):
@@ -44,15 +52,188 @@ class CronEventBinding:
             raise CalendarStorageError(
                 f"Cannot recover pending Calendar event {event_id}: {exc}"
             ) from exc
-        if any(not isinstance(row, dict) or row.get("event_id") == event_id for row in invalid):
+        if any(
+            not isinstance(row, dict)
+            or row.get("event_id") == event_id
+            or (job_id is not None and row.get("id") == job_id)
+            for row in invalid
+        ):
             raise CalendarStorageError(
                 f"Repair the Automation catalog before recovering pending Calendar event {event_id}"
             )
+        if job_id is not None:
+            job = jobs.get(job_id)
+            return job is not None and job.event_id == event_id
         return any(
             job.event_id == event_id and job.schedule_type == "event" for job in jobs.values()
         )
 
-    async def check_event_change(self, before: CalendarEvent, after: CalendarEvent) -> None:
+    async def check_binding_removal(self, job: CronJob) -> None:
+        calendar = self._owner._calendar
+        if calendar is not None and job.event_id is not None:
+            try:
+                await calendar.check_binding_removal(job.event_id)
+            except CalendarStorageError as error:
+                raise CronStorageError(str(error)) from error
+
+    async def set_reminders(
+        self,
+        event: CalendarEvent,
+        minutes: tuple[int, ...],
+        actor: str,
+        prepare: Callable[[str, bool], Awaitable[None]] | None,
+        *,
+        agent_id: str,
+        project_id: str | None = None,
+        delivery: CronDelivery | None = None,
+        permission_ceiling: dict[str, Any] | None = None,
+        allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
+    ) -> None:
+        """Apply a complete set under the Cron edit lock and in a single durable write."""
+        cron = self._owner
+        async with cron._edits:
+            cron._ensure_jobs_loaded()
+            wanted = set(minutes)
+            missing = dict.fromkeys(minutes)
+            removed: dict[str, CronJob] = {}
+            for job in cron._jobs.values():
+                if job.event_id != event.id or not job.is_calendar_reminder:
+                    continue
+                offset = -(job.event_offset_minutes or 0)
+                if offset in wanted:
+                    missing.pop(offset, None)
+                else:
+                    cron._check_deletion_id(job.id)
+                    removed[job.id] = job
+            previous = None
+            if prepare is not None:
+                assert cron._calendar is not None
+                previous = cron._calendar.get_event(event.id)
+                if event.kind == "reminder" and any(
+                    job.event_id == event.id
+                    and job.schedule_type == "event"
+                    and (job.event_offset_minutes or 0) == 0
+                    for job in cron._jobs.values()
+                ):
+                    # A point's start and end coincide. Its on-time job can be a converted,
+                    # manually edited or legacy binding; leave that delivery alone.
+                    missing.pop(0, None)
+                if previous != event:
+                    await self.check_event_change(previous, event, excluding=removed)
+            if not missing and not removed and previous == event:
+                return
+            if (
+                sum(not job.system_owned for job in cron._jobs.values())
+                + len(missing)
+                - len(removed)
+                > MAX_STORED_CRON_JOBS
+            ):
+                raise CronJobValidationError(
+                    f"Cron stores at most {MAX_STORED_CRON_JOBS} jobs; delete history first"
+                )
+            added: dict[str, CronJob] = {}
+            template = None
+            now = _timing._utc_now()
+            for offset in missing:
+                key = new_id(
+                    "cron",
+                    claim=lambda key: (
+                        key not in cron._jobs
+                        and key not in added
+                        and not has_retained_id(cron._invalid_job_entries, key)
+                    ),
+                )
+                if template is None:
+                    job = CronJob(
+                        id=key,
+                        agent_id=agent_id,
+                        name=event.title[:80],
+                        prompt=REMINDER_PROMPT,
+                        schedule_type="event",
+                        event_id=event.id,
+                        event_edge="start",
+                        event_offset_minutes=-offset,
+                        created_at=now.isoformat(),
+                        status="active",
+                        run_at=None,
+                        cron_expression=None,
+                        session_id=None,
+                        last_fired_at=None,
+                        project_id=project_id,
+                        delivery=delivery,
+                        permission_ceiling=permission_ceiling,
+                    )
+                    await cron._prepare_new_job(job, actor, allowed_ssh_directory)
+                    template = job
+                else:
+                    job = replace(template, id=key, event_offset_minutes=-offset)
+                    cron._validate_job(job, validate_references=False)
+                    if actor == "rpc":
+                        job.operator_approval = job.approval_scope()
+                if cron.next_fire_at(job, reference_time=now) is None:
+                    raise CronJobValidationError(
+                        "The requested reminder time has passed. Choose a future time."
+                    )
+                job.calendar_reminder = job.calendar_reminder_scope()
+                added[key] = job
+            # The staged event already accounts for revivals in can_fire().
+            cron._check_active_capacity(
+                len(added)
+                - sum(
+                    job.status == "active" and cron.can_fire(job, now=now)
+                    for job in removed.values()
+                ),
+                system_owned=False,
+            )
+            if not added and not removed:
+                return
+            witness_id = next(iter(added or removed))
+            if prepare is not None:
+                # Every job change lands in the same replace. One id proves which side won.
+                await prepare(witness_id, bool(added))
+            for key in removed:
+                cron._scheduler._cancel_job_task(key)
+                del cron._jobs[key]
+            cron._jobs.update(added)
+            try:
+                await cron._save_jobs_async()
+            except CronStorageError as error:
+                # A directory sync can fail after the atomic replace. Reconcile memory with
+                # the same durable evidence Calendar will use, before admitting another edit.
+                try:
+                    persisted = await cron._writer.call_async(
+                        lambda: self.has_persisted_event_binding(event.id, witness_id)
+                    )
+                except CalendarStorageError:
+                    cron._degrade_invalid_storage(error)
+                    raise error from None
+                if persisted != bool(added):
+                    for key in added:
+                        cron._jobs.pop(key, None)
+                    cron._jobs.update(removed)
+                    for job in removed.values():
+                        if cron._started and job.status == "active":
+                            cron._scheduler._restart_job_task(job)
+                    raise
+            cron._notify_changed()
+            if cron._started and previous == event:
+                for job in added.values():
+                    cron._scheduler._start_job_task(job)
+            _LOGGER.info(
+                "Calendar notification jobs changed (event=%s added=%s removed=%s actor=%s)",
+                event.id,
+                ",".join(added),
+                ",".join(removed),
+                actor,
+            )
+
+    async def check_event_change(
+        self,
+        before: CalendarEvent,
+        after: CalendarEvent,
+        *,
+        excluding: dict[str, CronJob] | None = None,
+    ) -> None:
         """Refuse an event change that would revive jobs into a target that is gone.
 
         A job that can no longer fire is history, so removing its Agent,
@@ -65,7 +246,8 @@ class CronEventBinding:
         Raises:
             EventJobTargetMissingError: naming each revived job and what it misses.
         """
-        await self._owner.load_projection()
+        if excluding is None:
+            await self._owner.load_projection()
         try:
             self._owner._ensure_jobs_loaded()
         except CronStorageError:
@@ -74,7 +256,8 @@ class CronEventBinding:
         revived = [
             self._owner._clone_job(job)
             for job in self._owner._jobs.values()
-            if job.schedule_type == "event"
+            if (excluding is None or job.id not in excluding)
+            and job.schedule_type == "event"
             and job.event_id == after.id
             and job.status not in TERMINAL_CRON_JOB_STATUSES
             and not self._event_job_can_fire(job, before, now)
@@ -83,9 +266,10 @@ class CronEventBinding:
         if not revived:
             return
         try:
-            self._owner._check_active_capacity(
-                sum(job.status == "active" for job in revived), system_owned=False
-            )
+            if excluding is None:
+                self._owner._check_active_capacity(
+                    sum(job.status == "active" for job in revived), system_owned=False
+                )
         except CronJobValidationError as exc:
             raise CalendarValidationError(str(exc)) from exc
         problems = (
