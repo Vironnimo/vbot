@@ -302,6 +302,8 @@ async def test_batch_rechecks_image_geometry_after_earlier_input(computer: Harne
     [
         ({"action": "type", "text": "x", "coordinate": [1, 1]}, "Action 2: type acts on the"),
         ({"action": "left_click", "coordinate": [5000, 10]}, "Action 2: coordinate [5000, 10]"),
+        ({"action": "type", "text": "example", "computer_id": "other"}, "one computer_id"),
+        ({"action": "type", "text": "example", "dry_run": True}, "dry_run"),
         (
             {"action": "left_click", "coordinate": [200, 150], "screenshot_id": "shot_unknown"},
             "Action 2: Image",
