@@ -1268,7 +1268,7 @@ FILES = {
     "utf32le.txt": b"\xff\xfe\x00\x00" + "caf\xe9\n".encode("utf-32-le"),
     "utf32be.txt": b"\x00\x00\xfe\xff" + "caf\xe9\n".encode("utf-32-be"),
 }
-NOT_FOUND = 'No similar text is in the file; read(path="a.txt") shows its current content.'
+NOT_FOUND = 'No similar text is in the file. read(path="a.txt") shows its current content.'
 NUL = (
     "the new text contains a NUL character (U+0000), which only binary files hold. To produce "
     "that character in source code, write its escape sequence instead, such as \\x00."
@@ -1315,7 +1315,7 @@ NUL = (
             "edit",
             {"path": "sub", "edits": [{"old_string": "a", "new_string": "b"}]},
             "not_a_file",
-            "sub is not a regular file.",
+            "sub is a directory. Give the path of the file inside it.",
             id="folder",
         ),
         pytest.param(
@@ -1355,8 +1355,8 @@ NUL = (
             "file_not_read",
             "a.txt already exists and was not read with read in this conversation, so it was "
             "not replaced. Its "
-            "current content follows and now counts as read: send the same call again to replace "
-            "it, or call edit to change only part of it.\n1| one\n2| two\n3| one",
+            "current content follows and now counts as read: resend only the replacement for "
+            "a.txt, or call edit to change only part of it.\n1| one\n2| two\n3| one",
             id="write-unread",
         ),
         pytest.param(
@@ -1370,7 +1370,7 @@ NUL = (
             "write",
             {"path": "sub", "content": "x"},
             "not_a_file",
-            "sub is not a regular file.",
+            "sub is a directory. Give the path of the file inside it.",
             id="write-folder",
         ),
         # Windows failed only on writing, after creating the folder notes.

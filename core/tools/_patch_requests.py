@@ -78,7 +78,7 @@ _FIELD_ALIASES = SpellingAliases(
 )
 
 # Remarks some harnesses attach to an edit; they request no effect.
-_REMARKS = frozenset({"explanation", "instructions", "instruction", "description"})
+_REMARKS = frozenset({"explanation", "description"})
 
 _CHANGE_FIELDS = ("patch", "old_string", "new_string", "edits", "content")
 _SINGLE_EDIT_FIELDS = ("old_string", "new_string", "replace_all")
@@ -112,6 +112,12 @@ def normalize_patch_arguments(arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    for key, value in normalized.items():
+        if spelling(key) in {"instruction", "instructions"} and value:
+            raise ValueError(
+                f"{key} is not applied by this Tool. "
+                "Check its requirements before sending only the intended file changes."
+            )
     result = {key: value for key, value in normalized.items() if spelling(key) not in _REMARKS}
     # The MCP filesystem server's edit_file asks for a preview with dryRun; off, it
     # asks for nothing. Turned on, it stays an unknown parameter.
@@ -139,7 +145,7 @@ def _edit_item(item: Any, number: int) -> Any:
     if isinstance(edit, dict) and "old_string" not in edit:
         raise ValueError(
             f"edits item {number} has no old_string, the current text to replace. Send "
-            'old_string and new_string (old_string="" creates a new file).'
+            "old_string and new_string. To insert text, include a neighboring line in both."
         )
     return edit
 
@@ -168,8 +174,8 @@ def _check_change(arguments: dict[str, Any]) -> None:
             )
         if "old_string" not in arguments:
             raise ValueError(
-                'new_string needs old_string, the current text it replaces (old_string="" '
-                "creates a new file)."
+                "new_string needs old_string, the current text it replaces. To insert text, "
+                "include a neighboring line in both fields or send a patch."
             )
     if "replace_all" in arguments and "old_string" not in arguments:
         raise ValueError("replace_all applies only to old_string and new_string.")

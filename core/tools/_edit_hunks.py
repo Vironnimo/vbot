@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from functools import cache
+from itertools import groupby
 
 from core.tools._decorated_insert import place_before_decorators
 from core.tools._edit_diagnostics import _ambiguity, _candidates, _line_list, _not_found
 from core.tools._edit_locations import (
     _BREAK,
-    _GUTTER,
     _GUTTER_WARNING,
     DeviationNote,
     _beside_additions,
@@ -24,14 +25,15 @@ from core.tools._edit_locations import (
     _loose,
     _match,
     _match_hunk,
+    _new_text_line,
     _normalize_gutters,
     _poststate,
     line_ending,
 )
 from core.tools._fuzzy_differences import first_difference
+from core.tools._fuzzy_text import _indent_unit, _meaningful_indents, _reindent_replacement
 from core.tools._patch_syntax import _amid_additions, _Hunk, _PatchError, quoted
 from core.tools.arguments import (
-    line_number_gutter_candidates,
     split_text_lines,
 )
 from core.tools.copy_match import copy_warnings, match_copied_edit
@@ -41,10 +43,6 @@ from core.tools.fuzzy_match import (
     preserve_typography,
 )
 
-_GUTTER_KEPT_NOTE = (
-    "{count} added lines start with a number and | like read output, such as {example}; "
-    "they were written as sent. If they are copied line numbers, remove them in another call."
-)
 _FIRST_AFTER_HINT_NOTE = (
     "The lines to replace occur {occurrences} times after {hint}; the first, at line "
     "{line}, was changed."
@@ -73,39 +71,6 @@ _CLOSING_EOF_NOTE = (
     "The patch ends with *** End of File and has no *** End Patch, so that line was read as "
     "the end of the patch, not of the file: the change was made at line {line}."
 )
-
-
-def clean_additions(hunk: _Hunk, path: object) -> tuple[_Hunk, list[str]]:
-    """Strip read gutters from runs of added lines that all carry one.
-
-    Existing literal gutter-shaped context is authoritative. A run of added
-    lines is copied read output only when every line carries a gutter; a few
-    gutter-shaped lines among others are content, such as N|value data rows.
-    """
-    if _located_by_gutters(hunk):
-        return hunk, []
-    lines = list(hunk.lines)
-    warnings = []
-    start = 0
-    while start < len(lines):
-        if lines[start][0] != "+":
-            start += 1
-            continue
-        end = start + 1
-        while end < len(lines) and lines[end][0] == "+":
-            end += 1
-        texts = [text for _, text in lines[start:end]]
-        shaped = [text for text in texts if _GUTTER.match(text)]
-        if len(shaped) >= 2 and len(shaped) == len(texts):
-            candidates = line_number_gutter_candidates("\n".join(texts), allow_continuations=False)
-            if not candidates:
-                raise _PatchError("line_numbered_content", path=path, label=hunk.label)
-            lines[start:end] = [("+", text) for text in candidates[0].split("\n")]
-            warnings.append(_GUTTER_WARNING)
-        elif len(shaped) >= 2:
-            warnings.append(_GUTTER_KEPT_NOTE.format(count=len(shaped), example=quoted(shaped[0])))
-        start = end
-    return replace(hunk, lines=lines), warnings
 
 
 # --- V4A line hunks --------------------------------------------------------------------
@@ -138,7 +103,7 @@ def _apply_line_hunk(
             return _apply_line_hunk(content, replace(hunk, closing_eof=False), path, previous)
         except _PatchError:
             hunk = replace(hunk, eof=False)
-    hunk, notes = clean_additions(hunk, path)
+    notes: list[str] = []
     section = _locate_hints(content, hunk, path)
     if not any(prefix in " -" for prefix, _ in hunk.lines):
         if section.repeated is not None:
@@ -488,6 +453,13 @@ def _hunk_not_found(content: str, hunk: _Hunk, section: _Section, path: object) 
         and _beside_additions(hunk.lines, absent)
     )
     details = _not_found(content, old, source="patch", part_of=not unmarked)
+    new = _hunk_text(hunk, " +")
+    if new.strip() and any(prefix == "-" for prefix, _ in hunk.lines):
+        present_line = _new_text_line(content[section.start :], new)
+        if present_line is not None:
+            details["already_present"] = present_line + len(
+                _BREAK.findall(content, 0, section.start)
+            )
     difference = details.get("difference")
     if difference:
         # Number the hunk's unchanged and removed lines as the report counts them.
@@ -513,6 +485,65 @@ def _hunk_not_found(content: str, hunk: _Hunk, section: _Section, path: object) 
         label=hunk.label,
         details=details,
     )
+
+
+def _indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _positional_indents(
+    content: str, hunk: _Hunk, actual: list[tuple[str, str]], path: object
+) -> dict[int, str]:
+    """Resolve a copied indent that stands for several different file levels."""
+    actual_lines = iter(line for line, _ in actual)
+    paired: dict[int, tuple[str, str]] = {}
+    levels: dict[str, set[str]] = {}
+    for i, (prefix, line) in enumerate(hunk.lines):
+        if prefix != "+":
+            held = next(actual_lines)
+            paired[i] = (line, held)
+            if line.strip() and line.lstrip(" \t") == held.lstrip(" \t"):
+                levels.setdefault(_indent(line), set()).add(_indent(held))
+    ambiguous = {indent for indent, targets in levels.items() if len(targets) > 1}
+    if not ambiguous:
+        return {}
+
+    overrides: dict[int, str] = {}
+    removed: list[tuple[str, str]] = []
+    file_unit = cache(lambda: _indent_unit([_meaningful_indents(content)]))
+    for prefix, run in groupby(enumerate(hunk.lines), key=lambda item: item[1][0]):
+        if prefix == " ":
+            removed = []
+        elif prefix == "-":
+            removed = [paired[i] for i, _ in run]
+        else:
+            added = [(i, line) for i, (_, line) in run if line.strip()]
+            if not added or not any(_indent(old) in ambiguous for old, _ in removed):
+                continue
+            if not all(
+                old.strip() and old.lstrip(" \t") == held.lstrip(" \t") for old, held in removed
+            ):
+                raise _PatchError("ambiguous_indent", path=path, label=hunk.label)
+            # An explicitly nested block defines its relative levels from the first
+            # replacement. Re-anchoring each line would apply that nesting twice.
+            if len({_indent(line) for _, line in added}) > 1 or len(removed) == 1:
+                old, held = removed[0]
+                if not all(_indent(line).startswith(_indent(old)) for _, line in added):
+                    raise _PatchError("ambiguous_indent", path=path, label=hunk.label)
+                rewritten = _reindent_replacement(
+                    held, old, "\n".join(line for _, line in added), file_unit
+                ).split("\n")
+                overrides.update(
+                    (i, _indent(text)) for (i, _), text in zip(added, rewritten, strict=True)
+                )
+            elif len(added) == len(removed) or len(added) == 1:
+                for (i, line), (old, held) in zip(added, removed, strict=False):
+                    if _indent(line) != _indent(old):
+                        raise _PatchError("ambiguous_indent", path=path, label=hunk.label)
+                    overrides[i] = _indent(held)
+            else:
+                raise _PatchError("ambiguous_indent", path=path, label=hunk.label)
+    return overrides
 
 
 def _splice(
@@ -582,7 +613,10 @@ def _splice(
     last_output_prefix = ""
     old_index = new_index = 0
     removed_lines: list[tuple[str, str]] = []
-    for prefix, locator_line in hunk.lines:
+    indents = _positional_indents(content, hunk, actual, path) if found.strategy != "exact" else {}
+    if indents:
+        notes.append(DeviationNote("Used the replaced line's indentation for the added block."))
+    for i, (prefix, locator_line) in enumerate(hunk.lines):
         if prefix == " ":
             removed_lines.clear()
             output.append(actual[old_index])  # Preserve every context byte.
@@ -593,6 +627,8 @@ def _splice(
                 actual_line, old_line = removed_lines.pop(0)
                 if found.strategy != "exact":
                     replacement_line = preserve_typography(actual_line, old_line, replacement_line)
+            if i in indents:
+                replacement_line = indents[i] + replacement_line.lstrip(" \t")
             output.append((replacement_line, ending))
             last_output_prefix = prefix
         elif prefix == "-":

@@ -58,8 +58,8 @@ Every parsed source and destination is preflighted together before the first ope
   (`edits` of `oldText`/`newText`), and `path` plus a headerless patch body. A
   single edit travels as an `edits` item and empty `content` as an empty Add File
   patch, because shared contract normalization drops empty unadvertised root
-  values (`_carry_empty_text`). Remark fields (`explanation`, `instructions`,
-  `description`; any spelling) are dropped, and so is `dryRun` while `false`.
+  values (`_carry_empty_text`). Remark fields (`explanation` and `description`) are dropped, as is `dryRun` while `false`.
+  A nonempty `instruction` or `instructions` can qualify the requested changes and is refused.
   Other harnesses' commands and switches fail at dispatch validation as unknown
   fields that change the call (`tools.md` -> Unknown fields; text-editor `command`,
   Hermes `mode`, `insert_line`, `expected_replacements`, Cursor `code_edit`,
@@ -116,13 +116,16 @@ Every parsed source and destination is preflighted together before the first ope
   stamp; missing/stale stamps fail with `file_not_read`/`file_modified_since_read`.
   When the file is text of at most 16 KB and 400 lines and unchanged since the
   snapshot, that failure shows its whole numbered content (CRLF/CR shown as plain
-  line breaks) and stamps it, so the same call succeeds when sent again;
-  otherwise it names the `read` call.
+  line breaks) and stamps it. The retry names only that file replacement. For a larger
+  file the guard suggests a read call when offered, or a targeted change using current text.
   An identical Add is a verified no-op and does not require a prior read; an
   existing file that is empty or whitespace-only (after a BOM) needs no read.
   Empty Add bodies produce empty files; `\ No newline at end of file` suppresses
   the trailing newline. Replacement preserves existing line endings, UTF-8 BOM,
-  and permission bits. Move destinations still reject different existing files.
+  and permission bits. Adjacent Delete and Add blocks for the same directory entry form
+  one guarded, atomic replacement. Replacing a final link in this form replaces the link
+  itself and leaves its target intact. Update with Move to an occupied destination
+  refuses before editing the source, and dependent steps on either path are skipped.
 - Failed creates/moves and uncertain writes block later entries touching those
   paths for this call ("was not tried because an earlier change ... did not
   complete"). A failed hunk in Update plus Move leaves successful hunks applied at
@@ -186,7 +189,8 @@ Every parsed source and destination is preflighted together before the first ope
 - Mixed outcomes are a success led by counts (`N of M changes
   applied; K did not.`, or `fully applied; K only in part` when a write was
   incomplete; `edit` leads with its edit numbers instead, `tools/edit.md` ->
-  Results) and the instruction to resend only unfinished changes; each failure
+  Results). Verified no-ops are counted separately as `already satisfied`. The result
+  asks for only the unfinished changes; each failure
   follows as `Failed:`/`Skipped:`/`Incomplete:` with its `where` (path plus
   `hunk N`/`edit N` when several). All-failed calls use the ordinary failure
   envelope (`all_changes_failed` for several), opening with `No file was
@@ -247,8 +251,8 @@ Every parsed source and destination is preflighted together before the first ope
   that places it wins, and several matches at a step never fall through to a
   later, looser one (`apply_hunks`; each hunk sees the text the hunks before it
   produced):
-  1. Runs of added lines that all carry read gutters lose them
-     (`clean_additions`, gutter rule below).
+  1. New lines, including numbered data, keep their literal content. Only a matched
+     recovery of a copied locator can strip gutters from that hunk (step 5).
   2. `@@` hints select successive whole lines, each after the one before,
      through precise matching only. A hint that is not found fails
      `context_not_found`; the hunk is never retried without it. A hint that
@@ -333,6 +337,8 @@ Every parsed source and destination is preflighted together before the first ope
   the end of the file, leave out the @@ line.`) with that line's excerpt; it said
   `No similar text is in the file` before, because it searched for the added
   lines.
+- On a context-free miss, an exact new-text occurrence is reported with its line as a
+  possible earlier application. Only a verified post-state qualifies as a no-op.
 - Match errors show bounded candidate excerpts with `read`-style gutters
   (`The closest text in the file, lines A-B:`); touching or overlapping excerpts
   merge. Missing targets use similarity-ranked diagnostics plus `First difference,
@@ -679,7 +685,11 @@ Every parsed source and destination is preflighted together before the first ope
   names where the decorators and their definition are now. Tests:
   `test_apply_patch_matching.py::test_lines_added_before_a_decorated_definition_keep_its_decorators`.
 - Changed lines matched with different indentation are written in the file's
-  indentation style: each indent the matched lines show maps to its file
+  indentation style. When one copied level denotes different file levels, aligned
+  replacements use the indentation of the corresponding removed lines. Explicit relative
+  nesting in an added block uses its first removed line as its base. The result names
+  that interpretation and refuses an ambiguous alignment before writing. Otherwise
+  each indent the matched lines show maps to its file
   indent, and other indents (new deeper lines) convert level by level between
   the model's and the file's unit (tabs or N spaces, learned from the whole
   file), including a dropped outer level. Mixed tab/space output from a
@@ -716,12 +726,10 @@ Every parsed source and destination is preflighted together before the first ope
 - Read-output gutters recover after raw matching misses, including single lines,
   mixed raw/numbered locators, and stale line numbers. Their stripped contents
   must identify a unique whole-line target; line numbers never resolve ambiguity.
-  A run of added lines is recovered only when every line carries a gutter;
-  complete but nonconsecutive or continuation gutters are rejected
-  (`line_numbered_content`). Only unchanged and removed lines can make a miss a
-  gutter error. Two or more gutter-shaped lines among other added lines are
-  content, such as `N|value` data rows, and are written as sent with a note
-  quoting one of them. Literal matching against gutter-shaped existing content
+  Added lines in a new file, full replacement or an addition-only hunk are literal.
+  A gutter-shaped addition in an Update is stripped only while recovering a locator
+  whose stripped lines matched the file. A continuation gutter cannot stand for a
+  complete line. Literal matching against gutter-shaped existing content
   takes precedence over correction. An `old_string` whose every line carries a
   gutter is retried without the gutters, as whole lines, after its substring
   match misses.
@@ -803,7 +811,8 @@ Every parsed source and destination is preflighted together before the first ope
   detect drift from earlier observations and leave affected paths alone.
 - Updates reject NUL bytes and invalid UTF-8. UTF-16/32 byte order marks are
   recognized before the binary check: `unsupported_encoding` names the encoding
-  and its explicit `read` argument, without changing the bytes. Other invalid
+  and asks for an editor that preserves it. This also applies to an Add or `write`
+  replacing a regular file, including after a successful read. Other invalid
   UTF-8 is refused without guessing a legacy encoding. New text holding a NUL character
   (an Add, or an Update's result) fails `binary_file` with the `nul_text`
   wording: only binary files hold it, and source code writes its escape
@@ -910,7 +919,7 @@ replacements still went through Delete File plus Add File (agent-eval
 |---|---|
 | `X: this rewrite cannot preserve the file's typography safely. Send a smaller old_string and new_string, or copy the file's exact characters into old_string.` (with the file/edit label) | An over-budget or unaligned typography projection must not silently flatten unchanged copied glyphs. Both retries remove the uncertain mapping while preserving deliberate new text. |
 | `X uses UTF-16 with a byte order mark; text edits require UTF-8.` (`UTF-32` likewise; shared with `edit`) | A BOM identifies text that the NUL check otherwise called binary; names the known encoding without guessing for unmarked bytes. |
-| `Pass encoding="utf-16" to read, then use an editor that preserves UTF-16 to change this file.` (`UTF-32` likewise) | Supplies both the supported read form and a way to change the file without silently converting its encoding. |
+| `Use an editor that preserves UTF-16 to change this file.` (`UTF-32` likewise) | Applies to a targeted edit and to full replacement. The recovery is valid even when the read Tool is unavailable. |
 | `X is not UTF-8 text. Read it with an explicit encoding, then use an editor that preserves that encoding.` (shared with `edit`) | Unmarked bytes cannot uniquely identify cp1252 or another legacy encoding. Gives the next step instead of an unsupported encoding claim or an unrequested conversion. |
 | `This change was not applied: the permission rules refuse ...` | A later path check can refuse after a relative link moved earlier in the same patch. Names only the refused step, while the partial result retains completed moves and independent changes; saying the whole Tool was not run would invite replay of completed effects. |
 | `Could not change X: Y is a file, not a directory. Check this path before resending this change.` (shared with `write`) | A Windows parent-directory creation can report that the parent already exists; saying the requested child already exists invents an obstruction at the wrong path (review probe, 2026-10-18). Names the actual parent so the Agent can correct the target without changing its contents (F5). This wording requires strict confirmation that the parent is a file: Python 3.14's failed non-strict directory check also leaves a directory-creation EEXIST for an unavailable directory. A link move blocked by its destination parent names that destination; naming only the source obscures where the failure happened (independent verification, 2026-10-18). |
@@ -930,7 +939,8 @@ replacements still went through Delete File plus Add File (agent-eval
 | `eof_after_hint`: `*** End of File adds the lines at the end of the file, but the @@ line "..." is not the last line. To add them after that line, leave out *** End of File; to add them at the end of the file, leave out the @@ line.` | Replaces `the file does not end with the lines before *** End of File` plus `No similar text is in the file`, a misleading cause for added lines, which are never in the file. Both next steps are safe as written. |
 | `context_block_not_found`: `the lines of the @@ block "..." above the lines to replace were not found together.` | Names the block by its first line: a patch can hold several `@@` blocks, and without candidates nothing else in the error said which one failed. |
 | Literal reading note (shared with `edit`): `Kept {{secret:API}} as text: the file holds that text, not the Secret's value.` | The Agent wrote a reference and vBot did not insert the value; without the note an Agent that meant the value believes it is in the file (Tolerance: report every interpretation). It names the reference, so it needs no edit label. |
-| Truncated excerpt (shared with `edit`): `Excerpt truncated. Continue with read(path="X", offset="12:241", limit=3).` | Names the call that shows the cut text, in the form `read` takes. It said `If read is available, continue with ...; otherwise use another file reader.` until 2026-10-13: the other results and errors of this pipeline name `read` calls without a condition (`_read_hint`), and the hedge only made the next step longer. |
+| Truncated excerpt (shared with `edit`): `Excerpt truncated. Continue with read(path="X", offset="12:241", limit=3).` | Names the call that shows the cut text, in the form `read` takes. The read call is included only when offered. |
+| `Used the replaced line's indentation for the added block.` | Identifies the file line used as the base when the copied indentation has several meanings. |
 
 ## Verification
 
