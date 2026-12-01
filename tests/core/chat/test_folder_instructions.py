@@ -131,3 +131,73 @@ def test_ssh_folder_notes_follow_the_project_and_only_stamp_shown_remote_bytes(m
     assert notes([outer, inner]) == []
     assert len(reads) == 2
     assert len(notes([], paths=[(target.host, "/app/src/ui/CLAUDE.md")])) == 1
+
+
+def test_ssh_folder_note_failures_warn_once_with_target_and_recover(monkeypatch, caplog):
+    import logging
+
+    from core.chat import _folder_instructions
+    from core.computers.ssh import SshError
+    from core.utils.log_conditions import LoggedConditions
+
+    monkeypatch.setattr(_folder_instructions, "_SSH_CONDITIONS", LoggedConditions())
+    target = SshDirectory("devbox", "/app")
+    finder = SshFolderInstructions(target, ())
+    worked = [(target.host, "/app/src/file.py")]
+
+    def read_notes() -> list[ChatMessage]:
+        return folder_instruction_notes(
+            finder,
+            worked,
+            [],
+            permissions=PermissionBoundary.UNRESTRICTED,
+            tool_available=lambda _: True,
+        )
+
+    # Connection / SFTP failure logs one WARNING with host/path/error, not repeated per batch.
+    monkeypatch.setattr(SshDirectory, "sftp", Mock(side_effect=SshError("connection lost")))
+    with caplog.at_level(logging.INFO, logger="vbot.chat"):
+        assert read_notes() == []
+        assert read_notes() == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "host=devbox" in warnings[0].message and "path=/app" in warnings[0].message
+    assert "error=SshError" in warnings[0].message
+
+    # Per-file unreadable failure warns once and clears when readable again.
+    caplog.clear()
+
+    class Handle(io.BytesIO):
+        def stat(self):
+            return SftpStat(self.getbuffer().nbytes, stat.S_IFREG | 0o644, 0)
+
+    def info(path: str) -> SftpStat:
+        if path == "/app/src/AGENTS.md":
+            return SftpStat(5, stat.S_IFREG | 0o644, 0)
+        if path in ("/app", "/app/src"):
+            return SftpStat(0, stat.S_IFDIR | 0o755, 0)
+        raise FileNotFoundError(path)
+
+    client = Mock(spec=SftpClient)
+    client.stat.side_effect = info
+    client.realpath.side_effect = lambda path: path
+    client.open_read.side_effect = PermissionError("denied")
+    monkeypatch.setattr(SshDirectory, "sftp", Mock(return_value=nullcontext(client)))
+    with caplog.at_level(logging.INFO, logger="vbot.chat"):
+        assert read_notes() == []
+        assert read_notes() == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    infos = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert len(warnings) == 1
+    assert "/app/src/AGENTS.md" in warnings[0].message
+    assert "PermissionError" in warnings[0].message
+    assert len(infos) == 1
+
+    caplog.clear()
+    client.open_read.side_effect = lambda _path: Handle(b"Recovered")
+    with caplog.at_level(logging.INFO, logger="vbot.chat"):
+        [note] = read_notes()
+    assert "Recovered" in str(note.content)
+    assert any(
+        r.levelno == logging.INFO and "/app/src/AGENTS.md" in r.message for r in caplog.records
+    )

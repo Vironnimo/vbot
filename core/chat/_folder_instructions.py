@@ -33,9 +33,11 @@ from core.prompts.blocks import (
 )
 from core.tools._tool_context import WorkedPath
 from core.tools.file_state import FileRead, ssh_file_read
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("chat")
+_SSH_CONDITIONS = LoggedConditions()
 FOLDER_INSTRUCTIONS_NOTE_PREFIX = "[folder-instructions] "
 _NOTE_VERSION = 1
 
@@ -168,10 +170,12 @@ def _ssh_notes(
     target = finder.target
     root = PurePosixPath(target.path)
     prefix = finder.key(root).rstrip("/") + "/"
+    dir_key = ("dir", target.host, target.path)
     notes: list[ChatMessage] = []
     try:
         with target.sftp() as client:
             for file in finder.files_for(client, paths, seen=seen):
+                file_key = ("file", target.host, str(file))
                 # Read the canonical target we checked, independently of either
                 # local paths or a subsequent retargeting of the instruction link.
                 try:
@@ -200,8 +204,26 @@ def _ssh_notes(
                         text = wrap_include_file(label, content)
                         if on_read is not None:
                             on_read(ssh_file_read(target, actual, data))
-                except FileNotFoundError, PermissionError, UnicodeError:
+                except FileNotFoundError:
+                    _SSH_CONDITIONS.ended(file_key)
                     continue
+                except (PermissionError, UnicodeError) as error:
+                    if _SSH_CONDITIONS.started(file_key, type(error).__name__):
+                        _LOGGER.warning(
+                            "Skipped unreadable SSH folder instruction file "
+                            "(host=%s path=%s error=%s): %s",
+                            target.host,
+                            file,
+                            type(error).__name__,
+                            error,
+                        )
+                    continue
+                if _SSH_CONDITIONS.ended(file_key):
+                    _LOGGER.info(
+                        "Loaded SSH folder instruction file again (host=%s path=%s)",
+                        target.host,
+                        file,
+                    )
                 note = FolderInstructionsNote(
                     file=finder.file_id(file),
                     label=label,
@@ -209,9 +231,23 @@ def _ssh_notes(
                     text=text,
                 )
                 notes.append(ChatMessage.note(note.note_content()))
-    except OSError:
+    except OSError as error:
         # The Tool Results remain valid. An unread file can be tried by the next batch.
-        _LOGGER.debug("SSH Project folder instructions could not be read.")
+        if _SSH_CONDITIONS.started(dir_key, type(error).__name__):
+            _LOGGER.warning(
+                "SSH Project folder instructions could not be read (host=%s path=%s error=%s): %s",
+                target.host,
+                target.path,
+                type(error).__name__,
+                error,
+            )
+    else:
+        if _SSH_CONDITIONS.ended(dir_key):
+            _LOGGER.info(
+                "SSH Project folder instructions available again (host=%s path=%s)",
+                target.host,
+                target.path,
+            )
     return notes
 
 
