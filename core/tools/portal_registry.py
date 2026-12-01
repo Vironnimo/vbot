@@ -165,8 +165,8 @@ class PortalRegistry:
         """Open a Portal to *target_port*; returns it and whether it was opened now.
 
         A Portal of this Session to the same port and path is returned as it
-        is. Raises ``PortalError`` with ``unavailable``, ``own_port`` or
-        ``limit``.
+        is. Raises ``PortalError`` when the listener is unavailable, binding
+        fails, the port belongs to vBot or a limit is reached.
         """
         async with self._lock:
             listeners = self._listeners
@@ -188,7 +188,15 @@ class PortalRegistry:
             if before_open is not None:
                 await before_open()
             portal_id = self._new_id()
-            listen_port = await listeners.open(portal_id, target_port)
+            try:
+                listen_port = await listeners.open(portal_id, target_port)
+            except OSError as exc:
+                _LOGGER.warning(
+                    "Portal listener failed to open (target=%s errno=%s)", target_port, exc.errno
+                )
+                raise PortalError(
+                    "listener_failed", "vBot could not open a listening port"
+                ) from exc
             try:
                 listening = await self._probe(target_port)
             except BaseException:

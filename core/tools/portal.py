@@ -8,6 +8,7 @@ it with a credential only the WebUI receives (``.vorch/domain-maps/tools/portal.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from functools import cache
 from typing import Any
@@ -16,7 +17,12 @@ from urllib.parse import urlsplit
 from core.permissions import PermissionDenied
 from core.sessions import SessionAddress
 from core.tools._permission_preflight import authorize_accesses
-from core.tools.call_syntax import SpellingAliases, is_placeholder, normalize_call_arguments
+from core.tools.call_syntax import (
+    SpellingAliases,
+    is_placeholder,
+    normalize_call_arguments,
+    spelling,
+)
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.portal_registry import (
     MAX_PORTALS_PER_SESSION,
@@ -41,9 +47,8 @@ MAX_PORTAL_PATH_LENGTH = 2048
 REFUSAL_PREFIX = "portal was not run: "
 
 PORTAL_DESCRIPTION = (
-    "Show the user a web app that runs on this computer, such as a dev server you started, "
-    "through a private link in their chat. The portal only forwards to the app's port; it "
-    "never starts or stops the app."
+    "Show a web app running on the vBot server through a private card in the user's chat. "
+    "The portal forwards to the app's port without starting or stopping the app."
 )
 PORTAL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -87,7 +92,8 @@ _ACTION_SYNONYMS = SpellingAliases(
     }
 )
 # A whole address instead of port and path, such as "http://localhost:5173/docs".
-_URL_FIELDS = ("url", "address", "target", "target_url", "local_url")
+_URL_FIELDS = {"url", "address", "target", "targeturl", "localurl"}
+_URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]"})
 
 
@@ -103,11 +109,6 @@ def _action_word(value: Any) -> Any:
 
 
 def _normalize_arguments(arguments: Any) -> Any:
-    addresses: list[Any] = []
-    if isinstance(arguments, dict):
-        arguments = dict(arguments)
-        for key in [key for key in arguments if key.casefold() in _URL_FIELDS]:
-            addresses.append(arguments.pop(key))
     normalized = normalize_call_arguments(
         _repair_contract(),
         arguments,
@@ -118,16 +119,24 @@ def _normalize_arguments(arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    addresses = [normalized.pop(key) for key in list(normalized) if spelling(key) in _URL_FIELDS]
+    action = normalized.get("action")
+    if action in ("list", "close"):
+        for field in ("port", "title", "path"):
+            normalized.pop(field, None)
+        if action == "list":
+            normalized.pop("id", None)
+        return normalized
     title = normalized.get("title")
     if isinstance(title, str):
-        title = " ".join(title.split())[:MAX_PORTAL_TITLE_LENGTH]
+        title = " ".join(title.split())
         if title:
             normalized["title"] = title
         else:
             normalized.pop("title")
     path = normalized.get("path")
     if isinstance(path, str):
-        if "://" in path:
+        if _URL_SCHEME.match(path.strip()):
             addresses.append(normalized.pop("path"))
         else:
             normalized["path"] = _page_path(path)
@@ -138,21 +147,22 @@ def _normalize_arguments(arguments: Any) -> Any:
 
 def _take_url(arguments: dict[str, Any], value: Any) -> None:
     """Read port and path from a local address the call sent in place of them."""
-    if not isinstance(value, str) or is_placeholder(value):
+    if is_placeholder(value):
         return
+    if not isinstance(value, str):
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}pass the app's HTTP localhost address as text or use port and path."
+        )
     text = value.strip()
-    if "://" not in text:
+    if not _URL_SCHEME.match(text):
         text = f"http://{text}"
     try:
         parts = urlsplit(text)
         port = parts.port
-    except ValueError:
-        port = None
-    if port is None or (parts.hostname or "") not in _LOCAL_HOSTS:
+    except ValueError as error:
         raise ToolContractError(
-            f"{REFUSAL_PREFIX}{value!r} is not a localhost address with a port. Pass port, "
-            "the localhost port the app listens on."
-        )
+            f"{REFUSAL_PREFIX}the address is malformed. Pass the app's localhost port and page."
+        ) from error
     if parts.scheme != "http":
         raise ToolContractError(
             f"{REFUSAL_PREFIX}Portals forward only to HTTP localhost apps; "
@@ -163,6 +173,10 @@ def _take_url(arguments: dict[str, Any], value: Any) -> None:
             f"{REFUSAL_PREFIX}Portals cannot forward credentials from an address. "
             "Pass an HTTP localhost address without user information, and sign in "
             "through the app if it requires authentication."
+        )
+    if port is None or (parts.hostname or "") not in _LOCAL_HOSTS:
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}the address needs a localhost host and port, such as localhost:5173."
         )
     selected: dict[str, Any] = {"port": port}
     if parts.path or parts.query or parts.fragment:
@@ -184,7 +198,12 @@ def _page_path(value: str) -> str:
     path = value.strip()
     if not path.startswith("/"):
         path = f"/{path}"
-    if len(path) > MAX_PORTAL_PATH_LENGTH or any(ord(char) < 0x21 for char in path):
+    if len(path) > MAX_PORTAL_PATH_LENGTH:
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}path is too long. Pass a page of at most "
+            f"{MAX_PORTAL_PATH_LENGTH} characters."
+        )
+    if any(ord(char) < 0x21 for char in path):
         raise ToolContractError(
             f"{REFUSAL_PREFIX}path must be a page of the app such as /docs, without spaces."
         )
@@ -214,7 +233,7 @@ def register_portal_tool(registry: ToolRegistry, portals: PortalRegistry) -> Non
         PORTAL_DESCRIPTION,
         PORTAL_PARAMETERS,
         handler,
-        summary="Show a web app running on this computer, such as a dev server, to the user.",
+        summary="Show the user a web app running on the vBot server.",
         family="media",
         open_input_schema=True,
         argument_normalizer=_normalize_arguments,
@@ -254,7 +273,7 @@ async def _open(
         portal, opened = await portals.open(
             owner,
             target_port=port,
-            title=title,
+            title=title[:MAX_PORTAL_TITLE_LENGTH],
             path=path,
             before_open=context.revalidate_permissions,
         )
@@ -268,6 +287,8 @@ async def _open(
         )
     else:
         text = f"Portal {portal.id} already shows localhost:{port}."
+    if "title" in arguments and portal.title != title:
+        text += f' The card is titled "{portal.title}".'
     if not portal.listening:
         text += f' Nothing answers on port {port} yet; the card shows "waiting" until the app does.'
     return tool_success({"content": text + _surface_note(context)})
@@ -283,6 +304,11 @@ def _open_refusal(error: PortalError, port: int, existing: list[Portal]) -> str:
         )
     if error.code == "limit":
         return f"Nothing was opened. {error}; the user can close portals from their cards."
+    if error.code == "listener_failed":
+        return (
+            "Nothing was opened. vBot could not open a listening port for the card. "
+            "Ask the user to check the vBot server log."
+        )
     return "Nothing was opened. Portals need the vBot server, and this Session runs without it."
 
 
@@ -303,12 +329,7 @@ def _close(portals: PortalRegistry, owner: SessionAddress, portal_id: Any) -> di
         )
     portals.close(portal_id)
     return tool_success(
-        {
-            "content": (
-                f"Closed portal {portal_id}. The app on localhost:{portal.target_port} keeps "
-                "running."
-            )
-        }
+        {"content": f"Closed portal {portal_id}. Closing a portal does not stop the app."}
     )
 
 
@@ -319,7 +340,10 @@ def _list_text(portals: PortalRegistry, owner: SessionAddress) -> str:
     lines = ["Portals of this Session:"]
     for portal in mine:
         state = "app answers" if portal.listening else "nothing answers yet"
-        lines.append(f'- {portal.id} "{portal.title}": localhost:{portal.target_port} ({state})')
+        page = f", page {portal.path}" if portal.path != "/" else ""
+        lines.append(
+            f'- {portal.id} "{portal.title}": localhost:{portal.target_port}{page} ({state})'
+        )
     return "\n".join(lines)
 
 
