@@ -16,7 +16,11 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
-from core.tools._argument_repair import decode_json_argument, normalize_schema_value
+from core.tools._argument_repair import (
+    decode_json_argument,
+    load_json_value,
+    normalize_schema_value,
+)
 from core.tools._contract_error import ToolContractError
 from core.tools._schema_reading import (
     DATA_KEYWORDS,
@@ -1063,4 +1067,5 @@ __all__ = [
     "declared_parameters",
     "decode_json_argument",
     "ignored_fields_note",
+    "load_json_value",
 ]

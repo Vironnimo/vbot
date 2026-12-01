@@ -16,7 +16,7 @@ from collections.abc import Callable, Collection
 from typing import Any
 
 from core.tools.call_syntax import normalize_call_arguments
-from core.tools.contracts import ToolContractError, compile_tool_contract
+from core.tools.contracts import ToolContractError, compile_tool_contract, load_json_value
 from core.tools.tools import ToolDisplay
 
 from ._definitions import MCP_PARAMETERS, describe_call
@@ -176,7 +176,9 @@ def _targets(value: Any) -> Any:
             value = re.split(r"[,\n]", text)
     if not isinstance(value, list):
         return value
-    targets = [item.strip() if isinstance(item, str) else item for item in value]
+    if not all(isinstance(item, str) for item in value):
+        raise ToolContractError("targets needs a list of names from target or search.")
+    targets = [item.strip() for item in value]
     return list(dict.fromkeys(item for item in targets if item != ""))
 
 
@@ -201,6 +203,13 @@ class _Browse:
         )
 
     def __call__(self, arguments: Any) -> Any:
+        if isinstance(arguments, str):
+            try:
+                arguments = load_json_value(arguments)
+            except ToolContractError:
+                raise
+            except ValueError as error:
+                raise self.refuse(None, "Provide one JSON argument object.") from error
         if isinstance(arguments, dict):
             arguments = _lift_aliases(arguments)
         repaired = normalize_call_arguments(
@@ -231,7 +240,11 @@ class _Browse:
         if not text:
             return None
         try:
-            parsed = json.loads(text)
+            parsed = load_json_value(text)
+        except ToolContractError:
+            raise self.refuse(
+                "call", "arguments contains a repeated field. Send each intended field once."
+            ) from None
         except ValueError as error:
             detail = getattr(error, "msg", "invalid JSON")
             position = getattr(error, "pos", None)
@@ -250,7 +263,7 @@ class _Browse:
         if action is None:
             action = self._infer_action(arguments)
             arguments = {"action": action, **arguments}
-        if action not in APPLICABLE:
+        if not isinstance(action, str) or action not in APPLICABLE:
             raise self.refuse(
                 None,
                 f"action must be one of {', '.join(APPLICABLE)}. Start with "
