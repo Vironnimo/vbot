@@ -902,6 +902,22 @@ class SubAgentCoordinator:
                 return _working_directory_refusal()
             except SessionNotFoundError:
                 return _not_found(subagent_id, await sessions.run_async(children, sessions, caller))
+            except WorkingProjectMissingError as error:
+                return tool_failure(
+                    "project_not_found",
+                    SUBAGENT_SESSION_PROJECT_MISSING_MESSAGE_TEMPLATE.format(
+                        id=link.id, project_id=error.project_id
+                    ),
+                    retryable=False,
+                )
+            except ProjectNotFoundError:
+                return tool_failure(
+                    "project_not_found",
+                    SUBAGENT_SESSION_PROJECT_MISSING_MESSAGE_TEMPLATE.format(
+                        id=link.id, project_id=working_project_id or address.project_id or ""
+                    ),
+                    retryable=False,
+                )
             if directory != context.ssh_directory:
                 return _working_directory_refusal()
             if directory is not None:

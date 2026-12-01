@@ -27,7 +27,12 @@ from core.chat.commands import CommandDispatcher
 from core.chat.messages import ToolCall
 from core.database import DatabaseUnavailableError
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
-from core.projects import AgentResolutionError, ResolutionProjectNotFoundError
+from core.projects import (
+    AgentResolutionError,
+    ProjectNotFoundError,
+    ResolutionProjectNotFoundError,
+    WorkingProjectMissingError,
+)
 from core.projects.resolver import AgentResolver, ModelConfigurationChecker
 from core.projects.store import ProjectStore
 from core.runs import (
@@ -368,15 +373,33 @@ async def test_a_subagent_works_in_its_parents_project_unless_it_is_a_team_agent
     assert turn.run.working_project_id == working_project_id
 
 
+@pytest.mark.parametrize(
+    "ssh_error",
+    [
+        None,
+        WorkingProjectMissingError("alpha"),
+        ProjectNotFoundError("Project not found: alpha"),
+    ],
+    ids=["working-project-read", "ssh-read-archived", "ssh-read-missing"],
+)
 async def test_a_subagent_whose_project_is_gone_cannot_continue(
     harness: SubAgentHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    ssh_error: Exception | None,
 ) -> None:
     harness.resolver.projects.add("alpha")
     data = await harness.call(
         {"description": "Do review", "content": "review"}, working_project_id="alpha"
     )
     await harness.settle()
-    harness.resolver.projects.discard("alpha")
+    if ssh_error is None:
+        harness.resolver.projects.discard("alpha")
+    else:
+
+        def missing_during_ssh_read(_address: SessionAddress) -> None:
+            raise ssh_error
+
+        monkeypatch.setattr(harness.resolver, "session_ssh_directory", missing_during_ssh_read)
 
     result = await harness.call({"action": "send", "id": data["data"]["id"], "content": "more"})
 
