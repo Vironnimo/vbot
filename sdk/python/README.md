@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-45.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-46.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-45.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-46.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,16 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `45.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 45` in `extension.json` for Extensions using the new
+The SDK version is `46.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 46` in `extension.json` for Extensions using the new
 contract; the host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 46 distinguishes personal reminders from appointments in Calendar results.
+Extensions can check an Automation's eligibility and convert it in place with
+`automation.convert_to_reminder`.
 
 API 45 unifies the application Services for Automations under `automation.*`.
 For example, list Automations with `await host.services.query("automation.list")`.

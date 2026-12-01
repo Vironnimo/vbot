@@ -24,8 +24,8 @@ from typing import (
 from ._exports import HostUnavailableError as HostUnavailableError
 from .tools import ToolContext
 
-API_VERSION: Final[int] = 45
-SDK_VERSION: Final[str] = "45.0.0"
+API_VERSION: Final[int] = 46
+SDK_VERSION: Final[str] = "46.0.0"
 
 def require_api(minimum: int = API_VERSION, *, maximum: int | None = None) -> int: ...
 
