@@ -155,6 +155,12 @@ class FactoryJobTriggers:
         job_triggers = job.get("triggers") or []
         for trigger in job_triggers:
             if trigger["type"] != "schedule":
+                if trigger.get("schedule", "").strip():
+                    raise FactoryError(
+                        "invalid_schedule",
+                        "A webhook trigger cannot also have a schedule. Use a schedule trigger "
+                        "for the time, or send separate triggers for both.",
+                    )
                 continue
             if triggers is None:
                 raise FactoryError(

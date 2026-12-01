@@ -93,6 +93,11 @@ async def test_public_tool_metadata_and_list_get_by_factory_and_project(
     listed = await tool.handle(harness.context(tool_call_id="c2"), {"action": "list_factories"})
     assert listed["ok"] is True
     assert [item["id"] for item in listed["data"]["factories"]] == [factory_id]
+    wrong_create = await harness.call(
+        {"action": "create_factory", "project_id": "other", "factory_id": factory_id}
+    )
+    assert wrong_create["error"]["code"] == "invalid_arguments"
+    assert await factory_store.native.list_factories(project_id="other") == []
 
     by_id = await tool.handle(
         harness.context(tool_call_id="c3"),
@@ -270,6 +275,14 @@ async def test_create_factory_and_copy_specialists_and_jobs_across_projects(
     assert updated_member["ok"] is True
     assert updated_member["data"]["member"]["role"] == "lead-reviewer"
 
+    wrong_member = await harness.call(
+        {"action": "retire_member", "member_id": member_b_id, "name": "Another member"}
+    )
+    assert wrong_member["error"]["code"] == "invalid_arguments"
+    exact = await harness.call({"action": "list_members", "member_id": member_b_id})
+    assert [(item["id"], item["state"]) for item in exact["data"]["members"]] == [
+        (member_b_id, "active")
+    ]
     retired_member = await tool.handle(
         harness.context(tool_call_id="ret-mb"),
         {"action": "retire_member", "member_id": member_b_id, "project_id": "other"},
@@ -385,6 +398,14 @@ async def test_job_crud_with_trigger_sync_and_trigger_run_lifecycle(
     assert {"prompt", "trigger_event", "input_note"}.isdisjoint(preview)
     assert preview["summary"] == summary[:399] + "…"
     assert (await factory_store.jobs.get_run(run["id"]))["summary"] == summary
+    named_runs = await harness.call(
+        {"action": "list_runs", "project_id": "project", "name": "Nightly Check"}
+    )
+    assert [row["id"] for row in named_runs["data"]["runs"]] == [run["id"]]
+    assert (
+        await harness.call({"action": "delete_job", "job_id": job_id, "name": "Different job"})
+    )["error"]["code"] == "invalid_arguments"
+    assert (await factory_store.jobs.get_job(job_id))["id"] == job_id
     page = await harness.call({"action": "list_members", "project_id": "project", "limit": 1})
     next_page = await harness.call(
         {
@@ -404,6 +425,10 @@ async def test_job_crud_with_trigger_sync_and_trigger_run_lifecycle(
     assert deleted["ok"] is True
     assert deleted["data"]["deleted_job_id"] == job_id
     assert harness.host.triggers.list() == []
+    retained = await harness.call(
+        {"action": "list_runs", "project_id": "project", "job_id": job_id}
+    )
+    assert [row["id"] for row in retained["data"]["runs"]] == [run["id"]]
 
 
 async def test_public_tool_error_responses(factory_store: FactoryStore, tmp_path: Path) -> None:
@@ -473,6 +498,11 @@ async def test_public_tool_refuses_factory_sessions_and_unauthorized_mutations(
     )
     assert mut_denied["ok"] is False
     assert mut_denied["error"]["code"] == "forbidden"
+    original_host = harness.service.host
+    harness.service.host = None
+    unavailable = await harness.call({"action": "create_factory", "project_id": "project"})
+    assert unavailable["error"]["code"] == "forbidden"
+    harness.service.host = original_host
 
     harness.host.authority = "authorized_task"
     mut_allowed = await tool.handle(

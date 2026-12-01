@@ -6,7 +6,7 @@ import json
 from copy import deepcopy
 from typing import Any
 
-from ._native_values import OPERATION_DESCRIPTIONS, OPERATION_SCHEMAS
+from ._native_values import OPERATION_SCHEMAS
 
 type Json = dict[str, Any]
 
@@ -26,22 +26,24 @@ def _definition(resource: str, actions: tuple[str, ...], description: str) -> tu
                 if resource == "factory" and key not in {"id", "name"}:
                     continue
                 properties[key] = deepcopy(value)
-    properties["action"]["description"] = (
-        "update changes only supplied fields. " if "update" in actions else ""
-    ) + " ".join(OPERATION_DESCRIPTIONS.get(f"{resource}.{action}", "") for action in actions)
-    properties["id"] = {
-        "type": "string",
-        "description": "The exact record id returned by this Tool; omit for list and create.",
-    }
     if resource == "member":
-        properties["agent_id"]["description"] = (
-            "For add: an existing Identity Agent id from the Agent catalog. Omit for "
-            "create to allocate an identity."
+        properties["action"]["description"] = (
+            "Use add to link an existing Agent or create to make a new one. update changes "
+            "only supplied membership fields. retire removes the member from the active team."
         )
+        properties["id"]["description"] = "Member id from list. Required for update and retire."
+        properties["name"]["description"] = "Name for the new Agent. Required for create."
+        properties["agent_id"]["description"] = (
+            "For add, use an existing Identity Agent id from the catalog returned by list."
+        )
+        properties["after"]["description"] = "With list, pass the previous next_after to continue."
         properties.pop("model", None)
         properties["clear_fields"]["description"] = (
             "For update: remove these membership access limits."
         )
+    else:
+        properties["id"]["description"] = "Optional id of your Factory."
+        properties["name"]["description"] = "New Factory name. Required for update."
     return description, {"type": "object", "properties": properties, "required": ["action"]}
 
 
@@ -49,7 +51,7 @@ PRIVATE_TOOLS = {
     "factory_settings": _definition(
         "factory",
         ("get", "update"),
-        "Read your Factory or change its settings within the operator's configuration boundary.",
+        "Read your Factory or rename it.",
     ),
     "factory_members": _definition(
         "member",

@@ -65,6 +65,12 @@ class FactoryJobTools:
                 "invalid_arguments",
                 "reason is required when status is failed.",
             )
+        if (question and status != "needs_attention") or (reason and status == "done"):
+            return tool_failure(
+                "invalid_arguments",
+                "Use needs_attention to ask a question, failed with a reason for failure, "
+                "or done with a summary of the outcome.",
+            )
 
         try:
             async with self.service.lock:
@@ -74,6 +80,12 @@ class FactoryJobTools:
                     return tool_failure(
                         "job_run_finished",
                         f"Job run {run['id']} is already {run['state']}.",
+                    )
+                if run["state"] != "running" or owner.participant_id != run["participant_id"]:
+                    return tool_failure(
+                        "job_run_inactive",
+                        "Only the worker of a running Job Run can report status. "
+                        f"Job Run {run['id']} is {run['state']}.",
                     )
                 updated = await jobs_store.transition_run(
                     run["id"],
@@ -138,6 +150,22 @@ class FactoryJobTools:
 
         try:
             job_execution = self.service.job_execution
+
+            async def authorize(run: Json) -> None:
+                factory, _leader = await self._authenticate_leader(context)
+                if run["factory_id"] != factory["id"]:
+                    raise FactoryError(
+                        "not_found", f"Job run {run['id']!r} does not belong to this Factory."
+                    )
+                for key, field in (("job_id", "job_id"), ("name", "job_name")):
+                    selector = optional_string(arguments.get(key), field_name=key)
+                    if selector and run[field] != selector:
+                        raise FactoryError(
+                            "invalid_arguments",
+                            f"Job Run {run['id']!r} has {key} {run[field]!r}. Supply matching "
+                            "selectors or just run_id.",
+                        )
+
             if action == "reply":
                 run_id = optional_string(arguments.get("run_id"), field_name="run_id")
                 reply = optional_string(arguments.get("reply"), field_name="reply")
@@ -145,13 +173,6 @@ class FactoryJobTools:
                     raise FactoryError(
                         "invalid_arguments", "Supply run_id and reply to resume a Job Run."
                     )
-
-                async def authorize(run: Json) -> None:
-                    factory, _leader = await self._authenticate_leader(context)
-                    if run["factory_id"] != factory["id"]:
-                        raise FactoryError(
-                            "not_found", f"Job run {run_id!r} does not belong to this Factory."
-                        )
 
                 resumed = await settle_before_cancelling(
                     job_execution.reply_run(run_id, reply, authorize=authorize)
@@ -163,19 +184,18 @@ class FactoryJobTools:
                     raise FactoryError("invalid_arguments", "run_id is required for cancel.")
 
                 async def read_authorized(identifier: str) -> Json:
-                    factory, _leader = await self._authenticate_leader(context)
                     existing = await self.service.records().jobs.get_run(identifier)
-                    if existing["factory_id"] != factory["id"]:
-                        raise FactoryError(
-                            "not_found", f"Job run {run_id!r} does not belong to this Factory."
-                        )
+                    await authorize(existing)
                     return existing
 
                 cancelled = await job_execution.cancel_requested_run(
                     run_id, read_authorized=read_authorized
                 )
                 return tool_success(
-                    {"text": f"Job run {cancelled['id']} cancelled.", "run": cancelled}
+                    {
+                        "text": f"Job run {cancelled['id']} is {cancelled['state']}.",
+                        "run": cancelled,
+                    }
                 )
             async with self.service.lock:
                 factory, _leader = await self._authenticate_leader(context)
@@ -185,7 +205,7 @@ class FactoryJobTools:
         except ToolContractError as error:
             return tool_failure("invalid_arguments", f"Nothing was changed. {error}")
         except FactoryError as error:
-            return tool_failure(error.code, f"Nothing was changed. {error}")
+            return tool_failure(error.code, str(error))
 
     async def _dispatch_leader_action(self, factory: Json, action: str, arguments: Json) -> Json:
         jobs_store = self.service.records().jobs
@@ -199,12 +219,8 @@ class FactoryJobTools:
 
         # action == "runs"
         job_id = optional_string(arguments.get("job_id"), field_name="job_id")
-        if not job_id:
-            name_filter = optional_string(arguments.get("name"), field_name="name")
-            if name_filter:
-                job_id = (
-                    await self.service.job_management.resolve_job(factory_id, {"name": name_filter})
-                )["id"]
+        if optional_string(arguments.get("name"), field_name="name"):
+            job_id = (await self.service.job_management.resolve_job(factory_id, arguments))["id"]
         state_filter = optional_string(arguments.get("state"), field_name="state")
         limit = optional_int(
             arguments.get("limit"), field_name="limit", default=20, minimum=1, maximum=100

@@ -21,6 +21,21 @@ from ._public_tool import PUBLIC_DESCRIPTION, PUBLIC_PARAMETERS, PUBLIC_TOOL_NAM
 
 type Json = dict[str, Any]
 
+# Keep previously sent profile, operator and revision choices visible to the owning checks.
+_PRIVATE_UNADVERTISED = {
+    "factory_members": {
+        "model": {"type": "string"},
+        "thinking_effort": {"type": "string"},
+        "capacity": {"type": "integer"},
+        "expected_revision": NATIVE_SCHEMAS["member.update"]["properties"]["expected_revision"],
+    },
+    "factory_settings": {
+        key: value
+        for key, value in NATIVE_SCHEMAS["factory.update"]["properties"].items()
+        if key not in {"id", "name"}
+    },
+}
+
 if TYPE_CHECKING:
     from .extension import FactoryExtension
 
@@ -58,7 +73,12 @@ def register(api: ExtensionAPI) -> None:
     )
     for name, (description, parameters) in (JOB_PRIVATE_TOOLS | NATIVE_TOOLS).items():
         api.register_session_tool(
-            name, description, parameters, _tool_handler(service, name), parallel_safe=False
+            name,
+            description,
+            parameters,
+            _tool_handler(service, name),
+            parallel_safe=False,
+            unadvertised_parameters=_PRIVATE_UNADVERTISED.get(name),
         )
     api.register_session_runtime(
         before_request=service.before_request,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -111,11 +112,13 @@ def _owner(group_id: str, participant_id: str = "worker") -> RunExecutionOwner:
 def _job_context(harness: Any, group_id: str, *, turn_ends: list[str] | None = None):
     ctx = harness.context(
         tool_name=JOB_STATUS_TOOL_NAME,
+        session_tool_grants=(JOB_STATUS_TOOL_NAME,),
         execution_owner=_owner(group_id),
     )
     if turn_ends is not None:
         ctx = harness.context(
             tool_name=JOB_STATUS_TOOL_NAME,
+            session_tool_grants=(JOB_STATUS_TOOL_NAME,),
             execution_owner=_owner(group_id),
             request_turn_end_hook=lambda call_id: turn_ends.append(call_id),
         )
@@ -157,6 +160,11 @@ async def test_factory_job_status_transitions_and_refusals(
 
     # needs_attention requires question.
     run1 = await jobs_store.create_run(factory["id"], job["id"], origin="manual")
+    queued = await harness.call(
+        {"status": "done"}, context=_job_context(harness, run1["group_id"], turn_ends=[])
+    )
+    assert queued["error"]["code"] == "job_run_inactive"
+    assert (await jobs_store.get_run(run1["id"]))["state"] == "queued"
     await jobs_store.transition_run(run1["id"], "running")
     missing_q = await tools.handle(
         JOB_STATUS_TOOL_NAME,
@@ -183,6 +191,9 @@ async def test_factory_job_status_transitions_and_refusals(
     assert attn["data"]["run"]["summary"] == "Tests passed; awaiting approval."
     assert ctx1._turn_end_requested is True
     assert any(n["key"] == run1["id"] for n in harness.host.notifications)
+    stale = await harness.call({"status": "done"}, context=ctx1)
+    assert stale["error"]["code"] == "job_run_inactive"
+    assert (await jobs_store.get_run(run1["id"]))["state"] == "needs_attention"
 
     # failed requires reason.
     run2 = await jobs_store.create_run(factory["id"], job["id"], origin="manual")
@@ -194,6 +205,12 @@ async def test_factory_job_status_transitions_and_refusals(
     )
     assert missing_r["ok"] is False
     assert missing_r["error"]["code"] == "invalid_arguments"
+    conflicting = await harness.call(
+        {"status": "failed", "reason": "offline", "question": "Approve?"},
+        context=_job_context(harness, run2["group_id"], turn_ends=[]),
+    )
+    assert conflicting["error"]["code"] == "invalid_arguments"
+    assert (await jobs_store.get_run(run2["id"]))["state"] == "running"
 
     ctx2 = _job_context(harness, run2["group_id"], turn_ends=turn_ends)
     failed = await tools.handle(
@@ -257,6 +274,7 @@ async def test_factory_jobs_crud_trigger_and_non_leader_refusal(
 
     leader_ctx = harness.context(
         tool_name=LEADER_JOBS_TOOL_NAME,
+        session_tool_grants=(LEADER_JOBS_TOOL_NAME,),
         execution_owner=_owner(leader_group, "leader"),
         agent_id="leader",
         session_id="sess-leader",
@@ -329,6 +347,32 @@ async def test_factory_jobs_crud_trigger_and_non_leader_refusal(
     )
     assert by_name["ok"] is True
     assert by_name["data"]["job"]["id"] == job["id"]
+    for action in ("delete", "trigger", "runs"):
+        refused = await harness.call(
+            {"action": action, "job_id": job["id"], "name": "Different job"}, context=leader_ctx
+        )
+        assert refused["error"]["code"] == "invalid_arguments"
+    conflicting_assignee = await harness.call(
+        {
+            "action": "trigger",
+            "job_id": job["id"],
+            "member_id": "builder",
+            "agent_member_id": _factory["leader_member_id"],
+        },
+        context=leader_ctx,
+    )
+    assert conflicting_assignee["error"]["code"] == "invalid_arguments"
+    assert await factory_store.jobs.list_runs(_factory["id"]) == []
+    conflicting_trigger = await harness.call(
+        {
+            "action": "update",
+            "job_id": job["id"],
+            "triggers": [{"type": "webhook", "schedule": "0 9 * * *"}],
+        },
+        context=leader_ctx,
+    )
+    assert conflicting_trigger["error"]["code"] == "invalid_schedule"
+    assert (await factory_store.jobs.get_job(job["id"]))["revision"] == job["revision"]
 
     # Update job.
     updated = await tools.handle(
@@ -367,6 +411,15 @@ async def test_factory_jobs_crud_trigger_and_non_leader_refusal(
     )
     assert runs["ok"] is True
     assert len(runs["data"]["runs"]) == 1
+    run_id = trig2["data"]["run"]["id"]
+    wrong_job = await harness.call(
+        {"action": "cancel", "run_id": run_id, "job_id": "another-job"}, context=leader_ctx
+    )
+    assert wrong_job["error"]["code"] == "invalid_arguments"
+    assert (await factory_store.jobs.get_run(run_id))["state"] == "queued"
+    await factory_store.jobs.transition_run(run_id, "done")
+    final = await harness.call({"action": "cancel", "run_id": run_id}, context=leader_ctx)
+    assert final["data"]["run"]["state"] == "done" and "done" in final["data"]["text"]
 
     # Delete job and sync triggers.
     deleted = await tools.handle(
@@ -375,6 +428,88 @@ async def test_factory_jobs_crud_trigger_and_non_leader_refusal(
     assert deleted["ok"] is True
     assert deleted["data"]["deleted_job_id"] == job["id"]
     assert harness.host.triggers.list() == []
+    previous = await harness.call({"action": "runs", "job_id": job["id"]}, context=leader_ctx)
+    assert {entry["id"] for entry in previous["data"]["runs"]} == {
+        trig1["data"]["run"]["id"],
+        run_id,
+    }
+    assigned = await harness.call(
+        {
+            "action": "create",
+            "name": "Checks",
+            "prompt": "Check the build.",
+            "member_id": "builder",
+        },
+        context=leader_ctx,
+    )
+    assert assigned["data"]["job"]["agent_member_id"] == worker["id"]
+    override = await harness.call(
+        {
+            "action": "trigger",
+            "job_id": assigned["data"]["job"]["id"],
+            "agent_member_id": _factory["leader_member_id"],
+        },
+        context=leader_ctx,
+    )
+    assert override["data"]["run"]["member_id"] == _factory["leader_member_id"]
+
+
+@pytest.mark.asyncio
+async def test_settings_and_member_edits_preserve_selected_scope_and_configuration(
+    tmp_path: Path,
+    factory_store: FactoryStore,
+) -> None:
+    harness, _, factory, worker, group, _, _ = await _setup_factory_and_tools(
+        tmp_path, factory_store
+    )
+    settings = harness.context(
+        tool_name="factory_settings",
+        session_tool_grants=("factory_settings",),
+        execution_owner=_owner(group, "leader"),
+        agent_id="leader",
+        session_id="sess-leader",
+        run_id="run-leader",
+    )
+    viewed = await harness.call({"action": "get", "id": factory["id"]}, context=settings)
+    assert viewed["data"]["factory"]["id"] == factory["id"]
+    for fields, code in (
+        ({"id": "other", "name": "New"}, "outside_factory"),
+        ({"name": "New", "expected_revision": factory["revision"] + 1}, "revision_conflict"),
+        ({"name": "New", "state": "paused"}, "operator_boundary"),
+    ):
+        refused = await harness.call({"action": "update", **fields}, context=settings)
+        assert refused["error"]["code"] == code
+    assert (await factory_store.native.get_factory(factory["id"]))["revision"] == factory[
+        "revision"
+    ]
+
+    members = replace(
+        settings, tool_name="factory_members", session_tool_grants=("factory_members",)
+    )
+    for fields, code in (
+        ({"action": "create", "name": "Existing", "agent_id": "worker"}, "invalid_arguments"),
+        ({"action": "create", "name": "New", "model": "test/worker"}, "agent_settings"),
+        ({"action": "update", "id": worker["id"], "thinking_effort": "low"}, "agent_settings"),
+        ({"action": "retire", "id": worker["id"], "allowed_tools": []}, "invalid_arguments"),
+        ({"action": "update", "id": worker["id"], "capacity": 3}, "invalid_field"),
+        (
+            {"action": "retire", "id": worker["id"], "expected_revision": worker["revision"] + 1},
+            "revision_conflict",
+        ),
+        (
+            {
+                "action": "update",
+                "id": worker["id"],
+                "allowed_tools": [],
+                "clear_fields": ["allowed_tools"],
+            },
+            "invalid_field",
+        ),
+    ):
+        refused = await harness.call(fields, context=members)
+        assert refused["error"]["code"] == code
+    assert (await factory_store.native.get_member(worker["id"]))["revision"] == worker["revision"]
+    assert len(await factory_store.native.list_members(factory["id"])) == 2
 
 
 def test_job_agent_text_helpers() -> None:

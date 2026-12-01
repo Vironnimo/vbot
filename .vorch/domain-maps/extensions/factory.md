@@ -50,7 +50,7 @@ A Job's `schedule` or `webhook` that queues Job Runs automatically; Cron owns sc
 - Retiring a Specialist atomically clears its Job assignments. Existing Job Runs retain their recorded member. A named migration clears assignments left by earlier releases. Archiving cancels pending work and disables triggers. Restoring keeps the same Factory, Jobs and team and returns it to the paused state.
 - Native and Job Sessions use `identity_agent` and `identity_incarnation` (`agent_proof`) owned-execution mode so the host attaches the Project's Working Project while preserving the Agent's Workspace, personal Memory, private Skills, and SOUL.
 - Leader Chat uses `conversation.get`, `conversation.send`, and `conversation.stop` backed by `native_topics`/`native_posts` and a `native.*` Session group. The Leader receives `factory_jobs`, `factory_members`, `factory_settings`, and the Factory's Job catalog in its initial instructions. When the catalog changes, the next logical Model request receives the updated catalog through the Session delivery receipt, including when the last Job was deleted.
-- `factory_settings` and `factory_members` are private Session Tools scoped to the active Factory execution; Factory lifecycle, remit, and ceilings remain operator-only.
+- `factory_settings` and `factory_members` are private Session Tools scoped to the active Factory execution. Settings can rename that Factory. A supplied id must match; an explicit revision on a membership or Factory change is checked before mutation. Model, Reasoning and capacity fields sent in earlier membership dialects are refused with the operator-owned alternative. Member creation allocates an Agent; `add` links an existing Agent.
 
 ## Jobs, Triggers, and Job Runs
 
@@ -75,7 +75,7 @@ A Job's `schedule` or `webhook` that queues Job Runs automatically; Cron owns sc
   - Factories: `list_factories`, `get_factory`, `create_factory`, `update_factory`, `archive_factory`, `restore_factory`
   - Specialists (Members): `list_members`, `create_member`, `update_member`, `retire_member`
   - Jobs & Runs: `list_jobs`, `get_job`, `create_job`, `update_job`, `delete_job`, `trigger_job`, `list_runs`
-- `list_runs` returns compact status and outcome fields. `list_members` and `list_factories` accept `after` from the preceding page.
+- `list_runs` returns compact status and outcome fields. It accepts an exact Job name inside a selected Factory. `list_members` and `list_factories` accept `after` from the preceding page; an exact `factory_id` narrows `list_factories`. Public mutations require affirmative user or authorized-task input authority.
 - Each trigger in `create_job` or `update_job` takes a `type` (`schedule` or `webhook`) and optional `id`, `title`, `schedule`, and `enabled` fields. The Factory generates omitted trigger IDs.
 - Read, member, job, update, and archive actions resolve the target Factory from either `factory_id` or `project_id`. `trigger_job` queues a run with `origin: "public_tool"`.
 
