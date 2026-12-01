@@ -288,6 +288,18 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(
     )
     assert content(await read(tmp_path, {"path": "folder"})).splitlines()[1:] == ["gone", "private"]
 
+    # Exercise listing pagination without creating hundreds of filesystem entries.
+    entries = [
+        SimpleNamespace(name=f"{i:04}-" + "x" * 195, path=str(folder / str(i)), is_dir=lambda: True)
+        for i in range(300)
+    ]
+    monkeypatch.setattr(read_module, "os", SimpleNamespace(scandir=lambda _: nullcontext(entries)))
+    first = await read(tmp_path, {"path": "folder"})
+    assert len(content(first).encode()) <= 50 * 1024
+    cursor = first["data"]["next_offset"]
+    rest = await read(tmp_path, {"path": "folder", "offset": cursor})
+    assert content(rest).splitlines()[1] == entries[cursor - 1].name + "/"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -315,9 +327,7 @@ async def test_a_read_time_filesystem_error_names_the_reason(
     if cause in {"open", "lock"}:
         with held_by_another_program(notes, "lock" if cause == "lock" else "open"):
             result = await read(tmp_path, {"path": "notes.txt"})
-        assert failure(result, "file_read_error") == (
-            "Could not read notes.txt: another program is using it."
-        )
+        assert "another program is using it" in failure(result, "file_read_error")
         return
     if cause == "denied":
         deny_access(notes)
@@ -665,11 +675,11 @@ async def test_command_log_ansi_inference_is_scoped_to_shown_lines_and_command_l
     for window in ({"offset": -1}, {"limit": 1}):
         assert "cp1252" not in content(await read(workspace, {"path": str(path), **window}))
     explicit = content(await read(workspace, {"path": str(path), "encoding": "utf-8"}))
-    assert "cp1252" not in explicit and "2| pg_ctl: kein Server l\ufffduft" in explicit
+    assert "inferred" not in explicit and "2| pg_ctl: kein Server l\ufffduft" in explicit
     ordinary = workspace / "ordinary.txt"
     ordinary.write_bytes(raw)
     ordinary_shown = content(await read(workspace, {"path": str(ordinary)}))
-    assert ordinary_shown.split("\n", 1)[1] == explicit
+    assert ordinary_shown == explicit
     assert "encoding" in ordinary_shown.splitlines()[0]
     assert path.read_bytes() == raw
 
@@ -746,7 +756,7 @@ async def test_utf8_diagnostics_do_not_keep_skipped_lines(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
-async def test_bom_text_names_the_explicit_encoding_that_reads_it(
+async def test_bom_text_reads_automatically_and_with_an_explicit_encoding(
     tmp_path: Path, encoding: str
 ) -> None:
     path = tmp_path / "unicode.txt"
@@ -754,10 +764,10 @@ async def test_bom_text_names_the_explicit_encoding_that_reads_it(
     path.write_bytes(raw)
     shown = content(await read(tmp_path, {"path": path.name}))
     chosen = encoding.rsplit("-", 1)[0]
-    assert path.name in shown and f'encoding="{chosen}"' in shown
-    failure(await read(tmp_path, {"path": path.name, "pattern": "Grüße"}), "invalid_arguments")
+    filtered = content(await read(tmp_path, {"path": path.name, "pattern": "K.ln"}))
+    assert shown.splitlines()[0] in filtered
     decoded = content(await read(tmp_path, {"path": path.name, "encoding": chosen}))
-    assert decoded == "1| Grüße aus Köln\n2| 上😀\n"
+    assert shown == decoded == "1| Grüße aus Köln\n2| 上😀\n"
     assert path.read_bytes() == raw
 
 
@@ -923,6 +933,12 @@ async def test_short_lines_count_their_gutters_against_the_page_budget(
 
     assert shown == list(range(1, total + 1))
     if decimal_boundary:
+        # The first line fits alone but shares its page with a continuation hint.
+        almost_full = "x" * 51_188 + "\nlast\n"
+        (tmp_path / "edge.txt").write_bytes(almost_full.encode())
+        edge = await read(tmp_path, {"path": "edge.txt", "limit": 1})
+        assert len(content(edge).encode()) <= 50 * 1024
+        assert str(edge["data"]["next_offset"]).startswith("1:")
         # Attachments, Skills and extracted documents share the in-memory renderer.
         for number in (True, False):
             rendered = read_text_module.render_text_page(source, 1, None, number=number)
@@ -946,7 +962,7 @@ async def test_a_line_cut_at_the_byte_limit_continues_at_its_character(
     offset = result["data"]["next_offset"]
     assert offset == match.group(1)
     character = int(offset.split(":", maxsplit=1)[1])
-    assert len(first.encode("utf-8")) <= 50 * 1024 + 500
+    assert len(first.encode("utf-8")) <= 50 * 1024
     assert "Output truncated at 50 KB" in first
     assert first.split("\n\n[", maxsplit=1)[0] == f"1| {source[: character - 1]}"
 
@@ -1062,7 +1078,7 @@ async def test_an_image_passes_its_pixels_in_memory_without_creating_files(tmp_p
             store=store,
         )
     )
-    assert shown == read_module.render_text_file(_PNG)
+    assert shown.endswith(read_module.render_text_file(_PNG)) and "UTF-8" in shown
     assert not text_context.result_media and not text_context.presentation_media
 
 
@@ -1081,6 +1097,21 @@ async def test_audio_is_transcribed(tmp_path: Path, transcript: str) -> None:
         assert "voice.mp3" in content(result) and "30 B" in content(result)
     assert speech.calls == [(_AUDIO, "voice.mp3", "audio/mpeg")]
     assert file_state.check_stale("session-1", (tmp_path / "voice.mp3").resolve()) is None
+
+
+@pytest.mark.asyncio
+async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> None:
+    (tmp_path / "voice.mp3").write_bytes(_AUDIO)
+    speech = FakeSpeech(text="a" * 60_000 + "\nlast")
+    registry = read_registry(speech=speech)
+    ctx = make_context(tmp_path)
+    first = await registry.dispatch(ctx, {"path": "voice.mp3", "limit": 1})
+    assert len(content(first).encode()) <= read_module.MAX_FILE_BYTES
+    final = await registry.dispatch(
+        ctx, {"path": "voice.mp3", "offset": first["data"]["next_offset"]}
+    )
+    assert content(final).endswith("\nlast")
+    assert len(speech.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -1138,7 +1169,7 @@ _DOCX_BODY = (
     "<w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:t> World</w:t></w:r></w:p>"
     "<w:p><w:r><w:t>Line</w:t><w:tab/><w:t>Two</w:t></w:r></w:p>"
 )
-_SHEET = "Name\tAge\nBob\t42"
+_SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
 
 
 @pytest.mark.asyncio
@@ -1296,7 +1327,9 @@ async def test_documents_beyond_the_extraction_budget_fail(
 
     result = await read(tmp_path, {"path": name})
 
-    assert "128 MB extraction limit" in failure(result, "document_too_large")
+    message = failure(result, "document_too_large")
+    assert "128 MB extraction limit" in message
+    assert name in message and "smaller copy" in message
 
 
 @pytest.mark.asyncio

@@ -173,7 +173,8 @@ def xlsx_bytes(*, worksheet_target: str | None = "worksheets/sheet1.xml") -> byt
             "xl/worksheets/sheet1.xml",
             f'<worksheet xmlns="{main}"><sheetData>'
             '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
-            '<row r="2"><c r="A2" t="str"><v>Bob</v></c><c r="B2"><v>42</v></c></row>'
+            '<row r="2"><c r="A2" t="str"><v>Bob</v></c><c r="B2"><v>42</v></c>'
+            '<c r="C2"><f>1+2</f></c><c r="IW2"><v>9</v></c></row>'
             "</sheetData></worksheet>",
         )
         if worksheet_target is not None:

@@ -461,30 +461,43 @@ def _render_worksheet_rows(root: ElementTree.Element, shared_strings: list[str])
 
 def _render_row_cells(row: ElementTree.Element, shared_strings: list[str]) -> str:
     cells_by_column: dict[int, str] = {}
+    outside: list[str] = []
     max_column = 0
     for cell in row:
         if _local_name(cell.tag) != "c":
             continue
         column = _column_index(cell.attrib.get("r", ""))
-        if column == 0 or column > _MAX_COLUMNS:
+        if column == 0:
+            continue
+        if column > _MAX_COLUMNS:
+            # Sparse far-right cells stay addressable without allocating thousands of tabs.
+            value = _cell_text(cell, shared_strings)
+            if value:
+                outside.append(f"{cell.attrib['r']}={value}")
             continue
         cells_by_column[column] = _cell_text(cell, shared_strings)
         max_column = max(max_column, column)
 
-    return "\t".join(cells_by_column.get(column, "") for column in range(1, max_column + 1))
+    fields = [cells_by_column.get(column, "") for column in range(1, max_column + 1)]
+    return "\t".join([*fields, *outside])
 
 
 def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str:
     cell_type = cell.attrib.get("t")
     value = ""
     inline = ""
+    formula = ""
     for node in cell.iter():
         tag = _local_name(node.tag)
         if tag == "v":
             value = node.text or ""
+        elif tag == "f":
+            formula = node.text or ""
         elif tag == "t":
             inline += node.text or ""
 
+    if not value and formula:
+        return "=" + formula
     if cell_type == "s":
         try:
             return shared_strings[int(value)]

@@ -327,6 +327,21 @@ async def test_notes_and_one_file_lists_read_that_file(project: Path, arguments:
             {"path": "src/code.py", "paths": ["src/app.txt"]},
             'path is "src/code.py" and paths[0] is "src/app.txt"',
         ),
+        ({"offset": True, "path": "src/app.txt"}, "offset"),
+        ({"tail": 2, "end_line": 2, "path": "src/app.txt"}, "end_line"),
+        (
+            {
+                "paths": ["src/app.txt", "src/code.py"],
+                "offset": 4,
+                "limit": 3,
+                "encoding": "cp1252",
+            },
+            'read(path="src/code.py", offset=4, limit=3, encoding="cp1252")',
+        ),
+        (
+            {"paths": ["src/app.txt", "src/code.py"], "files": ["src/other.txt"]},
+            "Conflicting values for path",
+        ),
         # Two different paths are a conflict, not a choice.
         (
             {"path": "src/app.txt", "file_path": "src/code.py"},

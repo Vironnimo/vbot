@@ -165,13 +165,27 @@ def render_tool_result_envelope(envelope: Mapping[str, Any]) -> str:
             (key for key in _BODY_FIELDS if isinstance(data.get(key), str) and data[key]),
             None,
         )
+        if body_key is not None:
+            body = data[body_key]
+        # Keep the machine-readable cursor in the envelope. A page that already
+        # names its exact continuation needs it only once in the Model's text.
+        cursor = data.get("next_offset")
+        echoed_cursor = (
+            isinstance(cursor, (int, str))
+            and body is not None
+            and (
+                body.rsplit("\n[Not listed:", 1)[0]
+                .rstrip()
+                .endswith(f"Use offset={json.dumps(cursor)} to continue.]")
+            )
+        )
         lines = [
             _field(key, value)
             for key, value in data.items()
-            if key != body_key and value is not None
+            if key != body_key
+            and value is not None
+            and not (key == "next_offset" and echoed_cursor)
         ]
-        if body_key is not None:
-            body = data[body_key]
     else:
         error: Mapping[str, Any] = envelope["error"]
         lines = [f"Error ({error['code']}): {error['message']}"]
