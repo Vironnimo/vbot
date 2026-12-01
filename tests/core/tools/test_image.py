@@ -470,10 +470,8 @@ _UNOFFERED_ASPECT_RATIO = (
             ),
             failure(
                 "provider_outcome_unknown",
-                "Nothing was saved. The request to the image-generation provider ended "
-                "without a usable answer, so it is unknown whether the provider created the "
-                "image. Repeating the call can create a second image at new cost. If you "
-                "still need it, repeat the call once; if that fails too, tell the user.",
+                "Nothing was saved. The image-generation provider may already have created the "
+                "image. Ask the user whether to generate it again at possible additional cost.",
             ),
             id="outcome-unknown",
         ),
@@ -551,8 +549,7 @@ _UNOFFERED_ASPECT_RATIO = (
                 "output_write_failed",
                 "The provider generated the images, but saving to full-disk failed: the disk "
                 "is full. No complete file was saved. A partial file may remain. "
-                "Repeating the call generates the images again at "
-                "new cost. Tell the user before you repeat it.",
+                "Ask the user whether to generate the images again at additional cost.",
             ),
             id="save-failed",
         ),
@@ -564,9 +561,8 @@ _UNOFFERED_ASPECT_RATIO = (
                 "output_write_failed",
                 "The provider generated the images, but saving to full-disk failed: the disk "
                 "is full. Files saved before the failure: full-disk/img_1.png. A partial file "
-                "may remain. Repeating the "
-                "call generates the images again at new cost. Tell the user before you repeat "
-                "it.",
+                "may remain. Ask the user whether to generate the images again at "
+                "additional cost.",
             ),
             id="save-failed-after-one",
         ),

@@ -404,14 +404,21 @@ async def test_music_does_not_generate_without_requested_track_choices(
             id="refused",
         ),
         pytest.param(
+            VideoOutcomeUnknownError("no usable reply", operation_key="local-operation"),
+            "provider_outcome_unknown",
+            "Nothing was saved. The video-generation provider may already have created the "
+            "video. Ask the user whether to generate it again at possible additional cost.",
+            id="outcome-unknown",
+        ),
+        pytest.param(
             VideoOutcomeUnknownError(
                 "it had not finished after 20 minutes", operation_key="job-1", job_id="job-1"
             ),
             "provider_outcome_unknown",
             "Nothing was saved. The video-generation provider accepted the request as job "
             "job-1, but it had not finished after 20 minutes. If the job finishes, the provider "
-            "bills it. Repeating the call starts and bills a second video job. Tell the user, "
-            "including the job id, instead of repeating the call.",
+            "bills it. Give the user the job ID. Ask before starting a second video job at "
+            "additional cost.",
             id="job-unfinished",
         ),
     ],
