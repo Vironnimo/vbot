@@ -999,7 +999,7 @@ async def _handle_input(
     if key_unsent == "ended":
         # The program ended on the text, as on "q" for quit: typing it again
         # would repeat what it did.
-        notes.insert(0, f'text was typed, but key "{key}" was not sent: the program had ended.')
+        notes.insert(0, f'text was typed, but key "{key}" was not sent: terminal input had closed.')
     elif key_unsent == "refused":
         press = json.dumps({"action": "input", "terminal_id": terminal_id, "key": key})
         notes.insert(
@@ -1026,7 +1026,10 @@ async def _handle_input(
         else:
             # The reply: the output pauses after the input, as start's first screen does.
             ended = await terminal_manager.wait_for_reply(
-                terminal_id, owner, seconds=seconds, after_quiet=int(sent["quiet_boundaries"])
+                terminal_id,
+                owner,
+                seconds=seconds,
+                after_quiet=None if key_unsent == "ended" else int(sent["quiet_boundaries"]),
             )
         snapshot = await terminal_manager.snapshot(terminal_id, owner)
     except Exception as error:

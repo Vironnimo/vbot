@@ -142,17 +142,18 @@ class TerminalWaits:
                 return "timeout"
             await self.wait_or_sleep(change, deadline - now)
 
-    async def wait_for_reply(self, *, deadline: float, after_quiet: int) -> WaitEnded:
+    async def wait_for_reply(self, *, deadline: float, after_quiet: int | None) -> WaitEnded:
         """Wait until the output pauses after input, the program exits, or *deadline* passes.
 
         *after_quiet* is the ``quiet_boundaries`` count the input reported:
-        the output paused once a quiet boundary follows it.
+        the output paused once a quiet boundary follows it. With closed input
+        only exit or the deadline ends the wait, so final output can drain.
         """
         while True:
             change = self.change
             if self._activity.finished:
                 return "exited"
-            if self.quiet_boundaries > after_quiet:
+            if after_quiet is not None and self.quiet_boundaries > after_quiet:
                 return "quiet"
             now = self._services.monotonic()
             if now >= deadline:

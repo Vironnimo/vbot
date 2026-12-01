@@ -409,7 +409,7 @@ class TerminalSession:
             deadline=deadline, pattern=pattern, after_revision=after_revision, on_match=on_match
         )
 
-    async def wait_for_reply(self, *, deadline: float, after_quiet: int) -> WaitEnded:
+    async def wait_for_reply(self, *, deadline: float, after_quiet: int | None) -> WaitEnded:
         return await self._waits.wait_for_reply(deadline=deadline, after_quiet=after_quiet)
 
     async def wait_started(self, *, deadline: float) -> None:

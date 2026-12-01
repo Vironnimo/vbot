@@ -960,11 +960,12 @@ class TerminalManager:
         )
 
     async def wait_for_reply(
-        self, terminal_id: str, owner: TerminalOwner, *, seconds: float, after_quiet: int
+        self, terminal_id: str, owner: TerminalOwner, *, seconds: float, after_quiet: int | None
     ) -> WaitEnded:
         """Wait up to *seconds* until the output pauses after input, or the program exits.
 
-        *after_quiet* is the ``quiet_boundaries`` count ``send_input`` returned.
+        *after_quiet* is the ``quiet_boundaries`` count ``send_input`` returned,
+        or None to wait just for exit after input closed.
         Ends ``quiet``, ``exited`` or ``timeout``.
         """
         return await self._attached(terminal_id, owner).wait_for_reply(

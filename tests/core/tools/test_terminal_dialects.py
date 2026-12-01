@@ -379,35 +379,50 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
     terminal_id = await terminal.start()
     adapter = manager[1].adapters[0]
     write = adapter.write
+    input_closed = threading.Event()
 
     def typing(text: str) -> None:
         if text == "\r":
-            if cause == "closed_before_key":
+            if cause in {"closed_before_key", "ended"}:
                 from core.tools.terminal_backend import TerminalWriteClosedError
 
-                adapter.finish(0)
+                if cause == "closed_before_key":
+                    adapter.emit("closing\r\n")
+                    input_closed.set()
                 raise TerminalWriteClosedError
             if cause == "refused":
                 raise OSError(5, "Input/output error")
-            if cause == "remote_offline":
-                raise ComputerError("computer_offline", "Nothing was sent: computer is offline.")
-            raise EOFError("Pty is closed")
+            assert cause == "remote_offline"
+            raise ComputerError("computer_offline", "Nothing was sent: computer is offline.")
         write(text)
         if cause == "ended":
             adapter.finish(0)
 
     monkeypatch.setattr(adapter, "write", typing)
 
-    result = await terminal(
-        {"action": "input", "terminal_id": terminal_id, "text": "q", "key": "enter"}
-    )
+    sending = terminal({"action": "input", "terminal_id": terminal_id, "text": "q", "key": "enter"})
+    if cause == "closed_before_key":
+
+        async def drain_final_output() -> None:
+            try:
+                await eventually(input_closed.is_set)
+                # The reader can still have a final chunk pending when the screen goes idle.
+                assert await terminal.manager.wait(terminal_id, OWNER, seconds=2) == "idle"
+                adapter.emit("goodbye\r\n")
+            finally:
+                adapter.finish(0)
+
+        result, _ = await asyncio.gather(sending, drain_final_output())
+        assert "goodbye" in result["data"]["screen"]
+    else:
+        result = await sending
 
     assert adapter.writes == ["q"]
     if cause in {"ended", "closed_before_key"}:
         assert result["ok"] is True, result
         assert result["data"]["state"] == "exited"
         assert result["data"]["note"] == (
-            'text was typed, but key "enter" was not sent: the program had ended.'
+            'text was typed, but key "enter" was not sent: terminal input had closed.'
         )
     else:
         assert result["error"]["code"] == (
