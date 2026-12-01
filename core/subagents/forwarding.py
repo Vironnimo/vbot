@@ -183,6 +183,7 @@ class SubAgentForwarding:
         self._notifications: set[asyncio.Task[None]] = set()
         self._forwarded_callbacks: list[Callable[[SessionAddress], None]] = []
         self._fact_errors = LoggedConditions()
+        self._closed = False
 
     def install(self, run_manager: ChatRunManager) -> None:
         """Start following Runs as *run_manager* starts them."""
@@ -252,20 +253,22 @@ class SubAgentForwarding:
         self, address: SessionAddress, message_id: str, generation_id: str | None
     ) -> None:
         """Tell the Parent when a user input redirects the Sub-Agent's answers."""
+        if self._closed:
+            return
         task = asyncio.create_task(self._notify_user_reply(address, message_id, generation_id))
         self._notifications.add(task)
         task.add_done_callback(self._notifications.discard)
         task.add_done_callback(_log_task_failure)
 
     def _on_run_started(self, run: Run) -> None:
-        if run.run_kind.value not in FORWARDED_RUN_KINDS:
+        if self._closed or run.run_kind.value not in FORWARDED_RUN_KINDS:
             return
         if self._scanning_live is not None:
             self._scanning_live.add(run.id)
         self._watch(run)
 
     def start_recovery(self) -> None:
-        if self._recovery is None:
+        if not self._closed and self._recovery is None:
             self._recovery = asyncio.create_task(self._recover(), name="subagent-answer-recovery")
             self._recovery.add_done_callback(_log_task_failure)
 
@@ -303,6 +306,7 @@ class SubAgentForwarding:
             self._watch(run, recovered_parent=handoff.parent_generation_id)
 
     async def close(self) -> None:
+        self._closed = True
         tasks = [task for _, task in self._followed.values()]
         tasks.extend(self._notifications)
         if self._recovery is not None:

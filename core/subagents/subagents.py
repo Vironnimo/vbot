@@ -445,8 +445,8 @@ class SubAgentCoordinator:
         self._forwarding.start_recovery()
 
     async def close_forwarding(self) -> None:
+        """Cancel forwarding, reply-target notice and recovery tasks."""
         await self._forwarding.close()
-        await self.drain_activity()
 
     async def drain_activity(self) -> None:
         """Wait until the activity files' text so far is on disk."""

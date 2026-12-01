@@ -130,6 +130,10 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("provider_usage_sampler", provider_usage.stop, provider_usage.astop)
     if (dispatcher := runtime._command_dispatcher) is not None:
         yield _Step("agent_takeovers", None, dispatcher.close_takeover_recovery)
+    if (subagents := runtime._subagent_coordinator) is not None:
+        # Forwarding reads Runtime services, which refuse once readiness is withdrawn;
+        # completed answers survive via subagent_answer_handoffs.
+        yield _Step("subagent_forwarding", None, subagents.close_forwarding)
     yield _Step("readiness", None, partial(_withdraw_readiness, runtime))
     if (activity := runtime._session_activity) is not None:
         # Before the work it follows ends, so shutdown publishes no finished work.
@@ -166,7 +170,7 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("chat_runs", None, runs.aclose)
     if (subagents := runtime._subagent_coordinator) is not None:
         # Every Run has ended; each Sub-Agent activity file records its outcome.
-        yield _Step("subagent_activity", None, subagents.close_forwarding)
+        yield _Step("subagent_activity", None, subagents.drain_activity)
     if (video := runtime._video) is not None:
         # Every Run has ended; a video job its cancel left running logs its id.
         yield _Step("video", None, video.aclose)

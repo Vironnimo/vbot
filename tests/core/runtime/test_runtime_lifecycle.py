@@ -869,12 +869,72 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
     assert runtime.chat_runs is None
 
 
+@pytest.mark.asyncio
+async def test_runtime_shutdown_stops_subagent_forwarding_before_cancelling_runs(
+    config: Config, caplog: pytest.LogCaptureFixture
+) -> None:
+    from core.runs import RunAdmission, RunKind
+    from core.subagents.links import link_session
+
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        parent = runtime.chat_sessions.create("main", session_id="parent-shutdown")
+        child = runtime.chat_sessions.create("main", session_id="child-shutdown")
+        parent_address = SessionAddress(project_id=None, agent_id="main", session_id=parent.id)
+        child_address = SessionAddress(project_id=None, agent_id="main", session_id=child.id)
+        link_session(
+            runtime.chat_sessions,
+            child_address,
+            subagent_id="sa_shutdown",
+            parent=parent_address,
+            run_id="run_parent",
+            tool_call_id=None,
+            tool_call_index=None,
+        )
+        run_started = asyncio.Event()
+
+        async def execute(_run: Any) -> str:
+            run_started.set()
+            await asyncio.Event().wait()
+            return "unreachable"
+
+        run = await runtime.chat_run_manager.start(
+            child_address,
+            execute,
+            admission=RunAdmission(
+                run_kind=RunKind.SUBAGENT,
+                expected_session_generation_id=child.generation_id,
+            ),
+        )
+        await run_started.wait()
+        coordinator = runtime._subagent_coordinator  # noqa: SLF001
+        assert coordinator is not None
+        activity_path: str | None = None
+        for _ in range(100):
+            activity_path = coordinator._activities.path(child_address, child.generation_id)  # noqa: SLF001
+            if activity_path is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert activity_path is not None
+
+        with caplog.at_level(logging.WARNING, logger="vbot.subagents"):
+            await runtime.aclose()
+    finally:
+        await runtime.aclose()
+
+    assert run.status == RunStatus.CANCELLED
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "cancelled" in Path(activity_path).read_text(encoding="utf-8").lower()
+
+
 # Every shutdown step in dependency order, named after the recording services below.
 _ASYNC_SHUTDOWN = (
     "extension_runtime.aclose",
     "extension_services.close",
     "extension_databases.aclose",
     "provider_usage.astop",
+    "subagent_activity.close_forwarding",
     "session_activity.aclose",
     "channels.aclose",
     "cron.aclose",
@@ -886,7 +946,7 @@ _ASYNC_SHUTDOWN = (
     "librarian.aclose",
     "session_titles.aclose",
     "chat_runs.aclose",
-    "subagent_activity.close_forwarding",
+    "subagent_activity.drain_activity",
     "video.aclose",
     "speech.aclose",
     "provider_usage.aclose",
@@ -964,6 +1024,7 @@ def _recording_service(
         astop=partial(acall, "astop"),
         fire_shutdown=partial(acall, "fire_shutdown"),
         close_forwarding=partial(acall, "close_forwarding"),
+        drain_activity=partial(acall, "drain_activity"),
         shutdown=partial(acall, "shutdown"),
         cancel_catalog_refreshes=partial(call, "cancel_catalog_refreshes"),
         shutdown_catalog_refreshes=partial(acall, "shutdown_catalog_refreshes"),
