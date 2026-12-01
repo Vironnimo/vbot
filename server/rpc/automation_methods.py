@@ -211,6 +211,21 @@ async def _cron_activity(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(error) from error
 
 
+async def _cron_recent_runs(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(
+        params, rpc_request_fields("automation.recent_runs"), "automation.recent_runs"
+    )
+    try:
+        jobs = state.runtime.cron_service.list_jobs()
+        sessions = state.runtime.chat_sessions
+        runs = await sessions.run_async(
+            sessions.notifications.recent_schedule_runs, [job.id for job in jobs], limit=3
+        )
+        return {"runs": runs}
+    except Exception as error:
+        raise _map_expected_error(error) from error
+
+
 async def _cron_runs(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("automation.runs"), "automation.runs")
     job_id = _required_string(params, "id")
@@ -669,6 +684,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "automation.create": _cron_create,
         "automation.list": _cron_list,
         "automation.activity": _cron_activity,
+        "automation.recent_runs": _cron_recent_runs,
         "automation.runs": _cron_runs,
         "automation.mark_read": _cron_mark_read,
         "automation.update": _cron_update,

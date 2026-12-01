@@ -900,6 +900,7 @@ async def test_schedule_policy_filters_attention_but_keeps_unread_and_bounded_ac
             }
         ),
         schedule_runs=Mock(return_value={"runs": [], "next_before": None}),
+        recent_schedule_runs=Mock(return_value=[]),
         mark_schedule_read=Mock(return_value=3),
     )
 
@@ -911,6 +912,8 @@ async def test_schedule_policy_filters_attention_but_keeps_unread_and_bounded_ac
     assert result["notification_count"] == expected
     assert result["jobs"][job.id]["unread_count"] == 3
     assert result["jobs"][job.id]["alert_at"] == job.unread_alert.at
+    assert await rpc_result(state, "automation.recent_runs") == {"runs": []}
+    notifications.recent_schedule_runs.assert_called_once_with([job.id], limit=3)
     await rpc_result(state, "automation.runs", id=job.id)
     notifications.schedule_runs.assert_called_once_with(job.id, before=None, limit=5)
     assert await rpc_result(

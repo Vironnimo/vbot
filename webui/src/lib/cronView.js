@@ -604,17 +604,9 @@ function normalizeCronJobs(jobs, systemTimezone = 'UTC') {
   return rawJobs.map((job) => normalizeCronJob(job, systemTimezone));
 }
 
-export function visibleCronJobs(jobs, systemTimezone = 'UTC', activity = {}) {
-  const lastActivity = (job) =>
-    activity[job.id]?.last_activity_at ||
-    job.last_completed_at ||
-    job.last_attempt_at ||
-    job.created_at ||
-    '';
+export function visibleCronJobs(jobs, systemTimezone = 'UTC') {
   return normalizeCronJobs(jobs, systemTimezone).sort(
-    (a, b) =>
-      (Date.parse(lastActivity(b)) || 0) - (Date.parse(lastActivity(a)) || 0) ||
-      a.id.localeCompare(b.id),
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
 }
 

@@ -399,6 +399,7 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     listProjects: () => call('project.list'),
     listCronJobs: () => call('automation.list'),
     loadCronActivity: () => call('automation.activity'),
+    listRecentCronRuns: () => call('automation.recent_runs'),
     listCronRuns: (id, { before = null, limit = 5 } = {}) =>
       call('automation.runs', {
         id,

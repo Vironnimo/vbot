@@ -282,6 +282,7 @@ export {
   moveTerminal,
   setTerminalGroupOrder,
   listCronJobs,
+  listRecentCronRuns,
   loadCronActivity,
   listCronRuns,
   markCronRead,

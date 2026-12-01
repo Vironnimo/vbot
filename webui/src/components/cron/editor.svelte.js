@@ -52,6 +52,7 @@ export function createCronEditor(context) {
   let selectedJobId = $state('');
 
   let isCreating = $state(false);
+  let createParentPlace = [];
 
   let formValues = $state(initialFormValues);
 
@@ -223,15 +224,8 @@ export function createCronEditor(context) {
       requestDraftDiscard(startCreateNow);
       return;
     }
-    const open = () => {
-      const place = [NEW_JOB_PLACE];
-      // The empty category is a seed, with no selected record to return to.
-      // Replace it before creating, or Back later resolves it to the new job
-      // again and appears to do nothing.
-      if (!selectedJobId) context.navigation.replace(place);
-      else context.navigation.navigate(place);
-    };
-    open();
+    createParentPlace = [...context.navigation.place];
+    context.navigation.navigate([NEW_JOB_PLACE]);
   }
 
   function startCreateNow() {
@@ -247,14 +241,13 @@ export function createCronEditor(context) {
   }
 
   // Cancel a create draft and go up to the job it was opened from; without
-  // one the view's empty place shows the first job.
+  // one, return to Overview.
   function cancelCreate() {
     if (submittingForm) {
       return;
     }
     requestDraftDiscard(() => {
-      if (selectedJob) context.navigation.up(automationPlace(selectedJob));
-      else context.navigation.replace([]);
+      context.navigation.up(selectedJob ? createParentPlace : []);
     });
   }
 
@@ -432,17 +425,16 @@ export function createCronEditor(context) {
     if (!isCreating && !isDirty) return true;
     const submitted = cronFormFingerprint(formValues);
     const creating = isCreating;
+    const createRevision = context.navigation.revision;
     submittingForm = true;
     formErrorMessage = '';
 
     try {
+      let created = null;
       let targetJobId = selectedJobId;
       if (creating) {
-        const created = await createCronJob(buildCreateCronPayload(formValues));
+        created = await createCronJob(buildCreateCronPayload(formValues));
         targetJobId = typeof created?.id === 'string' ? created.id : '';
-        if (targetJobId) {
-          formValues.id = targetJobId;
-        }
         // Created, also when the view closed meanwhile: nothing to continue.
         context.newJobDraft = null;
         context.showToast(t('cron.messages.created'));
@@ -464,11 +456,18 @@ export function createCronEditor(context) {
         return;
       }
 
-      isCreating = false;
-      if (targetJobId) {
-        selectedJobId = targetJobId;
-      }
       await context.loadJobs({ silent: true });
+      if (
+        context.destroyed ||
+        (creating && context.navigation.revision !== createRevision)
+      )
+        return true;
+      isCreating = false;
+      if (targetJobId) selectedJobId = targetJobId;
+      // Keep the acknowledged creation visible if the first list read lags behind it.
+      if (created?.id && !context.jobs.some((job) => job.id === created.id)) {
+        context.viewState.jobs = [...context.viewState.jobs, created];
+      }
       const savedJob = context.jobs.find((job) => job.id === targetJobId);
       if (creating && savedJob) {
         selectJobNow(savedJob);
@@ -484,6 +483,8 @@ export function createCronEditor(context) {
             savedJob.permission_rules ?? null;
         }
       }
+      if (creating && targetJobId)
+        context.navigation.replace([targetJobId, 'settings']);
       return true;
     } catch (error) {
       formErrorMessage = `${t('cron.errors.save')} ${context.errorMessageText(error, t('common.unknown'))}`;
@@ -641,10 +642,10 @@ export function createCronEditor(context) {
       await deleteCronJob(job.id);
       context.showToast(t('cron.messages.deleted'));
       await context.loadJobs({ silent: true });
-      // The reloaded list moves a shown deleted job to the first job; without
-      // one the view is left empty.
+      // Removing the selected job returns to Overview.
       if (selectedJobId === job.id) {
         selectedJobId = '';
+        context.navigation.replace([]);
       }
     } catch (error) {
       context.showToast(t('cron.errors.delete'), 'error', error);

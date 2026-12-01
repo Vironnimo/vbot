@@ -479,19 +479,22 @@
     });
   }
 
-  // The main navigation: a view's last place; the view already shown stays
-  // where it is. Leaving first-run setup for another view sets setup aside.
+  // Automations has a dashboard entrance. Other views reopen their last place.
   const openView = (viewId) => {
+    const open = () =>
+      viewId === 'cron'
+        ? navigator.navigate('cron', [])
+        : navigator.open(viewId);
     if (setup.onboardingActive) {
       return setup
         .dismissOnboarding()
-        .then(() => navigator.open(viewId))
+        .then(open)
         .catch((error) => {
           desktop.showToast({ title: error.message, variant: 'error' });
           return false;
         });
     }
-    return navigator.open(viewId);
+    return open();
   };
 
   // Another view chose a different Agent: Chat follows the shared selection

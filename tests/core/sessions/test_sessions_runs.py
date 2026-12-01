@@ -204,6 +204,15 @@ async def test_schedule_history_and_read_state_follow_each_runs_source(manager):
     assert busy["unread_count"] == 6
     assert busy["visible_unread_count"] == 0
     through = manager.notifications.schedule_activity()["schedule_a"]["read_through"]
+    second_session = manager.create("coder")
+    other = Run(
+        run_id="other",
+        agent_id="coder",
+        session_id=second_session.id,
+        run_kind=RunKind.CRON,
+        schedule_id="schedule_b",
+    )
+    await manager.start_run(other)
     later = Run(
         run_id="later",
         agent_id="coder",
@@ -212,9 +221,23 @@ async def test_schedule_history_and_read_state_follow_each_runs_source(manager):
         schedule_id="schedule_a",
     )
     await manager.start_run(later)
+    assert [
+        row["run_id"] for row in manager.notifications.recent_schedule_runs(["schedule_a"], limit=3)
+    ] == ["scheduled_6", "scheduled_5", "scheduled_4"]
+    assert manager.notifications.recent_schedule_runs(["another_schedule"], limit=3) == []
     await manager.finish_run(
         later, "completed", {"timing": _summary(later.id).timing}, completion_reason=None
     )
+    timing = {**_summary(other.id).timing, "completed_at": "2026-09-19T10:01:00Z"}
+    await manager.finish_run(other, "interrupted", {"timing": timing}, completion_reason=None)
+    recent = manager.notifications.recent_schedule_runs(["schedule_a", "schedule_b"], limit=3)
+    assert [(row["schedule_id"], row["run_id"]) for row in recent] == [
+        ("schedule_b", "other"),
+        ("schedule_a", "later"),
+        ("schedule_a", "scheduled_6"),
+    ]
+    assert recent[0]["status"] == "interrupted"
+    assert recent[0]["session_id"] == second_session.id
     assert manager.notifications.mark_schedule_read("schedule_a", through) == 6
     assert manager.notifications.schedule_activity()["schedule_a"]["unread_count"] == 1
 

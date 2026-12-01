@@ -387,37 +387,6 @@ export function scheduleTechnicalValue(job) {
   return job?.cron_expression ?? '';
 }
 
-// Context beyond the trigger and Agent shown on every row.
-export function listRowDetail(job, timezone, now = new Date()) {
-  const outcome = job.last_outcome
-    ? outcomeLabel(job.last_outcome, job.last_run_silent)
-    : '';
-  if (job.status === CRON_STATUS_ACTIVE) {
-    const next = job.next_fire_at
-      ? t('cron.list.next', {
-          time: compactTimestamp(job.next_fire_at, timezone, now),
-        })
-      : '';
-    return [next, outcome].filter(Boolean).join(' · ');
-  }
-
-  const status = statusLabel(job.status);
-  let at;
-  if (isTerminalJob(job)) {
-    at =
-      job.status === CRON_STATUS_COMPLETED
-        ? job.last_completed_at || job.last_fired_at
-        : job.run_at;
-  }
-  return [
-    status,
-    at && compactTimestamp(at, timezone, now),
-    outcome !== status && outcome,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-}
-
 // A short, list-friendly time in the schedule timezone: Today/Tomorrow/
 // Yesterday with the time, a weekday within the coming week, otherwise the
 // date (with the time only for upcoming instants of the current year).

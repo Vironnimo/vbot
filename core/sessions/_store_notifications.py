@@ -166,6 +166,24 @@ def schedule_runs(
     }
 
 
+def recent_schedule_runs(
+    connection: sqlite3.Connection, schedule_ids: Sequence[str], limit: int
+) -> list[JsonObject]:
+    rows = connection.execute(
+        "SELECT n.schedule_id, r.run_key, r.run_id, r.status, r.completed_at, "
+        "s.agent_id, s.project_id, s.session_id "
+        "FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key "
+        "JOIN sessions AS s ON s.session_key = n.session_key "
+        "WHERE n.schedule_id IN (SELECT value FROM json_each(?)) "
+        "AND r.completed_at IS NOT NULL AND s.state = 'live' "
+        "AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.entry_key = r.end_entry_key "
+        "AND e.superseded_at_seq IS NOT NULL) "
+        "ORDER BY r.completed_at DESC, r.run_key DESC LIMIT ?",
+        (_store_values._json_list(schedule_ids), limit),
+    )
+    return [dict(row) for row in rows]
+
+
 def mark_schedule_read(
     connection: sqlite3.Connection, schedule_id: str, through: int
 ) -> list[tuple[SessionAddress, str]]:

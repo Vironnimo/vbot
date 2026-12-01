@@ -242,6 +242,10 @@ export function loadCronActivity(options = {}) {
   return rpc('automation.activity', {}, options);
 }
 
+export function listRecentCronRuns(options = {}) {
+  return rpc('automation.recent_runs', {}, options);
+}
+
 export function listCronRuns(
   id,
   { before = null, limit = 5 } = {},
