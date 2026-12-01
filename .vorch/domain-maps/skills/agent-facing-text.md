@@ -24,7 +24,7 @@ Repository Profile Skill preloads reuse the existing `skill_content` wrapper and
 |---|---|
 | Description uses concrete visual requests; prose, table and inline visual decision; product changes | Helps the Agent recognize a design request, choose the smallest useful representation and complete implementation requests. |
 | User language, real content, five linked guides | Grounds designs in the request and loads only the examples the Agent needs. |
-| Title, inline HTML or revisable file, natural dimensions | Makes revisions reproducible and keeps previews usable in a narrow Chat. |
+| Title, inline HTML or revisable file, natural dimensions | One snapshot per requested revision keeps the initial preview from appearing twice. Natural dimensions keep it usable in a narrow Chat. |
 | Interpretation, reply letters and Channel/terminal fallback | Keeps an ordinary reply sufficient, including on surfaces where the visual cannot render. |
 | Mockup guide | One design stands alone. Comparable designs use the same sample data and receive stable references. |
 | Chart and diagram guides | Show supported local syntax, meaningful data and labels, sizing and simpler text alternatives. |
