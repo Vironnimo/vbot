@@ -285,19 +285,24 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         and not any(spelling(key) in {"id", "eventid", "occurrenceid"} for key in value)
         and not any(spelling(key) in _PROMPT_KEYS for key in value)
     ):
+        if value.get("kind") not in (None, "", "reminder"):
+            raise ToolContractError(
+                REFUSAL_PREFIX + "the action requests a reminder but kind selects a different "
+                "entry. Use create with kind reminder for a notification or kind event for an "
+                "appointment."
+            )
         value["action"] = "create"
-        value.setdefault("kind", "reminder")
+        value["kind"] = "reminder"
     if value.get("kind") == "calendar#event":
         value.pop("kind")
     if _action_word(value.get("action", "create")) == "create" and not any(
         spelling(key) in _PROMPT_KEYS for key in value
     ):
-        _read_reminder_minutes(value, problems)
+        _read_reminder_minutes(value, contract)
     minutes = value.pop("reminder_minutes", None)
     reminder = _take_reminder(value)
     if minutes is not None:
         value["reminder_minutes"] = minutes
-    attendees = _take_attendees(value)
     for key in [key for key in value if spelling(key) in _RULE_KEYS]:
         value[key] = _rule_text(value[key], problems)
     normalized = normalize_call_arguments(
@@ -312,10 +317,11 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         return normalized
     if normalized.get("query") is None or normalized.get("query") == "":
         normalized.pop("query", None)
-    _read_extras(normalized, problems)
     _omit_placeholders(normalized)
     action = _read_action(normalized, reminder)
-    if attendees and action in {"create", "update"}:
+    _read_extras(normalized, action)
+    attendees = _take_attendees(normalized, changing=action in {"create", "update"})
+    if attendees:
         normalized[ATTENDEES_FIELD] = attendees
     if zone_name is not None:
         if action in WINDOW_ACTIONS:
@@ -421,6 +427,11 @@ def _read_time_objects(arguments: dict[str, Any], problems: _Problems) -> dict[s
             continue
         fields = {spelling(name): value for name, value in item.items()}
         moment, day, zone = fields.get("datetime"), fields.get("date"), fields.get("timezone")
+        if moment and day:
+            raise ToolContractError(
+                f'{REFUSAL_PREFIX}"{key}" contains both date and dateTime. '
+                "Pass one date for an all-day entry or one date-time for a timed entry."
+            )
         if isinstance(moment, str) and moment.strip():
             if spelling(key) in {"start", "starttime"} and zone:
                 _merge(result, "timezone", zone, problems)
@@ -438,6 +449,8 @@ def _read_time_objects(arguments: dict[str, Any], problems: _Problems) -> dict[s
             else:
                 result[key] = _in_zone(moment.strip(), zone, problems)
         elif isinstance(day, str) and day.strip():
+            if spelling(key) in {"start", "starttime"} and zone:
+                _merge(result, "timezone", zone, problems)
             result[key] = day.strip()
         else:
             problems.add(f'"{key}" needs a date or dateTime.')
@@ -511,32 +524,53 @@ def _take_original_start(arguments: dict[str, Any], problems: _Problems) -> str 
     return keys[0] if keys else None
 
 
-def _read_reminder_minutes(value: dict[str, Any], problems: _Problems) -> None:
-    offsets: list[int] = []
+def _read_reminder_minutes(value: dict[str, Any], contract: ToolContract) -> None:
+    selected: list[int] | None = None
     for key in list(value):
         if spelling(key) not in _REMINDER_KEYS | _BEFORE_KEYS:
             continue
         item = value.pop(key)
-        if isinstance(item, dict) and "overrides" in item and not item.get("useDefault"):
-            item = item["overrides"]
-        if item is None or item is False or item == "":
+        if isinstance(item, dict) and ("overrides" in item or "useDefault" in item):
+            if (
+                set(item) - {"useDefault", "overrides"}
+                or item.get("useDefault", False) is not False
+            ):
+                raise ToolContractError(
+                    REFUSAL_PREFIX + "default reminder settings and custom delivery options "
+                    "are unavailable. Pass the requested minutes in reminder_minutes."
+                )
+            item = item.get("overrides", [])
+        if item is None or item == "":
             continue
-        for offset in item if isinstance(item, list) else [item]:
+        if item is False and spelling(key) in _REMINDER_KEYS:
+            item = []
+        offsets: list[int] = []
+        items = contract.normalize_arguments({"reminder_minutes": item})["reminder_minutes"]
+        for offset in items if isinstance(items, list) else [items]:
             if (
                 isinstance(offset, dict)
                 and set(offset) <= {"method", "minutes"}
                 and offset.get("method", "popup") == "popup"
             ):
-                offset = offset.get("minutes")
-            minutes = (
-                0 if type(offset) in (int, str) and str(offset) == "0" else duration_minutes(offset)
-            )
+                repaired = contract.normalize_arguments(
+                    {"reminder_minutes": [offset.get("minutes")]}
+                )
+                offset = repaired["reminder_minutes"][0]
+            minutes = offset if type(offset) is int and offset >= 0 else duration_minutes(offset)
             if minutes is None:
-                problems.add("reminder_minutes needs whole minutes before start, e.g. [60, 10].")
-            else:
-                offsets.append(minutes)
-    if offsets:
-        value["reminder_minutes"] = list(dict.fromkeys(offsets))
+                raise ToolContractError(
+                    REFUSAL_PREFIX + "reminder_minutes needs whole minutes before start, e.g. "
+                    "[60, 10] or [0] at start. Correct the offsets and send the call again."
+                )
+            offsets.append(minutes)
+        if selected is not None and set(offsets) != set(selected):
+            raise ToolContractError(
+                REFUSAL_PREFIX + "the reminder fields request different offsets. "
+                "Send the intended offsets together in one reminder_minutes list."
+            )
+        selected = list(dict.fromkeys(offsets))
+    if selected:
+        value["reminder_minutes"] = selected
 
 
 def _take_reminder(arguments: dict[str, Any]) -> dict[str, str] | None:
@@ -614,9 +648,18 @@ def _action_word(value: Any) -> Any:
 # -- fields ------------------------------------------------------------------------------
 
 
-def _read_extras(arguments: dict[str, Any], problems: _Problems) -> None:
+def _read_extras(arguments: dict[str, Any], action: str | None) -> None:
     for key in list(arguments):
         word = spelling(key)
+        if (
+            word == "visibility"
+            and action in {"create", "update"}
+            and arguments[key] not in ("default", "")
+        ):
+            raise ToolContractError(
+                REFUSAL_PREFIX + "this calendar has no per-entry visibility settings. "
+                "Use it only if the calendar's ordinary visibility is intended."
+            )
         if word == "status" and str(arguments[key]).casefold() not in {"confirmed", ""}:
             raise ToolContractError(
                 REFUSAL_PREFIX
@@ -637,17 +680,20 @@ def _read_extras(arguments: dict[str, Any], problems: _Problems) -> None:
             arguments.pop(key)
         elif word in _CALENDAR_KEYS:
             item = arguments.pop(key)
-            if isinstance(item, str) and spelling(item) not in _DEFAULT_CALENDARS:
-                problems.add(
-                    f'there is one local calendar; "{key}" "{item}" cannot select another.'
+            if not isinstance(item, str) or spelling(item) not in _DEFAULT_CALENDARS:
+                raise ToolContractError(
+                    REFUSAL_PREFIX + f'there is one local calendar; "{key}" cannot select '
+                    "another. Use this Tool only if the local calendar is intended."
                 )
 
 
-def _take_attendees(arguments: dict[str, Any]) -> list[str]:
+def _take_attendees(arguments: dict[str, Any], *, changing: bool) -> list[str]:
     """Take attendee fields out of the call; return the names they give."""
     names: list[str] = []
     for key in [key for key in arguments if spelling(key) in _ATTENDEE_KEYS]:
-        names.extend(_attendee_names(arguments.pop(key)))
+        item = arguments.pop(key)
+        if changing:
+            names.extend(_attendee_names(item))
     return names
 
 
@@ -658,10 +704,17 @@ def _attendee_names(item: Any) -> list[str]:
             item = json.loads(item)
     names: list[str] = []
     for entry in item if isinstance(item, list) else [item]:
+        if entry is None or (isinstance(entry, str) and not entry.strip()):
+            continue
         if isinstance(entry, dict):
             entry = entry.get("displayName") or entry.get("name") or entry.get("email")
         if isinstance(entry, str) and entry.strip():
             names.append(entry.strip())
+        else:
+            raise ToolContractError(
+                REFUSAL_PREFIX + "the calendar cannot invite attendees. To record attendees "
+                "in the description, provide a name or email address for each person."
+            )
     return names
 
 
@@ -684,7 +737,10 @@ def _read_action(arguments: dict[str, Any], reminder: dict[str, str] | None) -> 
         reminder = reminder or {"prompt": REMINDER_PROMPT_STAND_IN}
         action = None
     if action is None:
-        if "id" in arguments and (reminder or any(name in arguments for name in CHANGE_FIELDS)):
+        if "id" in arguments and (
+            reminder
+            or any(name in arguments for name in (*CHANGE_FIELDS, "kind", "reminder_minutes"))
+        ):
             action = "update"
         elif "id" in arguments:
             action = "get"

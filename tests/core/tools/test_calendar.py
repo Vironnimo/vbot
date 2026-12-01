@@ -540,17 +540,22 @@ class TestUpdate:
         assert f"id: {standup}_20300114T0900" in listing
         assert tool.only_event().title == "Standup"
 
-    def test_rule_of_an_occurrence_goes_to_the_series(self, tool: CalendarTool) -> None:
+    def test_rule_of_an_occurrence_does_not_redirect_other_edits_to_the_series(
+        self, tool: CalendarTool
+    ) -> None:
         standup = _standup(tool)
 
         message = tool.refused(
-            {"action": "update", "id": f"{standup}_20300109T0900", "rrule": "FREQ=DAILY"}
+            {
+                "action": "update",
+                "id": f"{standup}_20300109T0900",
+                "title": "One day only",
+                "rrule": "FREQ=DAILY",
+            }
         )
 
-        assert message == (
-            "calendar was not run: rrule belongs to the whole series, so it takes the event id. "
-            f'Send: {{"action":"update","id":"{standup}","rrule":"FREQ=DAILY"}}'
-        )
+        assert standup in message and "rrule" in message
+        assert "Send:" not in message
 
     def test_a_date_does_not_move_a_timed_occurrence(self, tool: CalendarTool) -> None:
         standup = _standup(tool)
@@ -604,9 +609,9 @@ class TestIds:
     @pytest.mark.parametrize(
         ("item_id", "listing"),
         [
-            ("evt_missing", '{"action":"list"}'),
+            ("evt_missing", '{"action":"search"}'),
             # An occurrence of an unknown event names the list of all events.
-            ("evt_missing_20300108T0900", '{"action":"list"}'),
+            ("evt_missing_20300108T0900", '{"action":"search"}'),
         ],
     )
     @pytest.mark.parametrize("action", ["update", "delete"])
@@ -687,6 +692,19 @@ def test_a_calendar_that_cannot_be_saved_changes_nothing(
     monkeypatch.undo()
     reloaded = CalendarService(tmp_path, tz="Europe/Berlin").list_events()
     assert [event.to_dict() for event in reloaded] == before
+
+
+def test_failed_notification_storage_does_not_leave_the_requested_reminder(
+    tool: CalendarTool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fail_writes(monkeypatch, "core.automation.cron")
+    envelope, text = tool.call(
+        {"action": "create", "title": "Call", "start": "2030-01-10", "kind": "reminder"}
+    )
+
+    assert envelope["error"]["code"] == "cron_storage_error"
+    assert str(tmp_path) not in text and "Zugriff" not in text
+    assert tool.events() == [] and tool.cron.list_jobs() == []
 
 
 def test_a_deleted_event_whose_cron_jobs_cannot_be_deleted_says_so(

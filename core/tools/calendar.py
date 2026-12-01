@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from core.automation.cron import CronServiceError
+from core.automation.cron import CronServiceError, CronStorageError
 from core.automation.reminders import create_with_reminders, reminder_offsets
 from core.calendar import (
     CalendarEventNotFoundError,
@@ -94,17 +94,16 @@ CALENDAR_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": ["event", "reminder"],
             "description": (
-                "Use reminder for 'remind me to check it'. It notifies the user at start and "
-                "leaves the time free. For 'check it for me', schedule your work with cron. "
-                "Omit kind for appointments, including those with reminder_minutes."
+                "On create, use reminder for 'remind me to check it'. It notifies the user at "
+                "start and leaves the time free. Omit for an appointment."
             ),
         },
         "reminder_minutes": {
             "type": "array",
             "items": {"type": "integer", "minimum": 0},
             "description": (
-                "For an appointment: minutes before its start to remind the user, e.g. [60, 10]. "
-                "Use [0] at the start."
+                "On create, minutes before start to notify the user, e.g. [60, 10]. "
+                "Use [0] at start. Omit for no additional notifications."
             ),
         },
         "title": {"type": "string", "minLength": 1, "description": "Required for create."},
@@ -309,10 +308,14 @@ class _CalendarTool(_CalendarRead):
                     )
                 self._jobs = {key: "; ".join(values) for key, values in jobs.items()}
             if action == "update" and ("reminder_minutes" in arguments or "kind" in arguments):
-                raise CalendarCallRefusedError(
-                    "calendar was not run: kind and reminder_minutes apply on create. "
-                    "Edit an existing reminder job by its id."
-                )
+                message = "calendar was not run: kind and reminder_minutes apply on create."
+                if "reminder_minutes" in arguments and context.offers("cron"):
+                    item_id = arguments.get("id")
+                    if isinstance(item_id, str) and parse_occurrence_id(item_id):
+                        message += " Use a one-time cron job for just this occurrence."
+                    else:
+                        message += " Use cron to add or change the event's notification jobs."
+                raise CalendarCallRefusedError(message)
             if REMINDER_FIELD in arguments or ATTENDEES_FIELD in arguments:
                 raise CalendarCallRefusedError(
                     self._unsupported_refusal(arguments, context.offers("cron"))
@@ -356,9 +359,24 @@ class _CalendarTool(_CalendarRead):
                     "calendar data."
                 )
             return tool_failure("calendar_storage_error", text)
+        except CronStorageError:
+            if action != "create":
+                return tool_failure(
+                    "cron_storage_error",
+                    "vBot could not read its notification jobs. Tell the user to check the "
+                    "automation storage before retrying.",
+                )
+            return tool_failure(
+                "cron_storage_error",
+                "No calendar entry was created. vBot could not read or save its notification "
+                "jobs. Tell the user to check the automation storage before retrying.",
+            )
         except CronServiceError as error:
             return tool_failure(
-                "cron_service_error", f"The reminder could not be scheduled: {error}"
+                "cron_service_error",
+                f"No calendar entry was created. The reminder could not be scheduled: {error}"
+                if action == "create"
+                else f"The calendar could not check the event's notification jobs: {error}",
             )
         except CalendarServiceError as error:
             _LOGGER.warning("Calendar service error for action=%s: %s", action, error)
@@ -458,11 +476,9 @@ class _CalendarTool(_CalendarRead):
             return tool_success(await _CALENDAR_READS.run(reader._event_result, event))
         if "rrule" in fields:
             raise CalendarCallRefusedError(
-                refusal(
-                    "rrule belongs to the whole series, so it takes the event id.",
-                    arguments,
-                    id=parsed[0],
-                )
+                f"{REFUSAL_PREFIX}rrule applies to the whole series {parsed[0]}. "
+                "To change only this occurrence, keep its id and omit rrule. "
+                "Use the series id only for changes intended for every occurrence."
             )
         if "timezone" in fields:
             event = self._calendar.get_event(parsed[0])
@@ -639,7 +655,7 @@ def _not_found(item_id: Any, event_ids: set[str]) -> str:
         if parsed[0] in event_ids:
             listing = render_call({"action": "get", "id": parsed[0]})
             return f"{REFUSAL_PREFIX}{text}; {listing} shows the series."
-    return f'{REFUSAL_PREFIX}{text}; {{"action":"list"}} shows events and their ids.'
+    return f'{REFUSAL_PREFIX}{text}; {{"action":"search"}} shows events and their ids.'
 
 
 def _validation_message(arguments: JsonObject, error: CalendarValidationError) -> str:
