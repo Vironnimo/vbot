@@ -281,7 +281,7 @@ _NO_WATCH_WORDS = frozenset({"none", "off", "nowatch", "false", "no"})
 _SCRIPT_KEYS = frozenset({"script", "monitorscript", "watchscript", "triggerscript", "noagent"})
 _SCRIPT_TRIGGER_KEYS = frozenset({"trigger"})
 WATCH_STAND_IN = "<command or URL to check>"
-_URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 # Hermes webhook routes filter events and carry their own secret.
 _WEBHOOK_FILTER_KEYS = frozenset(
     {"events", "eventtypes", "eventfilter", "eventfilters", "filter", "filters"}
@@ -312,7 +312,6 @@ _EMAIL_FIELD_KEYS = {
 _EMAIL_SEPARATORS = re.compile(r"[\s,;]+")
 _DESCRIPTION_KEYS = frozenset({"description", "desc", "summary", "details"})
 _PERSISTENCE_KEYS = frozenset({"durable", "persist", "persistent"})
-_IGNORED_KEYS = frozenset({"includedisabled", "reason"})
 _LIST_ONLY_KEYS = frozenset({"all", "showall"})
 SELF_TARGET = "self"
 """The target that names the calling Agent; the handler resolves it."""
@@ -375,6 +374,8 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
         )
     if is_placeholder(normalized.get("event_id")):
         normalized.pop("event_id", None)
+    if _is_stand_in(normalized.get(WATCH_RUNS_FIELD), PLACEHOLDER_WORDS):
+        normalized.pop(WATCH_RUNS_FIELD, None)
     # Before the schedule: an OpenClaw trigger object is no event time.
     _read_watch(normalized, problems)
     if "event_id" in normalized:
@@ -391,9 +392,11 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     _read_webhook(normalized, problems)
     _read_email(normalized)
     late_limits = take_late_limits(normalized, _LATE_START)
-    _read_extras(normalized)
+    exclude_disabled = _read_extras(normalized)
     _omit_placeholders(normalized, problems)
     _read_action(normalized, problems)
+    if normalized.get("action") == "list" and exclude_disabled:
+        normalized.setdefault(ENABLED_FIELD, True)
     if problems.texts or problems.choice:
         # A corrected call must not silently drop what the call also asked for.
         known = set(contract.input_schema["properties"])
@@ -678,6 +681,9 @@ def _delivery_choice(item: Any, problems: _Problems) -> tuple[str, str | None] |
             elif word not in _HERE_WORDS and not is_placeholder(mode):
                 _refuse_delivery(str(mode), problems)
                 return None
+        if chosen != HERE:
+            # The Channel and chat route are inactive when delivery is off or app-only.
+            return chosen, None
         chat = next(
             (
                 fields[name]
@@ -690,13 +696,6 @@ def _delivery_choice(item: Any, problems: _Problems) -> tuple[str, str | None] |
             _refuse_other_chat(f"{fields.get('channel', '')}:{chat}".lstrip(":"), problems)
             return None
         channel = fields.get("channel")
-        if chosen != HERE:
-            if not is_placeholder(channel):
-                raise ToolContractError(
-                    f"{REFUSAL_PREFIX}delivery names both a Channel and a different destination. "
-                    "Choose one destination with deliver."
-                )
-            return chosen, None
         item = HERE if is_placeholder(channel) else channel
     if isinstance(item, bool):
         return (HERE if item else "none"), None
@@ -812,7 +811,8 @@ def _watch_value(
         )
     text = item.strip()
     if url:
-        if not _URL_SCHEME.match(text):
+        scheme = _URL_SCHEME.match(text)
+        if scheme is None or re.fullmatch(r"[0-9]+(?:[/#?].*)?", text[scheme.end() :]):
             text = "https://" + text
         if not re.fullmatch(r"https?://\S+", text, re.IGNORECASE):
             raise ToolContractError(
@@ -877,8 +877,9 @@ def _read_email(arguments: dict[str, Any]) -> None:
     arguments.update(choices)
 
 
-def _read_extras(arguments: dict[str, Any]) -> None:
-    """Fold descriptive fields into name and drop fields that request nothing."""
+def _read_extras(arguments: dict[str, Any]) -> bool:
+    """Read extra fields and return whether a list was asked to exclude disabled jobs."""
+    exclude_disabled = False
     for key in list(arguments):
         word = spelling(key)
         if word in _DESCRIPTION_KEYS:
@@ -898,10 +899,14 @@ def _read_extras(arguments: dict[str, Any]) -> None:
                     f"{REFUSAL_PREFIX}jobs persist across restarts. Omit {key} only if a "
                     "persistent job is intended."
                 )
-        elif word in _IGNORED_KEYS or (
+        elif word == "includedisabled":
+            if _boolean(arguments.pop(key)) is False:
+                exclude_disabled = True
+        elif word == "reason" or (
             word in _LIST_ONLY_KEYS and arguments.get("action") in {None, "list"}
         ):
             del arguments[key]
+    return exclude_disabled
 
 
 def _repeat_value(value: Any) -> Any:
@@ -946,9 +951,8 @@ def _omit_placeholders(arguments: dict[str, Any], problems: _Problems) -> None:
         arguments["target"] = SELF_TARGET
     elif "target" in arguments and _is_stand_in(target, PLACEHOLDER_WORDS):
         del arguments["target"]
-    for name in (TIMEZONE_FIELD, WATCH_RUNS_FIELD):
-        if name in arguments and _is_stand_in(arguments[name], PLACEHOLDER_WORDS):
-            del arguments[name]
+    if TIMEZONE_FIELD in arguments and _is_stand_in(arguments[TIMEZONE_FIELD], PLACEHOLDER_WORDS):
+        del arguments[TIMEZONE_FIELD]
     repeat = arguments.get("repeat")
     if isinstance(repeat, int) and not isinstance(repeat, bool) and repeat < 0:
         problems.add(
@@ -1030,7 +1034,6 @@ def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
         )
     elif action == "list":
         extra = [name for name in changes if name not in {ENABLED_FIELD, "event_id"}]
-        arguments.pop(ENABLED_FIELD, None)
         arguments.pop(TIMEZONE_FIELD, None)
         if extra:
             text = (

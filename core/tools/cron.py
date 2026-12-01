@@ -25,6 +25,7 @@ from core.automation.cron import (
     CronTargetProjectNotFoundError,
     CronTargetUnavailableError,
     CronWatch,
+    watch_check_changed,
 )
 from core.permissions import PermissionDenied, join_ceilings
 from core.projects import InvalidAgentAddressError, format_agent_address, parse_agent_address
@@ -343,13 +344,16 @@ def register_cron_tool(
                 "Tell the user to check Automation storage before retrying.",
             )
         if arguments.get("action") in _REFERENCE_ACTIONS:
+            check_requested = bool(
+                arguments.keys() & {"watch", "target", "working_project", "session"}
+            )
             async with reference_lock:
-                before = _stored_watch(cron_service, arguments)
+                before = _job_before_check(cron_service, arguments) if check_requested else None
                 result = await _handle_cron_tool(
                     cron_service, context, arguments, session_ancestors
                 )
             # A check can take a minute; other Agent and Project changes need not wait for it.
-            if arguments.get("watch", NO_WATCH) != NO_WATCH:
+            if check_requested:
                 return await _with_first_check(cron_service, result, before)
             return result
         return await _handle_cron_tool(cron_service, context, arguments, session_ancestors)
@@ -586,6 +590,8 @@ def _handle_list(cron_service: CronService, arguments: JsonObject) -> JsonObject
         jobs = cron_service.list_jobs(event_id=arguments.get("event_id"))
     zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
+    if ENABLED_FIELD in arguments:
+        data["note"] = "The status filter was not applied. Use each listed job's status."
     if jobs:
         data["content"] = "\n\n".join(
             _job_block(cron_service, job, zone, full_prompt="id" in arguments) for job in jobs
@@ -996,35 +1002,32 @@ async def _check_watch(
         raise PermissionDenied(refused)
 
 
-def _stored_watch(cron_service: CronService, arguments: JsonObject) -> CronWatch | None:
-    """The watch of the job an update names, before the update."""
-    if (
-        arguments.get("action") != "update"
-        or "watch" not in arguments
-        or not isinstance(arguments.get("id"), str)
-    ):
+def _job_before_check(cron_service: CronService, arguments: JsonObject) -> CronJob | None:
+    """The check and its execution context before the requested edit."""
+    if arguments.get("action") != "update" or not isinstance(arguments.get("id"), str):
         return None
     try:
-        return cron_service.get_job(arguments["id"]).watch
+        return cron_service.get_job(arguments["id"])
     except CronJobNotFoundError:
         return None
 
 
 async def _with_first_check(
-    cron_service: CronService, result: JsonObject, before: CronWatch | None
+    cron_service: CronService, result: JsonObject, before: CronJob | None
 ) -> JsonObject:
     """Wait for the first check of a watch the call set or changed, and show its outcome."""
     data = result.get("data")
     if not result.get("ok") or not isinstance(data, dict) or "watch" not in data:
         return result
-    if before is not None and data["watch"] == before.target:
-        return result
-    finished = await cron_service.await_first_check(data["id"])
     try:
+        saved = cron_service.get_job(data["id"])
+        if before is not None and not watch_check_changed(before, saved):
+            return result
+        finished = await cron_service.await_first_check(data["id"])
         job = cron_service.get_job(data["id"])
     except CronJobNotFoundError:
         return result
-    if job.watch is None or job.watch.same_check(before):
+    if job.watch is None or watch_check_changed(saved, job):
         return result
     notes = [data["note"]] if data.get("note") else []
     if not finished:

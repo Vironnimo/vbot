@@ -232,6 +232,16 @@ def test_a_session_that_names_no_session_is_refused(tool: CronTool, session: Any
     [
         pytest.param({"deliver": "local"}, None, id="hermes-local"),
         pytest.param({"delivery": {"mode": "none"}}, None, id="openclaw-none"),
+        pytest.param(
+            {"delivery": {"mode": "none", "channel": "telegram", "to": "123"}},
+            None,
+            id="disabled-with-inactive-route",
+        ),
+        pytest.param(
+            {"delivery": {"mode": "app", "channel": "telegram", "to": "123"}},
+            "app",
+            id="app-with-inactive-route",
+        ),
         pytest.param({"notifyOnCompletion": False}, None, id="no-notification"),
         pytest.param({"deliver": ""}, "app", id="empty"),
         pytest.param({"deliver": "origin"}, "app", id="hermes-origin"),
@@ -303,6 +313,11 @@ _STATUS_URL = "https://status.example/health"
             CronWatch("url", _STATUS_URL),
             id="hermes-monitor-url",
         ),
+        pytest.param(
+            {"watch_url": "localhost:8080/health"},
+            CronWatch("url", "https://localhost:8080/health"),
+            id="schemeless-with-port",
+        ),
         pytest.param({"watch": {"url": _STATUS_URL}}, CronWatch("url", _STATUS_URL), id="rpc"),
         pytest.param(
             {"watch_url": "HTTPS://status.example/health"},
@@ -313,6 +328,11 @@ _STATUS_URL = "https://status.example/health"
             {"watch": {"url": _STATUS_URL, "always": True}},
             CronWatch("url", _STATUS_URL, always=True),
             id="rpc-every-run",
+        ),
+        pytest.param(
+            {"watch": {"url": _STATUS_URL, "always": True}, "watch_runs": "unused"},
+            CronWatch("url", _STATUS_URL, always=True),
+            id="rpc-mode-with-top-level-placeholder",
         ),
         pytest.param(
             {"watch": f"curl -s {_STATUS_URL}"},
@@ -363,6 +383,7 @@ def test_watch_spellings_choose_what_the_job_checks(
             {"watch": "<command>"}, 'watch "<command>" is a stand-in', False, id="stand-in"
         ),
         pytest.param({"watch_url": "file:///report"}, "HTTP(S)", False, id="local-file-url"),
+        pytest.param({"watch_url": "mailto:user@example.com"}, "HTTP(S)", False, id="mailto"),
         pytest.param(
             {"watch_url": {"command": "echo ready"}}, "conflicts", False, id="url-and-command"
         ),
@@ -771,6 +792,22 @@ def test_list_reports_pagination_fields_without_effect(tool: CronTool, field: st
     assert result["ok"] is True
     assert result["data"]["jobs"] == 2
     assert field in result["data"]["note"]
+
+
+def test_list_discloses_inactive_status_filters_without_widening_the_scope(tool: CronTool) -> None:
+    active = tool.add_job(name="First")
+    paused = tool.add_job(name="Second")
+    tool.succeeded({"action": "disable", "id": paused})
+    for selector in ({"status": "paused"}, {"includeDisabled": False}):
+        result, _ = tool.call({"action": "list", **selector})
+        assert result["data"]["jobs"] == 2
+        assert "status" in result["data"]["note"]
+        selected, _ = tool.call({"action": "list", "id": active, **selector})
+        assert selected["data"]["jobs"] == 1 and paused not in selected["data"]["content"]
+        assert "status" in selected["data"]["note"]
+    for fields in ({}, {"includeDisabled": True}):
+        result, _ = tool.call({"action": "list", **fields})
+        assert result["data"]["jobs"] == 2 and "note" not in result["data"]
 
 
 @pytest.mark.parametrize(

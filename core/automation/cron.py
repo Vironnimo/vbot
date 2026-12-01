@@ -190,6 +190,7 @@ __all__ = [
     "CronService",
     "cron_run_overrides",
     "job_permission_rules",
+    "watch_check_changed",
 ]
 
 
@@ -1458,7 +1459,7 @@ class CronService:
             candidate.schedule_type != "task" or candidate.ssh_target != job.ssh_target
         ):
             await settle_before_cancelling(self.tasks.discard(job))
-        if _new_check(job, candidate, rename=rename):
+        if watch_check_changed(job, candidate, rename=rename):
             await self._renew_watch(candidate)
         return job, candidate, changed_fields
 
@@ -1664,7 +1665,7 @@ class CronService:
                 candidate.remaining_runs = 1
         if candidate.schedule_type == "webhook" and job.schedule_type != "webhook":
             self._webhooks.check_available()
-        watch_changed = _new_check(job, candidate, rename=rename)
+        watch_changed = watch_check_changed(job, candidate, rename=rename)
         if watch_changed:
             # Checks of an earlier watch say nothing about this one.
             candidate.last_checked_at = None
@@ -2267,7 +2268,7 @@ def _log_retarget(job_id: str, agent_id: str, new_agent_id: str) -> None:
     )
 
 
-def _new_check(before: CronJob, after: CronJob, *, rename: bool = False) -> bool:
+def watch_check_changed(before: CronJob, after: CronJob, *, rename: bool = False) -> bool:
     """A new check or command context needs a fresh baseline; renames keep identity."""
     if before.watch is None:
         return after.watch is not None
