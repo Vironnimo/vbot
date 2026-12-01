@@ -22,6 +22,7 @@ from core.chat._extension_commands import ExtensionCommandRegistry, validate_ext
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.chat.messages import ReplySurface
 from core.chat.status_report import (
+    ActivityStateLookup,
     ContextWindowResolver,
     ReasoningRenderDescriber,
     WireProfileDescriber,
@@ -368,6 +369,7 @@ class CommandDispatcher:
         secrets: AgentSecrets | None = None,
         secret_requests: SecretRequests | None = None,
         chat_loop: ChatLoop | None = None,
+        activity_state: ActivityStateLookup | None = None,
     ) -> None:
         from core.chat import _command_builtin, _command_secret, _command_status
         from core.chat._takeover import TakeoverFollowUps
@@ -452,6 +454,7 @@ class CommandDispatcher:
             ),
             "status": partial(
                 _command_status._execute_status,
+                activity_state=activity_state,
                 agent_resolver=agent_resolver,
                 chat_runs=chat_runs,
                 context_window_resolver=context_window_resolver,

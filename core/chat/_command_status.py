@@ -21,6 +21,7 @@ from core.chat.commands import (
 from core.chat.messages import ChatMessage
 from core.chat.status_report import (
     STATUS_PLACEHOLDER,
+    ActivityStateLookup,
     ContextWindowResolver,
     ReasoningRenderDescriber,
     StatusActivity,
@@ -256,6 +257,7 @@ async def _execute_status(
     context: CommandExecutionContext,
     argument: str | None,
     *,
+    activity_state: ActivityStateLookup | None,
     agent_resolver: AgentResolver | None,
     chat_runs: ChatRunManager,
     context_window_resolver: ContextWindowResolver | None,
@@ -274,13 +276,9 @@ async def _execute_status(
     status_session: list[ChatMessage] | StatusSessionFacts = []
     # The Project the Session works in; a Project Session works in its own.
     working_project_id = context.project_id
+    address = SessionAddress(context.project_id, context.agent_id, context.session_id)
     try:
         if sessions is not None:
-            address = SessionAddress(
-                project_id=context.project_id,
-                agent_id=context.agent_id,
-                session_id=context.session_id,
-            )
             session = await _command_session_io(sessions, "get_async", "get", address)
             snapshot = await _command_session_io(
                 session,
@@ -308,12 +306,7 @@ async def _execute_status(
     return await _status_outcome(
         agent,
         status_session,
-        resolve_status_activity(
-            chat_runs,
-            context.agent_id,
-            context.session_id,
-            context.project_id,
-        ),
+        resolve_status_activity(chat_runs, address, activity_state),
         working_project_id,
         context_window_resolver=context_window_resolver,
         models=models,

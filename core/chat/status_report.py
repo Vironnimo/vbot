@@ -16,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from core.chat.messages import ChatMessage
 from core.chat.usage import aggregate_session_usage, latest_session_context_usage
@@ -32,11 +32,12 @@ from core.providers.wire_observations import EXCLUSIVE_GROUP_SEPARATOR, Observed
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.activity import ActivityName, SessionActivityState
     from core.models.models import ModelRegistry
     from core.projects import ProjectStore, RuntimeAgent
     from core.providers.providers import ProviderRegistry
     from core.runs import ChatRunManager
-    from core.sessions import SessionStatusSnapshot
+    from core.sessions import SessionAddress, SessionStatusSnapshot
 else:
     ModelRegistry = Any
     ProjectStore = Any
@@ -73,14 +74,14 @@ _STATUS_MODEL_DISPLAY_OVERRIDE: ContextVar[str | None] = ContextVar(
     default=None,
 )
 
-StatusActivityName = Literal["idle", "running"]
+type ActivityStateLookup = Callable[[SessionAddress], SessionActivityState]
 
 
 @dataclass(frozen=True)
 class StatusActivity:
-    """Run activity summary for one Session."""
+    """Published Session activity and its independently observed active Run."""
 
-    activity: StatusActivityName
+    activity: ActivityName | None
     run_id: str | None
     created_at: str | None
     updated_at: str | None
@@ -504,7 +505,8 @@ def build_status_text(
     session_started = _session_started_text_from_facts(facts, now_utc, timezone)
     turn_count = _turn_count_text_from_facts(facts)
     app_uptime = _app_uptime_text(started_at, now_utc)
-    activity_name = activity.activity if activity is not None else STATUS_PLACEHOLDER
+    activity_name = activity.activity if activity is not None else None
+    active_run = (activity.run_id or "none") if activity is not None else STATUS_PLACEHOLDER
     run_created_at = activity.created_at if activity is not None else None
     run_updated_at = activity.updated_at if activity is not None else None
 
@@ -518,7 +520,8 @@ def build_status_text(
         f"Temperature: {temperature}",
         f"Top P: {top_p}",
         *_wire_profile_lines(wire_profile),
-        f"Activity: {activity_name}",
+        f"Activity: {activity_name or STATUS_PLACEHOLDER}",
+        f"Active Run: {active_run}",
         f"Run created at: {run_created_at or STATUS_PLACEHOLDER}",
         f"Run updated at: {run_updated_at or STATUS_PLACEHOLDER}",
         f"Context usage: {context_usage}",
@@ -534,24 +537,19 @@ def build_status_text(
 
 def resolve_status_activity(
     chat_runs: ChatRunManager,
-    agent_id: str,
-    session_id: str,
-    project_id: str | None,
+    address: SessionAddress,
+    activity_state: ActivityStateLookup | None,
 ) -> StatusActivity:
-    """Return running/idle activity for one Session (project-scoped run key)."""
-    run = chat_runs.active_run(agent_id=agent_id, session_id=session_id, project_id=project_id)
-    if run is None:
-        return StatusActivity(
-            activity="idle",
-            run_id=None,
-            created_at=None,
-            updated_at=None,
-        )
+    """Read the published activity and the active Run for the same Session."""
+    activity = activity_state(address).state if activity_state is not None else None
+    run = chat_runs.active_run(
+        agent_id=address.agent_id, session_id=address.session_id, project_id=address.project_id
+    )
     return StatusActivity(
-        activity="running",
-        run_id=run.id,
-        created_at=run.created_at,
-        updated_at=run.updated_at,
+        activity=activity,
+        run_id=run.id if run is not None else None,
+        created_at=run.created_at if run is not None else None,
+        updated_at=run.updated_at if run is not None else None,
     )
 
 

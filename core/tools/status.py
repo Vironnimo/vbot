@@ -11,6 +11,7 @@ from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 from core.chat.status_report import (
+    ActivityStateLookup,
     ContextWindowResolver,
     ReasoningRenderDescriber,
     StatusActivity,
@@ -77,7 +78,8 @@ _LOGGER = get_logger("tools.status")
 
 STATUS_TOOL_NAME = "status"
 STATUS_TOOL_DESCRIPTION = (
-    "Report a chat Session's Agent, model, context and cache usage, runtime, and active Run."
+    "Report a chat Session's activity, active Run, Agent, model, "
+    "context and cache usage, and runtime."
 )
 _STATUS_SESSION_ID_PARAMETER: JsonObject = {
     "type": "string",
@@ -276,6 +278,7 @@ def make_status_handler(
     context_window_resolver: ContextWindowResolver | None = None,
     reasoning_render_describer: ReasoningRenderDescriber | None = None,
     timezone_name_loader: Callable[[], str] | None = None,
+    activity_state: ActivityStateLookup | None = None,
 ):
     """Create a status tool handler bound to runtime services.
 
@@ -426,7 +429,7 @@ def make_status_handler(
             session_id=session_id,
             snapshot=snapshot,
             working_project_id=working_project_id,
-            activity=resolve_status_activity(chat_runs, agent_id, session_id, context.project_id),
+            activity=resolve_status_activity(chat_runs, address, activity_state),
         )
 
     def report(target: _StatusTarget, context_window: int | None) -> JsonObject:
@@ -484,6 +487,7 @@ def register_status_tool(
     context_window_resolver: ContextWindowResolver | None = None,
     reasoning_render_describer: ReasoningRenderDescriber | None = None,
     timezone_name_loader: Callable[[], str] | None = None,
+    activity_state: ActivityStateLookup | None = None,
 ) -> None:
     """Register the status tool with a vBot tool registry."""
     registry.register(
@@ -501,8 +505,9 @@ def register_status_tool(
             context_window_resolver,
             reasoning_render_describer,
             timezone_name_loader,
+            activity_state,
         ),
-        summary="Check a Session's model, context and usage.",
+        summary="Check a Session's activity, model and usage.",
         open_input_schema=True,
         argument_normalizer=_normalize_status_arguments,
         unadvertised_parameters={_TASK_ID_SENT: {"type": "string"}, "id": {"type": "string"}},
