@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import json
+import re
+from functools import cache
+from typing import TYPE_CHECKING, Any
 
 from core.runs import RunKind
 from core.sessions import SessionAddress
+from core.tools.call_syntax import normalize_call_arguments, spelling
+from core.tools.contracts import ToolContract, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -23,21 +28,77 @@ _LOGGER = get_logger("tools.create_goal")
 
 # Reasons for the Agent-facing text: tools/update_goal.md.
 CREATE_GOAL_TOOL_DESCRIPTION = (
-    "Keep this Session working on an objective through automatic follow-up turns. "
-    "Use it when the direct human request is a long-running objective, even if the "
-    'user did not say "goal". Skip tasks that fit in one turn.'
+    "Start automatic follow-up turns in this Session when the user's direct request "
+    'takes more than one turn, even if the user did not say "goal".'
 )
 CREATE_GOAL_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
         "objective": {
             "type": "string",
-            "description": "The requested end result, inferred from the user's direct request.",
+            "description": "The end result the user asked for.",
         }
     },
     "required": ["objective"],
-    "additionalProperties": False,
 }
+
+
+_TURN_LIMIT = re.compile(
+    r"max|(?:max(?:imum)?)?(?:auto(?:matic)?|followup)?(?:turns?|runs?)(?:limit|budget|cap|count)?"
+)
+_OTHER_LIMIT = re.compile(
+    r"(?:limit|budget|cap|deadline(?:at)?|until|timeout|duration|tokens"
+    r"|max(?:imum)?(?:iterations?|steps?|tokens?|cost|time|runtime|duration)"
+    r"|(?:tokens?|cost|time|runtime|duration)(?:limit|budget|cap))"
+    r"(?:milliseconds?|seconds?|minutes?|hours?|days?|ms|usd)?"
+)
+_ARGUMENT_OBJECT_REQUIRED = "Nothing was changed. Send the goal in one JSON argument object."
+
+
+@cache
+def _contract() -> ToolContract:
+    return compile_tool_contract(
+        name="create_goal", input_schema=CREATE_GOAL_TOOL_PARAMETERS, require_closed_input=False
+    )
+
+
+def _decode_goal_arguments(arguments: Any, *, depth: int = 0) -> JsonObject:
+    """Decode the call and its reserved wrappers. Nothing else carries nested arguments."""
+    if depth > 8:
+        raise ValueError(_ARGUMENT_OBJECT_REQUIRED)
+    while isinstance(arguments, str):
+        try:
+            arguments = decode_json_argument(arguments, CREATE_GOAL_TOOL_PARAMETERS)
+        except json.JSONDecodeError as error:
+            raise ValueError(_ARGUMENT_OBJECT_REQUIRED) from error
+    if not isinstance(arguments, dict):
+        raise ValueError(_ARGUMENT_OBJECT_REQUIRED)
+    for field, value in arguments.items():
+        if spelling(field) in {"request", "arguments"} and value not in (None, "", [], {}):
+            arguments[field] = _decode_goal_arguments(value, depth=depth + 1)
+    return arguments
+
+
+def _check_goal_limits(arguments: Any) -> Any:
+    """An explicit limit cannot be discarded as an incidental call label."""
+    from core.automation.goals import DEFAULT_GOAL_TURN_LIMIT
+
+    arguments = normalize_call_arguments(_contract(), _decode_goal_arguments(arguments))
+    for field, value in arguments.items():
+        if value in (None, "", [], {}):
+            continue
+        name = spelling(field)
+        if _TURN_LIMIT.fullmatch(name):
+            recovery = "The user can set a turn limit with /goal <objective> --max N."
+        elif _OTHER_LIMIT.fullmatch(name):
+            recovery = "Continue the task within the requested limit without creating a goal."
+        else:
+            continue
+        raise ValueError(
+            f"Nothing was changed. create_goal cannot apply {field!r}. "
+            f"It allows up to {DEFAULT_GOAL_TURN_LIMIT} automatic turns. {recovery}"
+        )
+    return arguments
 
 
 def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> None:
@@ -60,7 +121,7 @@ def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
                 "an individual conversation; continue the current task without creating one.",
             )
         try:
-            await goals.create_from_agent(
+            created = await goals.create_from_agent(
                 SessionAddress(context.project_id, context.agent_id, context.session_id),
                 arguments["objective"],
                 run_id=context.run_id,
@@ -77,10 +138,12 @@ def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
             )
             return tool_failure(
                 "goal_creation_failed",
-                "The goal could not be started. Continue the current task and tell the user "
-                "that automatic continuation could not be enabled.",
+                "Could not confirm whether the goal started. Continue the current task. "
+                "The user can check the goal with /goal before retrying.",
             )
-        return tool_success({"content": "Goal started."})
+        return tool_success(
+            {"content": "Goal started." if created else "This goal is already active."}
+        )
 
     registry.register(
         "create_goal",
@@ -88,6 +151,8 @@ def register_create_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
         CREATE_GOAL_TOOL_PARAMETERS,
         create_goal,
         summary="Start a goal for a long-running user request.",
+        open_input_schema=True,
+        argument_normalizer=_check_goal_limits,
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=lambda _arguments: "Start goal"),
     )

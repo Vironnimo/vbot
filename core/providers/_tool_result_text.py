@@ -194,12 +194,23 @@ def render_tool_result_envelope(envelope: Mapping[str, Any]) -> str:
             for key, value in error.items()
             if key not in {"code", "message"} and value is not None
         )
-    if envelope["artifacts"]:
+    if envelope["artifacts"] and not _speech_artifact_already_shown(envelope):
         lines.append(_field("artifacts", envelope["artifacts"]))
     header = "\n".join(lines)
     if body is None:
         return header or _EMPTY_SUCCESS_TEXT
     return f"{header}\n\n{body}" if header else body
+
+
+def _speech_artifact_already_shown(envelope: Mapping[str, Any]) -> bool:
+    """Speech's delivery record carries the same audio metadata as its chat player."""
+    data = envelope["data"]
+    artifact = data.get("artifact") if isinstance(data, Mapping) else None
+    if not isinstance(artifact, dict) or artifact.get("kind") != "speech":
+        return False
+    player_record = {key: value for key, value in artifact.items() if key != "path"}
+    artifacts: list[object] = envelope["artifacts"]
+    return artifacts == [player_record]
 
 
 def _field(key: str, value: Any) -> str:

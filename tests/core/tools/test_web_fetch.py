@@ -160,6 +160,8 @@ async def test_output_names_of_other_harnesses_select_the_output(
 
     assert present in result["data"]["content"]
     assert absent not in result["data"]["content"]
+    if "timeout" in arguments:
+        assert "timeout" in result["data"]["note"]
 
 
 @pytest.mark.asyncio
@@ -311,6 +313,8 @@ async def test_several_urls_share_one_page_budget(tmp_path: Path, fetched: list[
     for section in sections:
         assert "\nshown: characters 1-8000 of 33000\n" in section
         assert 'Continue with {"ref": "tmp_' in section
+    small = await fetch(tmp_path, {"urls": urls, "max_chars": 300})
+    assert small["data"]["content"].count("characters 1-300 of 33000") == len(urls)
 
 
 @pytest.mark.asyncio
@@ -374,7 +378,10 @@ async def test_length_limits_in_other_spellings_size_the_part(
     result = await fetch(tmp_path, arguments)
 
     assert result["data"]["shown"] == shown
-    assert "note" not in result["data"]
+    if arguments.get("maxChars") == 50:
+        assert "50" in result["data"]["note"] and "200" in result["data"]["note"]
+    else:
+        assert "note" not in result["data"]
 
 
 @pytest.mark.asyncio
@@ -384,9 +391,8 @@ async def test_a_limit_above_one_part_says_how_to_read_on(
     result = await fetch(tmp_path, {"url": "https://example.com/long", "max_chars": 100000})
 
     assert result["data"]["shown"].startswith("characters 1-")
-    assert result["data"]["note"] == (
-        "Each call shows at most about 4,000 tokens of page text; continue with the call in more."
-    )
+    note = result["data"]["note"]
+    assert "100000" in note and "30000" in note and "tokens" in note and "more" in note
 
 
 @pytest.mark.asyncio
@@ -403,7 +409,10 @@ async def test_copied_continuations_and_ref_labels_read_the_saved_page(
 
     for arguments in (
         {"next": {"ref": next_ref}},
+        {"next": {"reference": next_ref}},
         {"more": more},
+        {"ref": more},
+        {"ref": f'Read on with {{"ref": "{next_ref}", "ref": "{next_ref}"}}'},
         {"ref": f"[ref {next_ref}]"},
         {"reference": next_ref},
     ):
@@ -412,5 +421,27 @@ async def test_copied_continuations_and_ref_labels_read_the_saved_page(
         assert result["data"]["shown"].startswith(f"characters {int(next_ref.split('.')[-1]) + 1}-")
     assert fetched == ["https://example.com/long"]
 
+    # An extra identifier character or malformed view is a different target.
+    for invalid in (first["data"]["ref"] + "x", first["data"]["ref"] + ".p.bad"):
+        rejected = await registry.dispatch(context, {"ref": invalid})
+        assert rejected["error"]["code"] == "invalid_ref"
+
     with pytest.raises(ToolContractError, match="Conflicting values for ref"):
         await registry.dispatch(context, {"ref": first["data"]["ref"], "next": {"ref": next_ref}})
+
+    fresh = "https://example.org/other"
+    invalid = await registry.dispatch(context, {"ref": f"[ref {fresh}]"})
+    assert invalid["error"]["code"] == "invalid_ref"
+    for arguments in (
+        {"ref": f'Read on with {{"ref": "{next_ref}", "ref": "{first["data"]["ref"]}"}}'},
+        {"more": f'More matches. Continue with {{"ref": "{next_ref}", "find": "a", "find": "b"}}.'},
+        {"ref": f'Read on with {{"url": "{fresh}"}}'},
+        {"more": f'Some prose {{"url": "{fresh}"}}'},
+        {"more": f'Some prose {{"ref": "{next_ref}"}}'},
+        {"more": {"url": fresh}},
+        {"next": {"ref": fresh}},
+        {"more": {"ref": next_ref, "url": fresh}},
+    ):
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(context, arguments)
+    assert fetched == ["https://example.com/long"]

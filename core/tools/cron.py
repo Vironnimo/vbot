@@ -25,6 +25,7 @@ from core.automation.cron import (
     CronTargetProjectNotFoundError,
     CronTargetUnavailableError,
     CronWatch,
+    watch_check_changed,
 )
 from core.permissions import PermissionDenied, join_ceilings
 from core.projects import InvalidAgentAddressError, format_agent_address, parse_agent_address
@@ -155,13 +156,13 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Agent that runs the job: agent or agent@project. Omit to use the current Agent."
+                "Agent that runs the job: agent or agent@project. Omit on create to use yourself."
             ),
         },
         "name": {
             "type": "string",
             "minLength": 1,
-            "description": "Short label. Omit to derive it from prompt.",
+            "description": "Short label. Omit on create to derive it from prompt.",
         },
         "prompt": {
             "type": "string",
@@ -201,8 +202,8 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "minLength": 1,
             "description": (
                 "Session each run continues: current for this conversation, or a Session id. "
-                "Omit to start each run in a new Session without this conversation; on update, "
-                "new does that again."
+                "Omit on create for a new Session per run without this conversation. "
+                "On update, new restores that behavior."
             ),
         },
         "deliver": {
@@ -227,8 +228,8 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Model for this job's runs only, as provider/model. Omit on create to inherit the "
-                "Session or Agent setting; on update, inherit removes this override."
+                "Model for this job, as provider/model. Omit on create to inherit the Session or "
+                "Agent setting. On update, inherit clears the override."
             ),
         },
         "thinking_effort": {
@@ -253,17 +254,17 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "minLength": 1,
             "description": (
                 "Command or http(s) URL to check before each run; the run gets its output and "
-                "the diff. A command's non-zero exit counts as a failed run. Omit to run every "
-                "time without a check; on update, none stops watching."
+                "the diff. A command's non-zero exit counts as a failed run. Omit on create for "
+                "no check. On update, none stops watching."
             ),
         },
         WATCH_RUNS_FIELD: {
             "type": "string",
             "enum": [WATCH_RUNS_ON_CHANGE, WATCH_RUNS_ALWAYS],
             "description": (
-                "When a job with watch runs: on_change only when the output changed; always "
-                "at every due time, and each run still learns whether the output changed since "
-                "the last check. Omit to keep the current mode, or on create for on_change."
+                "With watch, on_change runs only when output changes. always runs every time "
+                "and still reports whether output changed. Omit on create for on_change, "
+                "on update to keep the mode."
             ),
         },
         "email_channel": {
@@ -277,15 +278,15 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "description": (
                 "For schedule email: From header addresses or domains such as @example.com. "
                 "If the Channel has trusted authentication servers, they must verify the From "
-                "domain. Without them, the From header can be forged. Omit for any sender. "
-                "On update, [] removes the filter."
+                "domain. Without them, the From header can be forged. Omit on create for any "
+                "sender. On update, [] removes the filter."
             ),
         },
         "email_subject": {
             "type": "string",
             "description": (
-                "For schedule email: text the subject must contain, ignoring case. Omit for any "
-                'subject; on update, "" removes the filter.'
+                "For schedule email: text the subject must contain, ignoring case. Omit on create "
+                'for any subject; on update, "" removes the filter.'
             ),
         },
     },
@@ -334,14 +335,25 @@ def register_cron_tool(
     """
 
     async def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        try:
+            await cron_service.load_projection(allow_degraded=False)
+        except CronStorageError as error:
+            return tool_failure(
+                "cron_service_error",
+                f"No jobs were changed. The saved jobs could not be read: {error}. "
+                "Tell the user to check Automation storage before retrying.",
+            )
         if arguments.get("action") in _REFERENCE_ACTIONS:
+            check_requested = bool(
+                arguments.keys() & {"watch", "target", "working_project", "session"}
+            )
             async with reference_lock:
-                before = _stored_watch(cron_service, arguments)
+                before = _job_before_check(cron_service, arguments) if check_requested else None
                 result = await _handle_cron_tool(
                     cron_service, context, arguments, session_ancestors
                 )
             # A check can take a minute; other Agent and Project changes need not wait for it.
-            if arguments.get("watch", NO_WATCH) != NO_WATCH:
+            if check_requested:
                 return await _with_first_check(cron_service, result, before)
             return result
         return await _handle_cron_tool(cron_service, context, arguments, session_ancestors)
@@ -445,8 +457,15 @@ async def _run_cron_action(
         )
     except CronServiceError as error:
         _LOGGER.warning("Cron service error for action=%s: %s", action, error)
+        if action == "list":
+            return tool_failure(
+                "cron_service_error",
+                f"The jobs could not be listed: {error}. Report this to the user.",
+            )
         return tool_failure(
-            "cron_service_error", f"{error}. Do not repeat the same call unchanged."
+            "cron_service_error",
+            f"The saved job state could not be confirmed: {error}. Check the saved state with "
+            'cron {"action":"list"} before repeating this change.',
         )
 
 
@@ -558,13 +577,21 @@ async def _handle_create(
 
 
 def _handle_list(cron_service: CronService, arguments: JsonObject) -> JsonObject:
-    jobs = (
-        [cron_service.get_job(arguments["id"])]
-        if "id" in arguments
-        else cron_service.list_jobs(event_id=arguments.get("event_id"))
-    )
+    if "id" in arguments:
+        job = cron_service.get_job(arguments["id"])
+        if "event_id" in arguments and job.event_id != arguments["event_id"]:
+            raise CronCallRefusedError(
+                f'{REFUSAL_PREFIX}job "{job.id}" does not belong to event '
+                f'"{arguments["event_id"]}". Use id to inspect the job or event_id to list '
+                "the event's jobs."
+            )
+        jobs = [job]
+    else:
+        jobs = cron_service.list_jobs(event_id=arguments.get("event_id"))
     zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
+    if ENABLED_FIELD in arguments:
+        data["note"] = "The status filter was not applied. Use each listed job's status."
     if jobs:
         data["content"] = "\n\n".join(
             _job_block(cron_service, job, zone, full_prompt="id" in arguments) for job in jobs
@@ -843,8 +870,13 @@ def _session_id(
                 'session "current" is your conversation, so a job of '
                 f"{format_agent_address(agent_id, project_id)} cannot continue it.",
                 arguments,
-                session=OMIT,
+                session=NEW_SESSION,
             )
+        )
+    if context.session_id is None:
+        raise CronCallRefusedError(
+            f"{REFUSAL_PREFIX}this call has no current Session. Pass a Session id to continue "
+            'that Session, or "new" for a new Session per run.'
         )
     return context.session_id
 
@@ -970,29 +1002,32 @@ async def _check_watch(
         raise PermissionDenied(refused)
 
 
-def _stored_watch(cron_service: CronService, arguments: JsonObject) -> CronWatch | None:
-    """The watch of the job an update names, before the update."""
+def _job_before_check(cron_service: CronService, arguments: JsonObject) -> CronJob | None:
+    """The check and its execution context before the requested edit."""
     if arguments.get("action") != "update" or not isinstance(arguments.get("id"), str):
         return None
     try:
-        return cron_service.get_job(arguments["id"]).watch
+        return cron_service.get_job(arguments["id"])
     except CronJobNotFoundError:
         return None
 
 
 async def _with_first_check(
-    cron_service: CronService, result: JsonObject, before: CronWatch | None
+    cron_service: CronService, result: JsonObject, before: CronJob | None
 ) -> JsonObject:
     """Wait for the first check of a watch the call set or changed, and show its outcome."""
     data = result.get("data")
     if not result.get("ok") or not isinstance(data, dict) or "watch" not in data:
         return result
-    finished = await cron_service.await_first_check(data["id"])
     try:
+        saved = cron_service.get_job(data["id"])
+        if before is not None and not watch_check_changed(before, saved):
+            return result
+        finished = await cron_service.await_first_check(data["id"])
         job = cron_service.get_job(data["id"])
     except CronJobNotFoundError:
         return result
-    if job.watch is None or job.watch.same_check(before):
+    if job.watch is None or watch_check_changed(saved, job):
         return result
     notes = [data["note"]] if data.get("note") else []
     if not finished:
@@ -1164,9 +1199,8 @@ def _validation_message(
         )
     if detail.startswith("Session does not exist"):
         return (
-            f"{REFUSAL_PREFIX}{detail}. Continue this conversation or start each run in a new "
-            f"Session: {render_call(arguments, session=CURRENT_SESSION)} or "
-            f"{render_call(arguments, session=OMIT)}"
+            f"{REFUSAL_PREFIX}{detail}. Pass a Session id owned by the job's target, "
+            'or "new" for a new Session per run.'
         )
     if detail.startswith(("delivery", "a job of a Project Agent cannot deliver")):
         # The chat cannot take the job's answers; vBot always can.

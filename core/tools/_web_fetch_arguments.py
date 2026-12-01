@@ -13,6 +13,7 @@ import json
 import re
 from typing import Any
 
+from core.tools._argument_repair import json_argument_decoder
 from core.tools._web_fetch_pages import REF_IN_TEXT
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, ToolContractError
@@ -36,6 +37,10 @@ _OUTPUT_VALUES = {
     **dict.fromkeys(("raw", "html", "rawhtml", "source"), "raw"),
 }
 _NEXT_KEYS = frozenset({"next", "nextpage", "nextcall", "more"})
+_CONTINUATION_PREFIX = re.compile(
+    r"(?:[0-9]+ more characters\. Continue with |More matches\. Continue with |Read on with "
+    r"|Continue each search from its first unshown match:\n)(?=\{)"
+)
 
 
 # Names other fetch Tools and Agents use for the same fields.
@@ -152,39 +157,80 @@ def _clean_ref(value: Any) -> Any:
     text = value.strip()
     while len(text) >= 2 and (text[0], text[-1]) in _WRAPPERS:
         text = text[1:-1].strip()
-    if _WEB_URL.fullmatch(text):
-        return text
-    found = REF_IN_TEXT.search(text)
-    return found[0] if found is not None else text
+    if text.startswith("[ref ") and text.endswith("]"):
+        ref = text[5:-1].strip()
+        if REF_IN_TEXT.fullmatch(ref):
+            return ref
+    return text
 
 
 def _output_value(value: Any) -> Any:
     return _OUTPUT_VALUES.get(spelling(value), value) if isinstance(value, str) else value
 
 
+def _copied_continuation(text: str) -> Any:
+    """Recover the complete call in a result's continuation, including its search."""
+    text = text.strip()
+    prefix = _CONTINUATION_PREFIX.match(text)
+    if prefix is None and not text.startswith("{"):
+        ref = _clean_ref(text)
+        return {"ref": ref} if REF_IN_TEXT.fullmatch(ref) else None
+    try:
+        decoder = json_argument_decoder(allow_equal_duplicates=True)
+        call, end = decoder.raw_decode(text, prefix.end() if prefix else 0)
+    except ToolContractError:
+        raise
+    except ValueError:
+        return None
+    if not isinstance(call, dict) or set(call) not in ({"ref"}, {"ref", "find"}):
+        return None
+    rest = text[end:].strip()
+    if rest in {"", "."}:
+        return call
+    base_ref = str(call.get("ref", "")).partition(".")[0]
+    example = json.dumps({"ref": base_ref, "find": "..."})
+    if rest == f", or search the page with {example}.":
+        return call
+    raise ToolContractError(
+        "Pass one complete continuation call from the result, including find when shown."
+    )
+
+
+def _is_continuation(key: str, value: Any) -> bool:
+    if spelling(key) in _NEXT_KEYS:
+        return True
+    if FIELD_ALIASES.get(key, spelling(key)) != "ref":
+        return False
+    if isinstance(value, str):
+        text = value.lstrip()
+        return text.startswith("{") or _CONTINUATION_PREFIX.match(text) is not None
+    return isinstance(value, dict)
+
+
 def _lift_next(arguments: dict[str, Any]) -> dict[str, Any]:
     """Accept the continuation object of a result as the call's own fields."""
-    keys = [key for key in arguments if spelling(key) in _NEXT_KEYS]
+    keys = [key for key, value in arguments.items() if _is_continuation(key, value)]
     lifted = {key: value for key, value in arguments.items() if key not in keys}
     sources = {key: (key, value) for key, value in lifted.items()}
     for key in keys:
         value = arguments[key]
         if isinstance(value, str):
-            try:
-                decoded = json.loads(value)
-            except ValueError:
-                decoded = None
-            if isinstance(decoded, dict):
-                value = decoded
-            else:
-                found = REF_IN_TEXT.search(value)
-                value = {"ref": found[0]} if found is not None else None
-        if not isinstance(value, dict):
+            value = _copied_continuation(value)
+        if not isinstance(value, dict) or {
+            FIELD_ALIASES.get(name, spelling(name)) for name in value
+        } not in ({"ref"}, {"ref", "find"}):
             raise ToolContractError(
-                f'{key} must be the object a web_fetch result offers, such as {{"ref": '
-                '"tmp_abcdefghjkmn.m.12000"}.'
+                f"Pass one saved-page continuation from the result as {key}, "
+                "including its ref and any find terms."
             )
         for inner_key, inner in value.items():
+            if FIELD_ALIASES.get(inner_key, spelling(inner_key)) == "ref" and (
+                not isinstance(inner, str) or not REF_IN_TEXT.fullmatch(_clean_ref(inner))
+            ):
+                raise ToolContractError(
+                    f"Pass the saved-page ref from the result as {key}, "
+                    "including its view and position."
+                )
             if inner_key in lifted and lifted[inner_key] != inner:
                 raise ToolContractError.conflicting_values(
                     inner_key,

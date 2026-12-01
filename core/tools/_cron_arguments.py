@@ -236,7 +236,6 @@ _CURRENT_SESSION_WORDS = frozenset(
         "current",
         "this",
         "here",
-        "same",
         "main",
         "self",
         "currentsession",
@@ -282,7 +281,7 @@ _NO_WATCH_WORDS = frozenset({"none", "off", "nowatch", "false", "no"})
 _SCRIPT_KEYS = frozenset({"script", "monitorscript", "watchscript", "triggerscript", "noagent"})
 _SCRIPT_TRIGGER_KEYS = frozenset({"trigger"})
 WATCH_STAND_IN = "<command or URL to check>"
-_URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 # Hermes webhook routes filter events and carry their own secret.
 _WEBHOOK_FILTER_KEYS = frozenset(
     {"events", "eventtypes", "eventfilter", "eventfilters", "filter", "filters"}
@@ -312,8 +311,7 @@ _EMAIL_FIELD_KEYS = {
 }
 _EMAIL_SEPARATORS = re.compile(r"[\s,;]+")
 _DESCRIPTION_KEYS = frozenset({"description", "desc", "summary", "details"})
-# Accepted without effect: vBot jobs always persist, and list always shows every job.
-_IGNORED_KEYS = frozenset({"durable", "persist", "persistent", "includedisabled", "reason"})
+_PERSISTENCE_KEYS = frozenset({"durable", "persist", "persistent"})
 _LIST_ONLY_KEYS = frozenset({"all", "showall"})
 SELF_TARGET = "self"
 """The target that names the calling Agent; the handler resolves it."""
@@ -367,8 +365,17 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    action = normalized.get("action")
+    if "action" in normalized and (
+        action is None or isinstance(action, str) and not action.strip()
+    ):
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}action is {json.dumps(action)}. Choose one of: {', '.join(actions)}."
+        )
     if is_placeholder(normalized.get("event_id")):
         normalized.pop("event_id", None)
+    if _is_stand_in(normalized.get(WATCH_RUNS_FIELD), PLACEHOLDER_WORDS):
+        normalized.pop(WATCH_RUNS_FIELD, None)
     # Before the schedule: an OpenClaw trigger object is no event time.
     _read_watch(normalized, problems)
     if "event_id" in normalized:
@@ -385,9 +392,11 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     _read_webhook(normalized, problems)
     _read_email(normalized)
     late_limits = take_late_limits(normalized, _LATE_START)
-    _read_extras(normalized)
+    exclude_disabled = _read_extras(normalized)
     _omit_placeholders(normalized, problems)
     _read_action(normalized, problems)
+    if normalized.get("action") == "list" and exclude_disabled:
+        normalized.setdefault(ENABLED_FIELD, True)
     if problems.texts or problems.choice:
         # A corrected call must not silently drop what the call also asked for.
         known = set(contract.input_schema["properties"])
@@ -570,9 +579,17 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
         word = spelling(key)
         if word not in _RECURRING_KEYS | _ONE_SHOT_KEYS:
             continue
-        flag = _boolean(arguments.pop(key))
+        item = arguments.pop(key)
+        if is_placeholder(item):
+            continue
+        flag = _boolean(item)
         if isinstance(flag, bool):
             one_shot.append(flag if word in _ONE_SHOT_KEYS else not flag)
+        else:
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}{key} must be true or false. Pass schedule and repeat "
+                "to specify when the job runs and how many times."
+            )
     if len(set(one_shot)) > 1:
         problems.add("it asks for the job to repeat and not to repeat; choose one.")
         return
@@ -603,6 +620,13 @@ def _read_session(arguments: dict[str, Any], problems: _Problems) -> None:
         if spelling(key) not in _SESSION_KEYS:
             continue
         item = arguments.pop(key)
+        if isinstance(item, str) and spelling(item) == "same":
+            raise ToolContractError(
+                f'{REFUSAL_PREFIX}session "same" can mean this conversation or a dedicated '
+                'Session reused by the job. Use "current" for this conversation. To keep an '
+                "existing job's Session rule, omit session on update. The user can select a "
+                "dedicated Session in Automations."
+            )
         if isinstance(item, str) and spelling(item) in _CURRENT_SESSION_WORDS:
             value = CURRENT_SESSION
         elif is_placeholder(item):
@@ -641,10 +665,33 @@ def _delivery_choice(item: Any, problems: _Problems) -> tuple[str, str | None] |
     if request is not None:
         # OpenClaw: {"mode": "announce" | "none", "channel": ..., "to": ...}.
         fields = {spelling(name): value for name, value in request.items()}
+        if fields.keys() - {"mode", "to", "target", "chatid", "channel"}:
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}this delivery object contains unsupported fields. "
+                "Choose deliver here, app or none for the intended destination."
+            )
         mode = fields.get("mode")
-        if isinstance(mode, str) and spelling(mode) in _NO_DELIVERY_WORDS:
-            return "none", None
-        chat = next((fields[name] for name in ("to", "target", "chatid") if name in fields), None)
+        chosen = HERE
+        if mode is not None:
+            word = spelling(mode) if isinstance(mode, str) else ""
+            if word in _NO_DELIVERY_WORDS:
+                chosen = "none"
+            elif word in _APP_WORDS:
+                chosen = "app"
+            elif word not in _HERE_WORDS and not is_placeholder(mode):
+                _refuse_delivery(str(mode), problems)
+                return None
+        if chosen != HERE:
+            # The Channel and chat route are inactive when delivery is off or app-only.
+            return chosen, None
+        chat = next(
+            (
+                fields[name]
+                for name in ("to", "target", "chatid")
+                if not is_placeholder(fields.get(name))
+            ),
+            None,
+        )
         if not is_placeholder(chat):
             _refuse_other_chat(f"{fields.get('channel', '')}:{chat}".lstrip(":"), problems)
             return None
@@ -691,7 +738,9 @@ def _read_watch(arguments: dict[str, Any], problems: _Problems) -> None:
     for key in list(arguments):
         word = spelling(key)
         if word in _WATCH_KEYS | _WATCH_URL_KEYS | _WATCH_COMMAND_KEYS:
-            value = _watch_value(key, arguments.pop(key), problems, url=word in _WATCH_URL_KEYS)
+            value = _watch_value(
+                key, arguments.pop(key), arguments, problems, url=word in _WATCH_URL_KEYS
+            )
             if value is not None:
                 _set_field(arguments, "watch", value, problems)
         elif word in _SCRIPT_KEYS or (
@@ -710,20 +759,43 @@ def _read_watch(arguments: dict[str, Any], problems: _Problems) -> None:
             )
 
 
-def _watch_value(key: str, item: Any, problems: _Problems, *, url: bool) -> str | None:
+def _watch_value(
+    key: str, item: Any, arguments: dict[str, Any], problems: _Problems, *, url: bool
+) -> str | None:
     """The ``watch`` string a value asks for; None asks for nothing."""
     request = _json_object(item)
     if request is not None:
         # The RPC and stored shape: {"command": ...} or {"url": ...}.
         fields = {spelling(name): value for name, value in request.items()}
+        if fields.keys() - {"command", "url", "always"}:
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}this watch contains unsupported fields. Pass watch as one "
+                "command or HTTP(S) URL and use watch_runs to choose when the job runs."
+            )
+        if "always" in fields and fields["always"] is not None:
+            always = _boolean(fields["always"])
+            if not isinstance(always, bool):
+                raise ToolContractError(f"{REFUSAL_PREFIX}watch.always must be true or false.")
+            mode = WATCH_RUNS_ALWAYS if always else WATCH_RUNS_ON_CHANGE
+            if WATCH_RUNS_FIELD in arguments and arguments[WATCH_RUNS_FIELD] != mode:
+                raise ToolContractError(
+                    f"{REFUSAL_PREFIX}watch.always and watch_runs disagree. "
+                    "Choose one watch_runs mode."
+                )
+            arguments[WATCH_RUNS_FIELD] = mode
         found = [(name, fields[name]) for name in ("command", "url") if name in fields]
         if len(found) != 1 or not isinstance(found[0][1], str):
             problems.add(
                 "watch takes one string: a command, or an http(s) URL.", watch=WATCH_STAND_IN
             )
             return None
-        url = found[0][0] == "url"
-        item = found[0][1]
+        kind, item = found[0]
+        if (url and kind != "url") or (spelling(key) in _WATCH_COMMAND_KEYS and kind != "command"):
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}{key} conflicts with its nested {kind} field. "
+                "Pass one watch target as a command or HTTP(S) URL."
+            )
+        url = kind == "url"
     if item is False or (isinstance(item, str) and spelling(item) in _NO_WATCH_WORDS):
         return NO_WATCH
     if is_placeholder(item):
@@ -738,8 +810,21 @@ def _watch_value(key: str, item: Any, problems: _Problems, *, url: bool) -> str 
             "http(s) URL to check in its place, or leave watch out."
         )
     text = item.strip()
-    if url and not _URL_SCHEME.match(text) and not any(char.isspace() for char in text):
-        text = "https://" + text
+    if url:
+        scheme = _URL_SCHEME.match(text)
+        if scheme is None or re.fullmatch(r"[0-9]+(?:[/#?].*)?", text[scheme.end() :]):
+            text = "https://" + text
+        if not re.fullmatch(r"https?://\S+", text, re.IGNORECASE):
+            raise ToolContractError(
+                f"{REFUSAL_PREFIX}{key} names a URL. Pass a single HTTP(S) address to watch."
+            )
+    elif (request is not None or spelling(key) in _WATCH_COMMAND_KEYS) and re.fullmatch(
+        r"https?://\S+", text, re.IGNORECASE
+    ):
+        raise ToolContractError(
+            f"{REFUSAL_PREFIX}watch names a command but contains only a URL. Pass the URL as "
+            "watch to fetch it, or supply the command to run."
+        )
     return text
 
 
@@ -772,6 +857,7 @@ def _read_email(arguments: dict[str, Any]) -> None:
     ``email``; senders sent as one text are split at commas and spaces.
     """
     email_job = arguments.get("schedule") == EMAIL_SCHEDULE
+    choices: dict[str, Any] = {}
     for key in list(arguments):
         word = spelling(key)
         for name, words in _EMAIL_FIELD_KEYS.items():
@@ -779,14 +865,21 @@ def _read_email(arguments: dict[str, Any]) -> None:
                 item = arguments.pop(key)
                 if name == "email_from" and isinstance(item, str):
                     item = [part for part in _EMAIL_SEPARATORS.split(item) if part]
-                if name in arguments or (name == "email_channel" and is_placeholder(item)):
-                    continue
-                arguments[name] = item
+                if name == "email_channel" and is_placeholder(item):
+                    break
+                if name in choices and choices[name] != item:
+                    raise ToolContractError(
+                        f"{REFUSAL_PREFIX}it gives two different values for {name}. "
+                        f"Pass the intended value once as {name}."
+                    )
+                choices[name] = item
                 break
+    arguments.update(choices)
 
 
-def _read_extras(arguments: dict[str, Any]) -> None:
-    """Fold descriptive fields into name and drop fields that request nothing."""
+def _read_extras(arguments: dict[str, Any]) -> bool:
+    """Read extra fields and return whether a list was asked to exclude disabled jobs."""
+    exclude_disabled = False
     for key in list(arguments):
         word = spelling(key)
         if word in _DESCRIPTION_KEYS:
@@ -795,10 +888,25 @@ def _read_extras(arguments: dict[str, Any]) -> None:
                 label = item.strip()
                 if 0 < len(label) <= 80 and len(label.splitlines()) == 1:
                     arguments["name"] = label
-        elif word in _IGNORED_KEYS or (
+        elif word in _PERSISTENCE_KEYS:
+            item = arguments.pop(key)
+            if (
+                arguments.get("action") not in ("list", "delete", "enable", "disable")
+                and not is_placeholder(item)
+                and _boolean(item) is not True
+            ):
+                raise ToolContractError(
+                    f"{REFUSAL_PREFIX}jobs persist across restarts. Omit {key} only if a "
+                    "persistent job is intended."
+                )
+        elif word == "includedisabled":
+            if _boolean(arguments.pop(key)) is False:
+                exclude_disabled = True
+        elif word == "reason" or (
             word in _LIST_ONLY_KEYS and arguments.get("action") in {None, "list"}
         ):
             del arguments[key]
+    return exclude_disabled
 
 
 def _repeat_value(value: Any) -> Any:
@@ -843,9 +951,8 @@ def _omit_placeholders(arguments: dict[str, Any], problems: _Problems) -> None:
         arguments["target"] = SELF_TARGET
     elif "target" in arguments and _is_stand_in(target, PLACEHOLDER_WORDS):
         del arguments["target"]
-    for name in (TIMEZONE_FIELD, WATCH_RUNS_FIELD):
-        if name in arguments and _is_stand_in(arguments[name], PLACEHOLDER_WORDS):
-            del arguments[name]
+    if TIMEZONE_FIELD in arguments and _is_stand_in(arguments[TIMEZONE_FIELD], PLACEHOLDER_WORDS):
+        del arguments[TIMEZONE_FIELD]
     repeat = arguments.get("repeat")
     if isinstance(repeat, int) and not isinstance(repeat, bool) and repeat < 0:
         problems.add(
@@ -864,9 +971,6 @@ def _is_stand_in(value: Any, words: frozenset[str]) -> bool:
 def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
     """Infer a missing action and settle calls whose fields do not fit their action."""
     action = arguments.get("action")
-    if isinstance(action, str) and not action.strip():
-        del arguments["action"]
-        action = None
     job_id = arguments.get("id")
     changes = [name for name in _CHANGE_FIELDS if name in arguments]
     if action is None:
@@ -930,7 +1034,6 @@ def _read_action(arguments: dict[str, Any], problems: _Problems) -> None:
         )
     elif action == "list":
         extra = [name for name in changes if name not in {ENABLED_FIELD, "event_id"}]
-        arguments.pop(ENABLED_FIELD, None)
         arguments.pop(TIMEZONE_FIELD, None)
         if extra:
             text = (

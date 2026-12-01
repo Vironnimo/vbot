@@ -18,8 +18,8 @@ from core.model_tasks.artifacts import os_error_reason
 from core.permissions import PermissionBoundary
 from core.tools._image_downloads import ImageDownloadError, download_images, image_address
 from core.tools._path_suggestions import corrected_paths
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
-from core.tools.contracts import ToolContract
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
+from core.tools.contracts import ToolContract, ToolContractError
 from core.tools.tools import ToolContext
 from core.utils.file_status import stat_or_none
 from core.utils.paths import display_path, file_url_path
@@ -58,6 +58,27 @@ _SOURCE_IMAGE_ALIASES = (
     "image_paths",
 )
 _OUTPUT_DIR_ALIASES = ("output_directory", "out_dir", "save_dir", "output_folder")
+_MUSIC_PROMPT_FIELDS = frozenset(
+    {
+        "bpm",
+        "duration",
+        "durationseconds",
+        "genre",
+        "instrumental",
+        "instruments",
+        "language",
+        "length",
+        "lengthseconds",
+        "lyrics",
+        "mood",
+        "production",
+        "structure",
+        "style",
+        "tempo",
+        "vocals",
+        "voice",
+    }
+)
 
 # Names other image generators use for generate_image fields.
 GENERATION_FIELD_ALIASES = SpellingAliases(
@@ -205,13 +226,40 @@ def normalize_generate_video_arguments(contract: ToolContract, arguments: Any) -
 
 def normalize_generate_music_arguments(contract: ToolContract, arguments: Any) -> Any:
     """Return canonical generate_music arguments for calls written in other dialects."""
-    return normalize_call_arguments(
+    normalized = normalize_call_arguments(
         contract,
         arguments,
         field_aliases=MUSIC_FIELD_ALIASES,
-        field_normalizers={"source_images": image_list},
+        field_normalizers={"source_images": _music_images},
         empty_as_omitted=("output_dir",),
     )
+    if not isinstance(normalized, dict):
+        return normalized
+    if normalized.get("source_images") == []:
+        del normalized["source_images"]
+    # These describe the track itself. Discarding even a short lyric or a false
+    # instrumental flag would submit a different, billable generation request.
+    misplaced = []
+    for key, value in list(normalized.items()):
+        if spelling(key) in _MUSIC_PROMPT_FIELDS:
+            if isinstance(value, str) and not value.strip():
+                del normalized[key]
+            else:
+                misplaced.append(key)
+    if misplaced:
+        fields = ", ".join(misplaced)
+        raise ToolContractError(
+            f"Nothing was generated. Include the values of {fields} in prompt, "
+            "then resend without those separate fields."
+        )
+    return normalized
+
+
+def _music_images(value: Any) -> Any:
+    """An empty selection names no references; a supplied list keeps every element."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    return image_list(value)
 
 
 def _local_path_text(text: str, field: str) -> str:
@@ -266,11 +314,17 @@ def _folder_problem(
             f"{label} is a folder with no image files, not an image. "
             "Pass the path of an image file instead.",
         )
-    example = _call(field, [display_path(image, cwd=cwd) for image in images], single)
-    files = "an image file" if single else "image files"
+    if not single:
+        names = ", ".join(display_path(image, cwd=cwd) for image in images)
+        return UnusableImageError(
+            "image_read_error",
+            f"{label} is a folder. Image files in it include: {names}. "
+            f"Replace the folder entry in {field} with the intended file paths.",
+        )
+    example = _call(field, [display_path(images[0], cwd=cwd)], single=True)
     return UnusableImageError(
         "image_read_error",
-        f"{label} is a folder, not an image. Pass {files} from it, for example {example}.",
+        f"{label} is a folder, not an image. Pass an image file from it, for example {example}.",
     )
 
 
@@ -442,7 +496,13 @@ def _missing_message(
             lines.append(f"No image at {raw} (similar: {names}).")
         else:
             lines.append(f"No image at {raw}, and no similar file is beside it.")
-    if all(similar for _, _, similar in missing):
+    if not single and (len(items) > 1 or any(len(similar) > 1 for _, _, similar in missing)):
+        # A wholesale replacement can echo inline image data or pick the wrong match.
+        lines.append(
+            f"Correct the missing paths in {field} and repeat the call with the images "
+            "in their original order."
+        )
+    elif all(similar for _, _, similar in missing):
         corrected = list(items)
         for index, _, similar in missing:
             corrected[index] = display_path(similar[0], cwd=cwd)

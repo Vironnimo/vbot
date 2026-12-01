@@ -97,8 +97,8 @@ async def test_fallback_results_do_not_offer_another_page_of_the_primary_ranking
 
 
 WEEK_NOTE = (
-    "Results are limited to the past week, the shortest available window that covers the "
-    "requested period; check result dates."
+    "The search requested the past week, the shortest available window covering the "
+    "requested period. Check result dates."
 )
 
 
@@ -664,6 +664,9 @@ async def test_a_start_date_uses_the_shortest_covering_window(tmp_path: Path, br
         ({"query": "python", "domains": [{"domain": "example.com"}]}, '"domains[0]" must be'),
         ({"query": "python", "domains": [1]}, '"domains[0]"'),
         ({"query": "python", "domains": 1}, '"domains"'),
+        ({"query": "python", "domains": ["https://docs.python.org:8443"]}, "hostname"),
+        ({"query": "python", "domains": ["docs.python.org/search?edition=us"]}, "query string"),
+        ({"query": "python", "exclude_domains": ["[broken"]}, "hostname"),
         ({"query": "python", "exclude_domains": [True]}, '"exclude_domains[0]"'),
         (
             {"query": "python", "domains": [f"site{index}.example" for index in range(11)]},
@@ -672,6 +675,7 @@ async def test_a_start_date_uses_the_shortest_covering_window(tmp_path: Path, br
         ({"q": "python", "query": "rust"}, "Conflicting values for query"),
         ({"query": "python", "freshness": "week", "recency": "day"}, "Conflicting values"),
         ({"query": "python", "recency": "decade"}, '"recency" must be one of'),
+        ({"query": "python", "recency": "-7d"}, '"recency" must be one of'),
         ({"query": "python", "count": 0}, '"count" must be at least 1; received 0.'),
         ({"query": "python", "count": 21}, '"count" must be at most 20; received 21.'),
         ({"query": "python", "page": 0}, '"page" must be at least 1; received 0.'),

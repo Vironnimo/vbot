@@ -66,7 +66,5 @@ async def test_text_only_model_refuses_source_images_with_the_fix(
         await service.generate("Calm piano", source_paths=[tmp_path / "cover.png"])
 
     assert caught.value.code == "invalid_arguments"
-    assert str(caught.value) == (
-        "Nothing was generated. The configured music model does not accept source_images. "
-        "Repeat the call without source_images."
-    )
+    assert "source_images" in str(caught.value)
+    assert "model that accepts images" in str(caught.value)

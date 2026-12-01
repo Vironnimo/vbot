@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from core.model_tasks import (
+    ImageInputError,
     MusicConfigurationError,
     MusicError,
     MusicExecutionError,
@@ -143,13 +144,11 @@ GENERATE_MUSIC_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "The text prompt for the music. Be specific and concrete: name the genre "
-                "and style, the mood, the tempo (for example 90 BPM), the instruments and "
-                "production, the vocals (voice type and language) or that the track is "
-                "instrumental, and the structure (for example intro, verse, chorus, bridge, "
-                "outro). For a song, write out the full lyrics with each section labeled, for "
-                "example [Verse] and [Chorus]. Detailed prompts produce markedly better music "
-                "than short vague ones."
+                "Describe genre, mood, tempo (e.g. 90 BPM), instruments, production and "
+                "structure. Specify the voice and language or ask for an instrumental. "
+                "For sung lyrics, include the full text with section labels such as [Verse] "
+                "and [Chorus]. Detailed prompts produce markedly better music than short "
+                "vague ones."
             ),
         },
         "source_images": {
@@ -164,8 +163,9 @@ GENERATE_MUSIC_PARAMETERS: JsonObject = {
         "output_dir": {
             "type": "string",
             "description": (
-                "Folder for the generated music, created if missing; relative paths start at "
-                "the working directory. Omit to use the default music-gen folder."
+                "Destination folder, created if missing. Relative paths start at the working "
+                "directory. Omit for music-gen in your Workspace, or in the working directory "
+                "for a Project Agent."
             ),
         },
     },
@@ -219,7 +219,12 @@ def _media_failure(
         message = unfinished_job_message(
             task=task, product=product, job_id=error.job_id, reason=str(error)
         )
-    elif isinstance(error, (VideoOutcomeUnknownError, MusicOutcomeUnknownError)):
+    elif isinstance(error, MusicOutcomeUnknownError):
+        message = (
+            "No track was saved. The provider may already have generated and billed it. "
+            "Tell the user and ask whether to start another generation at new cost."
+        )
+    elif isinstance(error, VideoOutcomeUnknownError):
         message = outcome_unknown_message(task=task, product=product)
     elif isinstance(error, (VideoExecutionError, MusicExecutionError)):
         message = provider_failure_message(error, task=task, setting=setting)
@@ -424,6 +429,8 @@ def make_generate_music_handler(music_service: Any):
                     group_id=context.execution_owner.group_id if context.execution_owner else None,
                 ),
             )
+        except ImageInputError as exc:
+            return tool_failure(exc.code, f"Nothing was generated. {exc}", retryable=False)
         except MusicError as exc:
             return _media_failure(exc, "music-generation", "Music generation", "music track")
         except (OutputDirectoryError, OutputWriteError) as exc:

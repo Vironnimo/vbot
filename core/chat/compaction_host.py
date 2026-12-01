@@ -567,9 +567,10 @@ class ChatCompactionHost:
         ):
             activation_skill_registry = prompt_skill_registry
         else:
-            activation_skill_registry = self._dependencies.resolve_skills(
+            activation_skill_registry = self._requests.resolve_activation_skills(
                 activation_skill_project_id,
                 activation_identity_agent_id,
+                permissions.address,
             )
 
         if skill_ceiling is not None:

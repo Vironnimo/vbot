@@ -400,20 +400,22 @@ async def test_download_failures_say_what_went_wrong(
     ("content_type", "body", "message"),
     [
         (
-            "text/html; charset=utf-8",
-            b"<!DOCTYPE html><html><body><img src='/cat.png'></body></html>",
+            "image/svg+xml",
+            b"<!DOCTYPE html><!-- <svg/> --><html><body><svg></svg></body></html>",
             "https://example.com/cat returned a web page, not an image. Pass the address of "
             "the image file itself, not of a page that shows it; the site may also show an "
             "access check instead of the image.",
         ),
         (
-            "image/svg+xml",
-            b"<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+            "text/html",
+            b"<?xml version='1.0'?><!-- <html/> --><svg xmlns='http://www.w3.org/2000/svg'>"
+            b"<foreignObject><body xmlns='http://www.w3.org/1999/xhtml'>note</body>"
+            b"</foreignObject></svg>",
             "https://example.com/cat is an SVG drawing, which cannot be analyzed. Pass a PNG, "
             "JPEG, GIF or WebP image instead.",
         ),
         (
-            "application/pdf",
+            "image/png",
             b"%PDF-1.7 catalogue",
             "https://example.com/cat returned application/pdf content, not an image. Pass an "
             "image file such as PNG, JPEG, GIF or WebP.",
@@ -519,6 +521,11 @@ async def test_several_images_name_each_failure_and_store_nothing(
             id="missing-local-file",
         ),
         pytest.param(
+            ["data:image/png;base64," + base64.b64encode(PNG).decode(), "photos/cat.jpg"],
+            "image_not_found",
+            id="missing-local-file-with-inline-image",
+        ),
+        pytest.param(
             [f"https://example.com/{index}.png" for index in range(7)],
             "invalid_arguments",
             id="too-many-images",
@@ -532,5 +539,8 @@ async def test_unusable_calls_fail_before_any_download(
     call = _Call(workspace)
     result = await call(images)
     assert result["error"]["code"] == code
+    if images[0].startswith("data:"):
+        assert images[0] not in result["error"]["message"]
+        assert "photos/cat.png" in result["error"]["message"]
     assert web.requested == []
     assert call.service.analyzed is None

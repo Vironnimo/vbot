@@ -545,7 +545,7 @@ async def test_dynamic_blocks_stay_pinned_and_each_change_is_announced_once(
     targets = [SubAgentPromptTarget(agent_id="reviewer", name="Reviewer", description="")]
     tools = ToolRegistry()
     prompt_blocks = ToolPromptBlockRegistry()
-    register_project_tool(tools, projects, lambda: cast(Any, None), lambda _id: [], FileReadState())
+    register_project_tool(tools, projects, lambda: cast(Any, None), lambda *_: [], FileReadState())
     register_subagent_tools(
         tools,
         cast(

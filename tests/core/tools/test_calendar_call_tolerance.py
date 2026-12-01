@@ -79,7 +79,7 @@ def _fields(event: CalendarEvent) -> dict[str, Any]:
             {
                 "action": "create",
                 "summary": "Holiday",
-                "start": {"date": "2030-01-10"},
+                "start": {"date": "2030-01-10", "timeZone": "Europe/Berlin"},
                 "end": {"date": "2030-01-13"},
             },
             {"title": "Holiday", "start": "2030-01-10", "end": "2030-01-13"},
@@ -252,7 +252,15 @@ def test_free_time_dialects_find_free_time(tool: CalendarTool, action: str) -> N
     [
         ({"reminders": {"overrides": [{"method": "popup", "minutes": 30}]}}, [-30], "event"),
         ({"minutes_before": 15}, [-15], "event"),
+        ({"minutes_before": "15", "reminder_minutes": [15]}, [-15], "event"),
         ({"reminder_minutes": [60, 0, 60]}, [-60, 0], "event"),
+        ({"reminder_minutes": '["15", 0.0]'}, [-15, 0], "event"),
+        ({"reminders": {"useDefault": False}}, [], "event"),
+        (
+            {"start": {"date": "2030-01-10", "timeZone": "Europe/Berlin"}, "minutes_before": 15},
+            [-15],
+            "event",
+        ),
         ({"kind": "reminder", "rrule": "FREQ=WEEKLY"}, [0], "reminder"),
         ({"action": "create_reminder"}, [0], "reminder"),
         (
@@ -284,33 +292,72 @@ def test_create_reminders_with_their_delivery_in_one_call(
     assert all(job.delivery and job.delivery.kind == "app" and job.id in text for job in jobs)
 
 
-def test_a_reminder_on_an_occurrence_does_not_suggest_a_series_job(tool: CalendarTool) -> None:
+@pytest.mark.parametrize(
+    "offset", [{"action": "update", "minutes_before": 10}, {"reminder_minutes": [10]}]
+)
+def test_a_reminder_on_an_occurrence_does_not_suggest_a_series_job(
+    tool: CalendarTool, offset: dict[str, Any]
+) -> None:
     series = tool.service.create_event(
         title="Standup", start="2030-01-07T09:00", rrule="FREQ=WEEKLY;BYDAY=MO"
     ).id
 
-    message = tool.refused(
-        {"action": "update", "id": f"{series}_20300114T0900", "minutes_before": 10}
-    )
+    message = tool.refused({"id": f"{series}_20300114T0900", **offset})
 
     assert "event_id" not in message
+    assert "one-time" in message
     assert tool.cron.list_jobs() == []
 
 
+@pytest.mark.parametrize(
+    "start",
+    [
+        {"start": "2030-01-07", "timezone": "America/New_York"},
+        {"start": {"date": "2030-01-07", "timeZone": "America/New_York"}},
+    ],
+)
 def test_date_only_reminder_with_another_timezone_keeps_intent_in_both_choices(
     tool: CalendarTool,
+    start: dict[str, Any],
 ) -> None:
     call = {
         "action": "create",
         "title": "Call",
         "kind": "reminder",
-        "start": "2030-01-07",
-        "timezone": "America/New_York",
+        **start,
         "rrule": "FREQ=WEEKLY;BYDAY=MO",
     }
     message = tool.refused(call)
     assert message.count('"kind":"reminder"') == 2
     assert '"start":"2030-01-07T00:00"' in message
+
+
+@pytest.mark.parametrize("occurrence", [False, True], ids=["series", "occurrence"])
+def test_all_day_updates_keep_the_calendar_date_in_the_application_zone(
+    tool: CalendarTool, occurrence: bool
+) -> None:
+    series = tool.service.create_event(title="Away", start="2030-01-07", rrule="FREQ=WEEKLY")
+    item_id = f"{series.id}_20300114" if occurrence else series.id
+    call = {"action": "update", "id": item_id, "start": {"date": "2030-01-15"}}
+
+    rename = {"action": "update", "id": item_id, "title": "Holiday"}
+    message = tool.refused({**rename, "timezone": "America/New_York"})
+    assert "Europe/Berlin" in message and "America/New_York" in message
+    tool.succeeded({**rename, "timezone": "Europe/Berlin"})
+    if occurrence:
+        assert tool.service.get_occurrence(item_id).title == "Holiday"
+        assert tool.only_event().title == "Away"
+    else:
+        assert tool.only_event().title == "Holiday"
+
+    foreign = tool.refused({**call, "end": {"date": "2030-01-16", "timeZone": "America/New_York"}})
+    assert "Europe/Berlin" in foreign and "America/New_York" in foreign
+    tool.succeeded({**call, "start": {"date": "2030-01-15", "timeZone": "Europe/Berlin"}})
+    if occurrence:
+        assert tool.service.get_occurrence(item_id).start == "2030-01-15"
+        assert tool.only_event().start == "2030-01-07"
+    else:
+        assert tool.only_event().start == "2030-01-15"
 
 
 @pytest.mark.parametrize("action", ["update", "delete"])
@@ -368,6 +415,14 @@ def test_without_cron_a_reminder_is_refused_without_naming_it(tmp_path: Path) ->
         (
             {"action": "update", "id": "{event}", "attendees": '["tom@example.com"]'},
             "Room 4, bring slides\nAttendees: tom@example.com",
+        ),
+        (
+            {"action": "update", "id": "{event}", "attendees": '{"email":"tom@example.com"}'},
+            "Room 4, bring slides\nAttendees: tom@example.com",
+        ),
+        (
+            {"action": "update", "id": "{event}", "attendees": '[{"displayName":"Tom"}]'},
+            "Room 4, bring slides\nAttendees: Tom",
         ),
         (
             {"action": "update", "id": "{event}", "guests": ["tom@example.com", "Ann"]},
@@ -440,11 +495,6 @@ def test_attendees_of_an_update_without_id_name_the_list_call_instead_of_a_call(
             '"description":"Attendees: ann@example.com"}',
         ),
         (
-            {"action": "list", "calendarId": "work"},
-            'calendar was not run: there is one local calendar; "calendarId" "work" cannot select '
-            'another. Send: {"action":"list"}',
-        ),
-        (
             {"action": "update", "id": "evt_1", "rrule": ["FREQ=DAILY", "FREQ=WEEKLY"]},
             "calendar was not run: rrule takes one rule such as FREQ=WEEKLY;BYDAY=MO. Send: "
             '{"action":"update","id":"evt_1","rrule":["FREQ=DAILY","FREQ=WEEKLY"]}',
@@ -499,12 +549,34 @@ def test_conflicting_zone_aliases_do_not_choose_one_for_a_mutation(tool: Calenda
 
 @pytest.mark.parametrize(
     "extra",
-    [{"status": "cancelled"}, {"transparency": "transparent"}, {"reminders": {"useDefault": True}}],
+    [
+        {"status": "cancelled"},
+        {"transparency": "transparent"},
+        {"visibility": "private"},
+        {"reminders": {"useDefault": True}},
+        {"reminders": {"overrides": [{"method": "email", "minutes": 15}]}},
+        {"reminder_minutes": [10, -1]},
+        {"reminder_minutes": [60], "minutes_before": 10},
+        {"action": "create_reminder", "kind": "event"},
+        {"start": {"date": "2030-01-03", "dateTime": "2030-01-01T09:00"}},
+        {"start": {"date": "2030-01-03", "timeZone": "America/New_York"}},
+        {
+            "start": {"date": "2030-01-03", "timeZone": "Europe/Berlin"},
+            "end": {"date": "2030-01-04", "timeZone": "America/New_York"},
+        },
+        {"calendarId": "work"},
+        {"calendarId": ["work"]},
+        {"attendees": [{"email": "a@example.com"}, {"id": "other"}]},
+    ],
 )
 def test_unsupported_effects_are_refused_before_creating_an_event(
     tool: CalendarTool, extra: dict[str, Any]
 ) -> None:
-    tool.refused({"action": "create", "title": "Note", "start": "2030-01-01T09:00", **extra})
+    message = tool.refused(
+        {"action": "create", "title": "Note", "start": "2030-01-01T09:00", **extra}
+    )
+    assert "Send:" not in message
+    assert tool.cron.list_jobs() == []
 
 
 def test_text_payloads_are_preserved_and_equivalent_end_formats_are_accepted(

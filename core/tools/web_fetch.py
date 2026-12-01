@@ -12,7 +12,12 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, unquote, urljoin, urlparse, urlsplit
 
-from core.attachments import AttachmentError, sniff_media_type
+from core.attachments import (
+    AttachmentError,
+    AttachmentTooLargeError,
+    AttachmentTypeNotAllowedError,
+    sniff_media_type,
+)
 from core.fetch_config import DEFAULT_WEB_FETCH_SETTINGS, WEB_FETCH_CREDENTIALS
 from core.permissions import PermissionBoundary, PermissionDenied, PermissionRefusal
 from core.storage.temp_files import TemporaryFileManager
@@ -61,7 +66,6 @@ from core.tools.read_extract import (
     ExtractionError,
     ExtractionLimitExceededError,
     detect_extractable_document,
-    document_label,
     extract_document_text,
     unreadable_document_problem,
 )
@@ -92,7 +96,6 @@ _BROWSER_CODES = frozenset({"no_content", "redirect_loop"})
 _MARKUP = re.compile(r"<(?:!doctype|!--|/?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>)", re.I)
 # Several URLs in one call share roughly two single-page results of Context.
 _MULTI_PAGE_BUDGET = 2 * DEFAULT_MAX_CHARS
-_MULTI_PAGE_MIN_CHARS = 2_000
 # Conversations whose last read page the handler remembers (Site paths below).
 _REMEMBERED_CONVERSATIONS = 1024
 _route_clock = time.monotonic
@@ -130,8 +133,7 @@ WEB_FETCH_TOOL_PARAMETERS: JsonObject = {
             "minItems": 1,
             "maxItems": _MAX_FIND_TERMS,
             "description": (
-                "Find literal, case-insensitive terms on url or ref. Multiple terms share "
-                "matching passages, with shown and total counts for each term."
+                "Search url or ref for literal, case-insensitive terms. Omit to read the page."
             ),
         },
     },
@@ -249,13 +251,29 @@ def _is_binary_payload(media_type: str, sniffed: str, raw: bytes) -> bool:
 def _fetch_image_result(attachment_store: Any, url: str, raw: bytes) -> JsonObject:
     """Store a fetched image and expose it as rich Tool Result content."""
     if attachment_store is None:
-        return tool_success(
-            {"content": f"[Image at {url} could not be loaded (no attachment store available).]"}
+        return tool_failure(
+            "attachment_error",
+            f"The image at {url} could not be returned because image storage is unavailable. "
+            "Use another source or ask the user to attach the image.",
+            retryable=False,
         )
     try:
         record = attachment_store.store(_filename_from_url(url), raw)
-    except AttachmentError as error:
-        return tool_failure("attachment_error", str(error), retryable=False)
+    except AttachmentTooLargeError as error:
+        return tool_failure(
+            "attachment_error", f"{error}. Use a smaller version of the image.", retryable=False
+        )
+    except AttachmentTypeNotAllowedError as error:
+        return tool_failure(
+            "attachment_error", f"{error}. Use an image in an allowed format.", retryable=False
+        )
+    except AttachmentError:
+        return tool_failure(
+            "attachment_error",
+            f"The image at {url} could not be saved. Check available disk space and "
+            "write access to attachment storage before retrying.",
+            retryable=False,
+        )
 
     return tool_success(
         {"content": (f"Fetched image {record.filename} ({record.media_type}) from {url}.")},
@@ -310,9 +328,7 @@ def _fetch_document_result(
             retryable=False,
         )
 
-    body = extracted.strip() or "(no extractable text)"
-    output = f"[Extracted text from {url} ({document_label(kind)})]\n---\n{body}"
-    return tool_success({"content": output, "url": url, "source": "document"})
+    return tool_success({"content": extracted.strip(), "url": url, "source": "document"})
 
 
 def _redirect_stub_message(url: str, target: str) -> str:
@@ -563,17 +579,21 @@ def _parse_request(arguments: JsonObject) -> _Request:
     view: dict[str, Any] = {key: arguments[key] for key in ("scope", "offset") if key in arguments}
     if terms:
         view["find"] = terms[0] if len(terms) == 1 else terms
+    notes = [_PROMPT_NOTE] if "prompt" in arguments else []
+    if "timeout" in arguments:
+        notes.append("timeout had no effect. web_fetch uses its own request time limits.")
     if "max_chars" in arguments:
         view["max_chars"] = min(MAX_CHARS, max(MIN_CHARS, arguments["max_chars"]))
+        if arguments["max_chars"] != view["max_chars"]:
+            notes.append(f"max_chars {arguments['max_chars']} was limited to {view['max_chars']}.")
     if ref is not None:
         view["ref"] = ref.strip()
-    notes = (_PROMPT_NOTE,) if "prompt" in arguments else ()
     return _Request(
         urls=tuple(url.strip() for url in urls),
         ref=ref.strip() if isinstance(ref, str) else None,
         output=cast(WebFetchOutput, arguments.get("output", "markdown")),
         view=view,
-        notes=notes,
+        notes=tuple(notes),
     )
 
 
@@ -953,6 +973,8 @@ def make_web_fetch_handler(
                 )
             return result
         if result["artifacts"] or "url" not in result["data"]:
+            if "find" in view:
+                return _with_notes(result, ["This file has no searchable text. find was not run."])
             return result
         if service_failure:
             result["data"].setdefault("warnings", []).append(
@@ -1048,9 +1070,7 @@ def make_web_fetch_handler(
             remember(context, [result])
         else:
             budget = request.view.get("max_chars", DEFAULT_MAX_CHARS)
-            per_page = max(
-                _MULTI_PAGE_MIN_CHARS, min(budget, _MULTI_PAGE_BUDGET // len(request.urls))
-            )
+            per_page = min(budget, _MULTI_PAGE_BUDGET // len(request.urls))
             view = {**request.view, "max_chars": per_page}
             results = await asyncio.gather(
                 *(
@@ -1063,7 +1083,7 @@ def make_web_fetch_handler(
         if (
             result["ok"]
             and "more" in result["data"]
-            and not isinstance(request.view.get("find"), list)
+            and "find" not in request.view
             and request.view.get("max_chars", DEFAULT_MAX_CHARS) > len(result["data"]["content"])
         ):
             notes.append(_SIZE_NOTE)

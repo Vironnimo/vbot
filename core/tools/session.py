@@ -11,7 +11,7 @@ from core.chat.errors import ChatError
 from core.chat.session_peers import SessionPeerError, SessionPeers
 from core.runs import RunError
 from core.tools.arguments import optional_int, optional_string, required_string
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
+from core.tools.call_syntax import SpellingAliases, is_placeholder, normalize_call_arguments
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
@@ -40,8 +40,8 @@ SESSION_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": ["list", "read", "send", "wait"],
             "description": (
-                "read shows the task and recent conversation. send delivers at the next "
-                "Model step without interrupting Tools; replies use send too. wait returns "
+                "read shows the task and recent conversation. send queues a message for the "
+                "next Model step. Reply with send. wait returns "
                 "on new conversation, completion, or a message to you."
             ),
         },
@@ -52,12 +52,13 @@ SESSION_TOOL_PARAMETERS: JsonObject = {
                 "Required for read, send and wait."
             ),
         },
-        "content": {"type": "string", "description": "Message text. Required for send."},
+        "content": {"type": "string", "description": "Required for send."},
         "cursor": {
             "type": "string",
             "description": (
-                "Returned continuation for list or read, or baseline cursor for wait. "
-                "Omit for the first page, recent conversation, or changes from now."
+                "For list or read, omit for the first page or pass next_cursor for another. "
+                "For wait, pass cursor from this Session's list entry, read, send or wait result. "
+                "Omit for changes from now."
             ),
         },
         "limit": {
@@ -72,7 +73,7 @@ SESSION_TOOL_PARAMETERS: JsonObject = {
             "maximum": 60,
             "default": 60,
             "description": (
-                "For wait, seconds to wait, up to 60; 0 checks immediately. Omit for 60 seconds."
+                "For wait, in seconds. Use 0 to check immediately. Omit for 60 seconds."
             ),
         },
     },
@@ -100,7 +101,7 @@ def _contract() -> ToolContract:
 
 
 def _normalize(arguments: Any) -> Any:
-    return normalize_call_arguments(
+    normalized = normalize_call_arguments(
         _contract(),
         arguments,
         enum_fields=("action",),
@@ -108,6 +109,21 @@ def _normalize(arguments: Any) -> Any:
         placeholder_as_omitted=("id", "cursor", "limit", "timeout"),
         wrapping_fields=("arguments", "parameters"),
     )
+    if isinstance(normalized, dict):
+        action = normalized.get("action")
+        if isinstance(action, str):
+            unused = {
+                "list": ("id", "content", "timeout"),
+                "read": ("content", "timeout"),
+                "send": ("cursor", "limit", "timeout"),
+                "wait": ("content", "limit"),
+            }
+            for field in unused.get(action, ()):
+                normalized.pop(field, None)
+        for field in ("cursor", "limit", "timeout"):
+            if is_placeholder(normalized.get(field)):
+                normalized.pop(field, None)
+    return normalized
 
 
 def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: ChatLoop) -> None:
@@ -121,11 +137,18 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
                     limit=_limit(arguments, 10),
                 )
             else:
-                target = required_string(arguments.get("id"), field_name=f"session {action} id")
-                if action == "send":
-                    content = required_string(
-                        arguments.get("content"), field_name="session send content", strip=False
+                target = optional_string(arguments.get("id"), field_name="id")
+                if not target:
+                    state = "Nothing was sent. " if action == "send" else ""
+                    raise ToolContractError(
+                        f"{state}For {action}, pass the Session id from list or a received message."
                     )
+                if action == "send":
+                    content = arguments.get("content")
+                    if not isinstance(content, str) or not content.strip():
+                        raise ToolContractError(
+                            "Nothing was sent. For send, put the message text in content."
+                        )
                     data = await _send(context, peers, chat, target, content)
                 elif action == "read":
                     data = await peers.read(
@@ -197,10 +220,13 @@ async def _send(
             "Nothing was sent. Your execution limits cannot be transferred to an independent "
             f"Session. {next_step}",
         )
-    source = await peers.own(context)
-    recipient = await peers.resolve(context, target)
-    # Capture before admission: a fast recipient can answer before submit returns.
-    baseline = await peers.read(context, target, limit=1)
+    try:
+        source = await peers.own(context)
+        recipient = await peers.resolve(context, target)
+        # Capture before admission: a fast recipient can answer before submit returns.
+        baseline = await peers.read(context, target, limit=1)
+    except SessionPeerError as error:
+        raise SessionPeerError(error.code, f"Nothing was sent. {error}") from error
     if context.is_cancelled():
         raise SessionPeerError("run_cancelled", "Nothing was sent. Your Run was cancelled.")
     # Providers can reuse call ids in later Assistant steps of the same Run.

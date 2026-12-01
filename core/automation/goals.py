@@ -296,8 +296,8 @@ class GoalService:
         *,
         run_id: str,
         direct_user_input: bool = False,
-    ) -> dict[str, Any]:
-        """Set a goal in a Run with direct user input, without starting another Run."""
+    ) -> dict[str, Any] | None:
+        """Start a goal in a Run with direct user input; return None if already active."""
         await self._finish_restart_pause(address)
         objective = objective.strip()
         if not objective:
@@ -329,16 +329,26 @@ class GoalService:
                 )
             current = _goal(metadata.get(SESSION_GOAL_META_KEY))
             if current is not None and current["status"] != "complete":
+                if current["objective"] == objective:
+                    if current["status"] == "active":
+                        return
+                    recovery = "The user can resume this goal with /goal resume."
+                else:
+                    recovery = (
+                        "The user can inspect it with /goal or replace it after this turn "
+                        "with /goal <new objective>."
+                    )
                 raise GoalOperationError(
                     "goal_exists",
-                    "Nothing was changed. This Session already has an open goal. "
-                    "Continue that goal, or ask the user to clear or resume it with /goal.",
+                    f"Nothing was changed. This Session's goal is {current['status']}. {recovery}",
                 )
             created.update(_new_goal(objective, DEFAULT_GOAL_TURN_LIMIT))
             metadata[SESSION_GOAL_META_KEY] = created
 
         async with self._lock(address):
             await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
+            if not created:
+                return None
             self._cancel_deferred(address)
         _LOGGER.info(
             "Goal set (agent=%s session=%s max_turns=%d actor=tool)",

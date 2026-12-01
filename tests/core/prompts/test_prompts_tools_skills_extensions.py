@@ -391,7 +391,7 @@ def test_project_choices_belong_to_the_tool_not_the_system_prompt(
         tools,
         projects,
         lambda: cast(Any, None),
-        lambda _project_id: [],
+        lambda *_: [],
         FileReadState(),
     )
     manager = _manager(

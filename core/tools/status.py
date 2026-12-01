@@ -10,7 +10,6 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
-from core.chat.errors import ChatSessionError
 from core.chat.status_report import (
     ContextWindowResolver,
     ReasoningRenderDescriber,
@@ -28,20 +27,26 @@ from core.models.models import ModelRegistry
 from core.projects import (
     AgentResolutionError,
     AgentResolver,
+    InvalidAgentAddressError,
+    ModelConfigurationError,
     ProjectStore,
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
     RuntimeAgent,
     format_agent_address,
+    parse_agent_address,
 )
 from core.providers.providers import ProviderRegistry
 from core.runs import ChatRunManager
 from core.sessions import (
+    SESSION_ID_PATTERN,
     SESSION_WORKING_PROJECT_META_KEY,
     ChatSessionManager,
     SessionAddress,
+    SessionNotFoundError,
     SessionStatusSnapshot,
 )
+from core.settings import is_valid_agent_id
 from core.tools._background_tasks_arguments import (
     BACKGROUND_TASKS_TOOL_NAME,
     COMMAND_ID_PREFIX,
@@ -72,8 +77,7 @@ _LOGGER = get_logger("tools.status")
 
 STATUS_TOOL_NAME = "status"
 STATUS_TOOL_DESCRIPTION = (
-    "Report a chat Session's Agent, model, context and cache usage, runtime, and activity. "
-    "Omit both parameters for your current Session."
+    "Report a chat Session's Agent, model, context and cache usage, runtime, and active Run."
 )
 _STATUS_SESSION_ID_PARAMETER: JsonObject = {
     "type": "string",
@@ -81,9 +85,7 @@ _STATUS_SESSION_ID_PARAMETER: JsonObject = {
 }
 _STATUS_AGENT_ID_PARAMETER: JsonObject = {
     "type": "string",
-    "description": (
-        "Agent that owns session_id. Omit for yourself; another Agent's Session needs both."
-    ),
+    "description": "Owner of session_id. Omit for your own Sessions.",
 }
 
 STATUS_TOOL_PARAMETERS: JsonObject = {
@@ -105,20 +107,11 @@ _PROJECT_NOT_FOUND_MESSAGE_TEMPLATE = (
     "project does not exist: {project_id}. Status reports only on Sessions of the "
     "current Project, so tell the user that this Project is missing."
 )
-_AGENT_NOT_FOUND_MESSAGE_TEMPLATE = (
-    "Agent not found: {agent_id}. Omit agent_id and session_id to check your current Session."
-)
 _AGENT_WITHOUT_SESSION_MESSAGE_TEMPLATE = (
-    "status needs session_id to inspect a Session of Agent {agent_id}; nothing was checked. "
-    'Call {{"agent_id": "{agent_id}", "session_id": "<session id>"}}, for example with the '
-    "session_id from a subagent result, or omit agent_id to check your current Session."
+    "To inspect Agent {agent_id}, pass the session_id of the Session you want along with agent_id."
 )
 _SESSION_NOT_FOUND_MESSAGE_TEMPLATE = "No Session {session_id} exists for Agent {agent_id}."
-_CURRENT_SESSION_HINT = " Omit session_id to check your current Session."
-_SESSION_OWNER_HINT = (
-    " If that Session belongs to another Agent, such as a Sub-Agent, also pass that "
-    "Agent's agent_id."
-)
+_SESSION_OWNER_HINT = " If another Agent owns the Session, also pass its agent_id."
 # Sub-Agent and background command ids come from ``subagent`` and shell results;
 # this Tool reports Sessions. The sentence naming ``background_tasks`` is left out
 # when the Agent cannot call it.
@@ -139,6 +132,7 @@ _FIELD_ALIASES = SpellingAliases(
 )
 # Words that mean "my current Session"; generated Session ids never take these forms.
 _CURRENT_SESSION_WORDS = PLACEHOLDER_WORDS | {"current", "this", "active", "mine"}
+_CURRENT_AGENT_WORDS = PLACEHOLDER_WORDS | {"current"}
 _ID_KEYS = frozenset({"id", "workid", "subagentid"})
 _SESSION_ID_PREFIX = "ses_"
 # Set by the normalizer only: a Sub-Agent or background command id the call sent,
@@ -166,23 +160,24 @@ def _normalize_status_arguments(arguments: Any) -> Any:
     )
     if not isinstance(repaired, dict):
         return repaired
-    if repaired.pop("action", "current") != "current":
-        raise ValueError("status reads Session status; action must be current or omitted.")
-    _read_id_field(repaired)
+    action = repaired.pop("action", "current")
+    if action != "current":
+        raise ValueError(
+            f"Unknown status action {json.dumps(action)}. Omit action to read a Session."
+        )
+    # A legal id can also spell a placeholder or look like a task id. Only its
+    # owner can say whether that literal target exists.
     session_id = repaired.get("session_id")
-    if _TASK_ID_SENT not in repaired and _is_task_id(session_id):
-        repaired[_TASK_ID_SENT] = repaired.pop("session_id").strip()
-    agent_id = repaired.get("agent_id")
-    if (
-        _TASK_ID_SENT not in repaired
-        and isinstance(agent_id, str)
-        and _GENERATED_TASK_ID.fullmatch(agent_id.strip())
+    if is_placeholder(session_id, _CURRENT_SESSION_WORDS) and not (
+        isinstance(session_id, str) and SESSION_ID_PATTERN.fullmatch(session_id.strip())
     ):
-        repaired[_TASK_ID_SENT] = repaired.pop("agent_id").strip()
-    if is_placeholder(repaired.get("session_id"), _CURRENT_SESSION_WORDS):
         repaired.pop("session_id", None)
-    if is_placeholder(repaired.get("agent_id")):
+    agent_id = repaired.get("agent_id")
+    if is_placeholder(agent_id, _CURRENT_AGENT_WORDS) and not (
+        isinstance(agent_id, str) and is_valid_agent_id(agent_id.strip())
+    ):
         repaired.pop("agent_id", None)
+    _read_id_field(repaired)
     return repaired
 
 
@@ -197,15 +192,17 @@ def _read_id_field(arguments: dict[str, Any]) -> None:
             arguments[_TASK_ID_SENT] = text
             return
         if spelling(key) == "id" and isinstance(text, str) and text.startswith(_SESSION_ID_PREFIX):
-            session_id = arguments.get("session_id")
-            if not is_placeholder(session_id, _CURRENT_SESSION_WORDS) and session_id != text:
+            previous = arguments.get("id")
+            if previous is not None and previous != text:
                 raise ToolContractError.conflicting_values(
                     "session_id",
-                    ("session_id", session_id),
+                    ("id", previous),
                     (key, value),
                     tool_name=STATUS_TOOL_NAME,
                 )
-            arguments["session_id"] = text
+            # Resolve alongside session_id once the owner of a possible literal
+            # placeholder is known. Never overwrite either selector here.
+            arguments["id"] = text
             continue
         raise ToolContractError(_ID_MESSAGE_TEMPLATE.format(value=json.dumps(value)))
 
@@ -228,6 +225,18 @@ def _task_id_message(context: ToolContext, task_id: str) -> str:
         else ""
     )
     return _TASK_ID_MESSAGE_TEMPLATE.format(task_id=task_id, kind=kind, see_task=see_task)
+
+
+def _agent_is_missing(resolver: AgentResolver, project_id: str | None, agent_id: str) -> bool:
+    try:
+        resolver.resolve_agent(project_id, agent_id, require_model=False)
+    except ResolutionAgentNotFoundError:
+        return True
+    except AgentResolutionError, ModelConfigurationError:
+        # Preserve an unavailable explicit owner. Resolution of its requested
+        # Session reports the failure with any Session Model override applied.
+        return False
+    return False
 
 
 def _configured_zone(timezone_name_loader: Callable[[], str] | None) -> tzinfo | None:
@@ -279,20 +288,83 @@ def make_status_handler(
         task_id = arguments.get(_TASK_ID_SENT)
         if isinstance(task_id, str):
             return tool_failure("invalid_arguments", _task_id_message(context, task_id))
+        project_id = None
         try:
             requested_agent_id = optional_string(arguments.get("agent_id"), field_name="agent_id")
             requested_session_id = optional_string(
                 arguments.get("session_id"), field_name="session_id"
             )
+            if requested_agent_id is not None:
+                requested_agent_id, project_id = parse_agent_address(requested_agent_id)
+                if project_id is not None and project_id != context.project_id:
+                    scope = (
+                        f"Sessions of Project {context.project_id}"
+                        if context.project_id
+                        else "Identity Agent Sessions"
+                    )
+                    return tool_failure(
+                        "invalid_arguments",
+                        f"Agent {arguments['agent_id']} belongs to Project {project_id}. "
+                        f"From here, status can inspect only {scope}.",
+                    )
+        except InvalidAgentAddressError:
+            return tool_failure(
+                "invalid_arguments",
+                f"Invalid agent_id {json.dumps(requested_agent_id)}. "
+                "Pass the owner's Agent id or agent@project address.",
+            )
         except ValueError as error:
             return tool_failure("invalid_arguments", str(error))
+        other_id = arguments.get("id")
+        for candidate in (requested_session_id, other_id):
+            if candidate is not None and not SESSION_ID_PATTERN.fullmatch(candidate):
+                return tool_failure(
+                    "invalid_arguments",
+                    f"Invalid session_id {json.dumps(candidate)}. Pass the Session's exact id.",
+                )
+        if requested_agent_id and requested_agent_id != context.agent_id and project_id is None:
+            looks_like_task = _GENERATED_TASK_ID.fullmatch(requested_agent_id)
+            if (
+                (looks_like_task or is_placeholder(requested_agent_id, _CURRENT_AGENT_WORDS))
+                and requested_agent_id not in sessions.list_agent_ids(context.project_id)
+                and _agent_is_missing(agent_resolver, context.project_id, requested_agent_id)
+            ):
+                if looks_like_task:
+                    return tool_failure(
+                        "invalid_arguments", _task_id_message(context, requested_agent_id)
+                    )
+                requested_agent_id = None
+        agent_id = requested_agent_id or context.agent_id
+        if (
+            requested_session_id
+            and (
+                _is_task_id(requested_session_id)
+                or is_placeholder(requested_session_id, _CURRENT_SESSION_WORDS)
+            )
+            and not sessions.exists(
+                SessionAddress(context.project_id, agent_id, requested_session_id)
+            )
+        ):
+            if _is_task_id(requested_session_id):
+                return tool_failure(
+                    "invalid_arguments", _task_id_message(context, requested_session_id)
+                )
+            requested_session_id = None
+        if other_id is not None:
+            if requested_session_id is not None and requested_session_id != other_id:
+                raise ToolContractError.conflicting_values(
+                    "session_id",
+                    ("session_id", requested_session_id),
+                    ("id", other_id),
+                    tool_name=STATUS_TOOL_NAME,
+                )
+            requested_session_id = other_id
         if requested_agent_id not in (None, context.agent_id) and requested_session_id is None:
             return tool_failure(
                 "invalid_arguments",
                 _AGENT_WITHOUT_SESSION_MESSAGE_TEMPLATE.format(agent_id=requested_agent_id),
             )
 
-        agent_id = requested_agent_id or context.agent_id
         session_id = requested_session_id or context.session_id
 
         # Resolve through the one seam so ``/status`` shows the agent profile the
@@ -302,7 +374,10 @@ def make_status_handler(
         # existing target that cannot run reports why.
         try:
             agent = agent_resolver.resolve_agent(
-                context.project_id, agent_id, session_id=session_id
+                context.project_id,
+                agent_id,
+                session_id=session_id,
+                include_temporary=agent_id == context.agent_id and session_id == context.session_id,
             )
         except ResolutionProjectNotFoundError:
             return tool_failure(
@@ -311,10 +386,16 @@ def make_status_handler(
                 retryable=False,
             )
         except ResolutionAgentNotFoundError:
-            return tool_failure(
-                "agent_not_found", _AGENT_NOT_FOUND_MESSAGE_TEMPLATE.format(agent_id=agent_id)
+            hint = (
+                " Check the session_id and its owner's agent_id."
+                if requested_agent_id is not None
+                else " Tell the user this Session's Agent is unavailable."
             )
-        except AgentResolutionError as error:
+            return tool_failure(
+                "agent_not_found",
+                f"Agent not found: {format_agent_address(agent_id, context.project_id)}.{hint}",
+            )
+        except (AgentResolutionError, ModelConfigurationError) as error:
             return tool_failure(
                 "agent_unavailable",
                 _AGENT_UNAVAILABLE_MESSAGE_TEMPLATE.format(
@@ -329,12 +410,12 @@ def make_status_handler(
         try:
             snapshot = sessions.get(address).status_snapshot()
             working_project_id = sessions.metadata_value(address, SESSION_WORKING_PROJECT_META_KEY)
-        except ChatSessionError:
+        except SessionNotFoundError:
             message = _SESSION_NOT_FOUND_MESSAGE_TEMPLATE.format(
                 session_id=session_id, agent_id=agent_id
             )
             if requested_session_id is not None:
-                message += _CURRENT_SESSION_HINT
+                message += " Check the session_id."
                 if requested_agent_id is None:
                     message += _SESSION_OWNER_HINT
             return tool_failure("session_not_found", message)
@@ -424,7 +505,7 @@ def register_status_tool(
         summary="Check a Session's model, context and usage.",
         open_input_schema=True,
         argument_normalizer=_normalize_status_arguments,
-        unadvertised_parameters={_TASK_ID_SENT: {"type": "string"}},
+        unadvertised_parameters={_TASK_ID_SENT: {"type": "string"}, "id": {"type": "string"}},
         result_schema={"type": "object", "required": ["text", "agent_id", "session_id"]},
         display=ToolDisplay(),
         parallel_safe=True,

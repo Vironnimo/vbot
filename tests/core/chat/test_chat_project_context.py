@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 
 from core.chat import ChatMessage
 from core.chat.messages import ToolCall
+from core.projects import ProjectNotFoundError
 from core.sessions import is_skill_context_note, skill_tool_activation
 from core.skills import SkillRegistry
 from core.tools import JsonObject as ToolJsonObject
@@ -45,12 +47,13 @@ def _read_tool_registry() -> ToolRegistry:
     return tools
 
 
-def _write_skill(root: Path, name: str, *, requirements: str = "") -> None:
+def _write_skill(
+    root: Path, name: str, *, requirements: str = "", body: str = "Use the Project workflow."
+) -> None:
     skill_dir = root / name
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: Project workflow.\n{requirements}"
-        "---\nUse the Project workflow.",
+        f"---\nname: {name}\ndescription: Project workflow.\n{requirements}---\n{body}",
         encoding="utf-8",
     )
 
@@ -113,7 +116,7 @@ def _project_skill_resolver(
     tmp_path: Path,
     *,
     requires_env: bool = False,
-) -> tuple[Any, list[tuple[str | None, str | None]]]:
+) -> tuple[Callable[[str | None, str | None], SkillRegistry], list[tuple[str | None, str | None]]]:
     """Resolve the Project "vbot" to a pool with an always-allowed "deploy" Skill."""
     _write_skill(
         tmp_path / "project-skills",
@@ -272,15 +275,29 @@ async def test_project_tool_grants_project_skill_in_current_run_without_prompt_c
 async def test_persisted_project_load_restores_the_skill_scope_of_its_session_only(
     tmp_path: Path,
 ) -> None:
-    resolve_skills, resolutions = _project_skill_resolver(tmp_path)
+    resolve_project, resolutions = _project_skill_resolver(tmp_path)
+    _write_skill(tmp_path / "private-skills", "deploy", body="Use the personal workflow.")
+    personal_skills = SkillRegistry.load(tmp_path / "private-skills", always_allowed={"deploy"})
+    project_available = False
+
+    def resolve_skills(project_id: str | None, agent_id: str | None) -> SkillRegistry:
+        if project_id is None:
+            return personal_skills
+        if not project_available:
+            raise ProjectNotFoundError(project_id)
+        return resolve_project(project_id, agent_id)
+
     tools = ToolRegistry()
     register_skill_tool(tools, resolve_skills, lambda: None)
     runtime, _adapter = _skill_runtime(
         tmp_path,
         tools,
         [
+            _call("call-missing", "skill", {"name": "deploy"}),
+            {"content": "Missing Project", "tool_calls": None},
             _call("call-skill", "skill", {"name": "deploy"}),
             {"content": "Done", "tool_calls": None},
+            _call("call-personal", "skill", {"name": "deploy"}),
             {"content": "Clean", "tool_calls": None},
         ],
         resolve_skills,
@@ -304,12 +321,20 @@ async def test_persisted_project_load_restores_the_skill_scope_of_its_session_on
     )
     loop = build_chat_loop(runtime)
 
+    await loop.send("coder", "Continue while Project is missing", session_id="loaded")
+    missing = next(message for message in loaded.load() if message.tool_call_id == "call-missing")
+    assert json.loads(str(missing.content))["error"]["code"] == "project_not_found"
+    assert _loaded_skills(runtime, "loaded") == []
+    project_available = True
     await loop.send("coder", "Continue Project work", session_id="loaded")
     loaded_resolutions = list(resolutions)
     resolutions.clear()
     await loop.send("coder", "Continue", session_id="clean")
 
-    assert [name for name, _body in _loaded_skills(runtime, "loaded")] == ["deploy"]
+    [(name, body)] = _loaded_skills(runtime, "loaded")
+    assert name == "deploy" and "Use the Project workflow." in body
+    [(name, body)] = _loaded_skills(runtime, "clean")
+    assert name == "deploy" and "Use the personal workflow." in body
     assert ("vbot", "coder") in loaded_resolutions
     assert ("vbot", "coder") not in resolutions
 

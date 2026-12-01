@@ -102,9 +102,14 @@ async def _read_bounded_response(
                 raise _ResponseTooLargeError(_too_large_message())
             body.extend(chunk)
 
+        # aiter_bytes() already decoded Content-Encoding. The buffered response
+        # needs headers for those bytes so HTTPX does not decode them twice.
+        decoded_headers = httpx.Headers(response.headers)
+        decoded_headers.pop("content-encoding", None)
+        decoded_headers.pop("content-length", None)
         return httpx.Response(
             response.status_code,
-            headers=response.headers,
+            headers=decoded_headers,
             content=bytes(body),
             request=response.request,
             extensions=response.extensions,
@@ -251,7 +256,7 @@ async def _request_json(
     extra_retryable_statuses: Collection[int] | None = None,
     credential_key: str | None = None,
     unreachable_hint: str | None = None,
-) -> tuple[Any | None, HttpRequestFailure | None]:
+) -> tuple[dict[str, Any] | None, HttpRequestFailure | None]:
     """Decode JSON only after bounded transport and HTTP failure handling."""
     response, failure = await _request_bounded(
         method,
@@ -268,12 +273,17 @@ async def _request_json(
     if failure is not None or response is None:
         return None, failure
     try:
-        return response.json(), None
+        decoded = response.json()
     except ValueError:
         return None, HttpRequestFailure(
             f"{provider_label} answered with something other than search results "
             "(invalid JSON). Try again later."
         )
+    if not isinstance(decoded, dict):
+        return None, HttpRequestFailure(
+            f"{provider_label} returned an unreadable search response. Try again later."
+        )
+    return decoded, None
 
 
 def _error_message(value: Any) -> str:

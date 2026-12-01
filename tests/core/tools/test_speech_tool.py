@@ -19,10 +19,11 @@ from core.model_tasks import (
     SpeechOutcomeUnknownError,
     TaskUsageContext,
 )
+from core.model_tasks.artifacts import OutputWriteError
 from core.model_tasks.speech_playback import SpeechPlaybackStore
 from core.model_tasks.speech_types import SpeechAudioChunk
-from core.permissions import PermissionBoundary
-from core.providers.errors import ProviderAuthError
+from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
+from core.providers.errors import ProviderAuthError, ProviderContentRefusedError
 from core.runs.run import RunExecutionOwner
 from core.tools.speech import (
     GENERATE_SPEECH_TOOL_NAME,
@@ -142,6 +143,28 @@ async def test_speech_is_returned_as_an_artifact_for_the_run(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_restricted_speech_only_returns_a_readable_session_copy(tmp_path: Path) -> None:
+    audio = tmp_path / "recording.mp3"
+    audio.write_bytes(b"audio")
+    service = _SpeechService(audio)
+    boundary = PermissionBoundary.build(
+        normalize_permission_rules({"write": "work_area"}),
+        BoundaryContext(workdir=tmp_path, home=tmp_path, data_dir=tmp_path),
+    )
+    result = await _speak(tmp_path, {"text": "Hello"}, service, permissions=boundary)
+    audio_copy = Path(result["data"]["artifact"]["path"])
+    assert audio_copy != audio
+    assert audio_copy.read_bytes() == audio.read_bytes()
+
+    unavailable = await _speak(
+        tmp_path, {"text": "Hello"}, service, permissions=boundary, data_root=audio
+    )
+    assert unavailable["artifacts"] == [_ARTIFACT_PAYLOAD]
+    assert "path" not in unavailable["data"]["artifact"]
+    assert "web chat" in unavailable["data"]["note"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_interrupted_speech_terminates_playback_without_a_completed_artifact(
     tmp_path: Path, cancel: bool
@@ -167,29 +190,38 @@ async def test_interrupted_speech_terminates_playback_without_a_completed_artifa
         result = await _speak(tmp_path, {"text": "hello"}, service, emit_hook=emit)
         assert result["ok"] is False
         assert result["artifacts"] == []
+        assert result["error"]["retryable"] is False
+        assert "played" in result["error"]["message"]
+        assert "synthesis interrupted" in result["error"]["message"]
     playback = playbacks[0]
     frames = [frame async for frame in playback.frames()]
     assert frames[-1][8:] == (b"cancelled" if cancel else b"failed")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["input", "content", "Transcript"])
-async def test_other_names_for_the_text_are_spoken(tmp_path: Path, field: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "options"),
+    [
+        ("input", {"volume": None}),
+        ("content", {"autoPlay": "true", "volume": ""}),
+        ("Transcript", {"muted": False, "disableAutoplay": False}),
+    ],
+)
+async def test_other_names_for_the_text_are_spoken(
+    tmp_path: Path, field: str, options: dict[str, Any]
+) -> None:
     service = _SpeechService(tmp_path / "artifact-1.mp3")
 
-    result = await _speak(tmp_path, {field: "Hello there"}, service)
+    result = await _speak(tmp_path, {field: "Hello there", **options}, service)
 
     assert result["ok"] is True
     assert service.spoken == "Hello there"
 
 
-def _auth_failure() -> SpeechExecutionError:
-    cause = ProviderAuthError('Authentication error: 401 {"error": {"message": "Invalid key"}}')
-    cause.status_code = 401  # type: ignore[attr-defined]
-    try:
-        raise SpeechExecutionError(str(cause)) from cause
-    except SpeechExecutionError as error:
-        return error
+def _provider_failure(cause: Exception) -> SpeechExecutionError:
+    error = SpeechExecutionError(str(cause))
+    error.__cause__ = cause
+    return error
 
 
 @pytest.mark.asyncio
@@ -201,20 +233,52 @@ def _auth_failure() -> SpeechExecutionError:
             None,
             {
                 "code": "invalid_arguments",
-                "message": "generate_speech was not run:\n"
-                '- "voice_id" is not a parameter.\n'
-                "generate_speech parameters: text (required).",
+                "message": ["voice_id", "Settings"],
             },
-            id="unknown-argument",
+            id="configured-voice",
+        ),
+        pytest.param(
+            {"text": "hello", "response_format": "wav", "speed": 2},
+            None,
+            {"code": "invalid_arguments", "message": ["response_format", "speed", "Settings"]},
+            id="incompatible-format-and-speed",
+        ),
+        pytest.param(
+            {"text": "hello", "autoplay": "false"},
+            None,
+            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
+            id="autoplay-disabled",
+        ),
+        pytest.param(
+            {"text": "hello", "silent": True},
+            None,
+            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
+            id="silent-recording",
+        ),
+        pytest.param(
+            {"text": "hello", "disable_autoplay": True},
+            None,
+            {"code": "invalid_arguments", "message": ["automatically", "playback"]},
+            id="disable-autoplay",
+        ),
+        pytest.param(
+            {"text": "hello", "volume": 0},
+            None,
+            {"code": "invalid_arguments", "message": ["volume"]},
+            id="zero-volume",
+        ),
+        pytest.param(
+            {"text": "hello", "playbackVolume": "10%"},
+            None,
+            {"code": "invalid_arguments", "message": ["volume"]},
+            id="requested-volume",
         ),
         pytest.param(
             {"text": "Hello", "input": "Goodbye"},
             None,
             {
                 "code": "invalid_arguments",
-                "message": "generate_speech was not run: Conflicting values for text: "
-                'text is "Hello" and input is '
-                '"Goodbye". Send only the intended one.',
+                "message": ['"Hello"', '"Goodbye"', "Conflicting"],
             },
             id="two-texts",
         ),
@@ -226,32 +290,49 @@ def _auth_failure() -> SpeechExecutionError:
             ),
             {
                 "code": "provider_outcome_unknown",
-                "message": "provider_outcome_unknown (operation_key=speech-op): request may "
-                "have completed",
+                "message": ["speech-op", "billed", "recording"],
                 "retryable": False,
             },
             id="outcome-unknown",
         ),
         pytest.param(
             {"text": "hello"},
-            _auth_failure(),
+            _provider_failure(
+                ProviderAuthError('Authentication error: 401 {"error": {"message": "Invalid key"}}')
+            ),
             {
                 "code": "speech_error",
-                "message": "The text-to-speech provider rejected its credentials (HTTP 401: "
-                "Invalid key). Tell the user to check that provider's API key or sign-in in "
-                "Settings.",
+                "message": ["HTTP 401", "Invalid key", "API key", "Settings"],
                 "retryable": False,
             },
             id="credentials",
         ),
         pytest.param(
             {"text": "hello"},
+            _provider_failure(ProviderContentRefusedError("Policy refusal")),
+            {
+                "code": "speech_error",
+                "message": ["No audio", "Policy refusal", "requested words"],
+                "retryable": False,
+            },
+            id="content-refused",
+        ),
+        pytest.param(
+            {"text": "hello"},
+            OutputWriteError(Path("speech"), "the disk is full"),
+            {
+                "code": "output_write_failed",
+                "message": ["generated", "disk is full", "storage"],
+                "retryable": False,
+            },
+            id="could-not-save-recording",
+        ),
+        pytest.param(
+            {"text": "hello"},
             SpeechConfigurationError("No task model configured for text_to_speech"),
             {
                 "code": "speech_error",
-                "message": "Text to speech is not available (No task model configured for "
-                "text_to_speech). Tell the user to choose a working Text to speech model in "
-                "Settings → Voice → Speech models.",
+                "message": ["not available", "Settings → Voice → Speech models"],
                 "retryable": False,
             },
             id="not-configured",
@@ -265,5 +346,7 @@ async def test_refused_and_failed_calls_say_what_happened(
 
     result = await _speak(tmp_path, arguments, service)
 
-    assert result["error"] == expected
+    assert result["error"]["code"] == expected["code"]
+    assert result["error"].get("retryable") == expected.get("retryable")
+    assert all(part in result["error"]["message"] for part in expected["message"])
     assert service.spoken is None

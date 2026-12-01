@@ -3,6 +3,7 @@ per provider and method, and bounded response bodies."""
 
 from __future__ import annotations
 
+import gzip
 import logging
 from pathlib import Path
 from typing import Any, override
@@ -361,13 +362,31 @@ async def test_responses_over_the_size_limit_are_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"null", b"[]", b"invalid"])
+async def test_unreadable_search_responses_are_failures(tmp_path: Path, body: bytes) -> None:
+    with respx.mock() as router:
+        route = router.get(BRAVE_ENDPOINT).respond(200, content=body)
+        result = await search(tmp_path, {"query": "vbot"})
+
+    assert_failure_envelope(result, "provider_request_failed")
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compressed", [False, True])
 async def test_a_response_exactly_at_the_size_limit_is_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compressed: bool
 ) -> None:
-    body = b'{"web":{"results":[]}}'
+    body = b'{"web":{"results":[]}}' + b" " * 100
     monkeypatch.setattr(web_search_transport, "_MAX_RESPONSE_BYTES", len(body))
     with respx.mock() as router:
-        router.get(BRAVE_ENDPOINT).respond(200, content=body)
+        router.get(BRAVE_ENDPOINT).mock(
+            return_value=httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip"} if compressed else {},
+                stream=httpx.ByteStream(gzip.compress(body) if compressed else body),
+            )
+        )
         result = await search(tmp_path, {"query": "vbot"})
 
     assert assert_success_envelope(result) == {

@@ -232,6 +232,16 @@ def test_a_session_that_names_no_session_is_refused(tool: CronTool, session: Any
     [
         pytest.param({"deliver": "local"}, None, id="hermes-local"),
         pytest.param({"delivery": {"mode": "none"}}, None, id="openclaw-none"),
+        pytest.param(
+            {"delivery": {"mode": "none", "channel": "telegram", "to": "123"}},
+            None,
+            id="disabled-with-inactive-route",
+        ),
+        pytest.param(
+            {"delivery": {"mode": "app", "channel": "telegram", "to": "123"}},
+            "app",
+            id="app-with-inactive-route",
+        ),
         pytest.param({"notifyOnCompletion": False}, None, id="no-notification"),
         pytest.param({"deliver": ""}, "app", id="empty"),
         pytest.param({"deliver": "origin"}, "app", id="hermes-origin"),
@@ -239,7 +249,6 @@ def test_a_session_that_names_no_session_is_refused(tool: CronTool, session: Any
         pytest.param({"notifyOnCompletion": True}, "app", id="notification"),
         pytest.param({"deliver": "vBot"}, "app", id="vbot"),
         pytest.param({"durable": True}, "app", id="durable"),
-        pytest.param({"durable": False}, "app", id="not-durable"),
     ],
 )
 def test_delivery_spellings_reach_this_conversation_or_nowhere(
@@ -282,6 +291,17 @@ def test_delivery_elsewhere_is_refused_with_the_targets_a_job_has(
     assert '"deliver":"here"}' in message and '"deliver":"app"}' in message
 
 
+def test_a_job_with_unsatisfied_persistence_or_delivery_constraints_is_not_created(
+    tool: CronTool,
+) -> None:
+    call = {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h"}
+    assert "persist" in tool.refused({**call, "durable": False})
+    assert "deliver" in tool.refused(
+        {**call, "delivery": {"mode": "webhook", "url": "https://example.org/inbox"}}
+    )
+    assert "archive" in tool.refused({**call, "delivery": {"mode": "archive"}})
+
+
 _STATUS_URL = "https://status.example/health"
 
 
@@ -293,7 +313,27 @@ _STATUS_URL = "https://status.example/health"
             CronWatch("url", _STATUS_URL),
             id="hermes-monitor-url",
         ),
+        pytest.param(
+            {"watch_url": "localhost:8080/health"},
+            CronWatch("url", "https://localhost:8080/health"),
+            id="schemeless-with-port",
+        ),
         pytest.param({"watch": {"url": _STATUS_URL}}, CronWatch("url", _STATUS_URL), id="rpc"),
+        pytest.param(
+            {"watch_url": "HTTPS://status.example/health"},
+            CronWatch("url", "HTTPS://status.example/health"),
+            id="uppercase-url-scheme",
+        ),
+        pytest.param(
+            {"watch": {"url": _STATUS_URL, "always": True}},
+            CronWatch("url", _STATUS_URL, always=True),
+            id="rpc-every-run",
+        ),
+        pytest.param(
+            {"watch": {"url": _STATUS_URL, "always": True}, "watch_runs": "unused"},
+            CronWatch("url", _STATUS_URL, always=True),
+            id="rpc-mode-with-top-level-placeholder",
+        ),
         pytest.param(
             {"watch": f"curl -s {_STATUS_URL}"},
             CronWatch("command", f"curl -s {_STATUS_URL}"),
@@ -341,6 +381,18 @@ def test_watch_spellings_choose_what_the_job_checks(
         ),
         pytest.param(
             {"watch": "<command>"}, 'watch "<command>" is a stand-in', False, id="stand-in"
+        ),
+        pytest.param({"watch_url": "file:///report"}, "HTTP(S)", False, id="local-file-url"),
+        pytest.param({"watch_url": "mailto:user@example.com"}, "HTTP(S)", False, id="mailto"),
+        pytest.param(
+            {"watch_url": {"command": "echo ready"}}, "conflicts", False, id="url-and-command"
+        ),
+        pytest.param({"watch_command": _STATUS_URL}, "command", False, id="command-is-only-a-url"),
+        pytest.param(
+            {"watch": {"url": _STATUS_URL, "always": True}, "watch_runs": "on_change"},
+            "disagree",
+            False,
+            id="conflicting-watch-mode",
         ),
     ],
 )
@@ -504,6 +556,8 @@ def test_scheduled_task_spelling_uses_a_short_description_as_name(
 
 
 def test_missing_action_is_inferred(tool: CronTool) -> None:
+    for empty in (" ", None):
+        tool.refused({"action": empty, "prompt": JOB_PROMPT, "schedule": "every 2h"})
     job, _text = tool.created({"prompt": JOB_PROMPT, "schedule": "every 2h"})
     tool.call({"id": job.id, "schedule": "every 5h"})
 
@@ -646,6 +700,9 @@ def test_self_target_on_update_moves_the_job_to_the_calling_agent(
 
 @pytest.mark.parametrize("repeat", [0, None, "unlimited"])
 def test_repeat_words_and_invalid_counts(tool: CronTool, repeat: Any) -> None:
+    tool.refused(
+        {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h", "once": "sometimes"}
+    )
     tool.add_job(repeat=repeat)
     assert tool.only_job().remaining_runs is None
     tool.succeeded({"action": "delete", "id": tool.only_job().id})
@@ -737,6 +794,22 @@ def test_list_reports_pagination_fields_without_effect(tool: CronTool, field: st
     assert field in result["data"]["note"]
 
 
+def test_list_discloses_inactive_status_filters_without_widening_the_scope(tool: CronTool) -> None:
+    active = tool.add_job(name="First")
+    paused = tool.add_job(name="Second")
+    tool.succeeded({"action": "disable", "id": paused})
+    for selector in ({"status": "paused"}, {"includeDisabled": False}):
+        result, _ = tool.call({"action": "list", **selector})
+        assert result["data"]["jobs"] == 2
+        assert "status" in result["data"]["note"]
+        selected, _ = tool.call({"action": "list", "id": active, **selector})
+        assert selected["data"]["jobs"] == 1 and paused not in selected["data"]["content"]
+        assert "status" in selected["data"]["note"]
+    for fields in ({}, {"includeDisabled": True}):
+        result, _ = tool.call({"action": "list", **fields})
+        assert result["data"]["jobs"] == 2 and "note" not in result["data"]
+
+
 @pytest.mark.parametrize(
     ("fields", "note"),
     [
@@ -816,6 +889,18 @@ def test_email_spellings_create_an_email_job(tool: CronTool, fields: dict[str, A
     if "subject" in fields:
         assert job.email.subject == "Invoice"
     assert "note" not in text
+
+
+def test_email_filter_aliases_must_agree_before_a_job_is_saved(tool: CronTool) -> None:
+    call = {
+        "action": "create",
+        "prompt": JOB_PROMPT,
+        "schedule": "email",
+        "email_channel": "mail-main",
+    }
+    tool.refused({**call, "subject": "Invoice", "email_subject": ""})
+    job, _ = tool.created({**call, "subject": "Invoice", "email_subject": "Invoice"})
+    assert job.email is not None and job.email.subject == "Invoice"
 
 
 def test_a_webhook_route_of_another_harness_keeps_vbots_secret_and_no_event_filter(

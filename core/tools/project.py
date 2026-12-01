@@ -8,6 +8,7 @@ import hashlib
 import json
 import stat
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from difflib import get_close_matches
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -20,6 +21,7 @@ from core.projects import (
     ProjectNotFoundError,
     ProjectStore,
 )
+from core.projects._ssh_repository import ssh_source_resolution
 from core.projects.projects import SshProjectAccessError
 from core.settings import PROJECT_ID_PATTERN
 from core.tools._permission_preflight import authorize_paths
@@ -55,9 +57,9 @@ if TYPE_CHECKING:
 _LOGGER = get_logger("tools.project")
 PROJECT_TOOL_NAME = "project"
 PROJECT_TOOL_DESCRIPTION = (
-    "Load a registered Project's instructions, path, and Skill catalog before working in it, "
-    "unless it is already your Working Project. Wait for the result before dependent Tool "
-    "calls; your working directory stays unchanged."
+    "Load a registered Project's instructions, path, and Skills before working there. "
+    "Your Working Project starts loaded. Wait for the result before dependent calls. "
+    "Your working directory stays unchanged."
 )
 PROJECT_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -103,7 +105,7 @@ class ProjectContextRenderer(Protocol):
 
 
 ProjectContextRendererResolver = Callable[[], ProjectContextRenderer]
-ProjectSkillsResolver = Callable[[str], list[Any]]
+ProjectSkillsResolver = Callable[[str, str, Sequence[str] | None, frozenset[str] | None], list[Any]]
 
 
 def _work_location_mismatch() -> JsonObject:
@@ -124,6 +126,7 @@ def make_project_handler(
 ) -> Any:
     """Create the loader; only a successful persisted result activates its context."""
 
+    @ssh_source_resolution()
     def load(context: ToolContext, project: Project) -> JsonObject:
         from core.prompts import ProjectPromptContext
 
@@ -134,6 +137,7 @@ def make_project_handler(
             return _work_location_mismatch()
         if project.ssh_directory:
             context.permissions.require_ssh_access()
+            project = replace(project, source_snapshot=project.repository_root(refresh=True))
         else:
             refusal = context.permission_access.check_path(project.cwd, "read")
             if refusal is not None:
@@ -182,13 +186,12 @@ def make_project_handler(
             on_read=read_paths.append,
             on_issue=issues.append,
         )
-        # AGENTS.md is seeded even in a bare repository. Its absence is normal.
-        issues = [
-            issue
-            for issue in issues
-            if not (issue.reason == "missing" and issue.name == "AGENTS.md")
-        ]
-        skills = list_project_skills(project.project_id)
+        skills = list_project_skills(
+            project.project_id,
+            context.skill_subject_id,
+            context.allowed_skills,
+            context.skill_ceiling,
+        )
         rendered_skills = renderer.render_project_skills(
             project.display_name, skills, tool_available=context.can_call
         )
@@ -245,8 +248,7 @@ def make_project_handler(
         except ValueError:
             return tool_failure(
                 "invalid_arguments",
-                f"{_NO_LOAD} project_id is empty. Copy an id from the available Projects in "
-                "project_id's description and pass it as project_id.",
+                _project_choices_message(projects, ""),
                 retryable=False,
             )
         subject = f"Project '{project_id}'"
@@ -270,7 +272,7 @@ def make_project_handler(
         except InvalidProjectIdError, ProjectNotFoundError:
             return tool_failure(
                 "project_not_found",
-                _project_not_found_message(projects, project_id),
+                _project_choices_message(projects, project_id),
                 retryable=False,
             )
         except MemoryError:
@@ -342,8 +344,8 @@ def _file_issue_text(issue: PromptFileIssue) -> str:
     problem, remedy = {
         "missing": (
             "does not exist",
-            "Restore it or remove it from the Project's instruction files, "
-            "then reload the Project.",
+            "If these instructions are needed, restore the file and reload the Project. "
+            "If the entry is no longer wanted, remove it from the Project's instruction files.",
         ),
         "access_denied": (
             "could not be read because access was denied",
@@ -511,6 +513,10 @@ def _render_project_context(
         preamble += " Project Skills now resolve from this Project."
         if context.skill_project_id is not None:
             preamble += " This replaces the previous Project Skill context."
+        if context.working_project_id and context.working_project_id != project.project_id:
+            preamble += (
+                f" To use your Working Project's Skills again, load {context.working_project_id!r}."
+            )
     return "\n\n".join(
         section
         for section in (preamble, rendered_files, rendered_memory, rendered_skills)
@@ -522,8 +528,13 @@ def _normalize_project_arguments(arguments: Any) -> Any:
     return normalize_call_arguments(_PROJECT_CONTRACT, arguments, field_aliases=_FIELD_ALIASES)
 
 
-def _project_not_found_message(projects: ProjectStore, project_id: str) -> str:
-    start = f"{_NO_LOAD} Project id {json.dumps(project_id, ensure_ascii=False)} was not found."
+def _project_choices_message(projects: ProjectStore, project_id: str) -> str:
+    reason = (
+        f"Project id {json.dumps(project_id, ensure_ascii=False)} was not found."
+        if project_id
+        else "project_id is empty."
+    )
+    start = f"{_NO_LOAD} {reason}"
     try:
         registered = projects.list()
     except Exception:

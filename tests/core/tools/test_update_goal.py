@@ -170,16 +170,87 @@ async def test_update_goal_refuses_with_what_to_do(
 
 
 @pytest.mark.parametrize(
-    ("kind", "subagent", "goal", "objective", "code"),
+    ("kind", "subagent", "goal", "arguments", "code"),
     [
-        (RunKind.USER, False, None, "Finish the report", None),
-        (RunKind.USER, False, _goal("complete"), "Next report", None),
-        (RunKind.USER, False, _goal(), "Replace it", "goal_exists"),
-        (RunKind.USER, False, None, " ", "invalid_arguments"),
-        (RunKind.CRON, False, None, "Keep running", "goal_creation_not_allowed"),
-        (RunKind.SYSTEM, False, None, "Keep running", "goal_creation_not_allowed"),
-        (RunKind.SESSION_MESSAGE, False, None, "Keep running", "goal_creation_not_allowed"),
-        (RunKind.USER, True, None, "Keep running", "goal_creation_not_allowed"),
+        (RunKind.USER, False, None, {"objective": "Finish the report"}, None),
+        (RunKind.USER, False, _goal("complete"), {"objective": "Next report"}, None),
+        (RunKind.USER, False, _goal(), {"objective": "Ship the release"}, None),
+        (RunKind.USER, False, _goal("paused"), {"objective": "Ship the release"}, "goal_exists"),
+        (RunKind.USER, False, _goal(), {"objective": "Replace it"}, "goal_exists"),
+        (RunKind.USER, False, None, {"objective": " "}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_turns": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_runs": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "turn_budget": 1}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "limit": 1}, "invalid_arguments"),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "max_runtime_seconds": 5},
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            json.dumps(json.dumps({"objective": "Audit", "token_budget": 9})),
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "arguments": json.dumps({"max_turns": 1})},
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "arguments": json.dumps(json.dumps({"max_turns": 1}))},
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "request": json.dumps(json.dumps({"max_iterations": 1}))},
+            "invalid_arguments",
+        ),
+        (RunKind.USER, False, None, {"objective": "Audit", "max_steps": 2}, "invalid_arguments"),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "deadline_at": "Monday"},
+            "invalid_arguments",
+        ),
+        (RunKind.USER, False, None, {"objective": "Audit", "request": [2]}, "invalid_arguments"),
+        (RunKind.USER, False, None, {"objective": "Audit", "tokenBudget": 90}, "invalid_arguments"),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "deadline": "Monday"},
+            "invalid_arguments",
+        ),
+        (
+            RunKind.USER,
+            False,
+            None,
+            {"objective": "Audit", "request": json.dumps(json.dumps({"budget_label": "release"}))},
+            None,
+        ),
+        (RunKind.CRON, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
+        (RunKind.SYSTEM, False, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
+        (
+            RunKind.SESSION_MESSAGE,
+            False,
+            None,
+            {"objective": "Keep running"},
+            "goal_creation_not_allowed",
+        ),
+        (RunKind.USER, True, None, {"objective": "Keep running"}, "goal_creation_not_allowed"),
     ],
 )
 async def test_create_goal_starts_only_an_authorized_new_objective(
@@ -187,22 +258,27 @@ async def test_create_goal_starts_only_an_authorized_new_objective(
     kind: RunKind,
     subagent: bool,
     goal: dict[str, Any] | None,
-    objective: str,
+    arguments: Any,
     code: str | None,
 ) -> None:
     tool = _Tool(tmp_path, goal=goal)
-    result = await tool.call_result(
-        {"objective": objective}, name="create_goal", kind=kind, subagent=subagent
-    )
+    result = await tool.call_result(arguments, name="create_goal", kind=kind, subagent=subagent)
     stored = tool.sessions.metadata_value(_ADDRESS, SESSION_GOAL_META_KEY)
+    events = [m.goal_event.event for m in tool.sessions.get(_ADDRESS).load() if m.goal_event]
     if code is not None:
         assert not result["ok"] and result["error"]["code"] == code
-        assert stored == goal
+        assert stored == goal and not events
+        if code == "goal_exists" and goal is not None:
+            assert goal["status"] in result["error"]["message"]
+            if arguments["objective"] == goal["objective"]:
+                assert "/goal resume" in result["error"]["message"]
+    elif goal and goal["status"] == "active":
+        assert result["ok"] and stored == goal and not events
     else:
         assert result["ok"]
-        assert stored["objective"] == objective
+        assert stored["objective"] == arguments["objective"]
         assert stored["status"] == "active" and stored["turns"] == 0
         assert stored["max_turns"] == 30
-        assert [m.goal_event.event for m in tool.sessions.get(_ADDRESS).load() if m.goal_event] == [
-            "set"
-        ]
+        assert events == ["set"]
+        if "request" in arguments:
+            assert "budget_label" in result["data"]["note"]

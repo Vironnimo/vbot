@@ -24,6 +24,7 @@ from core.compaction.errors import CompactionPromptChangedError
 from core.extensions import ExtensionAPI, ExtensionRecord, ExtensionRegistry
 from core.extensions.extensions import ExtensionDeclarations
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
+from core.projects import ProjectNotFoundError
 from core.prompts import BlockCatalog, RenderedBlock
 from core.prompts.pinned_context import (
     PINNED_AGENT_BODY_SLOT,
@@ -590,7 +591,10 @@ async def test_workspace_includes_follow_the_epoch_across_runs_forks_and_compact
 
 
 @pytest.mark.asyncio
-async def test_compaction_refreshes_pinned_soul_and_memory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_project", [False, True])
+async def test_compaction_refreshes_pinned_soul_and_memory(
+    tmp_path: Path, missing_project: bool
+) -> None:
     # SOUL and pinned-memory snapshots re-render from the workspace so on-disk edits
     # reach the active Run and the persisted pins.
     agent = StubAgent(
@@ -598,6 +602,29 @@ async def test_compaction_refreshes_pinned_soul_and_memory(tmp_path: Path) -> No
     )
     runtime = compaction_runtime(tmp_path, agent=agent)
     session = runtime.chat_sessions.create("coder", session_id="session-one")
+    if missing_project:
+        session.append(
+            ChatMessage.assistant(
+                model="test",
+                content=None,
+                tool_calls=[ToolCall(id="load", name="project", arguments={"project_id": "gone"})],
+            )
+        )
+        session.append(
+            ChatMessage.tool(
+                tool_call_id="load",
+                name="project",
+                content=json.dumps(tool_success({"status": "loaded", "project_id": "gone"})),
+            )
+        )
+        resolve_skills = runtime.skills_for
+
+        def resolve(project_id: str | None, agent_id: str | None) -> Any:
+            if project_id == "gone":
+                raise ProjectNotFoundError(project_id)
+            return resolve_skills(project_id, agent_id)
+
+        runtime.skills_for = resolve
     service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
     loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
     pinned_soul_context(loop._dependencies, "coder", "session-one", agent, None)
@@ -610,6 +637,9 @@ async def test_compaction_refreshes_pinned_soul_and_memory(tmp_path: Path) -> No
 
     await compact_context(loop, context)
 
+    if missing_project:
+        assert context.skill_project_id == "gone"
+        assert context.skill_registry.list_all() == []
     assert context.soul_context == "NEW_SOUL_SENTINEL"
     assert context.memory_files_context == "NEW_MEMORY_SENTINEL"
     await loop._requests.build_request_state(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -68,6 +69,15 @@ async def _call(
     ("target", "page"),
     [
         ({"url": "http://localhost:5173/docs"}, "/docs"),
+        ({"arguments": {"localUrl": "localhost:5173/docs"}}, "/docs"),
+        (
+            {"port": 5173, "path": "/docs?source=https://example.org"},
+            "/docs?source=https://example.org",
+        ),
+        (
+            {"url": "localhost:5173/docs?source=https://example.org"},
+            "/docs?source=https://example.org",
+        ),
         ({"url": "http://localhost:5173/search?q=1#top"}, "/search?q=1#top"),
         ({"path": "http://localhost:5173/#/dashboard"}, "/#/dashboard"),
         ({"url": "http://localhost:5173", "path": "docs"}, "/docs"),
@@ -88,9 +98,11 @@ async def test_open_shows_a_card_and_points_the_agent_at_it(
     tools, portals, _listeners = _setup()
 
     opened, context = await _call(tools, tmp_path, {"action": "open", **target, "title": "Docs"})
-    again, _context = await _call(tools, tmp_path, {"action": "open", "port": 5173, "path": page})
+    again, _context = await _call(
+        tools, tmp_path, {"action": "open", "port": 5173, "path": page, "title": "Another title"}
+    )
     waiting, _context = await _call(tools, tmp_path, {"action": "open", "port": 3000})
-    listed, _context = await _call(tools, tmp_path, {"action": "list"})
+    listed, _context = await _call(tools, tmp_path, {"action": "list", "path": "unused field"})
 
     [first, second] = portals.list(SessionAddress(None, context.agent_id, context.session_id))
     assert (first.target_port, first.path) == (5173, page)
@@ -98,16 +110,14 @@ async def test_open_shows_a_card_and_points_the_agent_at_it(
     assert opened["data"]["content"] == (
         f"Opened portal {first.id} for localhost:5173. The user opens it from the card in the chat."
     )
-    assert again["data"]["content"] == f"Portal {first.id} already shows localhost:5173."
+    assert first.id in again["data"]["content"] and first.title in again["data"]["content"]
     assert waiting["data"]["content"].endswith(
         'Nothing answers on port 3000 yet; the card shows "waiting" until the app does.'
     )
     assert second.title == "localhost:3000" and second.listening is False
-    assert listed["data"]["content"] == (
-        "Portals of this Session:\n"
-        f'- {first.id} "Docs": localhost:5173 (app answers)\n'
-        f'- {second.id} "localhost:3000": localhost:3000 (nothing answers yet)'
-    )
+    first_row, second_row = listed["data"]["content"].splitlines()[1:]
+    assert all(value in first_row for value in (first.id, first.title, page, "5173"))
+    assert all(value in second_row for value in (second.id, second.title, "3000"))
     await portals.aclose()
 
 
@@ -116,6 +126,7 @@ async def test_open_shows_a_card_and_points_the_agent_at_it(
     ("arguments", "context", "code", "message"),
     [
         ({"action": "open", "port": _VBOT_PORT}, {}, "own_port", "Port 22335 is vBot itself"),
+        ({"action": "open", "port": 5173}, {}, "listener_failed", None),
         ({"action": "open"}, {}, "invalid_arguments", "portal open needs port"),
         ({"action": "close", "id": "p00000000"}, {}, "portal_not_found", "No portal p00000000"),
         (
@@ -126,6 +137,18 @@ async def test_open_shows_a_card_and_points_the_agent_at_it(
         ),
         (
             {"action": "open", "url": "http://localhost:5173/docs", "port": 3000},
+            {},
+            "invalid_arguments",
+            None,
+        ),
+        (
+            {"action": "open", "arguments": {"targetURL": "localhost:5173"}, "port": 3000},
+            {},
+            "invalid_arguments",
+            None,
+        ),
+        (
+            {"action": "open", "port": 3000, "target": {"port": 5173}},
             {},
             "invalid_arguments",
             None,
@@ -176,10 +199,23 @@ async def test_open_shows_a_card_and_points_the_agent_at_it(
             "invalid_arguments",
             None,
         ),
+        (
+            {"action": "open", "url": "http://user:password@elsewhere:3000"},
+            {},
+            "invalid_arguments",
+            None,
+        ),
+        (
+            {"action": "open", "url": "http://user:password@localhost:bad"},
+            {},
+            "invalid_arguments",
+            None,
+        ),
     ],
 )
 async def test_refused_calls_change_nothing_and_say_why(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     arguments: dict[str, Any],
     context: dict[str, Any],
     code: str,
@@ -187,10 +223,13 @@ async def test_refused_calls_change_nothing_and_say_why(
 ) -> None:
     probed: list[int] = []
     tools, _portals, listeners = _setup(probed)
+    if code == "listener_failed":
+        monkeypatch.setattr(listeners, "open", AsyncMock(side_effect=OSError("bind")))
 
     result, _context = await _call(tools, tmp_path, arguments, **context)
 
     assert result["error"]["code"] == code
+    assert "password" not in result["error"]["message"]
     if message is not None:
         assert message in result["error"]["message"]
         assert result["error"]["message"].startswith("Nothing was")
@@ -296,9 +335,7 @@ async def test_a_session_holds_a_bounded_number_of_portals_until_one_closes(
     reopened, _context = await _call(tools, tmp_path, {"action": "open", "port": 4000})
 
     assert refused["error"]["code"] == "limit"
-    assert closed["data"]["content"] == (
-        f"Closed portal {first_id}. The app on localhost:3000 keeps running."
-    )
+    assert closed["ok"] and first_id in closed["data"]["content"]
     assert listeners.closed == [first_id]
     assert reopened["data"]["content"].startswith("Opened portal ")
     await portals.aclose()

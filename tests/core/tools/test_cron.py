@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 import core.tools.cron as cron_tool_module
-from core.automation.cron import CronDelivery, CronJobStatus, WatchCheckError
+from core.automation.cron import CronDelivery, CronJobStatus, CronWatch, WatchCheckError
 from core.channels import InboundMail
 from core.chat import ReplySurface
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
@@ -212,6 +212,17 @@ def test_one_time_schedule_refuses_another_repeat(
     assert "null" not in error["message"]
     corrected = json.loads(error["message"].split(" Send: ", 1)[1])
     tool.succeeded(corrected)
+
+
+def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path) -> None:
+    tool = cron_tool(tmp_path)
+    catalog = tmp_path / "cron" / "jobs.json"
+    catalog.parent.mkdir(exist_ok=True)
+    catalog.write_text("{", encoding="utf-8")
+    for arguments in ({"action": "list"}, {"action": "update", "id": "job", "name": "new"}):
+        result, _ = tool.call(arguments)
+        assert _error(result)["code"] == "cron_service_error"
+    assert catalog.read_text(encoding="utf-8") == "{"
 
 
 def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:
@@ -904,7 +915,9 @@ def test_a_chat_that_cannot_take_the_answers_is_refused_with_vbot_instead(
 async def test_a_watch_is_checked_at_once_and_none_stops_it(tmp_path: Path) -> None:
     tool = cron_tool(tmp_path)
     missing = WatchCheckError("The check command exited with code 1: status.txt not found")
-    tool.checks.answers.extend(["Status: up", missing])
+    tool.checks.answers.extend(
+        ["Status: up", missing, "command baseline", missing, "initial", "moved"]
+    )
     tool.service.start()
     try:
         envelope, created = await tool.call_async(
@@ -923,6 +936,19 @@ async def test_a_watch_is_checked_at_once_and_none_stops_it(tmp_path: Path) -> N
         _envelope, renamed = await tool.call_async(
             {"action": "update", "id": job_id, "name": "Status", "watch": "Get-Content status.txt"}
         )
+        # The RPC can store an explicit command that looks like an HTTP URL.
+        url = "https://status.example/next"
+        await tool.service.update_job(job_id, watch=CronWatch("command", url))
+        await tool.service.await_first_check(job_id)
+        _envelope, switched = await tool.call_async(
+            {"action": "update", "id": job_id, "watch": url}
+        )
+        await tool.call_async(
+            {"action": "update", "id": job_id, "watch": "Get-Content summary.txt"}
+        )
+        _envelope, moved = await tool.call_async(
+            {"action": "update", "id": job_id, "target": "builder"}
+        )
         _envelope, stopped = await tool.call_async(
             {"action": "update", "id": job_id, "watch": "none"}
         )
@@ -937,11 +963,17 @@ async def test_a_watch_is_checked_at_once_and_none_stops_it(tmp_path: Path) -> N
     assert "last_check_error: The check command exited with code 1: status.txt not found" in broken
     assert "The first check failed" in broken
     assert "first check" not in renamed
+    assert "first check failed" in switched and "last_check_error" in switched
+    assert "first check recorded" in moved
     assert "watch" not in stopped and "last_check" not in stopped
     assert tool.only_job().watch is None
     assert tool.checks.calls == [
         ("url", "https://status.example/"),
         ("command", "Get-Content status.txt", "agent-one", ""),
+        ("command", url, "agent-one", ""),
+        ("url", url),
+        ("command", "Get-Content summary.txt", "agent-one", ""),
+        ("command", "Get-Content summary.txt", "builder", ""),
     ]
 
 
@@ -1034,6 +1066,7 @@ def test_session_current_continues_this_conversation_until_new(tmp_path: Path) -
         {"action": "update", "id": job.id, "target": "builder", "session": "current"}
     )
     _envelope, renewed = tool.call({"action": "update", "id": job.id, "session": "new"})
+    assert "dedicated" in tool.refused({"action": "update", "id": job.id, "session": "same"})
 
     assert job.session_id == "session-one"
     assert "session: session-one" in created
@@ -1104,7 +1137,7 @@ def test_list_with_an_event_id_shows_the_jobs_at_that_event(tmp_path: Path) -> N
     standup = _standup(tool)
     empty, _ = tool.call({"action": "list", "event_id": standup})
     assert empty["ok"] is True and empty["data"]["jobs"] == 0
-    tool.add_job(name="Elsewhere")
+    unrelated_id = tool.add_job(name="Elsewhere")
     tool.succeeded(
         {
             "action": "create",
@@ -1116,6 +1149,7 @@ def test_list_with_an_event_id_shows_the_jobs_at_that_event(tmp_path: Path) -> N
     )
 
     envelope, text = tool.call({"action": "list", "event_id": standup})
+    assert "event_id" in tool.refused({"action": "list", "id": unrelated_id, "event_id": standup})
 
     assert envelope["data"]["jobs"] == 1
     assert "name: Agenda" in text and "Elsewhere" not in text

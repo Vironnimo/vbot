@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -624,7 +624,13 @@ class SkillRuntime:
         return registry.list_all()
 
     @ssh_source_resolution()
-    def project_context_skills(self, project_id: str) -> list[SkillMetadata]:
+    def project_context_skills(
+        self,
+        project_id: str,
+        identity_agent_id: str | None = None,
+        allowed_skills: Sequence[str] | None = None,
+        skill_ceiling: frozenset[str] | None = None,
+    ) -> list[SkillMetadata]:
         """Return the complete effective Skill set carried by Project Context.
 
         Project-owned Skills are active by default except explicit Project
@@ -635,7 +641,16 @@ class SkillRuntime:
         self._projects.refresh_sources(project_id)
         bundle = self._project_skill_bundle(project_id)
         allowed_names = set(effective_project_allowed_skills(bundle.project, bundle.names))
-        return [skill for skill in bundle.registry.list_all() if skill.name in allowed_names]
+        if identity_agent_id is None:
+            candidates = bundle.registry.list_all()
+        else:
+            registry = self.skills_for(project_id, identity_agent_id)
+            if skill_ceiling is not None:
+                registry = registry.restricted_to(skill_ceiling)
+            candidates = registry.filter_allowed(
+                list(allowed_skills) if allowed_skills is not None else ["*"]
+            )
+        return [skill for skill in candidates if skill.name in allowed_names]
 
     def inspect_skill(
         self, entry_id: str, *, expected_incarnation: str | None = None

@@ -40,7 +40,11 @@ Searches the public web through the configured first-party search provider and r
 | `web_search was not run: "<field>" must be a site name such as example.com; received <value>.` | F2/F3: numeric and boolean domain filters formerly became strings such as `"1"`; names the actual field and the site-name form before any search. |
 | count: `Maximum number of results. Omit for N results.` | N is the configured default (definition profile). Agents set `count` in 204 of 264 calls, mostly 10, 8 or 5 (Sessions 2026-08-15 to 2026-10-11); the former `omit for the default` named no number to decide by. "Maximum" because domain filtering can return fewer. |
 | page: `Result page, starting at 1.` | Counting base. Kept by user decision although no call used it in the same sample; only Brave, Serper and SearXNG page for real, the others say so in `note`. |
-| recency: `Only return results from the past day, week, month, or year.` | Marks the enum as an age filter, not a sort order. |
+| recency: `Request a publication window. Omit for results of any age.` | Distinguishes the age filter from a sort order without guaranteeing all engines enforce it. A negative duration is invalid. |
+| `The search requested the past <window>, the shortest available window covering the requested period. Check result dates.` | A wider period can include older pages. A provider without an age filter returns only its own unfiltered-results notice. |
+| `<field> needs a valid hostname such as example.com.` | A malformed address needs a correctable Tool error instead of a URL parser exception. |
+| `<provider> returned an unreadable search response. Try again later.` | JSON search APIs return an object. A scalar or list response is not evidence that there are no matches. |
+| `<field> filters by hostname.` / `Pass a hostname only if a whole-site search fits the request.` | A URL with a port, user info, non-web scheme, query string or fragment cannot be reduced to a hostname or path without changing the requested scope. |
 | `<field> takes hostnames. To filter URLs by path, put "<operator>" in query.` | Gives the corresponding positive or negative URL filter without broadening a path to a whole site. |
 | `URL filter: <site clauses>` | Names the path scope applied to the returned links, including exclusions and alternatives. |
 

@@ -6,7 +6,7 @@ and testability without dragging in concrete implementations.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.providers.accounts import ConnectionRef, ProviderAccount
@@ -212,8 +212,14 @@ class RuntimeServices(Protocol):
         """Return a Project's own scanned skills for explicit Project Context."""
         ...
 
-    def project_context_skills(self, project_id: str) -> list[SkillMetadata]:
-        """Return every Skill enabled by a Project for Project Context."""
+    def project_context_skills(
+        self,
+        project_id: str,
+        identity_agent_id: str | None = None,
+        allowed_skills: Sequence[str] | None = None,
+        skill_ceiling: frozenset[str] | None = None,
+    ) -> list[SkillMetadata]:
+        """Return the Project's granted Skills as they resolve for the calling Agent."""
         ...
 
     @property
