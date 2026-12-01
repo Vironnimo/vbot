@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from cli import chat_management, main
-from cli._server_target import resolve_instance, selected_server_url
+from cli._server_target import ServerInstance, resolve_instance, selected_server_url
 from cli.parser import parse_args
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
@@ -459,15 +459,20 @@ def test_chat_continue_without_a_conversation_starts_a_new_session(
     assert "s-new" in err
 
 
-@pytest.mark.parametrize("argv", [("chat",), ("chat", "-")], ids=["omitted", "dash"])
+@pytest.mark.parametrize(("argv", "agent"), [(("chat",), False), (("chat", "-"), True)])
 def test_chat_reads_the_message_from_piped_stdin(
     rpc: FakeRpc,
     run_stream: FakeRunStream,
     run_cli: RunCli,
     monkeypatch: pytest.MonkeyPatch,
     argv: tuple[str, ...],
+    agent: bool,
 ) -> None:
-    monkeypatch.setattr(sys, "stdin", io.StringIO("Summarize this\nsecond line\n"))
+    stdin = "/new\r\n  second line\r\n" if agent else "Summarize this\nsecond line\n"
+    if agent:
+        monkeypatch.setenv("VBOT_RUN_AGENT_ID", "worker")
+        monkeypatch.setenv("VBOT_RUN_SESSION_ID", "agent-session")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
     reply_run(rpc, "s-given")
     run_stream.connection(answer(3, "Summary."), completed(4))
 
@@ -477,7 +482,8 @@ def test_chat_reads_the_message_from_piped_stdin(
     assert rpc.params("chat.stream") == {
         "agent_id": "main",
         "session_id": "s-given",
-        "content": "Summarize this\nsecond line",
+        "content": stdin if agent else stdin.rstrip("\n"),
+        **({"content_mode": "message"} if agent else {}),
         "input_id": ANY,
     }
 
@@ -489,8 +495,11 @@ def test_chat_prompt_file_is_decoded_before_sending(
     run_cli: RunCli,
     tmp_path: Path,
     valid_file: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    prompt = 'Prüfe den Build.\nAntworte mit "fertig".\n'
+    monkeypatch.setenv("VBOT_RUN_AGENT_ID", "worker")
+    monkeypatch.setenv("VBOT_RUN_SESSION_ID", "agent-session")
+    prompt = "/new\r\nPrüfe den Build.\r\n"
     source = tmp_path / "prompt.txt"
     source.write_bytes(prompt.encode("utf-16") if valid_file else b"\xffnot-valid")
     reply_run(rpc, "s-given")
@@ -500,7 +509,8 @@ def test_chat_prompt_file_is_decoded_before_sending(
 
     assert code == (0 if valid_file else 1)
     if valid_file:
-        assert rpc.params("chat.stream")["content"] == prompt
+        params = rpc.params("chat.stream")
+        assert params["content_mode"] == "message" and params["content"] == prompt
     else:
         assert rpc.calls == []
         assert run_stream.queries == []
@@ -651,17 +661,32 @@ def test_chat_json_reports_the_run_as_one_object(
 
 
 @pytest.mark.parametrize(
-    ("prompt", "refused", "attempts"),
-    [("Hello", False, 2), ("/status", False, 1), ("Hello", True, 1)],
+    ("prompt", "caller", "explicit", "refused", "attempts"),
+    [
+        ("Hello", "human", False, False, 2),
+        ("/status", "human", False, False, 1),
+        ("Hello", "human", False, True, 1),
+        ("/new", "shell", False, False, 2),
+        ("/new", "app", False, False, 2),
+        ("/new", "shell", True, False, 1),
+        ("/unknown", "human", True, True, 1),
+    ],
 )
 def test_chat_retries_only_ordinary_unknown_submissions(
     rpc: FakeRpc,
     run_stream: FakeRunStream,
-    run_cli: RunCli,
+    instance: ServerInstance,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     prompt: str,
+    caller: str,
+    explicit: bool,
     refused: bool,
     attempts: int,
 ) -> None:
+    if caller == "shell":
+        monkeypatch.setenv("VBOT_RUN_AGENT_ID", "worker")
+        monkeypatch.setenv("VBOT_RUN_SESSION_ID", "agent-session")
     if refused:
         rpc.fail("chat.stream", "input_conflict", "Input already used for different content")
     else:
@@ -670,12 +695,23 @@ def test_chat_retries_only_ordinary_unknown_submissions(
     if attempts == 2:
         run_stream.connection(answer(3, "Recovered."), completed(4))
 
-    code, out, _err = run_cli("chat", prompt)
+    argv = ["chat", *(["--command"] if explicit else []), prompt]
+    code = main.run(
+        argv, app_instance=instance if caller == "app" else None, resolve=lambda **_target: instance
+    )
+    out, _err = capsys.readouterr()
 
     assert code == (0 if attempts == 2 else 1)
     assert len(rpc.calls) == attempts
     params = rpc.calls[0][1]
-    if prompt.startswith("/"):
+    assert params["content"] == prompt
+    if explicit:
+        assert params["content_mode"] == "command"
+    elif caller != "human":
+        assert params["content_mode"] == "message"
+    else:
+        assert "content_mode" not in params
+    if explicit or (caller == "human" and prompt.startswith("/")):
         assert "input_id" not in params
     else:
         assert isinstance(params["input_id"], str) and params["input_id"]
@@ -912,7 +948,7 @@ def test_chat_followup_preserves_the_resolved_target(
     assert followup.agent == ("other@project" if outcome == "handled" else "builder@project")
     assert followup.session == ("s-other" if outcome == "handled" else "s-new")
     if outcome == "lost":
-        assert followup.prompt == "/status"
+        assert followup.slash_command and followup.prompt == "/status"
     monkeypatch.setenv("VBOT_SERVER_URL", "https://another.example")
     assert (
         resolve_instance(

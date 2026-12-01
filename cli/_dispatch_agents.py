@@ -7,7 +7,7 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from cli import agent_secret_management as secrets
 from cli._input import _read_secret, _read_stdin_utf8, _read_text_file
@@ -512,15 +512,26 @@ def dispatch_archive_command(args: argparse.Namespace, instance: ServerInstance)
     raise ValueError(f"Unsupported archive command: {args.command}")
 
 
-def dispatch_chat_command(args: argparse.Namespace, instance: ServerInstance) -> CommandResult:
+def dispatch_chat_command(
+    args: argparse.Namespace, instance: ServerInstance, *, agent_call: bool
+) -> CommandResult:
     """Send one message to an Agent Session and follow the Run it starts."""
+    content_mode: Literal["command", "message"] | None = None
+    if args.slash_command:
+        content_mode = "command"
+    elif agent_call:
+        content_mode = "message"
     if args.prompt_file is not None:
-        prompt = _read_text_file(args.prompt_file)
+        prompt = _read_text_file(args.prompt_file, preserve_newlines=content_mode == "message")
     elif args.prompt is None and args.attachments and (sys.stdin is None or sys.stdin.isatty()):
         # Attachments alone are the message; a terminal has no text to read.
         prompt = ""
     else:
-        prompt = _read_stdin_utf8() if args.prompt in {None, "-"} else args.prompt
+        prompt = (
+            _read_stdin_utf8(preserve_newlines=content_mode == "message")
+            if args.prompt in {None, "-"}
+            else args.prompt
+        )
     if not prompt.strip() and not args.attachments:
         return CommandResult(
             ok=False,
@@ -542,6 +553,7 @@ def dispatch_chat_command(args: argparse.Namespace, instance: ServerInstance) ->
         ChatRequest(
             agent=args.agent,
             prompt=prompt,
+            content_mode=content_mode,
             session_id=args.session,
             continue_latest=args.continue_latest,
             overrides=overrides,

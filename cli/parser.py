@@ -408,6 +408,8 @@ def _check_chat_arguments(parser: argparse.ArgumentParser, args: argparse.Namesp
     the TUI (``args.open_tui``) when its options mean something there: the
     Agent, ``-c``, ``--session`` or ``--project``. Attachments alone are a message.
     """
+    if args.slash_command and args.attachments:
+        parser.error("--command takes text only. To send files in a message, omit --command")
     if args.ephemeral and args.continue_latest:
         parser.error(
             "--ephemeral starts a new Session, -c continues one; use one of them. "
@@ -419,7 +421,8 @@ def _check_chat_arguments(parser: argparse.ArgumentParser, args: argparse.Namesp
     if not _stdin_is_terminal():
         return
     tui_options = not (
-        args.json
+        args.slash_command
+        or args.json
         or args.workspace
         or args.ephemeral
         or args.model is not None

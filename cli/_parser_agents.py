@@ -1097,6 +1097,13 @@ def _add_chat_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
     )
     _add_text_file_argument(message, content="message text", dest="prompt_file")
     chat_parser.add_argument(
+        "--command",
+        dest="slash_command",
+        action="store_true",
+        help="Execute the input as a vBot Slash Command, such as /status. In an Agent Run, "
+        "omit to send the input as a message.",
+    )
+    chat_parser.add_argument(
         "--agent",
         default=DEFAULT_CHAT_AGENT,
         metavar="<agent>",

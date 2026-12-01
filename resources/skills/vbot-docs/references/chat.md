@@ -5,7 +5,7 @@ For a human-operated terminal conversation, use `vbot tui`. It requires interact
 `vbot chat` sends one message to an Agent Session, waits until the Run it starts ends, and prints the answer.
 
 ```bash
-vbot chat [<prompt> | --file <path>] [--agent <agent>] [-c | --session <session-id> | --project <project-id> | --workspace | --ssh <host> <absolute-path>] [--ephemeral] [--attach <path>]... [--model <provider/model-id>] [--thinking-effort <effort>] [--temperature <0.0-2.0>] [--top-p <0.0-1.0>] [--json]
+vbot chat [--command] [<prompt> | --file <path>] [--agent <agent>] [-c | --session <session-id> | --project <project-id> | --workspace | --ssh <host> <absolute-path>] [--ephemeral] [--attach <path>]... [--model <provider/model-id>] [--thinking-effort <effort>] [--temperature <0.0-2.0>] [--top-p <0.0-1.0>] [--json]
 ```
 
 - The operator can start a Session on an SSH host with `vbot chat --ssh <host> <absolute-path> <prompt>` or `vbot tui --ssh <host> <absolute-path>`. The Session keeps that working directory. Starting a Run there requires the operator to select Full Access explicitly for the Agent or Session. A restrictive inherited permission ceiling blocks the Run.
@@ -20,7 +20,7 @@ vbot chat [<prompt> | --file <path>] [--agent <agent>] [-c | --session <session-
   - Choose at most one of `-c`, `--session`, `--project`, `--workspace` and `--ssh`.
   - `--ephemeral` makes the new Session a throwaway one, for a one-off question or a test: it never becomes the Agent's current Session, is not listed, searched or reviewed for learning, and is deleted permanently 24 hours after its last message. Continue it until then with `--session <session-id>`; `-c` never selects it and cannot be combined with `--ephemeral`.
 - `--model`, `--thinking-effort` (`none|minimal|low|medium|high|xhigh|max`), `--temperature` and `--top-p` are saved on the Session and apply to every later Run in that Session, whichever client sends the message. Omitting them keeps the Session's saved values. They never change the Agent's configuration; `vbot agent update` does that.
-- A message that starts with `/` is a Built-in Command such as `/status`; its reply is printed instead of an answer and no Run starts. It cannot start an Ephemeral Session.
+- In an Agent Run, slash-prefixed input such as `/new` is sent as message text. To execute a vBot Slash Command, use `--command`, for example `vbot chat --command /status`. An unknown command is refused. A Slash Command cannot start an Ephemeral Session.
 
 ```bash
 vbot chat "Summarize today's calendar"
@@ -49,4 +49,4 @@ If sending an ordinary message loses its reply, the CLI retries that same submis
 
 A recovered acceptance with `session_available: false` belongs to an archived or deleted Session; the CLI confirms the earlier admission without recreating it.
 
-When the connection to the Run is lost, the command exits `1` and reports that the Run can still be running. Before sending the message again, check the Session with `vbot chat --agent <agent> --session <session-id> /status`: its `Activity` line reads `running` while a Run is still active, and the command starts no Run.
+When the connection to the Run is lost, the command exits `1` and reports that the Run can still be running. Before sending the message again, check the Session with `vbot chat --agent <agent> --session <session-id> --command /status`: its `Activity` line reads `running` while a Run is still active, and the command starts no Run.
