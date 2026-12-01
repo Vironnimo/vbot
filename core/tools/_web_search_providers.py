@@ -266,7 +266,9 @@ async def _search_brave(
     # more_results_available describes Brave's unfiltered result space: with
     # site filters the filtered page can be empty while it is still true, so
     # it would lure the Agent into paging through empty pages.
-    if not request.domains and not request.exclude and isinstance(payload, dict):
+    if not (request.domains or request.exclude or request.path_clauses) and isinstance(
+        payload, dict
+    ):
         query_info = payload.get("query")
         if isinstance(query_info, dict) and query_info.get("more_results_available") is True:
             normalized_payload["more_results_available"] = True

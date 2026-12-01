@@ -96,7 +96,7 @@ async def test_duckduckgo_pages_split_its_one_list_and_recency_is_not_applied(
     tmp_path: Path,
 ) -> None:
     result, _ = await _search_duckduckgo(
-        tmp_path, {"query": "vbot", "count": 2, "page": 2, "recency": "month"}
+        tmp_path, {"query": "vbot", "count": 2, "page": 2, "days": 10}
     )
 
     assert without_result_notice(assert_success_envelope(result)) == {

@@ -229,8 +229,15 @@ async def test_result_markup_is_stripped_and_plain_text_kept(
             {"query": "vbot", "domains": ["example.com"]},
             {"domains": "example.com", "content": "1. Example result\nhttps://example.com/vbot"},
         ),
+        (
+            {"query": "vbot -site:example.com/private"},
+            {
+                "note": "URL filter: -site:example.com/private",
+                "content": "1. Example result\nhttps://example.com/vbot",
+            },
+        ),
     ],
-    ids=["unfiltered", "site-filtered"],
+    ids=["unfiltered", "site-filtered", "excluded-path"],
 )
 async def test_more_results_name_the_next_page_only_without_site_filters(
     tmp_path: Path, arguments: dict[str, Any], data: dict[str, str]

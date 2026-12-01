@@ -115,7 +115,7 @@ WEB_SEARCH_TOOL_PARAMETERS: JsonObject = {
         "recency": {
             "type": "string",
             "enum": list(RECENCY_VALUES),
-            "description": "Only return results from the past day, week, month, or year.",
+            "description": "Request a publication window. Omit for results of any age.",
         },
     },
     "required": ["query"],
@@ -366,8 +366,8 @@ def _result_age(arguments: JsonObject) -> tuple[str, str, str | None]:
     return (
         window,
         (
-            f"Results are limited to the past {window}, the shortest available window that "
-            "covers the requested period; check result dates."
+            f"The search requested the past {window}, the shortest available window covering "
+            "the requested period. Check result dates."
         ),
         None,
     )
@@ -618,7 +618,7 @@ async def web_search_handler(
         )
     raw_results = payload.get("results")
     results = raw_results if isinstance(raw_results, list) else []
-    notes = [age_note] if age_note else []
+    notes = [age_note] if age_note and (not recency or payload.get("recency")) else []
     if request.path_clauses:
         notes.append(
             "URL filter: " + " ".join(clause.operator() for clause in request.path_clauses)

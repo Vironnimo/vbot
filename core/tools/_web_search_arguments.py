@@ -167,7 +167,8 @@ _DATE_RANGE_REFUSAL = (
 
 def _value_key(value: str) -> str:
     # Keeps "." and ":" ("1.5d", "qdr:m"), unlike field-name spelling.
-    return re.sub(r"[\s_-]+", "", value.casefold())
+    value = value.strip().casefold()
+    return value if value.startswith("-") else re.sub(r"[\s_-]+", "", value)
 
 
 def recency_token(value: Any) -> str | None:
@@ -237,12 +238,25 @@ def _domain(item: str, field: str) -> str:
     if text.lower().startswith("site:"):
         text = text[5:]
     has_scheme = "://" in text
-    parts = urlsplit(text if has_scheme else f"//{text}")
     try:
+        parts = urlsplit(text if has_scheme else f"//{text}")
         host = parts.hostname or ""
+        port = parts.port
     except ValueError:
-        return item
-    if parts.path.strip("/") or parts.query or parts.fragment:
+        raise ToolContractError(f"{field} needs a valid hostname such as example.com.") from None
+    if (
+        parts.scheme not in {"", "http", "https"}
+        or parts.username is not None
+        or port is not None
+        or parts.query
+        or parts.fragment
+    ):
+        raise ToolContractError(
+            f"{field} filters by hostname. A protocol other than HTTP or HTTPS, a login, "
+            "a port, a query string or a fragment cannot be used as a filter. "
+            "Pass a hostname only if a whole-site search fits the request."
+        )
+    if parts.path.strip("/"):
         prefix = "-site:" if mark or field == "exclude_domains" else "site:"
         host = host.removeprefix("*.").strip(".") or "example.com"
         raise ToolContractError(
