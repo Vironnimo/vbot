@@ -285,6 +285,9 @@ def test_the_call_selects_one_chat(
                 ("channel", "none"),
                 ("target", "???"),
                 ("channel_id", "none"),
+                ("channel_id", []),
+                ("target", []),
+                ("thread_id", [""]),
             )
         ),
         pytest.param(
@@ -392,6 +395,8 @@ def test_other_call_shapes_still_send(tmp_path: Path, arguments: Any) -> None:
             "file_paths, buttons, checklist, done_label.",
             id="button-without-data",
         ),
+        pytest.param("one", {"message": "   "}, None, id="blank-text-without-files"),
+        pytest.param("one", {"action": None, "message": "Hi"}, None, id="invalid-send-action"),
         pytest.param(
             "one",
             {"message": "Hi", "buttons": [[{"label": "Milk", "data": "chk:milk", "x": True}]]},

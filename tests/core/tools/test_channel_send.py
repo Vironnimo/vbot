@@ -77,12 +77,12 @@ def test_each_platform_offers_the_fields_it_delivers(
     )
 
     definition = tool.definition()
-    envelope = tool.call({"message": "Done"})
+    envelope = tool.call({"message": "    Done\n"})
 
     assert definition is not None
     assert set(definition["parameters"]["properties"]) == fields
     delivered(envelope)
-    assert tool.sent() == [("work", "Done", "C1", options(expected_platform=platform))]
+    assert tool.sent() == [("work", "    Done\n", "C1", options(expected_platform=platform))]
 
 
 def test_profile_hides_the_tool_without_an_enabled_owned_channel(tmp_path: Path) -> None:
