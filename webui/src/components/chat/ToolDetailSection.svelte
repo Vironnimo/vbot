@@ -164,8 +164,8 @@
       {/if}
       {@render valueBody()}
       <div class="teb-box-actions">
-        {@render clampToggle()}
         {@render copyAction()}
+        {@render clampToggle()}
       </div>
     </div>
   {:else}

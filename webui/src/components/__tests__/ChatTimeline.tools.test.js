@@ -730,6 +730,10 @@ describe('ChatTimeline Tools', () => {
         const command = detailRow('chat.toolDetailLabel.command');
         const text = command.querySelector('.teb-text');
         const toggle = command.querySelector('.teb-clamp-toggle');
+        expect([...command.querySelectorAll('button')]).toEqual([
+          command.querySelector('.tool-detail-copy'),
+          toggle,
+        ]);
         expect(text.classList.contains('teb-text--clamped')).toBe(true);
         expect(toggle.textContent.trim()).toBe('');
         expect(toggle.getAttribute('aria-label')).toBe(t('chat.expandCommand'));
