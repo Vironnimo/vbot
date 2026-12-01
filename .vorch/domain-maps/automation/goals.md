@@ -20,10 +20,11 @@ resuming clears it. A new `blocked` status requires three automatic turns and
 a non-empty reason. The Agent judges whether the same condition persisted;
 the kernel checks the turn count only.
 
-`create_from_agent` creates an active goal with the default 30-turn limit inside
-the exact current Run with direct user input, starting no second Run and
-refusing replacement of an open goal. Repeating the same active objective
-returns without recording another row or resetting the turn allowance. Chat supplies the host-authored
+`create_from_agent` creates an active goal with a limit of 1-200 automatic turns
+(default 30) inside the exact current Run with direct user input, starting no second Run and
+refusing replacement of an open goal. Repeating the same active objective with
+an omitted or matching limit preserves its allowance and records no second row.
+An explicitly different limit leaves the open goal untouched. Chat supplies the host-authored
 `direct_user_input` execution fact for real User/Channel input and delivered
 human steering; the Run's original kind/internal flag stays unchanged. The Tool refuses Sub-Agent Sessions
 and group conversations. Both creation paths share the existing lifecycle and
