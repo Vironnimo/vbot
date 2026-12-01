@@ -98,6 +98,7 @@ __all__ = [
     "SecretField",
     "SecretKind",
     "SecretMasker",
+    "SecretNameInUseError",
     "SecretRecordError",
     "SecretUse",
     "SecretUseError",
@@ -140,6 +141,10 @@ DEFAULT_PASSWORD_SYMBOLS: Final = "!#$%&()*+,-./:;<=>?@[]^_{|}~"
 _MIN_PASSWORD = 8
 _RECENT_USES = 20
 _MAX_PASSWORD = 128
+
+
+class SecretNameInUseError(SecretRecordError):
+    """The calling Session already has a Secret under the requested name."""
 
 
 class SecretUseError(Exception):
@@ -540,6 +545,7 @@ class AgentSecrets:
         source: SourceBinding | None = None,
         source_fields: Mapping[str, str] | None = None,
         passed_only: bool = False,
+        require_unused_name: bool = False,
     ) -> AgentSecret:
         """Store a new Secret (blocking); :class:`SecretRecordError` when invalid."""
         secret_name = normalize_secret_name(name)
@@ -581,6 +587,11 @@ class AgentSecrets:
             if session_id:
                 addresses = tuple(session_address(agent, session_id) for agent in secret.agents)
                 self._check_session_bindings(addresses)
+                if require_unused_name and any(
+                    self.lookup(address, secret.name, passed_only=passed_only) is not None
+                    for address in addresses
+                ):
+                    raise SecretNameInUseError("That Secret already exists. Choose another name.")
                 generations = self._require_generations(addresses)
                 if generations:
                     bindings = dict(zip(secret.agents, generations, strict=True))

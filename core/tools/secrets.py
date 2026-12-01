@@ -20,6 +20,7 @@ from core.secrets.agent_secrets import (
     DEFAULT_PASSWORD_SYMBOLS,
     AgentSecret,
     SecretField,
+    SecretNameInUseError,
     SecretRecordError,
     normalize_secret_name,
 )
@@ -65,7 +66,7 @@ SECRETS_TOOL_PARAMETERS: Final[JsonObject] = {
             "description": (
                 "request asks the user for a value and waits up to 10 minutes where forms are "
                 "available. An answered request can replace a Secret you hold directly. "
-                "generate permanently stores a random password under a new name."
+                "generate stores a random password under a new name."
             ),
         },
         "name": {
@@ -91,8 +92,9 @@ SECRETS_TOOL_PARAMETERS: Final[JsonObject] = {
             "type": "string",
             "enum": ["session", "permanent", "once"],
             "description": (
-                "For request: the lifetime you suggest; the user decides. session ends with "
-                "this session, once ends after the first use (one-time codes). Omit for session."
+                "For generate, omit for permanent or use session to keep the password until "
+                "this session ends. For request, omit for session or suggest permanent or "
+                "once (one use). The user decides."
             ),
         },
         "username": {
@@ -211,6 +213,7 @@ def register_secrets_tool(
         summary=SECRETS_TOOL_SUMMARY,
         open_input_schema=True,
         argument_normalizer=_prepare_call,
+        announce_changes=("parameters.lifetime",),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary),
     )
@@ -429,7 +432,7 @@ def _prepare_call(raw: Any) -> JsonObject:
         }:
             raise ToolContractError(
                 "Nothing was changed. Request accepts lifetime as session, once or permanent. "
-                "Generate stores permanent passwords."
+                "For generate, set lifetime to session or permanent."
             )
         if name in {"request", "arguments"}:
             raise ToolContractError(
@@ -452,10 +455,10 @@ def _prepare_call(raw: Any) -> JsonObject:
             options = ", ".join(dict.fromkeys(choices.values()))
             raise ToolContractError(f"Nothing was changed. Set {field} to one of {options}.")
     if action == "generate":
-        if arguments.get("lifetime", "permanent") != "permanent":
+        if arguments.get("lifetime") == "once":
             raise ToolContractError(
-                "Nothing was generated. Generated passwords are permanent. Use request to "
-                "obtain a Secret for this Session or one use."
+                "Nothing was generated. Generate accepts session or permanent. "
+                "Use request with lifetime once for a one-use Secret."
             )
         if arguments.get("kind", "login") != "login":
             raise ToolContractError(
@@ -633,20 +636,6 @@ async def _generate(
         return name
     length = arguments.get("length", 24)
     symbols = arguments.get("symbols", DEFAULT_PASSWORD_SYMBOLS)
-    if (
-        secrets.lookup(
-            SessionAddress(context.project_id, context.agent_id, context.session_id),
-            name,
-            passed_only=context.subagent_session,
-        )
-        is not None
-    ):
-        return tool_failure(
-            "secret_exists",
-            f"Nothing was generated. {name} already exists, and a new password would lose the "
-            f"stored one. Use another name, such as {name}_NEW, or ask the user to delete {name} "
-            "in Settings -> Secrets.",
-        )
     username = (arguments.get("username") or "").strip()
     values = {"password": secrets.generate_password(length, symbols)}
     if username:
@@ -658,10 +647,19 @@ async def _generate(
             kind="login",
             values=values,
             actor=f"agent:{context.agent_id}",
+            lifetime=arguments.get("lifetime", "permanent"),
             session_id=context.session_id,
             passed_only=context.subagent_session,
+            require_unused_name=True,
             agents=[format_agent_address(context.agent_id, context.project_id)],
             description=(arguments.get("description") or "").strip(),
+        )
+    except SecretNameInUseError:
+        return tool_failure(
+            "secret_exists",
+            f"Nothing was generated. {name} already exists. Use another name, such as "
+            f"{name}_NEW, or ask the user to delete {name} "
+            "in Settings -> Secrets.",
         )
     except SecretRecordError as error:
         return tool_failure("invalid_arguments", f"Nothing was generated. {error}")
