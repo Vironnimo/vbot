@@ -214,6 +214,17 @@ def test_one_time_schedule_refuses_another_repeat(
     tool.succeeded(corrected)
 
 
+def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path) -> None:
+    tool = cron_tool(tmp_path)
+    catalog = tmp_path / "cron" / "jobs.json"
+    catalog.parent.mkdir(exist_ok=True)
+    catalog.write_text("{", encoding="utf-8")
+    for arguments in ({"action": "list"}, {"action": "update", "id": "job", "name": "new"}):
+        result, _ = tool.call(arguments)
+        assert _error(result)["code"] == "cron_service_error"
+    assert catalog.read_text(encoding="utf-8") == "{"
+
+
 def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:
     tool = cron_tool(tmp_path)
     tool.call(
@@ -1034,6 +1045,7 @@ def test_session_current_continues_this_conversation_until_new(tmp_path: Path) -
         {"action": "update", "id": job.id, "target": "builder", "session": "current"}
     )
     _envelope, renewed = tool.call({"action": "update", "id": job.id, "session": "new"})
+    assert "dedicated" in tool.refused({"action": "update", "id": job.id, "session": "same"})
 
     assert job.session_id == "session-one"
     assert "session: session-one" in created
@@ -1104,7 +1116,7 @@ def test_list_with_an_event_id_shows_the_jobs_at_that_event(tmp_path: Path) -> N
     standup = _standup(tool)
     empty, _ = tool.call({"action": "list", "event_id": standup})
     assert empty["ok"] is True and empty["data"]["jobs"] == 0
-    tool.add_job(name="Elsewhere")
+    unrelated_id = tool.add_job(name="Elsewhere")
     tool.succeeded(
         {
             "action": "create",
@@ -1116,6 +1128,7 @@ def test_list_with_an_event_id_shows_the_jobs_at_that_event(tmp_path: Path) -> N
     )
 
     envelope, text = tool.call({"action": "list", "event_id": standup})
+    assert "event_id" in tool.refused({"action": "list", "id": unrelated_id, "event_id": standup})
 
     assert envelope["data"]["jobs"] == 1
     assert "name: Agenda" in text and "Elsewhere" not in text
