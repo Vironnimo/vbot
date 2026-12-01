@@ -2064,6 +2064,20 @@ async def test_message_parent_reaches_the_parent_while_the_subagent_works(
     assert not (await harness.message_parent("   ", child))["ok"]
     assert (await harness.message_parent("?", child))["ok"]
 
+    await harness.sessions.get(child).append_many_async([], subagent_reply_target="user")
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("test-owned reply-target write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ChatSession, "append_many_async", unavailable)
+        accepted = await harness.message_parent("Queued despite the write failure", child)
+    queued = harness.triggers.to(harness.parent)
+    assert accepted["ok"] and accepted["data"]["status"] == "queued"
+    assert len(queued) == 3 and accepted["data"]["delivery_id"] == queued[-1].notice_id
+    assert "resend" in accepted["data"]["note"] and "could not confirm" in accepted["data"]["note"]
+    assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
+
     outside = await harness.message_parent("hello", address("parent", harness.parent.session_id))
     assert outside["error"]["message"] == MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE
 
@@ -2079,7 +2093,7 @@ async def test_message_parent_reaches_the_parent_while_the_subagent_works(
     assert not refused["ok"]
     assert refused["error"]["code"] == "delivery_unavailable"
     assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
-    assert len(harness.triggers.to(harness.parent)) == 2
+    assert len(harness.triggers.to(harness.parent)) == 3
 
 
 @pytest.mark.parametrize("resume_parent", [False, True])
