@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 _COLUMNS = (
     "id,revision,timestamp,model,kind,status,usage_json,agent_id,project_id,"
     "session_id,run_id,connection_id,session_title,owner_name,group_id,session_generation_id,"
-    "duration_ms,failure_class,http_status,chat_origin"
+    "duration_ms,failure_class,http_status,chat_origin,session_owner_name"
 )
 _PLACEHOLDERS = ",".join("?" for _ in _COLUMNS.split(","))
 _COUNTERS = TOKEN_COUNTERS
@@ -112,6 +112,9 @@ class UsageRecord:
     failure_class: str | None = None
     http_status: int | None = None
     chat_origin: ChatOrigin | None = None
+    # The retained Session binding when known: empty for an ordinary Agent.
+    # An older record without this evidence keeps its original owner snapshot.
+    session_owner_name: str | None = None
 
 
 class _Settlement(NamedTuple):
@@ -549,6 +552,7 @@ class UsageRecorder:
                     None,
                     None,
                     chat_origin,
+                    None,
                 ),
             )
             return identifier
@@ -1039,7 +1043,7 @@ class UsageRecorder:
                     )
                     existing = connection.execute(
                         "SELECT status,usage_json,kind,run_id,owner_name,group_id,"
-                        "session_generation_id,chat_origin,model,duration_ms "
+                        "session_generation_id,chat_origin,model,duration_ms,session_owner_name "
                         "FROM usage_calls WHERE id=?",
                         (identifier,),
                     ).fetchone()
@@ -1063,6 +1067,7 @@ class UsageRecorder:
                             status = existing["status"]
                         generation_id = existing["session_generation_id"] or record["generation_id"]
                         owner, group = existing["owner_name"], existing["group_id"]
+                        session_owner = existing["session_owner_name"]
                         if (
                             owner is None
                             and group is None
@@ -1072,6 +1077,7 @@ class UsageRecorder:
                             and existing["kind"] == record["kind"]
                         ):
                             owner, group = record["owner_name"], record["group_id"]
+                            session_owner = record["session_owner_name"] or ""
                         previous_origin = existing["chat_origin"]
                         if (
                             previous_origin is not None
@@ -1092,7 +1098,8 @@ class UsageRecorder:
                         ):
                             connection.execute(
                                 "UPDATE usage_calls SET revision=?,status=?,usage_json=?,"
-                                "session_generation_id=?,chat_origin=?,owner_name=?,group_id=? "
+                                "session_generation_id=?,chat_origin=?,owner_name=?,group_id=?,"
+                                "session_owner_name=? "
                                 "WHERE id=?",
                                 (
                                     _revision(connection),
@@ -1102,6 +1109,7 @@ class UsageRecorder:
                                     origin,
                                     owner,
                                     group,
+                                    session_owner,
                                     identifier,
                                 ),
                             )
@@ -1129,6 +1137,7 @@ class UsageRecorder:
                             None,
                             None,
                             origin,
+                            record["session_owner_name"] or "",
                         ),
                     )
                 _import_cursor(connection, source_id, source_restore_id, batch[-1]["entry_key"])

@@ -537,7 +537,7 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
     # deliberately keeps unrelated index scopes.
     group = await service.group_usage(owner_name="swarm", group_id="group")
     assert group["activity"]["totals"]["input_tokens"] == 15
-    with sqlite3.connect(index.index_path) as connection:
+    with closing(sqlite3.connect(index.index_path)) as connection:
         assert connection.execute(
             "SELECT COUNT(*) FROM stat_sessions WHERE session_id = ?", (session.id,)
         ).fetchone() == (1,)
@@ -555,6 +555,8 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
     assert (usage["totals"]["calls"], usage["totals"]["input_tokens"]) == (3, 115)
     chat = next(row for row in usage["recent_calls"] if row["model"] == "chat/m")
     assert (chat["agent_id"], chat["session_title"]) == ("before", "Moved title")
+    charged = await recorder.execution_totals("swarm", "group")
+    assert (charged["calls"], charged["input_tokens"]) == (1, 5)
 
     # Reusing the old address and Run id creates no association with the moved
     # generation, even when new requests have no saved Assistant Usage.
@@ -596,6 +598,10 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
         ("Moved title", 15),
         ("Replacement title", 7),
     }
+    manager.delete(moved_address)
+    index.discard()
+    calls = _usage(service)["recent_calls"]
+    assert next(row["agent_id"] for row in calls if row["model"] == "chat/m") == "before"
 
 
 @pytest.mark.asyncio

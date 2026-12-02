@@ -75,6 +75,7 @@ def usage_history(
         "COALESCE(s.title,s.auto_title,s.session_id) AS session_title,"
         "COALESCE(o.owner_name,b.owner_name) AS owner_name,"
         "COALESCE(o.group_id,b.group_id) AS group_id,o.owner_name AS run_owner_name,"
+        "b.owner_name AS session_owner_name,"
         "a.interrupted,a.usage_extra_json AS assistant_usage,"
         "CASE WHEN a.has_tool_calls=1 THEN EXISTS (SELECT 1 FROM tool_calls t "
         "WHERE t.entry_key=e.entry_key AND t.error_code IN ('tool_call_truncated',"
@@ -125,6 +126,7 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
                         "run_kind",
                         "owner_name",
                         "run_owner_name",
+                        "session_owner_name",
                         "group_id",
                     )
                 },

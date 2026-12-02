@@ -113,7 +113,7 @@ async def test_group_usage_slices_exact_owned_run_in_reused_session(
     # A v4 history import classified the owned Run but missed its group in this Session.
     ledger.database.write(
         lambda connection: connection.execute(
-            "UPDATE usage_calls SET owner_name=NULL, group_id=NULL, "
+            "UPDATE usage_calls SET owner_name=NULL, group_id=NULL, session_owner_name=NULL, "
             "session_generation_id=CASE WHEN ? THEN NULL ELSE session_generation_id END "
             "WHERE run_id='owned'",
             (legacy_call_id,),

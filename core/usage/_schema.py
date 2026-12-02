@@ -45,7 +45,8 @@ CREATE TABLE usage_calls (
     failure_class TEXT,
     http_status INTEGER,
     input_calibrated INTEGER NOT NULL DEFAULT 0,
-    chat_origin TEXT
+    chat_origin TEXT,
+    session_owner_name TEXT
 ) STRICT;
 
 -- duration_ms: dispatch to settlement, measured by the recorder; NULL when

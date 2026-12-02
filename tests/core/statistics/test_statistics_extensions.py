@@ -163,15 +163,17 @@ def test_windowed_report_keeps_only_groups_with_in_window_activity(
 
 
 def test_deleted_group_leaves_the_report(
-    manager: ChatSessionManager, statistics: StatisticsFactory
+    manager: ChatSessionManager, statistics: StatisticsFactory, ledger: UsageRecorder
 ) -> None:
     _participant(manager, group_id="swr_a", participant_id="p1", name="Ada", model="p/m")
     manager.set_temporary_group_title(owner_name="swarm", group_id="swr_a", title="Gone soon")
-    service = statistics([])
+    service = statistics([], usage_recorder=ledger)
     assert service.report(sections=["extensions"])["extensions"]["extensions"]
 
     asyncio.run(manager.delete_temporary_group(owner_name="swarm", group_id="swr_a"))
 
-    report = service.report(sections=["extensions", "runs"])
+    report = service.report(sections=["extensions", "runs", "usage"])
     assert report["extensions"]["extensions"] == []
     assert report["runs"]["agents"] == []
+    [call] = report["usage"]["recent_calls"]
+    assert call["agent_id"] == "extension:swarm"
