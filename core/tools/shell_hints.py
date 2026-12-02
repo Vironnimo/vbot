@@ -103,6 +103,7 @@ def annotate_failure(
     offers: Callable[[str], bool] = _offers_none,
     failed_programs: Sequence[str] = (),
     output_lines: int | None = None,
+    powershell_error: bool | None = None,
     permissions: PermissionBoundary,
 ) -> str | None:
     """Return one short next action for a failed command, or None.
@@ -149,7 +150,11 @@ def annotate_failure(
         hint = _failure_hint(command, exit_code, output, workdir, offers, permissions)
     else:
         try:
-            hint = _hint_hidden_failure(command, exit_code, output, offers, permissions)
+            hint = (
+                _hint_hidden_failure(command, exit_code, output, offers, permissions)
+                if powershell_error is not False
+                else None
+            )
             if hint is None and exit_code == 0 and failed_programs:
                 hint = _hint_native_glob(
                     _Failure(
@@ -165,7 +170,7 @@ def annotate_failure(
     for late in (
         lambda: _hint_skipped_after_pipeline(command, exit_code, failed_programs),
         lambda: _hint_first_stage(command, exit_code, output, lines, failed_programs),
-        lambda: _hint_reported_error(command, exit_code, output),
+        lambda: _hint_reported_error(command, exit_code, output, powershell_error=powershell_error),
         lambda: _hint_discarded_errors(command, exit_code, output, failed_programs),
         lambda: _hint_python_interpolation(command, exit_code),
         lambda: _hint_waiting_for_background(command),

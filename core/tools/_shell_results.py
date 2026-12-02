@@ -54,6 +54,7 @@ from core.utils.paths import model_path
 
 from ._shell_arguments import _missing_workdir, _ShellCall
 from ._shell_hint_code import _pipeline_code, _top_level_split, _top_level_statements
+from ._shell_hint_pipeline import reported_powershell_error_hint
 
 _LOGGER = get_logger("tools.shell")
 
@@ -77,6 +78,9 @@ SHELL_RUNNING_OUTPUT_CHARS = 4_000
 # A delivery shows the command up to this many characters.
 _DELIVERY_COMMAND_CHARS = 1_000
 RUN_AGAIN = "Run the command again; if it fails the same way, tell the user."
+_POWERSHELL_ERROR = (
+    "PowerShell emitted an error despite exit code 0. Check which steps completed before retrying."
+)
 # A pipeline stage that passes nothing on before its input ends: the last lines,
 # a sort, a count or a group, or one string of everything. Output piped into it
 # appears only once the command before the pipe has finished.
@@ -374,7 +378,8 @@ def ended_result(
     """The result data of an ended command, fields in order and omitted when empty.
 
     ``status`` (``exited``, ``stopped`` or ``not_run``), ``exit_code`` (of a
-    command that exited by itself), its optional ``exit_code_hex``,
+    command that exited by itself), optional ``powershell_error`` on exit 0,
+    ``exit_code_hex``,
     ``stopped_because``, ``not_run_because``,
     ``output``, ``failed_programs``, ``hint``, and for processes it left running
     ``command_id``, ``still_running`` and ``next``. *subagent* is the Sub-Agent
@@ -394,6 +399,8 @@ def ended_result(
         data = {"status": "exited"}
         if report.exit_code is not None:
             data["exit_code"] = report.exit_code
+            if report.exit_code == 0 and report.powershell_error is True:
+                data["powershell_error"] = True
             if hexadecimal := exit_code_hex(report.exit_code):
                 data["exit_code_hex"] = hexadecimal
     can_page = names(BACKGROUND_TASKS_TOOL_NAME)
@@ -496,6 +503,8 @@ def failure_hint(
     if report.ssh_host:
         if report.exit_code == 255 and report.stop_reason is None:
             return "SSH returned 255. Check the remote command's effects before retrying."
+        if report.stop_reason is None and report.exit_code == 0 and report.powershell_error is True:
+            return _POWERSHELL_ERROR
         return None
     if report.stop_reason is not None:
         stage = holding_stage(report.command)
@@ -516,9 +525,15 @@ def failure_hint(
         offers=names,
         failed_programs=failed,
         output_lines=report.transcript.total_lines,
+        powershell_error=report.powershell_error,
         permissions=permissions,
     )
-    if (
+    if report.exit_code == 0 and report.powershell_error is True:
+        if hint is None:
+            hint = _POWERSHELL_ERROR
+        elif not reported_powershell_error_hint(hint):
+            hint = f"{_POWERSHELL_ERROR} {hint}"
+    elif (
         hint is None
         and report.exit_code == 0
         and failed

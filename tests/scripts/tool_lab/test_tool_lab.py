@@ -94,6 +94,15 @@ def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
                     "details": [{"type": "notice", "level": "error", "text": "Second edit failed."}]
                 },
             ),
+            *_tool_call(
+                3,
+                "bash",
+                {"command": "[int]'invalid'; 'done'"},
+                {
+                    "ok": True,
+                    "data": {"status": "exited", "exit_code": 0, "powershell_error": True},
+                },
+            ),
         ],
     )
     manager.close()
@@ -103,10 +112,11 @@ def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
 
     assert (live / "sessions.db").read_bytes() == before
     report = capsys.readouterr().out
-    assert "2 Model calls and 0 nested calls" in report
-    assert "2 ok, 0 failed" in report
+    assert "3 Model calls and 0 nested calls" in report
+    assert "3 ok, 0 failed" in report
     assert "nonzero exit: 1" in report
-    assert "Partial Tool results: 1" in report
+    assert "exit 0 with PowerShell error: 1" in report
+    assert "Partial Tool results: 2" in report
 
 
 def _tool_call(

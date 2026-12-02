@@ -201,6 +201,8 @@ class CommandReport:
     output_from_checkpoint: bool = False
     # An SSH client runs locally while the command and its workdir belong to this host.
     ssh_host: str | None = None
+    # A confirmed PowerShell host observation; None without an observation.
+    powershell_error: bool | None = None
 
     @property
     def status(self) -> CommandStatus:
@@ -311,6 +313,11 @@ class CommandProcess(Protocol):
     @property
     def request_received(self) -> bool | None:
         """Whether the shell acknowledged its request, or None without a receipt."""
+        ...
+
+    @property
+    def powershell_error(self) -> bool | None:
+        """Whether PowerShell emitted an error record; None without a host signal."""
         ...
 
     def interrupt(self) -> bool:

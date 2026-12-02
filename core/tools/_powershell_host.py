@@ -29,7 +29,7 @@ _CMDLET_REFERENCES = r"""$cmdlets = @(
         [psobject].Assembly.Location
         'netstandard', 'System.Runtime', 'System.Collections', 'System.Linq', 'System.Console',
         'System.Runtime.Extensions', 'System.Runtime.InteropServices', 'System.ObjectModel',
-        'System.Text.RegularExpressions'
+        'System.Text.RegularExpressions', 'System.Threading', 'System.Diagnostics.StackTrace'
     )"""
 
 

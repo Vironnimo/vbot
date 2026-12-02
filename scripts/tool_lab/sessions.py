@@ -52,6 +52,8 @@ SELECT c.call_key, c.name, c.status, c.result_ok, c.error_code, c.rejection_code
        CASE WHEN json_valid(rt.content)
             THEN json_array_length(rt.content, '$.data.failed_programs') END
          AS failed_programs,
+       CASE WHEN json_valid(rt.content)
+            THEN json_type(rt.content, '$.data.powershell_error') = 'true' END AS powershell_error,
        EXISTS (SELECT 1 FROM json_each(p.display_json, '$.details') AS d
                WHERE d.type = 'object' AND json_extract(d.value, '$.type') = 'notice'
                AND json_extract(d.value, '$.level') = 'error') AS partial,
@@ -108,6 +110,7 @@ class CallRecord:
     programmatic: bool
     exit_code: int | None
     failed_programs: bool
+    powershell_error: bool
     partial: bool
 
     @property
@@ -232,6 +235,7 @@ def _record(row: sqlite3.Row) -> CallRecord:
         programmatic=bool(row["programmatic"]),
         exit_code=row["exit_code"] if type(row["exit_code"]) is int else None,
         failed_programs=bool(row["failed_programs"]),
+        powershell_error=bool(row["powershell_error"]),
         partial=bool(row["partial"]),
     )
 
@@ -291,14 +295,24 @@ def _outcome_lines(calls: list[CallRecord]) -> list[str]:
                 name = target
         stopped = name in {"bash", "powershell", "execute_code"} and call.data_status == "stopped"
         program_failed = name == "execute_code" and call.data_status in {"failed", "timed_out"}
-        partial += call.partial and not (stopped or program_failed)
+        powershell_error = (
+            name in {"bash", "powershell", "background_tasks"}
+            and call.exit_code == 0
+            and call.data_status == "exited"
+            and call.powershell_error
+        )
+        partial += (call.partial or powershell_error) and not (stopped or program_failed)
         if name not in {"bash", "powershell", "execute_code", "vbot"}:
             continue
         if call.data_status in {"failed", "timed_out", "stopped", "running"}:
             outcome = str(call.data_status)
         elif call.exit_code is not None:
             outcome = "exit 0" if call.exit_code == 0 else "nonzero exit"
-            if call.exit_code == 0 and call.failed_programs:
+            if powershell_error:
+                outcome = "exit 0 with PowerShell error"
+                if call.failed_programs:
+                    outcome += " and reported child failures"
+            elif call.exit_code == 0 and call.failed_programs:
                 outcome = "exit 0 with reported child failures"
         elif call.data_status == "completed":
             outcome = "completed"

@@ -339,14 +339,17 @@ def _runtime_error_hint(command: str, window: str) -> str | None:
     return None
 
 
-def _hint_reported_error(command: str, exit_code: int | None, output: str) -> str | None:
+def _hint_reported_error(
+    command: str, exit_code: int | None, output: str, *, powershell_error: bool | None = None
+) -> str | None:
     """Explain a reported execution error that did not set a failing exit code."""
     if exit_code != 0:
         return None
     window = _scan_window(output)
-    if _common._POWERSHELL and (runtime := _runtime_error_hint(command, window)):
+    inspect_powershell = _common._POWERSHELL and powershell_error is not False
+    if inspect_powershell and (runtime := _runtime_error_hint(command, window)):
         return runtime
-    cmdlets = list(_CMDLET_ERROR.finditer(window)) if _common._POWERSHELL else []
+    cmdlets = list(_CMDLET_ERROR.finditer(window)) if inspect_powershell else []
     traceback = _PYTHON_TRACEBACK.search(window)
     if not cmdlets and traceback is None:
         return None

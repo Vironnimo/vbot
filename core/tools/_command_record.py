@@ -294,6 +294,7 @@ class CommandRecord:
             description=self._description,
             workdir=self._workdir,
             ssh_host=self._ssh_host,
+            powershell_error=self._process.powershell_error,
             ended=self.ended,
             finished=self.finished,
             exit_code=self._exit_code,
