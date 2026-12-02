@@ -12,6 +12,7 @@ from core.memory._definitions import (
     _BULLET_PREFIX,
     _MAX_FILE_BYTES,
     MemoryError,
+    MemoryFileError,
     MemoryRevertIncompleteError,
     MemoryScope,
     memory_file,
@@ -51,14 +52,10 @@ def _read_file(
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise MemoryError(
-            f"failed to read memory file {model_path(path)}: {_os_error_text(exc)}"
-        ) from exc
+        raise MemoryFileError(path, "read", _os_error_text(exc)) from exc
     if len(content) > _MAX_FILE_BYTES:
-        raise MemoryError(
-            f"Memory file {model_path(path)} exceeds the {_MAX_FILE_BYTES // 1024} KiB limit. "
-            "Nothing was changed. Inspect and shorten this file with file tools or a text "
-            "editor before using Memory again."
+        raise MemoryFileError(
+            path, "oversized", f"exceeds the {_MAX_FILE_BYTES // 1024} KiB limit."
         )
     if on_read is not None:
         on_read((path.resolve(), stamp))
@@ -72,7 +69,7 @@ def _decode_entries(path: Path, content: bytes | None) -> list[str]:
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise MemoryError(f"failed to read memory file {model_path(path)}: {exc}") from exc
+        raise MemoryFileError(path, "encoding", "invalid UTF-8 text") from exc
     return _parse_entries(text)
 
 
@@ -101,9 +98,7 @@ def _write_memory_file(path: Path, text: str) -> None:
     try:
         atomic_write_bytes(path, text.encode("utf-8"))
     except OSError as exc:
-        raise MemoryError(
-            f"failed to write memory file {model_path(path)}: {_os_error_text(exc)}"
-        ) from exc
+        raise MemoryFileError(path, "write", _os_error_text(exc)) from exc
 
 
 def _os_error_text(error: OSError) -> str:

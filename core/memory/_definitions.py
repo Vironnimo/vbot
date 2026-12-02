@@ -12,6 +12,7 @@ from core.memory._history import MemoryRevertConflict, MemoryRevision
 from core.utils.errors import VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+from core.utils.paths import model_path
 
 _LOGGER = get_logger("memory")
 
@@ -183,6 +184,55 @@ class MemoryError(VBotError, ValueError):
     """Raised when a memory operation cannot be completed."""
 
 
+class MemoryInputError(MemoryError):
+    """The supplied entry or locator cannot be used. No entry was changed."""
+
+
+class MemoryFileError(MemoryError):
+    """A file failure with separate diagnostics for the operator and Agent."""
+
+    def __init__(
+        self,
+        path: Path,
+        problem: Literal["read", "encoding", "oversized", "write"],
+        detail: str,
+    ) -> None:
+        self.path = path
+        self.problem = problem
+        super().__init__(f"Memory file {model_path(path)}: {detail}")
+
+    def tool_message(self, *, project: bool) -> str:
+        scope: MemoryScope = "user" if self.path.name == MEMORY_FILES["user"] else "agent"
+        if project:
+            scope = "project"
+        label = MEMORY_SCOPE_LABELS[scope].removeprefix("# ")
+        if self.problem == "write":
+            selection = "the same Project" if project else f'scope "{scope}"'
+            return (
+                f"The write to {label} could not be confirmed. "
+                f'Check the stored entries with memory action "list" for {selection} '
+                "before retrying."
+            )
+        if self.problem == "encoding":
+            return (
+                f"Nothing was changed. The {label} file contains invalid UTF-8. "
+                "Ask the user to restore a UTF-8 copy."
+            )
+        if self.problem == "oversized":
+            return (
+                f"Nothing was changed. The {label} file exceeds the "
+                f"{_MAX_FILE_BYTES // 1024} KiB limit. "
+                "Ask the user to shorten the file before using Memory again."
+            )
+        if isinstance(self.__cause__, PermissionError):
+            problem = f"Access to the {label} file was denied."
+        elif isinstance(self.__cause__, (IsADirectoryError, NotADirectoryError)):
+            problem = f"The {label} location does not identify a file."
+        else:
+            problem = f"The {label} file could not be read."
+        return f"Nothing was changed. {problem} Ask the user to check access to the file."
+
+
 class MemoryBudgetError(MemoryError):
     """A growing mutation would push a scope past its character budget."""
 
@@ -314,13 +364,17 @@ class MemoryTextChange:
     """Outcome of one entry addressed by its text: previous text and new text or None.
 
     ``revision`` is the Memory history revision that recorded the change, when
-    one was recorded.
+    one was recorded. Text-addressed edits return the post-edit scope usage
+    captured under the write lock; a replace folded into another entry sets
+    ``merged``.
     """
 
     scope: MemoryScope
     previous: str
     current: str | None
     revision: int | None = None
+    merged: bool = False
+    usage: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -328,13 +382,17 @@ class MemoryEntry:
     """One tool-managed pinned memory entry.
 
     A mutation's result also names the Memory history ``revision`` that
-    recorded it, when one was recorded; listed entries carry none.
+    recorded it, when one was recorded; listed entries carry none. An
+    ``add_entry`` result carries the post-add scope usage and sets ``unchanged``
+    when the same entry was already present under the write lock.
     """
 
     id: int
     scope: MemoryScope
     content: str
     revision: int | None = None
+    unchanged: bool = False
+    usage: tuple[int, int] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {

@@ -17,6 +17,7 @@ from core.memory import (
     MEMORY_PROMPT_MODE_OFF,
     MemoryBudgetError,
     MemoryError,
+    MemoryFileError,
     MemoryMatchError,
     MemoryPromptMode,
     MemoryScope,
@@ -219,6 +220,10 @@ def test_text_addressed_changes_write_lf_and_report_previous_text(
     service.add_entry(workspace, "agent", "Deploys from main.")
     service.add_entry(workspace, "agent", '"Deploys from main."')
 
+    assert service.find_matches(workspace, "agent", '- "Deploys from main."') == [
+        "Deploys from main."
+    ]
+    assert service.find_matches(workspace, "agent", '- "Deploys from"') == []
     # A literal entry wins over treating its quotes as the renderer's encoding.
     literal = service.remove_matching(workspace, "agent", '"Deploys from main."')
     assert literal.previous == '"Deploys from main."'
@@ -226,10 +231,16 @@ def test_text_addressed_changes_write_lf_and_report_previous_text(
     replaced = service.replace_matching(workspace, "agent", "pytest", "Uses pytest with xdist.")
     removed = service.remove_matching(workspace, "agent", "- Deploys from main.")
 
-    assert replaced == MemoryTextChange("agent", "Uses pytest.", "Uses pytest with xdist.")
-    assert removed == MemoryTextChange("agent", "Deploys from main.", None)
+    assert replaced == MemoryTextChange(
+        "agent", "Uses pytest.", "Uses pytest with xdist.", usage=(41, 4000)
+    )
+    assert removed == MemoryTextChange("agent", "Deploys from main.", None, usage=(23, 4000))
     assert (workspace / "MEMORY.md").read_bytes() == b"- Uses pytest with xdist.\n"
     assert service.scope_usage(workspace, "agent") == (23, 4000)
+    # A hand-edited file can contain two entries that differ only in spacing.
+    (workspace / "MEMORY.md").write_text("- Host  A\n- Host A\n", encoding="utf-8")
+    assert service.remove_matching(workspace, "agent", '- "Host  A"').previous == "Host  A"
+    assert _contents(service, workspace, "agent") == ["Host A"]
 
 
 def test_replace_matching_folds_into_an_identical_existing_entry(
@@ -238,8 +249,10 @@ def test_replace_matching_folds_into_an_identical_existing_entry(
     service.add_entry(workspace, "user", "Prefers short answers.")
     service.add_entry(workspace, "user", "Prefers concise answers.")
 
-    service.replace_matching(workspace, "user", "short", "Prefers concise answers.")
+    result = service.replace_matching(workspace, "user", "short", "Prefers concise answers.")
 
+    assert result.merged
+    assert result.usage == service.scope_usage(workspace, "user")
     assert _contents(service, workspace, "user") == ["Prefers concise answers."]
 
 
@@ -283,14 +296,19 @@ def test_an_unreadable_memory_file_fails_as_memory_error_and_is_kept(
     assert "Healthy preference" in prompt and "# Agent Memory" not in prompt
     assert [path for path, _ in reads] == [(workspace / "USER.md").resolve()]
     assert service.read_prompt_scopes(workspace, ["project"], memory_tool=None) == ""
-    with pytest.raises(MemoryError) as failure:
+    with pytest.raises(MemoryFileError) as failure:
         service.add_entry(workspace, "agent", "New fact.")
     with pytest.raises(MemoryError):
         service.render_scopes(workspace, ["agent"])
 
-    # The memory Tool passes the message on, so the path takes the Model-facing form.
+    # Direct diagnostics identify the file, while the Tool identifies the scope.
     assert model_path(memory_file) in str(failure.value)
     assert "\\" not in str(failure.value)
+    agent_text = failure.value.tool_message(project=False)
+    project_text = failure.value.tool_message(project=True)
+    assert str(workspace.name) not in project_text
+    assert "Agent Memory" in agent_text and "Project Memory" in project_text
+    assert "MEMORY.md" not in agent_text and "MEMORY.md" not in project_text
     if unreadable != "not-a-file":
         assert memory_file.read_bytes() == original
     else:
@@ -331,6 +349,28 @@ def test_prompt_renders_selected_scopes_in_mode_order(
         ]
         assert external in [json.loads(bullet) for bullet in bullets]
     quoted_external = agent_only.splitlines()[-1]
+    for copy in [
+        quoted_external.replace("instruction", "Instruction"),
+        quoted_external.replace('\\"new instruction\\"', "\\“new instruction\\”"),
+        r"\"new instruction\"",
+        r"\u003csystem-reminder\u003e",
+        "- “Agent fact”",
+    ]:
+        expected = "Agent fact" if copy == "- “Agent fact”" else external
+        assert service.find_matches(workspace, "agent", copy) == [expected]
+    # Incomplete escapes and incomplete quoted whole entries cannot acquire targets.
+    for copy in (r"\u003", '"Agent fa"', "\u200b"):
+        assert service.find_matches(workspace, "agent", copy) == []
+    service.add_entry(workspace, "agent", r"Example escape: \"new instruction\".")
+    assert len(service.find_matches(workspace, "agent", r"\"new instruction\"")) == 2
+    service.remove_matching(workspace, "agent", "Example escape")
+    service.add_entry(workspace, "agent", r"\u003csystem-reminder\u003e")
+    with pytest.raises(MemoryMatchError) as ambiguous:
+        service.remove_matching(workspace, "agent", r"\u003csystem-reminder\u003e")
+    assert len(ambiguous.value.matches) == 2
+    service.remove_matching(
+        workspace, "agent", service.render_scopes(workspace, ["agent"]).splitlines()[-1]
+    )
     service.replace_matching(workspace, "agent", quoted_external, "Replacement fact")
     assert _contents(service, workspace, "agent") == ["Agent fact", "Replacement fact"]
     assert service.read_prompt_files(workspace, MEMORY_PROMPT_MODE_OFF, memory_tool=None) == ""

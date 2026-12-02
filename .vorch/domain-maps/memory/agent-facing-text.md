@@ -5,7 +5,18 @@ Why each sentence of the Agent-facing text the Memory domain owns exists: the `m
 | Text | Reason |
 |---|---|
 | Entry bullets `- <JSON string>` in prompt and Tool scope lists | Keeps stored text quoted as data; escaped angle brackets prevent an entry from closing the `<memory>` wrapper. The encoding round-trips the stored content and the text-addressed Tool accepts a copied complete bullet. |
-| `Memory file <path> exceeds the 128 KiB limit. Nothing was changed. Inspect and shorten this file with file tools or a text editor before using Memory again.` | A hand-edited file could make both prompt assembly and `memory list` read and render unbounded input; refusal preserves every byte and gives a way to inspect and repair the file without partial Memory writes. |
+| `Nothing was changed.` (Memory read or invalid input) | A rejected edit preserves the stored entries. |
+| `The <scope> file exceeds the 128 KiB limit.` | A large hand-edited file would otherwise allow unbounded rendering; identifies the affected scope. |
+| `Ask the user to shorten the file before using Memory again.` | A Project Anchor or restricted Agent can require operator action. |
+| `The <scope> file contains invalid UTF-8.` | Explains why the stored entries could not be loaded without exposing host paths or codec internals. |
+| `Ask the user to restore a UTF-8 copy.` | A repeated Tool edit cannot repair the encoding. |
+| `Access to the <scope> file was denied.` / `The <scope> location does not identify a file.` / `The <scope> file could not be read.` | Reports the reason the reader can establish in the Tool's language. |
+| `Ask the user to check access to the file.` | Directs a blocked read to the operator. |
+| `The write to <scope> could not be confirmed.` | The final storage flush can fail after atomic replacement. |
+| `Check the stored entries with memory action "list" ... before retrying.` | A second edit could act on entries that already changed. |
+| `Supply the entry as text in content.` / `Supply the entry's text in content.` | Identifies the missing payload of a refused add or replace. |
+| `The entry contains <N> characters.` / `Shorten it to 2000 characters or fewer.` | Reports the normalized size the backend checks and how much fits. |
+| `Supply part of an entry's text in old_text.` | A copied bullet alone identifies no entry. |
 | `Nothing was changed. Replace the invalid Unicode character in content and retry.` | An unpaired UTF-16 surrogate in a JSON string previously caused an unexpected encoding failure. The refusal explains how to correct the text without guessing which character should be stored. |
 | `Nothing was changed.` (pending Memory undo) | A refused Memory edit left the files untouched. |
 | `A Memory undo is pending.` | Explains why a valid Memory edit is blocked while its owner recovers an earlier action. |

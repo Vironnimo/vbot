@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import unicodedata
@@ -30,6 +31,7 @@ from core.memory._definitions import (
     MemoryBudgetError,
     MemoryEntry,
     MemoryError,
+    MemoryInputError,
     MemoryMatchError,
     MemoryPromptMode,
     MemoryRevertError,
@@ -127,19 +129,31 @@ class FilePinnedMemoryBackend:
         writer: MemoryWriter = _INTERNAL_WRITER,
     ) -> MemoryEntry:
         validated_scope = validate_memory_scope(scope)
+        normalized = _normalize_entry_content(content)
         path = self._path(workspace, validated_scope)
         with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
-            normalized = _normalize_entry_content(content)
             if normalized in entries:
                 existing_index = entries.index(normalized) + 1
-                return MemoryEntry(id=existing_index, scope=validated_scope, content=normalized)
+                return MemoryEntry(
+                    existing_index,
+                    validated_scope,
+                    normalized,
+                    unchanged=True,
+                    usage=_scope_usage(validated_scope, entries),
+                )
 
             before = list(entries)
             entries.append(normalized)
             _enforce_scope_budget(validated_scope, entries, _total(before))
             revision = self._commit(path, validated_scope, "added", before, entries, writer)
-            return MemoryEntry(len(entries), validated_scope, normalized, revision)
+            return MemoryEntry(
+                len(entries),
+                validated_scope,
+                normalized,
+                revision,
+                usage=_scope_usage(validated_scope, entries),
+            )
 
     def add_entries(
         self,
@@ -244,15 +258,23 @@ class FilePinnedMemoryBackend:
             index = _single_match(validated_scope, entries, old_text)
             previous = entries[index]
             revision = None
+            merged = normalized != previous and normalized in entries
             if normalized != previous:
                 before = list(entries)
-                if normalized in entries:
+                if merged:
                     entries.pop(index)
                 else:
                     entries[index] = normalized
                 _enforce_scope_budget(validated_scope, entries, _total(before))
                 revision = self._commit(path, validated_scope, "replaced", before, entries, writer)
-            return MemoryTextChange(validated_scope, previous, normalized, revision)
+            return MemoryTextChange(
+                validated_scope,
+                previous,
+                normalized,
+                revision,
+                merged=merged,
+                usage=_scope_usage(validated_scope, entries),
+            )
 
     def remove_matching(
         self,
@@ -270,7 +292,13 @@ class FilePinnedMemoryBackend:
             before = list(entries)
             removed = entries.pop(_single_match(validated_scope, entries, old_text))
             revision = self._commit(path, validated_scope, "removed", before, entries, writer)
-            return MemoryTextChange(validated_scope, removed, None, revision)
+            return MemoryTextChange(
+                validated_scope,
+                removed,
+                None,
+                revision,
+                usage=_scope_usage(validated_scope, entries),
+            )
 
     def history(self, workspace: Path, agent_id: str) -> list[MemoryRevision]:
         """Return every revision of the Agent's Memory, oldest first.
@@ -609,14 +637,23 @@ class FilePinnedMemoryBackend:
         """Return a scope's used characters and its budget."""
         validated_scope = validate_memory_scope(scope)
         entries = _read_entries(self._path(workspace, validated_scope))
-        return _total(entries), _MAX_SCOPE_BUDGET[validated_scope]
+        return _scope_usage(validated_scope, entries)
 
     def render_scopes(self, workspace: Path, scopes: Sequence[MemoryScope]) -> str:
+        return self.render_scopes_with_count(workspace, scopes)[0]
+
+    def render_scopes_with_count(
+        self, workspace: Path, scopes: Sequence[MemoryScope]
+    ) -> tuple[str, int]:
         """Render scopes exactly as the memory block shows them: heading, usage, bullets."""
-        return "\n\n".join(
-            self._render_scope_block(Path(workspace), validate_memory_scope(scope))
-            for scope in scopes
-        )
+        blocks = []
+        count = 0
+        for scope in scopes:
+            validated_scope = validate_memory_scope(scope)
+            entries = _read_entries(self._path(workspace, validated_scope))
+            blocks.append(_format_scope(validated_scope, _total(entries), entries))
+            count += len(entries)
+        return "\n\n".join(blocks), count
 
     def read_prompt_files(
         self,
@@ -667,16 +704,6 @@ class FilePinnedMemoryBackend:
             for scope in scopes
         )
         return "\n\n".join(block for block in blocks if block)
-
-    def _render_scope_block(self, workspace: Path, scope: MemoryScope) -> str:
-        """Render one scope's memory block: heading, character usage, and entries.
-
-        Reads the scope's entries (never creating the file — a missing file reads as
-        no entries), then renders the label with usage against the mutation budget,
-        followed by the ``- `` bullet list or the empty-scope placeholder.
-        """
-        entries = _read_entries(self._path(workspace, scope))
-        return _format_scope(scope, _total(entries), entries)
 
     def _render_prompt_scope(
         self,
@@ -834,16 +861,19 @@ class FilePinnedMemoryBackend:
 
 def _normalize_entry_content(content: object) -> str:
     if not isinstance(content, str):
-        raise MemoryError("content must be a string")
+        raise MemoryInputError("Nothing was changed. Supply the entry as text in content.")
     normalized = _WHITESPACE_PATTERN.sub(" ", content).strip()
     if not normalized:
-        raise MemoryError("content must be a non-empty string")
+        raise MemoryInputError("Nothing was changed. Supply the entry's text in content.")
     if len(normalized) > _MAX_ENTRY_LENGTH:
-        raise MemoryError(f"content must be at most {_MAX_ENTRY_LENGTH} characters")
+        raise MemoryInputError(
+            f"Nothing was changed. The entry contains {len(normalized)} characters. "
+            f"Shorten it to {_MAX_ENTRY_LENGTH} characters or fewer."
+        )
     try:
         normalized.encode("utf-8")
     except UnicodeEncodeError as error:
-        raise MemoryError(
+        raise MemoryInputError(
             "Nothing was changed. Replace the invalid Unicode character in content and retry."
         ) from error
     return normalized
@@ -943,6 +973,10 @@ def _enforce_scope_budget(scope: MemoryScope, entries: list[str], previous_total
         raise MemoryBudgetError(scope, total, budget)
 
 
+def _scope_usage(scope: MemoryScope, entries: Sequence[str]) -> tuple[int, int]:
+    return _total(entries), _MAX_SCOPE_BUDGET[scope]
+
+
 def _entry_index(entry_id: int, entries: list[str]) -> int:
     if not isinstance(entry_id, int) or isinstance(entry_id, bool):
         raise MemoryError("entry_id must be an integer")
@@ -952,44 +986,77 @@ def _entry_index(entry_id: int, entries: list[str]) -> int:
 
 
 def match_memory_entries(entries: Sequence[str], old_text: str) -> list[int]:
-    """Return the indexes of the entries ``old_text`` identifies.
-
-    ``old_text`` is part of one entry's text as the Agent saw it. Whitespace runs
-    and a copied leading ``- `` bullet are ignored. An exact whole-entry match wins,
-    then exact containment. Only when neither exists are letter case, typographic
-    quotes and dashes, and Unicode compatibility forms ignored, again whole entry
-    first. More than one index means the text is ambiguous; none means no match.
-    """
-    locator = _WHITESPACE_PATTERN.sub(" ", old_text).strip()
-    locator = locator.removeprefix(_BULLET_PREFIX).strip()
+    """Find stored or rendered entry text, preserving literal whole-entry priority."""
+    shown = old_text.lstrip()
+    bullet = len(shown) > 1 and shown[0] == "-" and shown[1].isspace()
+    locator = (shown[2:] if bullet else shown).strip()
     if not locator:
-        raise MemoryError("old_text must contain part of an entry's text")
-    for key in (_exact_entry_key, _loose_entry_key):
-        needle = key(locator)
-        whole = [index for index, entry in enumerate(entries) if key(entry) == needle]
-        if whole:
-            identical = all(entries[index] == entries[whole[0]] for index in whole)
-            return whole[:1] if identical else whole
-        partial = [index for index, entry in enumerate(entries) if needle in key(entry)]
-        if partial:
-            return partial
-    # A copied complete bullet uses the same lossless encoding as prompt/list
-    # rendering. Prefer the existing literal matches above when both could apply.
+        raise MemoryInputError("Nothing was changed. Supply part of an entry's text in old_text.")
+    if len(locator) >= 2 and (locator[0], locator[-1]) in {('"', '"'), ("“", "”")}:
+        from core.chat.wire_shaping import quote_external_value
+
+        rendered = [quote_external_value(entry) for entry in entries]
+        copied = _locator_matches(rendered, locator, whole_entry=True)
+        if bullet:
+            # Dropping the renderer's delimiters could redirect - "Rivet" to
+            # the distinct entry that stores the quotation marks themselves.
+            return copied
+        if locator in entries:
+            # Without a bullet the exact literal, including its quotes, is addressable.
+            return [entries.index(locator)]
+    else:
+        fragment = _copied_fragment(locator)
+        copied = _locator_matches(entries, fragment) if fragment else []
+    # Literal text can itself describe an escape. A fragment with distinct
+    # readings cannot choose between them, even if one is a whole entry.
+    return sorted(set(copied).union(_locator_matches(entries, locator)))
+
+
+def _copied_fragment(locator: str) -> str | None:
+    """Decode only escapes Memory's renderer actually puts in a copy."""
+    if "\\" not in locator:
+        return None
+    try:
+        decoded = json.loads(f'"{locator}"')
+    except ValueError:
+        return None
     from core.chat.wire_shaping import quote_external_value
 
-    quoted_matches = [
-        index for index, entry in enumerate(entries) if quote_external_value(entry) == locator
-    ]
-    return quoted_matches[:1]
+    return decoded if quote_external_value(decoded)[1:-1] == locator else None
 
 
-def _exact_entry_key(text: str) -> str:
-    return text
+def _locator_matches(entries: Sequence[str], locator: str, whole_entry: bool = False) -> list[int]:
+    if locator in entries:
+        return [entries.index(locator)]
+    if not whole_entry:
+        partial = [index for index, entry in enumerate(entries) if locator in entry]
+        if partial:
+            return partial
+    whole: set[int] = set()
+    partial_matches: set[int] = set()
+    # A copied em dash can be one or two hyphens. Never equate a stored single
+    # hyphen with a stored double hyphen by folding those spellings themselves.
+    dash_forms = ("-", "--") if "—" in locator or any("—" in e for e in entries) else ("-",)
+    for dash in dash_forms:
+        needle = _loose_entry_key(locator, dash)
+        if not needle:
+            continue
+        for index, entry in enumerate(entries):
+            value = _loose_entry_key(entry, dash)
+            if value == needle:
+                whole.add(index)
+            elif not whole_entry and needle in value:
+                partial_matches.add(index)
+    if whole:
+        return [min(whole)] if len({entries[i] for i in whole}) == 1 else sorted(whole)
+    return sorted(partial_matches)
 
 
-def _loose_entry_key(text: str) -> str:
-    folded = unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHIC_EQUIVALENTS).casefold()
-    return _WHITESPACE_PATTERN.sub(" ", folded).strip()
+def _loose_entry_key(text: str, dash: str) -> str:
+    from core.tools.fuzzy_match import fold_for_search
+
+    folded = unicodedata.normalize("NFKC", text.replace("—", dash)).casefold()
+    return fold_for_search(folded).text.strip()
 
 
 def _single_match(scope: MemoryScope, entries: list[str], old_text: str) -> int:
@@ -1008,28 +1075,6 @@ def _memory_entries(scope: MemoryScope, entries: list[str]) -> list[MemoryEntry]
     return [
         MemoryEntry(id=index, scope=scope, content=entry) for index, entry in enumerate(entries, 1)
     ]
-
-
-_TYPOGRAPHIC_EQUIVALENTS = str.maketrans(
-    {
-        "‘": "'",
-        "’": "'",
-        "‚": "'",
-        "‛": "'",
-        "′": "'",
-        "“": '"',
-        "”": '"',
-        "„": '"',
-        "‟": '"',
-        "″": '"',
-        "‐": "-",
-        "‑": "-",
-        "‒": "-",
-        "–": "-",
-        "—": "-",
-        "−": "-",
-    }
-)
 
 
 def memory_source_path(workspace: Path, source: str, content: str) -> Path:

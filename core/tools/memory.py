@@ -9,8 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from core.memory import (
+    MEMORY_PROMPT_MODE_SCOPES,
     MemoryBudgetError,
     MemoryError,
+    MemoryFileError,
+    MemoryInputError,
     MemoryMatchError,
     MemoryScope,
     MemoryService,
@@ -18,8 +21,13 @@ from core.memory import (
 )
 from core.projects import ProjectError, ProjectStore
 from core.tools.availability import MEMORY_TOOL_NAME
-from core.tools.call_syntax import normalize_call_arguments, spelling
-from core.tools.contracts import compile_tool_contract
+from core.tools.call_syntax import (
+    SpellingAliases,
+    is_placeholder,
+    normalize_call_arguments,
+    spelling,
+)
+from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -27,7 +35,6 @@ from core.tools.tools import (
     ToolDisplayPart,
     ToolRegistry,
     offload_tool_handler,
-    result_count_fact_builder,
     tool_failure,
     tool_success,
 )
@@ -43,8 +50,6 @@ MEMORY_TOOL_DESCRIPTION = (
 )
 MEMORY_ACTIONS = ("list", "add", "replace", "remove")
 MEMORY_SCOPES = ("user", "agent", "project")
-# Both scopes in Memory block order.
-_ALL_SCOPES: tuple[MemoryScope, ...] = ("agent", "user")
 _MEMORY_SCOPE_PARAMETER: JsonObject = {
     "type": "string",
     "enum": list(MEMORY_SCOPES),
@@ -86,22 +91,17 @@ MEMORY_TOOL_PARAMETERS: JsonObject = {
 # Positional ids from results before entries were addressed by text. Accepted so an
 # id copied from older conversation history gets a precise refusal naming the entry
 # at that position instead of a generic unknown-parameter error.
-_MEMORY_UNADVERTISED_PARAMETERS: JsonObject = {"entry_id": {"type": "integer", "minimum": 1}}
+_MEMORY_UNADVERTISED_PARAMETERS: JsonObject = {"entry_id": {}}
 
-_MEMORY_FIELD_ALIASES = {
-    "target": "scope",
-    "new_text": "content",
-    "new_content": "content",
-    "new_string": "content",
-    "text": "content",
-    "old_string": "old_text",
-    "old_content": "old_text",
-    "old": "old_text",
-    "match": "old_text",
-    "find": "old_text",
-    "id": "entry_id",
-    "index": "entry_id",
-}
+_MEMORY_FIELD_ALIASES = SpellingAliases(
+    {
+        "scope": ("target",),
+        "project_id": ("project", "project_name"),
+        "content": ("new_text", "new_content", "new_string", "text"),
+        "old_text": ("old_string", "old_content", "old", "match", "find"),
+        "entry_id": ("id", "index"),
+    }
+)
 _ACTION_SYNONYMS: dict[str, tuple[str, ...]] = {
     "add": ("add", "create", "append", "insert", "save", "store", "remember", "write"),
     "replace": ("replace", "update", "edit", "modify", "change"),
@@ -109,7 +109,7 @@ _ACTION_SYNONYMS: dict[str, tuple[str, ...]] = {
     "list": ("list", "read", "show", "view", "get"),
 }
 _SCOPE_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "user": ("user", "profile", "userprofile", "usermd"),
+    "user": ("user", "profile", "userprofile", "usermd", "usermemory"),
     "agent": ("agent", "memory", "agentmemory", "memorymd"),
     "project": ("project", "projectmemory"),
 }
@@ -191,84 +191,149 @@ def memory_handler(
     if not isinstance(action, str) or action not in MEMORY_ACTIONS:
         return tool_failure(
             "invalid_arguments",
-            f"action must be one of: {', '.join(MEMORY_ACTIONS)}",
+            f"Nothing was changed. Unknown action {action!r}. Use {', '.join(MEMORY_ACTIONS)}.",
         )
     scope = arguments.get("scope")
     if scope is not None and scope not in MEMORY_SCOPES:
-        return tool_failure("invalid_arguments", "scope must be user, agent or project")
-    if scope == "project":
-        return _project_memory_result(context, arguments, memory_service, tracker, projects)
-    if arguments.get("project_id") is not None:
         return tool_failure(
             "invalid_arguments",
-            "Nothing was changed. project_id targets Project Memory; set scope to project.",
+            f"Nothing was changed. Unknown scope {scope!r}. Use user, agent or project.",
         )
-    if getattr(context, "memory_prompt_mode", "agent_user") == "off":
-        return tool_failure(
-            "memory_unavailable",
-            "Nothing was changed. Personal Memory is disabled for this Agent. "
-            + (
-                "Use scope project for the active Project's Memory."
-                if getattr(context, "project_memory_enabled", False)
-                else "Ask the user to enable the needed Memory scope in the Agent settings."
-            ),
-        )
-    workspace = Path(context.workspace)
-    return _run_memory_operation(context, arguments, memory_service, tracker, workspace, scope)
+    selected = arguments.get("project_id")
+    if selected is not None:
+        if not isinstance(selected, str):
+            return tool_failure(
+                "invalid_arguments", "Nothing was changed. Supply the active Project's id as text."
+            )
+        if scope not in (None, "project"):
+            return tool_failure(
+                "invalid_arguments",
+                f"Nothing was changed. project_id {selected!r} selects Project Memory but scope "
+                f"is {scope!r}. Omit project_id for {scope} Memory or set scope to project.",
+            )
+        scope = "project"
+    personal = (
+        MEMORY_PROMPT_MODE_SCOPES[context.memory_prompt_mode]
+        if context.workspace and Path(context.workspace).parts
+        else ()
+    )
+    try:
+        if scope == "project":
+            result = _project_memory_result(context, arguments, memory_service, projects)
+        elif not personal or (scope is not None and scope not in personal):
+            result = tool_failure(
+                "memory_unavailable",
+                "Nothing was changed. "
+                + (
+                    f"Scope {scope!r} is unavailable."
+                    if scope
+                    else "Personal Memory is unavailable."
+                )
+                + " "
+                + _scope_hint(context, personal, projects),
+            )
+        elif action == "add" and scope is None:
+            result = tool_failure(
+                "invalid_arguments",
+                "Nothing was changed. add needs scope. " + _scope_hint(context, personal, projects),
+            )
+        else:
+            result = _run_memory_operation(
+                context, arguments, memory_service, Path(context.workspace), scope, personal
+            )
+    except MemoryFileError as error:
+        result = tool_failure("memory_error", error.tool_message(project=scope == "project"))
+    except MemoryInputError as error:
+        result = tool_failure("invalid_arguments", str(error))
+    except MemoryError as error:
+        result = tool_failure("memory_error", str(error))
+
+    if tracker is not None and action != "list":
+        if result["ok"]:
+            tracker.record_success(context.run_id)
+        elif result["error"]["code"] != "invalid_arguments":
+            return _mutation_failure(
+                tracker, context.run_id, result["error"]["code"], result["error"]["message"]
+            )
+    return result
+
+
+def _active_projects(context: ToolContext) -> set[str]:
+    return {p for p in (context.working_project_id, context.skill_project_id) if p}
+
+
+def _scope_hint(
+    context: ToolContext, personal: tuple[MemoryScope, ...], projects: ProjectStore | None
+) -> str:
+    choices = []
+    if "user" in personal:
+        choices.append('"user" for facts about the user and their standing preferences')
+    if "agent" in personal:
+        choices.append('"agent" for stable environment facts')
+    if context.project_memory_enabled and projects is not None:
+        for project_id in sorted(_active_projects(context)):
+            try:
+                with projects.memory_guard(project_id) as (_, enabled):
+                    if enabled:
+                        choices.append(
+                            '"project" for lasting decisions and preferences shared in that Project'
+                        )
+                        break
+            except ProjectError, OSError:
+                continue
+    if choices:
+        return "Use " + " or ".join(choices) + "."
+    if context.project_memory_enabled and not _active_projects(context):
+        return "No Project Context is active. " + _project_context_hint(context)
+    return "Ask the user to enable the needed Memory scope."
+
+
+def _project_context_hint(context: ToolContext) -> str:
+    return (
+        "Use the project Tool to load the intended Project Context first."
+        if context.can_call("project")
+        else "Ask the user to open the intended Project."
+    )
 
 
 def _project_memory_result(
     context: ToolContext,
     arguments: JsonObject,
     service: MemoryService,
-    tracker: _MemoryThrashTracker | None,
     projects: ProjectStore | None,
 ) -> JsonObject:
     """Resolve a live Project target without changing the Session's execution identity."""
-    if not getattr(context, "project_memory_enabled", False) or projects is None:
+    if not context.project_memory_enabled or projects is None:
         return tool_failure(
             "memory_unavailable",
             "Nothing was changed. Project Memory is unavailable for this Agent. "
             "Ask the user to enable Project Memory in the Agent settings.",
         )
-    active = {
-        project_id
-        for project_id in (context.working_project_id, context.skill_project_id)
-        if project_id is not None
-    }
+    active = _active_projects(context)
     selected = arguments.get("project_id")
-    if selected is not None and not isinstance(selected, str):
-        return tool_failure(
-            "invalid_arguments", "Nothing was changed. project_id must be a string."
-        )
     if selected is not None and selected not in active:
+        choices = f"Active Project Contexts: {', '.join(sorted(active))}. " if active else ""
         return tool_failure(
             "memory_project_unavailable",
             f"Nothing was changed. Project {selected!r} is not an active Project Context. "
-            "Use the Working Project or load the intended Project Context first.",
+            + choices
+            + _project_context_hint(context),
         )
     if selected is None:
         if len(active) != 1:
-            choices = ", ".join(sorted(active))
             return tool_failure(
                 "memory_project_ambiguous" if active else "memory_project_unavailable",
                 "Nothing was changed. "
                 + (
-                    f"More than one Project Context is active: {choices}. "
+                    f"More than one Project Context is active: {', '.join(sorted(active))}. "
                     "Set project_id to the Project whose Memory you mean."
                     if active
-                    else "No Project Context is active. Work in a Project or load its "
-                    "Project Context before using Project Memory."
+                    else "No Project Context is active. " + _project_context_hint(context)
                 ),
             )
         selected = next(iter(active))
-    if not isinstance(selected, str):
-        return tool_failure(
-            "invalid_arguments", "Nothing was changed. project_id must be a string."
-        )
+    entered = False
     try:
-        # The owner lock holds capability checks, the anchor and the complete
-        # write together, so archival cannot detach a resolved Memory path.
         with projects.memory_guard(selected) as (workspace, enabled):
             if not enabled:
                 return tool_failure(
@@ -276,108 +341,88 @@ def _project_memory_result(
                     f"Nothing was changed. Project Memory is disabled for {selected!r}. "
                     "Ask the user to enable it in that Project's settings.",
                 )
+            entered = True
             result = _run_memory_operation(
-                context,
-                arguments,
-                service,
-                tracker,
-                workspace,
-                "project",
-                project_id=selected,
+                context, arguments, service, workspace, "project", ("project",), project_id=selected
             )
     except ProjectError, OSError:
+        if entered and arguments["action"] != "list":
+            return tool_failure(
+                "memory_error",
+                f"The change to Project {selected!r} could not be confirmed. Ask the user to "
+                "restore access, then list its Memory before retrying.",
+            )
         return tool_failure(
             "memory_error",
             f"Nothing was changed. Project Memory for {selected!r} is unavailable. "
-            "Restore access to the registered Project before retrying.",
+            "Ask the user to restore access to that Project.",
         )
     if result["ok"]:
         result["data"]["project_id"] = selected
-        result["data"]["content"] = f"Project {selected!r}:\n{result['data']['content']}"
     else:
-        result["error"]["message"] = f"Project {selected!r}: {result['error']['message']}"
+        result["error"]["message"] += f"\nProject: {selected}"
     return result
 
 
 def _run_memory_operation(
     context: ToolContext,
     arguments: JsonObject,
-    memory_service: MemoryService,
-    tracker: _MemoryThrashTracker | None,
+    service: MemoryService,
     workspace: Path,
-    scope: str | None,
+    scope: MemoryScope | None,
+    available: tuple[MemoryScope, ...],
     *,
     project_id: str | None = None,
 ) -> JsonObject:
     action = str(arguments["action"])
+    scopes = (scope,) if scope is not None else available
     if action == "list":
-        try:
-            return tool_success(_list_result(memory_service, workspace, scope))
-        except MemoryError as error:
-            return tool_failure("memory_error", str(error))
-
+        rendered, count = service.render_scopes_with_count(workspace, scopes)
+        context.add_display_count(count, "results")
+        return tool_success({"content": rendered})
     try:
         data = _mutate(
-            memory_service, context, action, scope, arguments, workspace, project_id=project_id
+            service, context, action, scope, arguments, workspace, scopes, project_id=project_id
         )
     except _MemoryRefusalError as refusal:
-        if refusal.code == "invalid_arguments":
-            return tool_failure(refusal.code, str(refusal))
-        return _mutation_failure(tracker, context.run_id, refusal.code, str(refusal))
+        return tool_failure(refusal.code, str(refusal))
     except MemoryBudgetError as error:
-        return _mutation_failure(
-            tracker, context.run_id, "memory_full", _full_message(memory_service, workspace, error)
-        )
+        return tool_failure("memory_full", _full_message(service, workspace, error))
     except MemoryMatchError as error:
         code = "memory_ambiguous" if error.matches else "memory_no_match"
-        return _mutation_failure(
-            tracker, context.run_id, code, _match_message(memory_service, workspace, error)
-        )
-    except MemoryError as error:
-        return _mutation_failure(tracker, context.run_id, "memory_error", str(error))
-
-    if tracker is not None:
-        tracker.record_success(context.run_id)
+        return tool_failure(code, _match_message(service, workspace, error, action))
     return tool_success(data)
 
 
 def _mutation_failure(
-    tracker: _MemoryThrashTracker | None, run_id: str, code: str, message: str
+    tracker: _MemoryThrashTracker, run_id: str, code: str, message: str
 ) -> JsonObject:
-    """Return the failure envelope for a rejected mutation, applying the thrash guard.
-
-    Below the per-run cap the model gets the recoverable error with what to change.
-    At the cap the message flips terminal: a memory side effect must never loop the
-    turn and suppress the user's reply — the fact can be saved in a later turn.
-    """
-    if tracker is None:
-        return tool_failure(code, message)
     failures = tracker.record_failure(run_id)
     if failures > _MAX_MEMORY_FAILURES_PER_RUN:
         return tool_failure(
             "memory_error",
-            f"Memory update failed {failures} times this run. Stop retrying memory calls — "
-            "leave memory unchanged for now and continue with your reply to the user. The "
-            "fact can be saved in a later turn.",
+            (message + "\n" if code == "memory_error" else "")
+            + f"Memory update failed {failures} times this Run. Stop retrying Memory changes "
+            "for this Run and continue the task.",
             retryable=False,
             attempts_made=failures,
         )
+    if failures > 1:
+        message += (
+            f"\n{failures} consecutive Memory updates failed. "
+            "Skip the change if the intended entry cannot be identified."
+        )
     return tool_failure(code, message)
-
-
-def _list_result(service: MemoryService, workspace: Path, scope: str | None) -> JsonObject:
-    scopes = _scopes(scope)
-    count = sum(len(service.list_entries(workspace, item)) for item in scopes)
-    return {"count": count, "content": service.render_scopes(workspace, scopes)}
 
 
 def _mutate(
     service: MemoryService,
     context: ToolContext,
     action: str,
-    scope: str | None,
+    scope: MemoryScope | None,
     arguments: JsonObject,
     workspace: Path,
+    scopes: tuple[MemoryScope, ...],
     *,
     project_id: str | None = None,
 ) -> JsonObject:
@@ -394,64 +439,96 @@ def _mutate(
     old_text = arguments.get("old_text")
     entry_id = arguments.get("entry_id")
     if action == "add":
+        assert scope is not None
         return _add(service, context, scope, content, old_text, entry_id, writer, workspace)
-    if old_text is None and entry_id is None and action == "remove" and content is not None:
-        # The entry text itself, sent in the only text field the Agent had for it.
-        old_text, content = content, None
+    if action == "remove" and isinstance(content, str):
+        if old_text is not None and old_text.strip() == content.strip():
+            content = None
+        elif old_text is None and entry_id is None:
+            old_text, content = content, None
+        else:
+            hint = " To replace an entry, supply its old_text and the replacement content."
+            if old_text and entry_id is None:
+                example = _call("replace", scope, old_text, content, project_id=project_id)
+                hint = f" To replace the entry instead, call memory with {example}."
+            raise _MemoryRefusalError(
+                "invalid_arguments",
+                "Nothing was changed. remove takes no replacement content. "
+                "Omit content to delete the intended entry." + hint,
+            )
     if entry_id is not None:
         old_text = _checked_entry_id(
-            service, workspace, action, scope, entry_id, old_text, content, project_id=project_id
+            service,
+            workspace,
+            action,
+            scope,
+            scopes,
+            entry_id,
+            old_text,
+            content,
+            project_id=project_id,
         )
-    if old_text is None:
+    if (
+        not isinstance(old_text, str)
+        or not old_text.strip()
+        or (old_text.strip() == "-" and old_text.lstrip() != "-")
+    ):
         raise _MemoryRefusalError(
             "invalid_arguments",
-            f"{action} needs old_text: a unique part of the entry's current text. Nothing "
-            f"changed. Current entries:\n\n{service.render_scopes(workspace, _scopes(scope))}",
+            f"Nothing was changed. {action} needs old_text from the intended entry. "
+            + _current_entries(service, workspace, scopes, action),
         )
-    if action == "remove" and content is not None:
-        raise _MemoryRefusalError(
-            "invalid_arguments",
-            "remove deletes the entry and takes no content. To change the entry's text "
-            f"instead, call memory with "
-            f"{_call('replace', scope, old_text, content, project_id=project_id)}. Nothing "
-            "changed.",
-        )
-    if action == "replace" and content is None:
-        raise _MemoryRefusalError(
-            "invalid_arguments",
-            "replace needs content: the entry's new text. To delete the entry, call memory "
-            f"with {_call('remove', scope, old_text, project_id=project_id)}. Nothing changed.",
-        )
-    target = _memory_scope(scope) if scope is not None else _scope_for(service, workspace, old_text)
+    replacement = None
     if action == "replace":
-        change = service.replace_matching(workspace, target, old_text, str(content), writer=writer)
+        if not isinstance(content, str) or not content.strip():
+            example = _call("remove", scope, old_text, project_id=project_id)
+            raise _MemoryRefusalError(
+                "invalid_arguments",
+                "Nothing was changed. replace needs content, the complete replacement entry. "
+                f"If you intend to delete it, call memory with {example}.",
+            )
+        replacement = content
+    target = (
+        scopes[0] if len(scopes) == 1 else _scope_for(service, workspace, scopes, old_text, action)
+    )
+    if replacement is not None:
+        change = service.replace_matching(workspace, target, old_text, replacement, writer=writer)
         if change.current == change.previous:
             context.add_display_notice(
                 "info", "The entry already reads this way; nothing changed.", subject=_NAMES[target]
             )
             return {
-                "content": f"The {target} Memory entry already reads that way; nothing changed."
+                "content": f"The {_NAMES[target]} entry already reads that way; nothing changed."
+                + _line_note(content, change.previous)
             }
-        verb = "Replaced in"
+        verb = "Merged into an existing entry in" if change.merged else "Replaced in"
         shown = {"op": "replaced", "previous": change.previous, "text": change.current}
     else:
         change = service.remove_matching(workspace, target, old_text, writer=writer)
         verb = "Removed from"
         shown = {"op": "removed", "text": change.previous}
     context.add_display_memory_changes(target, [shown], revision=change.revision)
-    used, budget = service.scope_usage(workspace, target)
+    assert change.usage is not None
+    used, budget = change.usage
     return {
         "content": (
-            f"{verb} {target} Memory ({used}/{budget} chars used). Previous text: "
-            f'"{_preview(change.previous)}"'
+            f"{verb} {_NAMES[target]} ({used}/{budget} chars used). Previous text: "
+            + _quote(_preview(change.previous))
+            + _line_note(content, change.current)
         )
     }
+
+
+def _line_note(sent: str | None, stored: str | None) -> str:
+    if sent is not None and stored is not None and len(sent.splitlines(keepends=True)) > 1:
+        return f" Stored on one line: {_quote(_preview(stored))}."
+    return ""
 
 
 def _add(
     service: MemoryService,
     context: ToolContext,
-    scope: str | None,
+    scope: MemoryScope,
     content: Any,
     old_text: Any,
     entry_id: Any,
@@ -459,41 +536,47 @@ def _add(
     workspace: Path,
 ) -> JsonObject:
     if old_text is not None or entry_id is not None:
-        located = f'the entry containing "{_preview(str(old_text))}"' if old_text else "an entry"
-        raise _MemoryRefusalError(
-            "invalid_arguments",
-            f"add saves a new entry and does not address {located}. To add a new entry, "
-            "omit old_text and entry_id; to change an existing entry, use action replace "
-            "with old_text set to a unique part of its text. Nothing changed.",
+        located = (
+            f"the entry containing {_quote(_preview(str(old_text)))}"
+            if old_text
+            else f"entry_id {entry_id!r}"
         )
-    if scope is None:
         raise _MemoryRefusalError(
             "invalid_arguments",
-            'add needs scope: "user" for facts about the user and their standing preferences, '
-            '"agent" for stable environment and project facts. Nothing was saved.',
+            f"Nothing was changed. add saves a new entry and does not address {located}. "
+            "To add an entry, omit old_text and entry_id. To change an entry, use action replace "
+            "with old_text set to a unique part of its text.",
         )
     if not isinstance(content, str) or not content.strip():
-        raise _MemoryRefusalError("invalid_arguments", "add needs content: the fact to save.")
-    target = _memory_scope(scope)
-    existing = {entry.content for entry in service.list_entries(workspace, target)}
-    entry = service.add_entry(workspace, target, content, writer=writer)
-    if entry.content in existing:
-        context.add_display_notice(
-            "info", "This entry already exists; nothing changed.", subject=_NAMES[target]
+        raise _MemoryRefusalError(
+            "invalid_arguments", "Nothing was changed. Supply content, the fact to add."
         )
-        return {"content": f"{target.capitalize()} Memory already has this entry; nothing changed."}
+    entry = service.add_entry(workspace, scope, content, writer=writer)
+    if entry.unchanged:
+        context.add_display_notice(
+            "info", "This entry already exists; nothing changed.", subject=_NAMES[scope]
+        )
+        return {
+            "content": f"{_NAMES[scope]} already has this entry; nothing changed."
+            + _line_note(content, entry.content)
+        }
     context.add_display_memory_changes(
-        target, [{"op": "added", "text": entry.content}], revision=entry.revision
+        scope, [{"op": "added", "text": entry.content}], revision=entry.revision
     )
-    used, budget = service.scope_usage(workspace, target)
-    return {"content": f"Added to {target} Memory ({used}/{budget} chars used)."}
+    assert entry.usage is not None
+    used, budget = entry.usage
+    return {
+        "content": f"Added to {_NAMES[scope]} ({used}/{budget} chars used)."
+        + _line_note(content, entry.content)
+    }
 
 
 def _checked_entry_id(
     service: MemoryService,
     workspace: Path,
     action: str,
-    scope: str | None,
+    scope: MemoryScope | None,
+    scopes: tuple[MemoryScope, ...],
     entry_id: Any,
     old_text: Any,
     content: Any,
@@ -501,82 +584,116 @@ def _checked_entry_id(
     project_id: str | None = None,
 ) -> str:
     """Refuse a positional id unless old_text already names the same entry."""
+    prefix = "Nothing was changed. Entry positions change. "
     if scope is None:
         raise _MemoryRefusalError(
             "invalid_arguments",
-            "Memory entries are addressed by text, not entry_id: positions change as entries "
-            f"change. Call memory with action {action} and old_text set to a unique part of the "
-            f"entry. Nothing changed. Current entries:\n\n"
-            f"{service.render_scopes(workspace, _ALL_SCOPES)}",
+            prefix
+            + f"Replace entry_id {entry_id!r} with old_text from the intended scope. "
+            + _current_entries(service, workspace, scopes, action),
         )
-    target = _memory_scope(scope)
-    entries = [entry.content for entry in service.list_entries(workspace, target)]
-    if not isinstance(entry_id, int) or not 1 <= entry_id <= len(entries):
+    entries = [entry.content for entry in service.list_entries(workspace, scope)]
+    if type(entry_id) is not int or not 1 <= entry_id <= len(entries):
         raise _MemoryRefusalError(
             "invalid_arguments",
-            f"{target.capitalize()} Memory has {len(entries)} entries, so entry {entry_id} does "
-            "not exist. Entries are addressed by old_text, a unique part of their text. "
-            f"Nothing changed. Current entries:\n\n{service.render_scopes(workspace, [target])}",
+            prefix
+            + f"{_NAMES[scope]} has {len(entries)} entries. "
+            + f"Replace entry_id {entry_id!r} with old_text. "
+            + _current_entries(service, workspace, scopes, action),
         )
     text = entries[entry_id - 1]
-    if isinstance(old_text, str) and service.find_matches(workspace, target, old_text) == [text]:
-        return old_text
-    replacement = content if action == "replace" and isinstance(content, str) else None
-    raise _MemoryRefusalError(
-        "invalid_arguments",
-        "Memory entries are addressed by text, not entry_id: positions change as entries "
-        f'change. Entry {entry_id} of {target} Memory currently reads "{_preview(text)}". If '
-        f"that is the entry you mean, call memory with "
-        f"{_call(action, target, text, replacement, project_id=project_id)}. Nothing changed.",
-    )
+    prefix += f"Entry {entry_id} of {_NAMES[scope]} currently reads {_quote(text)}. "
+    if isinstance(old_text, str) and old_text.strip():
+        matches = service.find_matches(workspace, scope, old_text)
+        if matches == [text]:
+            return old_text
+        matched = ", ".join(_quote(entry) for entry in matches) if matches else "no entry"
+        raise _MemoryRefusalError(
+            "invalid_arguments",
+            prefix + f"old_text {_quote(old_text)} matched {matched}. "
+            "Omit entry_id and copy old_text from the entry you intend to change.",
+        )
+    if action == "replace" and (not isinstance(content, str) or not content.strip()):
+        hint = (
+            "Omit entry_id, copy old_text from the intended entry, "
+            "and supply the complete replacement content."
+        )
+    else:
+        example = _call(action, scope, text, content, project_id=project_id)
+        hint = f"If that is the entry you mean, call memory with {example}."
+    raise _MemoryRefusalError("invalid_arguments", prefix + hint)
 
 
-def _scope_for(service: MemoryService, workspace: Path, old_text: str) -> MemoryScope:
+def _scope_for(
+    service: MemoryService,
+    workspace: Path,
+    scopes: tuple[MemoryScope, ...],
+    old_text: str,
+    action: str,
+) -> MemoryScope:
     """Find the one scope whose entries old_text identifies, or refuse to guess."""
-    found = {scope: service.find_matches(workspace, scope, old_text) for scope in _ALL_SCOPES}
+    found = {scope: service.find_matches(workspace, scope, old_text) for scope in scopes}
     hits = [scope for scope, matches in found.items() if matches]
     if len(hits) == 1:
-        return _memory_scope(hits[0])
+        return hits[0]
     if not hits:
         raise _MemoryRefusalError(
             "memory_no_match",
-            f'No Memory entry contains old_text "{_preview(old_text)}"; nothing changed. Copy '
-            "old_text from a current entry:\n\n"
-            f"{service.render_scopes(workspace, _ALL_SCOPES)}",
+            f"Nothing was changed. No Memory entry matches old_text {_quote(_preview(old_text))}. "
+            + _current_entries(service, workspace, scopes, action),
         )
     listing = "\n".join(
-        f"{scope}: - {_preview(entry)}" for scope in _ALL_SCOPES for entry in found[scope]
+        f"{_NAMES[scope]}:\n" + "\n".join(f"- {_quote(entry)}" for entry in found[scope])
+        for scope in hits
     )
     raise _MemoryRefusalError(
         "memory_ambiguous",
-        f'old_text "{_preview(old_text)}" matches entries in both user and agent Memory; '
-        f"nothing changed. Set scope to the one you mean:\n{listing}",
+        f"Nothing was changed. old_text {_quote(_preview(old_text))} matches multiple scopes. "
+        f"Set scope to the one you mean:\n{listing}",
     )
 
 
-def _match_message(service: MemoryService, workspace: Path, error: MemoryMatchError) -> str:
+def _current_entries(
+    service: MemoryService, workspace: Path, scopes: tuple[MemoryScope, ...], action: str
+) -> str:
+    rendered, count = service.render_scopes_with_count(workspace, scopes)
+    if count:
+        return f"Copy old_text from a current entry:\n\n{rendered}"
+    if action == "replace":
+        return "There are no entries here. Use add with scope and content to save a new entry."
+    return "There are no entries here to remove."
+
+
+def _match_message(
+    service: MemoryService, workspace: Path, error: MemoryMatchError, action: str
+) -> str:
+    locator = _quote(_preview(error.old_text))
     if error.matches:
-        listing = "\n".join(f"- {entry}" for entry in error.matches)
+        listing = "\n".join(f"- {_quote(entry)}" for entry in error.matches)
         return (
-            f'old_text "{_preview(error.old_text)}" matches {len(error.matches)} {error.scope} '
-            "Memory entries; nothing changed. Use a part that appears in only one of them:\n"
-            f"{listing}"
+            f"Nothing was changed. old_text {locator} matches {len(error.matches)} entries in "
+            f"{_NAMES[error.scope]}. Use a part that appears in only one of them:\n{listing}"
         )
     return (
-        f'No {error.scope} Memory entry contains old_text "{_preview(error.old_text)}"; '
-        "nothing changed. Copy old_text from a current entry:\n\n"
-        f"{service.render_scopes(workspace, [error.scope])}"
+        f"Nothing was changed. No entry in {_NAMES[error.scope]} matches old_text {locator}. "
+        + _current_entries(service, workspace, (error.scope,), action)
     )
 
 
 def _full_message(service: MemoryService, workspace: Path, error: MemoryBudgetError) -> str:
     return (
-        f"{error.scope.capitalize()} Memory would hold {error.total}/{error.budget} characters; "
-        f"free at least {error.total - error.budget} characters first. Nothing changed. "
-        "Shorten entries with replace or delete them with remove, then retry; calls in one "
-        f"message run in order. Current entries:\n\n"
+        f"Nothing was changed. {_NAMES[error.scope]} would hold {error.total}/{error.budget} "
+        f"characters. Free at least {error.total - error.budget} characters by shortening entries "
+        "with replace or deleting them with remove, then retry. Calls in one message run in order. "
+        "Current entries:\n\n"
         f"{service.render_scopes(workspace, [error.scope])}"
     )
+
+
+def _quote(value: str) -> str:
+    from core.chat.wire_shaping import quote_external_value
+
+    return quote_external_value(value)
 
 
 def _call(
@@ -605,20 +722,6 @@ def _preview(text: str) -> str:
     return f"{compact[: _PREVIEW_CHARS - 3]}..."
 
 
-def _scopes(scope: str | None) -> list[MemoryScope]:
-    return [_memory_scope(scope)] if scope is not None else list(_ALL_SCOPES)
-
-
-def _memory_scope(scope: str) -> MemoryScope:
-    if scope == "user":
-        return "user"
-    if scope == "agent":
-        return "agent"
-    if scope == "project":
-        return "project"
-    raise ValueError(f"scope must be one of: {', '.join(MEMORY_SCOPES)}")
-
-
 def _synonym(value: Any, table: dict[str, tuple[str, ...]]) -> Any:
     if not isinstance(value, str):
         return value
@@ -629,8 +732,10 @@ def _synonym(value: Any, table: dict[str, tuple[str, ...]]) -> Any:
     return value
 
 
-def _normalize_memory_arguments(contract: Any, arguments: Any) -> Any:
-    return normalize_call_arguments(
+def _normalize_memory_arguments(
+    contract: ToolContract, arguments: Any, context: ToolContext | None = None
+) -> Any:
+    args = normalize_call_arguments(
         contract,
         arguments,
         enum_fields=("action", "scope"),
@@ -638,9 +743,35 @@ def _normalize_memory_arguments(contract: Any, arguments: Any) -> Any:
         field_normalizers={
             "action": lambda value: _synonym(value, _ACTION_SYNONYMS),
             "scope": lambda value: _synonym(value, _SCOPE_SYNONYMS),
+            "project_id": lambda value: value.strip() if isinstance(value, str) else value,
         },
-        empty_as_omitted=("scope", "content", "old_text", "entry_id"),
     )
+    if isinstance(args, dict):
+        for name in ("scope", "content", "old_text", "entry_id", "project_id"):
+            if name in args and args[name] in (None, ""):
+                del args[name]
+        action = args.get("action")
+        scope = args.get("scope")
+        if action == "list" and isinstance(scope, str) and spelling(scope) == "all":
+            if "project_id" in args or (
+                context is not None and context.project_memory_enabled and _active_projects(context)
+            ):
+                raise ToolContractError(
+                    "Omit scope to list personal Memory. Use scope project to list Project Memory."
+                )
+            args.pop("scope")
+        if isinstance(scope, str) and (
+            not scope.strip()
+            or (spelling(scope) and is_placeholder(scope))
+            or (action == "list" and spelling(scope) == "both" and "project_id" not in args)
+        ):
+            del args["scope"]
+        if action == "add":
+            if isinstance(args.get("old_text"), str) and not args["old_text"].strip():
+                del args["old_text"]
+            if "entry_id" in args and is_placeholder(args["entry_id"]):
+                del args["entry_id"]
+    return args
 
 
 def register_memory_tool(
@@ -653,7 +784,9 @@ def register_memory_tool(
             **MEMORY_TOOL_PARAMETERS,
             "properties": {
                 **MEMORY_TOOL_PARAMETERS["properties"],
-                **_MEMORY_UNADVERTISED_PARAMETERS,
+                # Repair numbers under older spellings, then let the handler explain
+                # text addressing for every position, malformed values included.
+                "entry_id": {"type": "integer"},
             },
         },
         require_closed_input=False,
@@ -670,6 +803,9 @@ def register_memory_tool(
         argument_normalizer=lambda arguments: _normalize_memory_arguments(
             runtime_contract, arguments
         ),
+        contextual_argument_normalizer=lambda context, arguments: _normalize_memory_arguments(
+            runtime_contract, arguments, context
+        ),
         announce_changes=("description", "parameters.scope", "parameters.project_id"),
         # Same-turn Memory calls apply in the order written, so "free space, then add"
         # works within one message and text addressing never races a sibling change.
@@ -677,7 +813,6 @@ def register_memory_tool(
         result_schema={"type": "object", "required": ["content"]},
         display=ToolDisplay(
             parts_builder=_memory_display_parts,
-            fact_builder=result_count_fact_builder("count", when_arguments={"action": "list"}),
             hidden_argument_keys=("content", "old_text"),
             details=True,
         ),
