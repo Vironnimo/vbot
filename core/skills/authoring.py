@@ -576,13 +576,18 @@ class SkillAuthoringService:
         return self._revisions.record(target_root, skill_name)
 
     def history(
-        self, target_root: Path, skill_name: str | None = None, *, limit: int = 50
+        self,
+        target_root: Path,
+        skill_name: str | None = None,
+        *,
+        limit: int = 50,
+        before: int | None = None,
     ) -> list[SkillRevision]:
         """Return a home's revisions, or one Skill's, newest first.
 
         Changes made outside vBot since the last write are recorded first.
         """
-        return self._revisions.history(target_root, skill_name, limit=limit)
+        return self._revisions.history(target_root, skill_name, limit=limit, before=before)
 
     def recorded_revisions(self, target_root: Path) -> list[SkillRevision]:
         """Return the revisions a home's history holds, oldest first.

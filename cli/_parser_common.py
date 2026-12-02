@@ -217,6 +217,7 @@ PROJECT_HELP = {
 
 SESSION_HELP = {
     "list": "List Sessions across Agents, newest activity first (read-only)",
+    "wait": "Wait for one existing Run and read its result (read-only)",
     "show": "Read a Session transcript; --summary gives compact activity (read-only)",
     "usage": "Read tokens and USD costs for selected Session ids (read-only)",
     "create": "Create a new chat session for one agent",

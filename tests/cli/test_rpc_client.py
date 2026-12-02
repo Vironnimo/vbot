@@ -183,6 +183,8 @@ def test_malformed_response_preserves_applied_mutation_and_reports_uncertainty(
     assert "sk-test-secret" not in result.message
     assert result.failure is not None
     assert result.failure.request_state == "unknown"
+    assert result.failure.http_status == response.status_code
+    assert result.failure.code == "invalid_response"
 
 
 @pytest.mark.parametrize("status_code", [200, 400, 500])

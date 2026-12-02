@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, override
 from zoneinfo import ZoneInfo
@@ -214,11 +215,10 @@ def test_record_stop_without_recording_explains_the_error(rpc: FakeRpc, run_cli:
 
 
 @pytest.mark.parametrize(
-    ("options", "limit", "recordings", "expected"),
+    ("options", "recordings", "expected"),
     [
         pytest.param(
             ("--limit", "5"),
-            5,
             [
                 {
                     "recording_id": "perf_abc",
@@ -232,6 +232,7 @@ def test_record_stop_without_recording_explains_the_error(rpc: FakeRpc, run_cli:
                 }
             ],
             [
+                "Showing 1–1 of 1.",
                 "recordings:",
                 "- id=perf_abc started_at=2026-09-24T10:00:00+00:00 duration_seconds=12.5 "
                 "events=800 truncated=no reason=requested label=baseline",
@@ -239,14 +240,13 @@ def test_record_stop_without_recording_explains_the_error(rpc: FakeRpc, run_cli:
             ],
             id="stored",
         ),
-        pytest.param((), 20, [], ["no performance recordings stored"], id="empty"),
+        pytest.param((), [], ["no performance recordings stored"], id="empty"),
     ],
 )
 def test_recordings_lists_the_stored_recordings(
     rpc: FakeRpc,
     run_cli: RunCli,
     options: tuple[str, ...],
-    limit: int,
     recordings: list[dict[str, Any]],
     expected: list[str],
 ) -> None:
@@ -255,7 +255,7 @@ def test_recordings_lists_the_stored_recordings(
     code, out, _err = run_cli("performance", "recordings", *options)
 
     assert code == 0
-    assert rpc.calls == [("performance.recording_list", {"limit": limit})]
+    assert rpc.calls == [("performance.recording_list", {"limit": 20})]
     assert out.splitlines() == expected
 
 
@@ -401,6 +401,25 @@ def test_history_prints_window_health_or_metric_series(
     lines = out.splitlines()
     assert lines[0].startswith("performance history: 1 windows of 600 s, oldest first")
     assert lines[1:] == [STARTED_LINE, *expected]
+
+
+def test_history_reads_through_the_inclusive_server_limit(
+    rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli import performance_management
+
+    monkeypatch.setattr(performance_management, "MAX_HISTORY_WINDOWS", 3)
+    windows = [
+        {**HISTORY_WINDOW, "started_at": f"2026-09-28T14:{minute}:00+00:00"}
+        for minute in ("00", "10", "20", "30")
+    ]
+    rpc.reply("performance.history", {"windows": windows[1:]}).reply(
+        "performance.history", {"windows": windows[:2]}
+    )
+    code, out, _ = run_cli("performance", "history", "--all", "--json")
+    assert code == 0
+    assert json.loads(out)["result"]["windows"] == windows
+    assert rpc.calls[-1][1]["until"] == windows[1]["started_at"]
 
 
 def test_history_at_prints_the_full_windows_containing_a_local_time(

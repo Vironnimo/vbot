@@ -2,10 +2,10 @@
 
 For a human-operated terminal conversation, use `vbot tui`. It requires interactive stdin and stdout; do not launch it from an automated shell Tool. `vbot chat` without a message in an interactive terminal opens it too. Use `vbot chat` below to send a message and read its answer from a script or Agent.
 
-`vbot chat` sends one message to an Agent Session, waits until the Run it starts ends, and prints the answer.
+`vbot chat` sends one message to an Agent Session, waits for the Run it starts (up to `--wait SECONDS` when supplied), and prints the answer.
 
 ```bash
-vbot chat [--command] [<prompt> | --file <path>] [--agent <agent>] [-c | --session <session-id> | --project <project-id> | --workspace | --ssh <host> <absolute-path>] [--ephemeral] [--attach <path>]... [--model <provider/model-id>] [--thinking-effort <effort>] [--temperature <0.0-2.0>] [--top-p <0.0-1.0>] [--json]
+vbot chat [--command] [<prompt> | --file <path>] [--wait SECONDS] [--agent <agent>] [-c | --session <session-id> | --project <project-id> | --workspace | --ssh <host> <absolute-path>] [--ephemeral] [--attach <path>]... [--model <provider/model-id>] [--thinking-effort <effort>] [--temperature <0.0-2.0>] [--top-p <0.0-1.0>] [--json]
 ```
 
 - The operator can start a Session on an SSH host with `vbot chat --ssh <host> <absolute-path> <prompt>` or `vbot tui --ssh <host> <absolute-path>`. The Session keeps that working directory. Starting a Run there requires the operator to select Full Access explicitly for the Agent or Session. A restrictive inherited permission ceiling blocks the Run.
@@ -34,14 +34,18 @@ vbot chat --agent reviewer --attach screenshot.png --attach report.pdf "Does the
 
 ## Output and exit codes
 
-- stdout holds only the answer: the text of the Run's final Model step. In a terminal, the text of every Model step streams as it arrives.
+- To bound the wait after the server accepts a Run, add `--wait SECONDS`. Use `0` to return immediately after acceptance. If the result is pending, run the printed `Next:` command to read that exact Run. It is safe to repeat and keeps the original server target. A retained Run returns its available events and answer. `events_truncated: true` means earlier Tool details may be missing. A saved result from Session history has `source: history`. It contains the final status and answer excerpt. When truncated, its next command opens the exact Run transcript. Tool calls and Usage are unavailable in this result.
+- With saved ids, resume on the original server using `vbot session wait <session-id> --agent <agent> --run <run-id> --json`. Add `--wait SECONDS` to bound this read too.
+- stdout holds only the answer on completion: the text of the Run's final Model step. In a terminal, the text of every Model step streams as it arrives.
 - stderr holds progress lines for Tool calls, Tool errors and Provider retries when stderr is a terminal or with `--output human`, then a completion line identifying the outcome. A completed Run includes a `Continue:` command for its Session. After `/new`, the continuation starts a fresh Session. `--output plain` omits the completion line. Failures print an `[ERROR]` line with the reason and `Next:` inspection commands on stderr in every output mode.
-- `--json` prints one JSON object on stdout instead of the answer text: `agent_id`, `session_id`, `ephemeral` (whether the Session is an Ephemeral Session; `null` for a queued message or a Built-in Command), `attachments` (the uploaded files with `attachment_id`, `filename`, `media_type`, `size_bytes`), `run_id`, `status`, `model`, `message`, `tool_calls` (each with `id`, `name`, `arguments`, `is_error`, `error`, `result_preview`), `usage` (token counts summed over the Run), `duration_ms`, `error`, `agent_overrides` (the Session's saved overrides when this call set any, else `null`), `queue_item`, `command`. `status` is one of `completed`, `failed`, `cancelled`, `interrupted`, `queued`, `command`, `unknown`, `accepted`.
-- Exit codes: `0` completed Run, handled Built-in Command, or recovered input acceptance with successful inspection; `1` failed, cancelled or interrupted Run, queued message, lost connection to the Run, or failed request; `2` usage error; `130` Ctrl-C, which also cancels the Run.
+- `--json` prints one JSON object on stdout instead of the answer text: `agent_id`, `session_id`, `ephemeral` (whether the Session is an Ephemeral Session; `null` for a queued message or a Built-in Command), `attachments` (the uploaded files with `attachment_id`, `filename`, `media_type`, `size_bytes`), `run_id`, `status`, `model`, `message`, `tool_calls` (each with `id`, `name`, `arguments`, `is_error`, `error`, `result_preview`), `usage` (token counts summed over the Run), `duration_ms`, `error`, `agent_overrides` (the Session's saved overrides when this call set any, else `null`), `queue_item`, `command`. `status` is one of `completed`, `pending` (with a read-only `next_command`), `failed`, `cancelled`, `interrupted`, `queued`, `command`, `unknown`, `accepted`.
+- Exit codes: `0` completed Run, pending Run after the requested wait, handled Built-in Command, or recovered input acceptance with successful inspection; `1` failed, cancelled or interrupted Run, queued message, lost connection to the Run, or failed request; `2` usage error; `130` Ctrl-C. Interrupting `vbot chat` requests cancellation. Interrupting `vbot session wait` only ends that local wait.
 
 ## Busy Sessions and lost connections
 
 One Session runs one Run at a time. When the chosen Session is busy, the message enters that Session's Queue: the command exits `1`, names the queue item, and does not wait for an answer. The queued message still runs after the current Run ends; sending it again queues a second copy.
+
+To edit or remove a queued message, or steer the current Run with it, the user opens that Session in `vbot tui` and presses F6.
 
 For the Agent that runs this shell command, `-c` selects the Session of the current Run whenever that Session is its most recently active conversation, so the message waits in the Queue behind the current Run. Use `--session` with another Session id, or omit `-c` for a fresh Session.
 
@@ -49,4 +53,4 @@ If sending an ordinary message loses its reply, the CLI retries that same submis
 
 A recovered acceptance with `session_available: false` belongs to an archived or deleted Session; the CLI confirms the earlier admission without recreating it.
 
-When the connection to the Run is lost, the command exits `1` and reports that the Run can still be running. Before sending the message again, check the Session with `vbot chat --agent <agent> --session <session-id> --command /status`: its `Activity` line reads `running` while a Run is still active, and the command starts no Run.
+When the connection to the Run is lost, the command exits `1`. Follow `Next:` to read the result of the same Run.

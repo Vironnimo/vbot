@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from cli import device_management
@@ -86,7 +88,7 @@ def test_list_rename_and_revoke_address_devices_by_id(rpc: FakeRpc, run_cli: Run
         "approved_by": "host",
         "current": False,
     }
-    rpc.reply("devices.list", {"devices": [device]})
+    rpc.reply("devices.list", {"devices": [{**device, "token_hash": "must-stay-private"}]})
     rpc.reply("devices.rename", {"device": {**device, "name": "Work laptop"}})
     # The browser it signed in with a login ticket goes with it.
     rpc.reply("devices.revoke", {"revoked": [device["id"], "dev_TICKETBROWSER234"]})
@@ -100,6 +102,9 @@ def test_list_rename_and_revoke_address_devices_by_id(rpc: FakeRpc, run_cli: Run
     assert "name=Laptop\\x1b]0;owned\\x07\\u202e" in listed[1]
     assert "\x1b" not in listed[1] and "\u202e" not in listed[1]
     assert "name=Work laptop" in renamed[1]
+    code, out, _err = run_cli("devices", "list", "--json")
+    assert code == 0 and "must-stay-private" not in out
+    assert json.loads(out)["result"]["devices"] == [device]
     assert "Revoked dev_ABCDEFGHJKMNPQRS" in revoked[1]
     assert "dev_TICKETBROWSER234" in revoked[1]
     assert rpc.params("devices.rename") == {"id": device["id"], "name": "Work laptop"}

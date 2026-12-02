@@ -56,6 +56,7 @@ vbot session channel link <agent-id> <session-id> --channel <channel-id> --conve
 - `list` prints up to 40 Sessions across Agents, newest activity first, including Sub-Agents and Cron. Rows name the id, Agent, type, activity state, title preview, last activity, linked Channel and Compaction Policy source. `--agent <agent>` filters by owner; `--parent <session-id>` lists a Session's direct Sub-Agents. Follow `Next:` for another page with the same selection. `--limit <count>` changes the page size; text output can use a smaller page to fit its budget. `--json` includes complete records and an opaque `next_cursor`; `--all` fetches every page and leaves output unbounded. To inspect activity, consumption or Messages, read `references/session-search.md`.
 - `create` without `--id` lets the server choose the id. `--make-current` makes it the current Session of an Identity Agent. A Project Agent always works in its own Project.
 - `settings` reports the Session's saved settings, including its Working Project, Computer and Model overrides. `model` changes the named fields without sending a message. Add `--remember` when the user also wants the selected Model or thinking effort as the starting choice for new Sessions of this Agent.
+- To change which Computers a Session may use, the user opens More Session settings > Computer in its WebUI chat and selects the default or additional Computers. An active Run must finish before the selection can change. To offer Terminal or Computer Use from a new Desktop Computer, its user enables that capability in the Desktop app under Settings > Share this computer.
 - `permissions show` reports the Session's rules, grants and inherited limit. When the user asks to change these permissions, follow Permission approvals in `references/server.md`.
 - `fork` copies the complete Session under a new id; `--target-agent` gives the copy to another Identity or Project Agent. The result prints the new id.
 - `rename --clear-title` returns to the automatic title. `policy set` needs the complete Compaction Policy object with `enabled`, `trigger` and `strategy`: read it from `list --json` and keep its other fields; `--clear` makes the Session follow the Agent and global settings again.
@@ -68,7 +69,7 @@ In an existing WebUI Chat, send `/btw <question>` to ask about the conversation 
 
 ```bash
 vbot archive list [--kind agent|project|session|owner_group|files] [--agent <agent-id>] [--project <project-id>]
-vbot archive show <entry-id>
+vbot archive show <entry-id> [--limit <count>] [--offset <count>] [--all]
 vbot archive restore <entry-id> [--as <new-id>]
 vbot archive purge <entry-id>... --yes
 vbot archive purge --all [--kind ...] [--agent <agent-id>] [--project <project-id>] --yes
@@ -76,6 +77,6 @@ vbot archive purge --all [--kind ...] [--agent <agent-id>] [--project <project-i
 
 - Deleting an Agent, Project or Session creates an archive entry (`arc_...`), restored or deleted as a whole; archiving the same id again creates another entry.
 - Entries are deleted permanently once the retention period since their archiving has passed (`archive.retention_days`, default 30; `null` keeps them until deleted). A changed period applies to existing entries at once: lowering it with `vbot config set` deletes the entries that are now older right away. `list` names the period in its header and each entry's `purge_at`. `purge_at=-` means no automatic deletion is scheduled: the period is off, the row is `kind=files`, `user_folders=yes` or `origin=recovered`, its deletion is under way (`state=purging`), or the header says automatic deletion is paused because vBot cannot read the period (`vbot doctor settings` shows why).
-- Run `show` before a restore: it lists the entry's Sessions and files and whether a restore is possible.
+- Run `show` before a restore to see its Sessions, files and whether it can be restored. Follow `Next:` for another page of member Sessions or add `--all` to read every member.
 - `restore` brings back the Agent, Project or Session with its Sessions, delegation grants and default Projects; Identity Agent Sessions that worked in a restored Project can run there again. When the id is in use, it refuses and names the conflict; repeat it with `--as <new-id>`. Entries of kind `owner_group` (Sessions of an Extension) and `files` cannot be restored.
 - `purge` deletes entries permanently. Recorded usage stays in Statistics; uploaded attachments are not deleted. `purge --all` never deletes entries that can hold the user's folders (`files` entries and rows marked `user_folders=yes`); it lists them as `kept`, and only `purge <entry-id>... --yes` deletes them.

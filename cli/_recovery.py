@@ -131,6 +131,9 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
     if result is None:
         # No resolved result to identify the target or any changes already made.
         return RecoveryGuidance("", (help_command,))
+    if args.area == "session" and args.command == "wait" and "\nNext: " in result.message:
+        # The Run reader supplies its own target-preserving read or transcript command.
+        return RecoveryGuidance("", ())
     if args.area == "doctor":
         # Doctor already reports a remedy for each finding and never mutates.
         return RecoveryGuidance("", ())
@@ -146,7 +149,13 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
     area = args.area
     inspection = _inspection(args)
     if code == "agent_not_found":
-        explanation = _AGENT_NOT_FOUND_EXPLANATION
+        if area == "agent" and args.command == "soul" and args.soul_command == "set":
+            explanation = (
+                "The Agent whose SOUL.md you read is no longer at this id. "
+                "Choose the intended Agent and read its SOUL.md before editing."
+            )
+        else:
+            explanation = _AGENT_NOT_FOUND_EXPLANATION
     elif code == "command_not_found" and area == "chat":
         explanation = "Use /help to list the Slash Commands for this Agent."
         inspection = ["chat", "--agent", args.agent, "--command", "/help"]
@@ -175,6 +184,18 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
         inspection = ["agent", "list"]
     elif code == "skill_not_found":
         inspection = ["skill", "inventory"]
+    elif (
+        area == "agent"
+        and args.command == "soul"
+        and failure
+        and (code == "soul_conflict" or failure.request_state == "unknown")
+    ):
+        inspection = ["agent", "soul", "get", args.id]
+        if code == "soul_conflict":
+            explanation = (
+                "SOUL.md was not overwritten. Merge your edits into the current text "
+                "and use its revision."
+            )
     elif (
         area == "provider"
         and args.command.startswith("custom-")

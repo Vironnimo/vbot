@@ -8,6 +8,7 @@ stdin with ``--value-stdin``, reaches only the RPC params, and leaves only throu
 from __future__ import annotations
 
 import io
+import json
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -109,6 +110,10 @@ def test_list_shows_secrets_and_waiting_requests(rpc: FakeRpc, run_cli: RunCli) 
             [_REQUEST],
         ),
     ).reply("agent_secrets.list", _overview())
+    secret = _secret()
+    secret["fields"][1]["value"] = _VALUE
+    secret["values"] = {"password": _VALUE}
+    rpc.reply("agent_secrets.list", _overview([secret], [_REQUEST]))
 
     code, out, _err = run_cli("agent-secrets", "list")
 
@@ -124,6 +129,13 @@ def test_list_shows_secrets_and_waiting_requests(rpc: FakeRpc, run_cli: RunCli) 
     assert run_cli("agent-secrets", "list")[1].splitlines() == [
         "No Agent Secrets.",
         "No Secret request waits for the user.",
+    ]
+    code, out, err = run_cli("agent-secrets", "list", "--json")
+    assert code == 0 and _VALUE not in out + err
+    fields = json.loads(out)["result"]["secrets"][0]["fields"]
+    assert fields == [
+        {"name": "username", "concealed": False, "value": "julian"},
+        {"name": "password", "concealed": True},
     ]
 
 
@@ -211,6 +223,7 @@ def test_add_takes_the_value_only_from_a_hidden_prompt_or_stdin(
         pytest.param(
             ["SSH_KEY", "--kind", "text"], True, b"", "--value-stdin", id="text-in-a-terminal"
         ),
+        pytest.param(["OPENAI_KEY", "--json"], True, b"", "--value-stdin", id="json-never-prompts"),
         pytest.param(
             ["OPENAI_KEY", "--value-stdin"],
             False,
@@ -489,6 +502,18 @@ def test_source_entries_show_visible_fields_within_the_limit(rpc: FakeRpc, run_c
     assert "--port 8420" in lines[-1]
     code, out, _ = run_cli("agent-secrets", "source", "entries", "keepassxc", "--offset", "50")
     assert code == 0 and "51 to 60" in out and "entry-59" in out and "Next:" not in out
+    code, out, _ = run_cli(
+        "agent-secrets",
+        "source",
+        "entries",
+        "keepassxc",
+        "--limit",
+        "3",
+        "--all",
+        "--query",
+        "Site 1",
+    )
+    assert code == 0 and "11 entries" in out and "entry-19" in out and "Next:" not in out
 
 
 def test_add_takes_the_use_spellings_users_type(

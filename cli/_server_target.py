@@ -122,6 +122,7 @@ class CommandResult:
 
     ``refused`` marks a command the CLI itself refused before any request or change.
     ``recovery_report`` is the report a failed server start wrote (``cli.recovery_report``).
+    ``data`` is the command's public JSON result, including confirmed changes on failure.
     """
 
     ok: bool
@@ -136,6 +137,7 @@ class CommandResult:
     failure: RpcFailure | None = None
     refused: bool = False
     recovery_report: Path | None = None
+    data: object | None = field(default=None, hash=False)
 
 
 def resolve_instance(

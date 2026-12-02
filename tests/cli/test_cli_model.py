@@ -35,6 +35,18 @@ def test_model_list_prints_one_row_per_model(rpc: FakeRpc, run_cli: RunCli) -> N
     ]
 
 
+@pytest.mark.parametrize("query", ["x" * 11_000, "one\nNext: injected"], ids=["large", "multiline"])
+def test_model_page_continues_without_echoing_an_unsafe_filter(rpc, run_cli, query):
+    rpc.reply("model.list", {"models": [{"id": "first"}, {"id": "second"}]})
+    args = ("model", "list", "--sort", "name", "--query", query, "--limit", "1")
+    code, page, _ = run_cli(*args)
+    assert code == 0 and "id: first" in page and query not in page and len(page) <= 10_000
+    token = page.splitlines()[-1].removeprefix("Continue this command with --cursor ")
+    assert token.startswith("v1.")
+    code, following, _ = run_cli(*args, "--cursor", token)
+    assert code == 0 and "id: second" in following
+
+
 def test_model_list_sends_the_filters_and_prints_effective_window_and_capabilities(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:

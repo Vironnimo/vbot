@@ -56,7 +56,8 @@ def dispatch_permission_profiles(
     except ValueError as error:
         return _failure(instance, args.json, "invalid_response", str(error))
     if command == "list":
-        page = profiles[args.offset : args.offset + args.limit]
+        end = None if getattr(args, "all", False) else args.offset + args.limit
+        page = profiles[args.offset : end]
         data = {"profiles": page, "total": len(profiles)}
         lines = [f"Permission profiles: showing {len(page)} of {len(profiles)}."]
         lines.extend(
@@ -100,6 +101,7 @@ def dispatch_permission_profiles(
         ok=True,
         message=json.dumps(data, ensure_ascii=True) if args.json else "\n".join(lines),
         instance=instance,
+        data=data,
     )
 
 
@@ -187,7 +189,7 @@ def dispatch_session_permissions(
             "before repeating a change.",
         )
     if args.json:
-        return CommandResult(True, json.dumps(data, ensure_ascii=True), instance)
+        return CommandResult(True, json.dumps(data, ensure_ascii=True), instance, data=data)
     verb = "Permissions for" if command == "permissions-show" else "Updated permissions for"
     lines = [f"{verb} Session {inline_text(args.session)} of {inline_text(args.agent)}."]
     if "restricted" in data:
@@ -215,7 +217,7 @@ def dispatch_session_permissions(
             )
     if not data["session_grants"] and not data.get("session_read_folders"):
         lines.append("No saved Session grants.")
-    return CommandResult(True, "\n".join(lines), instance)
+    return CommandResult(True, "\n".join(lines), instance, data=data)
 
 
 def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance) -> CommandResult:
@@ -257,7 +259,7 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
             message = f"Allowed {inline_text(args.id)} and saved this Session access: " + ", ".join(
                 inline_text(item) for item in grant
             )
-        return CommandResult(ok=True, message=message, instance=instance)
+        return CommandResult(ok=True, message=message, instance=instance, data=data)
     if args.command == "list" and (not 1 <= args.limit <= 200 or args.offset < 0):
         return _failure(
             instance,
@@ -290,8 +292,10 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
             ok=True,
             message=json.dumps(request, ensure_ascii=True) if args.json else _details(request),
             instance=instance,
+            data=request,
         )
-    selected = requests[args.offset : args.offset + args.limit]
+    end = None if getattr(args, "all", False) else args.offset + args.limit
+    selected = requests[args.offset : end]
     data = {"revision": result.data.get("revision"), "requests": selected, "total": len(requests)}
     if args.json:
         message = json.dumps(data, ensure_ascii=True)
@@ -304,7 +308,7 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
                 f"--limit {args.limit} {format_command(target_options(instance))}"
             )
         message = "\n".join(lines)
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(ok=True, message=message, instance=instance, data=data)
 
 
 def _row(request: Mapping[str, Any]) -> str:

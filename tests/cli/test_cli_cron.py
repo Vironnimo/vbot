@@ -742,6 +742,15 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
         "before": 9,
         **({"id": job} if job else {"failed_only": True}),
     }
+    next_row = {**row, "run_id": "run_b", "run_key": 6}
+    rpc.reply(method, {"runs": [next_row], "next_before": None})
+    code, out, _ = run_cli("automation", "runs", *options, "--limit", "1", "--all", "--json")
+    assert code == 0 and json.loads(out) == {"runs": [row, next_row], "next_before": None}
+    expected_filter = {"id": job} if job else {"failed_only": True}
+    assert rpc.calls[-2:] == [
+        (method, {"limit": 1, **expected_filter}),
+        (method, {"limit": 1, "before": 8, **expected_filter}),
+    ]
     if job:
         rpc.reply("automation.mark_read", {"marked_read": 1})
         assert (
@@ -832,6 +841,8 @@ def test_automation_text_pages_resume_after_every_visible_row(
     if view == "events":
         args.extend(["2026-12-01", "2026-12-07"])
         report = {
+            "calendar_incomplete": False,
+            "cron_incomplete": False,
             "occurrences": [
                 {
                     "id": "occ_" + key,
@@ -841,7 +852,7 @@ def test_automation_text_pages_resume_after_every_visible_row(
                     "title": "X" * (12000 if key == ids[5] else 210),
                 }
                 for key in ids
-            ]
+            ],
         }
         method = "calendar.window"
     elif view == "activity":
@@ -854,10 +865,11 @@ def test_automation_text_pages_resume_after_every_visible_row(
         report = {
             "summary": {"day": {}, "week": {}, "running": 0},
             "upcoming": {
+                "incomplete": False,
                 "days": [
                     {"date": "2026-12-02", "job_id": key, "count": 4, "first_fire_at": stamp}
                     for key in ids
-                ]
+                ],
             },
         }
         method = "automation.overview"
@@ -876,6 +888,22 @@ def test_automation_text_pages_resume_after_every_visible_row(
         cursor = ["--cursor", next_page[2]]
     assert shown == ids
     assert json.loads(run_cli(*args, "--json")[1]) == report
+    code, whole, _ = run_cli(*args, "--all")
+    assert code == 0 and re.findall(r"(?m)^item_\d{4}", whole) == ids and "Next:" not in whole
+    code, short, _ = run_cli(*args, "--limit", "2")
+    assert code == 0 and "--limit 2 --cursor" in short
+    assert re.findall(r"(?m)^item_\d{4}", short) == ids[:2]
+    if view != "activity":
+        if view == "overview":
+            report["upcoming"]["incomplete"] = True
+        else:
+            report["calendar_incomplete"] = True
+        rpc.reply(method, report)
+        # The fake keeps its last response until the next queued response is reached.
+        run_cli(*args)
+        code, out, _ = run_cli(*args, "--all", "--json")
+        answer = json.loads(out)
+        assert code == 1 and answer["ok"] is False and answer["result"] == report
 
 
 def test_long_run_history_resumes_after_the_last_run_actually_shown(
@@ -897,3 +925,14 @@ def test_long_run_history_resumes_after_the_last_run_actually_shown(
     shown = re.findall(r"(?m)^run_(\d+) ", out)
     assert code == 0 and len(out) <= 10000 and 0 < len(shown) < 50
     assert f"--before {shown[-1]} --host" in out
+    code, out, _ = run_cli("automation", "runs", "--all", "--limit", "50")
+    assert code == 0 and [int(k) for k in re.findall(r"(?m)^run_(\d+) ", out)] == list(
+        range(50, 0, -1)
+    )
+
+
+def test_automation_runs_refuses_a_nonadvancing_continuation(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("automation.recent_runs", {"runs": [{"run_key": 7}], "next_before": 7})
+    code, out, _ = run_cli("automation", "runs", "--limit", "1", "--all", "--json")
+    assert code == 1 and "continuation" in json.loads(out)["error"]["message"]
+    assert len(rpc.calls) == 2

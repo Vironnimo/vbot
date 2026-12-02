@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 
 from cli._pagination import decode_cursor
 from cli._parser_approvals import add_session_permission_parsers
@@ -43,6 +44,27 @@ def _add_agent_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
         agent_subparsers, "show", AGENT_HELP["show"], example="agent show assistant"
     )
     show_parser.add_argument("id", metavar="<agent-id>", help="Agent id to show")
+
+    soul_help = "Read or replace an Identity Agent's SOUL.md from the user's terminal"
+    soul_parser = agent_subparsers.add_parser("soul", help=soul_help, description=soul_help)
+    soul_commands = soul_parser.add_subparsers(dest="soul_command", required=True)
+    soul_get = _add_command_parser(
+        soul_commands, "get", "Read SOUL.md and its revision", example="agent soul get coder"
+    )
+    soul_set = _add_command_parser(
+        soul_commands,
+        "set",
+        "Replace SOUL.md if it still has the revision you read",
+        example="agent soul set coder --revision <revision> --file SOUL.md",
+    )
+    for command in (soul_get, soul_set):
+        command.add_argument("id", metavar="<agent-id>", help="Identity Agent id")
+    soul_set.add_argument(
+        "--revision", required=True, help="Revision token from agent soul get for this Agent"
+    )
+    source = soul_set.add_mutually_exclusive_group(required=True)
+    _add_text_file_argument(source, content="the replacement SOUL.md")
+    source.add_argument("--stdin", action="store_true", help="Read the replacement as piped UTF-8")
 
     create_parser = _add_command_parser(
         agent_subparsers,
@@ -717,6 +739,26 @@ def _add_project_capability_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _wait_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f"expected finite seconds of 0 or more, got {value!r}")
+
+
+def _add_wait_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--wait",
+        type=_wait_seconds,
+        metavar="SECONDS",
+        help="Wait this many seconds after the Run is confirmed. Use 0 for its current state. "
+        "If still pending, exit 0 with a read-only continuation. Omit to wait until it ends.",
+    )
+
+
 def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     session_parser = subparsers.add_parser(
         "session",
@@ -725,6 +767,19 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     )
     session_subparsers = session_parser.add_subparsers(dest="command", required=True)
     add_session_permission_parsers(session_subparsers)
+
+    wait_parser = _add_command_parser(session_subparsers, "wait", SESSION_HELP["wait"])
+    wait_parser.add_argument("session", metavar="<session-id>", help="Session from the chat result")
+    wait_parser.add_argument("--run", required=True, help="Exact Run id from the chat result")
+    wait_parser.add_argument(
+        "--agent",
+        default=DEFAULT_CHAT_AGENT,
+        help=f"Session owner as agent or agent@project. Omit for {DEFAULT_CHAT_AGENT}.",
+    )
+    _add_wait_argument(wait_parser)
+    wait_parser.add_argument(
+        "--json", action="store_true", help="Print the Run outcome as one JSON object"
+    )
 
     list_parser = _add_command_parser(
         session_subparsers, "list", SESSION_HELP["list"], example="session list --limit 5"
@@ -799,12 +854,18 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         default=20,
         help="Entries per page, 1 to 100. Omit for 20; text output can use a smaller page",
     )
-    show_parser.add_argument(
+    rows = show_parser.add_mutually_exclusive_group()
+    rows.add_argument(
+        "--all",
+        action="store_true",
+        help="Read every page of entry previews in chronological order. Use --entry for full text.",
+    )
+    rows.add_argument(
         "--cursor",
         type=decode_cursor,
         help="Read older entries using the returned cursor. Omit for the newest page",
     )
-    show_parser.add_argument(
+    rows.add_argument(
         "--entry",
         type=int,
         help="Read one exact entry sequence from the output. Omit to read a page",
@@ -812,7 +873,6 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     show_parser.add_argument(
         "--offset",
         type=int,
-        default=0,
         help=(
             "Character offset in an exact entry. Omit to start at 0; follow Next for remaining text"
         ),
@@ -861,6 +921,17 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     search.epilog = "Read a full match with session show --entry and the displayed entry number."
     search.add_argument("--query", required=True, help="Search text, up to 256 characters")
     search.add_argument("--own", action="store_true", help="Exclude messages inherited from a fork")
+    search.add_argument(
+        "--limit", type=int, help="Read up to 1–200 matches on a server page; text may show fewer."
+    )
+    search.add_argument(
+        "--cursor", type=decode_cursor, help="Read the next server page with the returned cursor."
+    )
+    search.add_argument(
+        "--all",
+        action="store_true",
+        help="Read every matching message, including matches beyond the first 200.",
+    )
     search.add_argument(
         "--after-entry", type=int, help="Continue after this matching entry from the previous page"
     )
@@ -1071,6 +1142,18 @@ def _add_archive_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         example="archive show arc_7k2m9q4xw1ab",
     )
     show_parser.add_argument("entry_id", metavar="<entry-id>", help="Archive entry id (arc_...)")
+    show_parser.add_argument(
+        "--limit", type=int, help="Member Sessions per page, 1–500. Omit for 100."
+    )
+    show_parser.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Skip this many member Sessions. Omit for the first page.",
+    )
+    show_parser.add_argument(
+        "--all", action="store_true", help="Read every member Session from this offset."
+    )
 
     restore_parser = _add_command_parser(
         archive_subparsers,
@@ -1174,6 +1257,7 @@ def _add_chat_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
             'Example: vbot chat --agent coder@vbot -c "Continue with the next step"'
         ),
     )
+    _add_wait_argument(chat_parser)
     message = chat_parser.add_mutually_exclusive_group()
     message.add_argument(
         "prompt",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -111,6 +112,41 @@ def test_memory_history_lists_revisions_newest_first(rpc: FakeRpc, run_cli: RunC
         "    -> Short",
         "older revisions: re-run with --limit 5",
     ]
+
+
+def test_large_revision_remains_readable_and_the_next_page_starts_after_it(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    large = {"id": 3, "scope": "agent", "changes": [{"op": "added", "text": "x" * 12_000}]}
+    small = {"id": 2, "scope": "agent"}
+    rpc.reply("memory.history", {"revisions": [large, small], "total": 3, "next_before": 2})
+    rpc.reply("memory.history", {"revisions": [large], "total": 3, "next_before": 3})
+    rpc.reply(
+        "memory.history", {"revisions": [large, {**large, "id": 2}], "total": 3, "next_before": 2}
+    )
+    args = ("memory", "history", "assistant", "--scope", "agent")
+    code, text, _ = run_cli(*args, "--limit", "2")
+    assert code == 0 and len(text) < 10_000 and "--before 4 --json" in text
+    assert text.splitlines()[-1].startswith(
+        "Next: vbot memory history assistant --scope agent --limit 2 --before 3"
+    )
+    code, out, _ = run_cli(*args, "--limit", "1", "--before", "4", "--json")
+    assert code == 0 and json.loads(out)["result"]["revisions"] == [large]
+
+    code, out, _ = run_cli(*args, "--limit", "2", "--json")
+    data = json.loads(out)["result"]
+    assert code == 0 and data["next_before"] == 2
+    assert [row["id"] for row in data["revisions"]] == [3, 2]
+
+
+def test_revision_history_refuses_repeated_ids_on_the_final_page(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("memory.history", {"revisions": [{"id": 3}], "next_before": 3})
+    rpc.reply("memory.history", {"revisions": [{"id": 3}], "next_before": None})
+    code, out, _ = run_cli("memory", "history", "assistant", "--limit", "1", "--all", "--json")
+    result = json.loads(out)
+    assert code == 1 and result["ok"] is False and "descending" in result["error"]["message"]
 
 
 def test_memory_revert_sends_every_revision(rpc: FakeRpc, run_cli: RunCli) -> None:

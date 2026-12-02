@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -37,12 +38,19 @@ def command_arguments() -> argparse.Namespace:
     return _arguments.get()
 
 
-def local_error_output(args: argparse.Namespace, message: str) -> str:
-    """Render a failure before the command can produce its own result."""
-    if getattr(args, "json", False) or getattr(args, "json_output", False):
-        import json
+def json_requested(args: argparse.Namespace | None = None) -> bool:
+    """Whether this invocation selected a machine-readable result."""
+    if args is None:
+        args = _arguments.get(None)
+    return any(getattr(args, key, False) for key in ("_structured_output", "json", "json_output"))
 
-        return json.dumps({"ok": False, "error": {"message": message}})
+
+def local_error_output(
+    args: argparse.Namespace, message: str, code: str = "operation_failed"
+) -> str:
+    """Render a failure before the command can produce its own result."""
+    if json_requested(args):
+        return json.dumps({"ok": False, "error": {"message": message, "code": code}})
     return message
 
 
@@ -55,10 +63,13 @@ def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
         parsed = parse_args(argv)  # type: ignore[arg-type]
         with (
             _arguments.set(parsed),
-            output_mode.set(getattr(parsed, "output", "auto")),
+            output_mode.set(
+                "plain" if json_requested(parsed) else getattr(parsed, "output", "auto")
+            ),
             _last_result.set(None),
         ):
             path = parsed._command_path
+            waiting_for_run = path == "session wait"
             with (
                 ProgressPrinter(stream=sys.stderr) as progress,
                 current_progress.set(
@@ -68,20 +79,25 @@ def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
                 ),
             ):
                 # chat reports its own progress between streamed answer text.
-                if output_mode.get() != "plain" and parsed.area not in {
-                    "update",
-                    "rollback",
-                    "chat",
-                    "tui",
-                    "setup",
-                    "service",
-                }:
+                if (
+                    not waiting_for_run
+                    and output_mode.get() != "plain"
+                    and parsed.area
+                    not in {
+                        "update",
+                        "rollback",
+                        "chat",
+                        "tui",
+                        "setup",
+                        "service",
+                    }
+                ):
                     progress.track(f"Waiting for {path}")
                 try:
                     code = function(*args, **kwargs)
                 except (OSError, ValueError, ConfigError) as error:
                     message = inline_text(error)
-                    if getattr(parsed, "json", False) or getattr(parsed, "json_output", False):
+                    if json_requested(parsed):
                         print(local_error_output(parsed, message))
                     sys.stdout.flush()
                     print(
@@ -95,12 +111,25 @@ def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
                         print(f"Next: {format_command(command)}", file=sys.stderr)
                     code = FAILURE_EXIT_CODE
                 except KeyboardInterrupt:
+                    interrupted = (
+                        "Stopped waiting locally. The Run can still be read with session wait."
+                        if waiting_for_run
+                        else "Interrupted. Check the same target before repeating a mutation; "
+                        "it may already have taken effect."
+                    )
+                    if json_requested(parsed):
+                        print(
+                            local_error_output(
+                                parsed,
+                                interrupted,
+                                "interrupted",
+                            )
+                        )
                     sys.stdout.flush()
                     print(
                         status_line(
                             "warning",
-                            f"{path}: interrupted. Check the same target before repeating "
-                            "a mutation; it may already have taken effect.",
+                            f"{path}: {interrupted}",
                             stream=sys.stderr,
                         ),
                         file=sys.stderr,
@@ -110,16 +139,21 @@ def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
             refused = _last_result.get()
             if code == FAILURE_EXIT_CODE and refused is not None and refused.refused:
                 code = USAGE_EXIT_CODE
-            if output_mode.get() != "plain" and parsed.area not in {
-                "server",
-                "update",
-                "rollback",
-                "doctor",
-                "chat",
-                "tui",
-                "setup",
-                "service",
-            }:
+            if (
+                not waiting_for_run
+                and output_mode.get() != "plain"
+                and parsed.area
+                not in {
+                    "server",
+                    "update",
+                    "rollback",
+                    "doctor",
+                    "chat",
+                    "tui",
+                    "setup",
+                    "service",
+                }
+            ):
                 result = _last_result.get()
                 attention = result.attention if result else ()
                 state: Status = "error" if code else "warning" if attention else "success"
@@ -173,8 +207,43 @@ def print_server_command_start(command: str, instance: ServerInstance) -> None:
 
 
 def print_command_result(command: str, result: CommandResult) -> None:
-    """Print deterministic plain-text server command output."""
+    """Present the lifecycle owner's outcome for this target."""
 
+    if json_requested():
+        from dataclasses import replace
+
+        conflict = None
+        if result.message == UNRECORDED_SERVER_MESSAGE:
+            conflict = "other_data_directory"
+        elif _is_non_vbot_conflict(result):
+            conflict = "non_vbot_listener"
+        running = None
+        if conflict:
+            running = False
+        elif result.ok and command == "status":
+            if result.health is not None:
+                running = result.health.is_vbot
+            elif result.message in {"running", "not running"}:
+                running = result.message == "running"
+        elif result.ok and command != "status":
+            running = command != "stop"
+        data = {
+            "command": command,
+            "url": result.instance.url,
+            "data_dir": str(result.instance.data_dir),
+            "message": _result_message(result),
+            "running": running,
+            "webui_available": result.webui.available if result.webui is not None else None,
+            "conflict": conflict,
+            "log_path": str(result.log_path) if result.log_path else None,
+            "process_id": result.process_id,
+            "forced": result.forced,
+            "recovery_report": str(result.recovery_report) if result.recovery_report else None,
+        }
+        print_management_command_result(
+            replace(result, ok=exit_code_for(command, result) == 0, data=data)
+        )
+        return
     _last_result.set(result)
     lines = [f"command: server {command}", f"result: {_result_message(result)}"]
     if command in {"start", "restart"}:
@@ -208,9 +277,34 @@ def print_command_result(command: str, result: CommandResult) -> None:
     print("\n".join(lines))
 
 
+def print_home_result(
+    vbot_root: Path, data_dir: str | None, *, application_root: Path | None = None
+) -> None:
+    """Report paths without resolving or contacting a server."""
+    paths = {"vbot_root": str(vbot_root), "data_dir": data_dir}
+    if application_root is not None:
+        paths["application_root"] = str(application_root)
+    if json_requested():
+        print_local_json_result(paths)
+        return
+    for name, value in paths.items():
+        print(f"{name}: {value if value is not None else 'not applicable (Desktop Client)'}")
+
+
+def print_local_json_result(data: object, *, error: str | None = None) -> None:
+    """Emit a structured result from a local command without a server target."""
+    document: dict[str, object] = {"ok": error is None, "result": data}
+    if error is not None:
+        document["error"] = {"code": "operation_failed", "message": error}
+    print(json.dumps(document, ensure_ascii=True))
+
+
 def print_channel_command_result(command: str, result: CommandResult) -> None:
     """Print deterministic plain-text channel command output."""
 
+    if json_requested():
+        print_management_command_result(result)
+        return
     _last_result.set(result)
     lines = [
         f"command: channel {command}",
@@ -225,7 +319,43 @@ def print_management_command_result(result: CommandResult) -> None:
     """Print plain-text output for non-channel RPC management command areas."""
 
     _last_result.set(result)
-    print(_result_message(result))
+    if not json_requested():
+        print(_result_message(result))
+        return
+    if not getattr(command_arguments(), "_structured_output", False):
+        # Existing machine-readable results have their own public shapes, including
+        # diagnostic reports whose nonzero exit reflects a finding in a valid report.
+        try:
+            json.loads(result.message)
+        except ValueError:
+            pass
+        else:
+            print(result.message)
+            return
+    print(json.dumps(command_result_document(result), ensure_ascii=True))
+
+
+def command_result_document(result: CommandResult) -> dict[str, object]:
+    """Expose only the result and failure evidence published by the command owner."""
+    document: dict[str, object] = {"ok": result.ok}
+    if result.ok or result.data is not None:
+        document["result"] = result.data
+    if result.attention:
+        document["warnings"] = list(result.attention)
+    if not result.ok:
+        failure = result.failure
+        error: dict[str, object] = {
+            "code": "refused" if result.refused else "operation_failed",
+            "message": _result_message(result),
+        }
+        if failure is not None:
+            error.update(method=failure.method, request_state=failure.request_state)
+            if failure.code is not None:
+                error["code"] = failure.code
+            if failure.http_status is not None:
+                error["http_status"] = failure.http_status
+        document["error"] = error
+    return document
 
 
 def print_chat_command_result(result: CommandResult) -> None:
@@ -240,8 +370,9 @@ def print_chat_command_result(result: CommandResult) -> None:
         return
     sys.stdout.flush()
     state: Status = "success" if result.ok else "error"
+    path = getattr(_arguments.get(None), "_command_path", "chat")
     print(
-        status_line(state, f"chat: {_result_message(result)}", stream=sys.stderr),
+        status_line(state, f"{path}: {_result_message(result)}", stream=sys.stderr),
         file=sys.stderr,
         flush=True,
     )

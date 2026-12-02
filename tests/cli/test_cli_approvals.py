@@ -43,7 +43,12 @@ def test_pending_pages_and_exact_call_details(rpc: FakeRpc, run_cli: RunCli) -> 
     assert "--offset 1" in listed[1] and "\x1b" not in listed[1]
     assert json.loads(shown[1])["arguments"] == {"command": "cat /notes.txt"}
     assert missing[0] == 1 and json.loads(missing[1])["error"]["code"] == "approval_not_found"
-    assert rpc.methods == ["permissions.pending"] * 4
+    all_requests = run_cli("approvals", "list", "--limit", "1", "--all", "--json")
+    assert [row["id"] for row in json.loads(all_requests[1])["requests"]] == [
+        "apr_first",
+        "apr_second",
+    ]
+    assert rpc.methods == ["permissions.pending"] * 5
 
 
 @pytest.mark.parametrize("decision", ["allow", "reject"])

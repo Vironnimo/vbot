@@ -60,4 +60,5 @@ def reorder_roster(
         instance=instance,
         message=f"{area} roster reordered (revision {saved_revision}): "
         + ", ".join(map(inline_text, order)),
+        data={f"{area}_ids": order, "order_revision": saved.data.get("order_revision")},
     )

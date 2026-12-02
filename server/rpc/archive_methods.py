@@ -90,8 +90,15 @@ async def _show_entry(state: Any, params: JsonObject) -> JsonObject:
         _optional_positive_integer(params, "session_limit", max_value=_SHOW_SESSION_LIMIT_MAX)
         or 100
     )
+    offset = params.get("session_offset", 0)
+    if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "params.session_offset must be a nonnegative 64-bit integer"
+        )
     try:
-        detail = await state.runtime.archive.show(entry_id, session_limit=session_limit)
+        detail = await state.runtime.archive.show(
+            entry_id, session_limit=session_limit, session_offset=offset
+        )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return _detail_payload(detail)

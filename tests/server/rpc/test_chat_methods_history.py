@@ -170,6 +170,7 @@ def history(tmp_path: Path) -> Iterator[_History]:
 @pytest.mark.asyncio
 async def test_chat_search_returns_bounded_snippets_from_the_displayed_fork(
     history: _History,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parent = history.session()
     question = ChatMessage.user("context " * 50 + "🌱 Needle and a PIN")
@@ -192,7 +193,7 @@ async def test_chat_search_returns_bounded_snippets_from_the_displayed_fork(
         ]
     )
 
-    async def search(query: str, **scope: bool) -> dict[str, Any]:
+    async def search(query: str, **scope: Any) -> dict[str, Any]:
         return await history.read(
             method="chat.search", session_id=fork.address.session_id, query=query, **scope
         )
@@ -253,13 +254,67 @@ async def test_chat_search_returns_bounded_snippets_from_the_displayed_fork(
         query="x" * 257,
     )
     assert not invalid["ok"]
-    fork.append_many([ChatMessage.user(f"boundary {i}") for i in range(200)])
+    # Stored timestamps can tie, so a continuation must also retain the entry key.
+    fork.append_many(
+        [
+            replace(ChatMessage.user(f"boundary {i}"), timestamp=question.timestamp)
+            for i in range(200)
+        ]
+    )
     assert (await search("boundary"))["complete"]
     last = ChatMessage.user("boundary newest")
     fork.append(last)
     capped = await search("boundary")
     assert not capped["complete"] and len(capped["hits"]) == 200
     assert capped["hits"][0]["message_id"] == last.id
+    page = await search("boundary", limit=200)
+    search_cursor = page["next_cursor"]
+    # A backdated append would sort into an older page, beyond this scan's original view.
+    fork.append(replace(ChatMessage.user("boundary backdated"), timestamp=question.timestamp))
+    tail = await search("boundary", limit=200, cursor=page["next_cursor"])
+    assert tail["next_cursor"] is None and tail["complete"]
+    assert len({hit["sequence"] for hit in [*page["hits"], *tail["hits"]]}) == 201
+    # Substring scans can exhaust a page of candidates before a single hit.
+    from core.sessions import _store_values
+
+    monkeypatch.setattr(_store_values, "_SEARCH_CANDIDATE_LIMIT", 64)
+    page = await search("🌱", limit=3)
+    assert not page["hits"] and not page["complete"]
+    while not page["complete"]:
+        previous = page["next_cursor"]
+        page = await search("🌱", limit=3, cursor=previous)
+        assert previous != page["next_cursor"]
+    assert [hit["message_id"] for hit in page["hits"]] == [question.id]
+
+    async def resume(cursor: dict[str, Any]) -> dict[str, Any]:
+        return await call(
+            history.state,
+            "chat.search",
+            agent_id="coder",
+            session_id=fork.address.session_id,
+            query="boundary",
+            cursor=cursor,
+        )
+
+    for invalid_cursor in ({**search_cursor, "time": "yesterday"}, {**search_cursor, "key": True}):
+        assert (await resume(invalid_cursor))["error"]["code"] == "invalid_request"
+    with monkeypatch.context() as patch:
+        patch.setattr(ChatSessionManager, "history_id", property(lambda self: "restored"))
+        assert (await resume(search_cursor))["error"]["code"] == "invalid_request"
+    fork.apply_edit(last.id, [ChatMessage.user("boundary edited")])
+    assert (await resume(search_cursor))["error"]["code"] == "invalid_request"
+    history.sessions.delete(fork.address)
+    replacement = history.session(fork.address.session_id)
+    replacement.append_many(
+        [ChatMessage.user("boundary old 1"), ChatMessage.user("boundary old 2")]
+    )
+    old_generation = (await search("boundary", limit=1))["next_cursor"]
+    history.sessions.delete(replacement.address)
+    replacement = history.session(fork.address.session_id)
+    replacement.append_many(
+        [ChatMessage.user("boundary new 1"), ChatMessage.user("boundary new 2")]
+    )
+    assert (await resume(old_generation))["error"]["code"] == "invalid_request"
 
 
 def _user(index: int) -> ChatMessage:

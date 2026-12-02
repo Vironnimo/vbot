@@ -42,6 +42,9 @@ def test_activity_list_pages_server_work_and_exposes_failures(
     code, out, _ = run_cli("activity", "list", "--limit", "0", "--json")
     assert code == 2 and json.loads(out)["error"]["code"] == "invalid_arguments"
     assert rpc.calls == [("activity.list", {})] * 3
+    code, out, _ = run_cli("activity", "list", "--limit", "1", "--all", "--json")
+    assert code == 0 and json.loads(out)["activities"] == activities
+    assert json.loads(out)["next_offset"] is None
 
 
 def test_recall_status_reports_actual_coverage_failure_and_retry(

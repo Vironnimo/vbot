@@ -18,13 +18,15 @@ Use `vbot help` to list areas and `vbot help <area>` to see an area's actions wi
 
 Find recent Sessions with `vbot session list --limit 5`. Pass the returned ids to `vbot session usage <session-id>...` for tokens and costs, or to `vbot session show <session-id> --summary` for compact activity. Summaries name their Sub-Agent Sessions; read those by id when the task needs them.
 
+For a script that processes Chat Models, run `vbot model list --task chat --limit 20 --json` and read `result.models` from stdout. Pass each non-null `result.page.next_cursor` back with `--cursor`, keeping the filters and target. Use `vbot model list --task chat --all --json` when you need every matching Model at once. Other commands can return different fields. For example, `vbot session list --json` puts `sessions` and `next_cursor` at the top level.
+
 For finding past conversations by content, use `session_search` first. Read `references/session-search.md` for Session filters, transcripts, exact Tool Results, or when search excerpts lack the evidence.
 
 | Task | Read |
 |---|---|
 | Create an Agent for a purpose, rename an Agent, Agent settings, permission profiles, the Tool catalog, Tool and Skill permissions, delegation | `references/agents.md` |
 | Write or revise an Agent's SOUL.md: its role, how it works, its voice, its boundaries | `references/soul.md` |
-| Projects and their Agents, Session settings, pins, permissions and notifications, creating or managing Sessions, archived Agents, Projects and Sessions | `references/projects-sessions.md` |
+| Projects and their Agents, Session settings, Computer access, pins, permissions and notifications, creating or managing Sessions, archived Agents, Projects and Sessions | `references/projects-sessions.md` |
 | Send a message to an Agent and read its answer, with files or in a throwaway Session, continue one of its Sessions, set Model options while sending a message, or help the user open the terminal TUI | `references/chat.md` |
 | Session lists, consumption, compact activity, transcripts, exact Tool Results and extended conversation search | `references/session-search.md` |
 | Import Sessions or Memory from another coding agent into vBot | `references/external-import.md` |
@@ -34,7 +36,7 @@ For finding past conversations by content, use `session_search` first. Read `ref
 | Add or replace UI controls, build an Extension page, use product services, add a Provider or Channel platform, or add a local Desktop capability | `references/extension-platform.md`; for page lifecycle or owned Sessions, then `references/extension-pages.md` |
 | Use or configure an installed Extension, its CLI operations and setup | `references/extension-index.md`, then the guide for the requested task |
 | Channels, including Extension platforms: first setup, platform settings, tokens, allowed chats, group access | `references/channels.md` |
-| Automations, schedules, events, program tasks, startup, Run results, unread alerts and delivery | `references/cron.md` |
+| Automations, schedules, Calendar event ids, program tasks, startup, Run results, unread alerts and delivery | `references/cron.md` |
 | Install a Skill from a link, archive or folder; inspect, author, share, disable or pin Skills; review their history; restore deleted Skills; Librarian passes over an Agent's own Skills | `references/skills.md` |
 | Personal Memory for an Identity Agent, shared Project Memory, change history and restoring entries | `references/memory.md` |
 | Server background activity, Recall indexing, logs, Provider traces, speech debug recordings, usage statistics and server performance | `references/diagnostics.md` |

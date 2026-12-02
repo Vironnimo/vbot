@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import json
 import shlex
 import sys
 from typing import override
@@ -40,6 +41,15 @@ def test_every_area_and_command_has_discoverable_help_and_output_mode(capsys):
             return
         seen.add(id(parser))
         assert "--output" in parser._option_string_actions
+        if not children(parser):
+            interactive = parser.prog in {
+                "vbot help",
+                "vbot tui",
+                "vbot desktop",
+                "vbot devices pair",
+                "vbot application tray",
+            }
+            assert ("--json" in parser._option_string_actions) == (not interactive), parser.prog
         with pytest.raises(SystemExit) as done:
             parser.parse_args(["--help"])
         assert done.value.code == 0
@@ -187,6 +197,7 @@ def test_target_options_before_the_area_and_after_the_action_are_kept(tokens):
         ["provider", "--output", "plain"],
         ["provider", "--output=plain", "custom"],
         ["--port", "8421", "provider", "--output", "plain", "custom"],
+        ["--json", "provider", "custom", "--help"],
     ],
 )
 def test_bare_groups_show_help_without_dispatch(tokens, capsys):
@@ -194,6 +205,25 @@ def test_bare_groups_show_help_without_dispatch(tokens, capsys):
         main.run(tokens, resolve=lambda **kw: pytest.fail("discovery must not resolve a target"))
     assert done.value.code == 0
     assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--output", "bogus", "home", "--json"],
+        ["--host", "--json", "home"],
+        ["--start", "--json"],
+        ["--json", "server"],
+        ["provider", "--output", "bad", "custom", "--json", "list"],
+        ["provider", "--output", "--json", "list"],
+        ["extensions", "run", "--host", "--json", "example", "op"],
+    ],
+)
+def test_early_usage_errors_honor_json_at_any_command_level(argv, capsys):
+    with pytest.raises(SystemExit) as done:
+        main.main(argv)
+    assert done.value.code == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_arguments"
 
 
 AREAS = [
@@ -372,6 +402,10 @@ def test_root_output_option_keeps_aliases_and_dynamic_extension_arguments(prefix
     args = parse_args([*prefix, "extensions", "demo", "export", "--output", "json"])
     assert args.output == "plain"
     assert args.rest == ["export", "--output", "json"]
+    grouped = parse_args([*prefix, "providers", "--json", "custom", "list"])
+    assert grouped._structured_output
+    extension = parse_args([*prefix, "extensions", "--json", "demo", "export", "--json"])
+    assert extension._structured_output and extension.rest == ["export", "--json"]
 
 
 @pytest.mark.parametrize("prefix", [[], ["--port", "9123", "--host", "192.0.2.8"]])

@@ -393,6 +393,12 @@ def _add_agent_secrets_parsers(
     )
     _add_source_target(entries)
     entries.add_argument(
+        "--limit", type=int, default=50, help="Matching entries per page. Omit for 50."
+    )
+    entries.add_argument(
+        "--all", action="store_true", help="Show every matching entry from this offset."
+    )
+    entries.add_argument(
         "--offset",
         type=int,
         default=0,

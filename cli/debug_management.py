@@ -6,10 +6,12 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._pagination import list_result
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -32,6 +34,7 @@ def debug_status(instance: ServerInstance) -> CommandResult:
             f"enabled={enabled} trace_limit={trace_limit} trace_count={trace_count} "
             f"data_directory={data_directory}"
         ),
+        data=public_fields(payload.data, "enabled", "trace_limit", "trace_count", "data_directory"),
         instance=instance,
     )
 
@@ -45,7 +48,7 @@ def debug_trace_list(instance: ServerInstance) -> CommandResult:
     traces = payload.data.get("traces")
     if not isinstance(traces, list):
         return CommandResult(ok=False, message="RPC result missing traces list", instance=instance)
-    return CommandResult(ok=True, message=_format_trace_rows(traces), instance=instance)
+    return list_result(instance, traces, _format_trace_rows, key="traces")
 
 
 def debug_trace_show(instance: ServerInstance, trace_id: str) -> CommandResult:
@@ -60,6 +63,7 @@ def debug_trace_show(instance: ServerInstance, trace_id: str) -> CommandResult:
     return CommandResult(
         ok=True,
         message=json.dumps(trace, indent=2, ensure_ascii=False, sort_keys=True),
+        data=trace,
         instance=instance,
     )
 
@@ -70,12 +74,23 @@ def debug_trace_clear(instance: ServerInstance) -> CommandResult:
     payload = _rpc_call(instance, "debug.trace_clear", {})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(ok=True, message="cleared all debug traces", instance=instance)
+    return CommandResult(
+        ok=True, message="cleared all debug traces", instance=instance, data={"cleared": True}
+    )
 
 
 def debug_speech_recordings(
-    instance: ServerInstance, *, limit: int = 20, offset: int = 0, recording_id: str | None = None
+    instance: ServerInstance,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+    recording_id: str | None = None,
+    all_rows: bool = False,
 ) -> CommandResult:
+    if all_rows and offset:
+        return CommandResult(
+            False, "--all starts at the beginning. Omit --offset.", instance, refused=True
+        )
     if not 1 <= limit <= 100 or offset < 0:
         return CommandResult(
             ok=False,
@@ -106,9 +121,13 @@ def debug_speech_recordings(
                 ),
             )
         return CommandResult(
-            ok=True, instance=instance, message=json.dumps(row, indent=2, ensure_ascii=True)
+            ok=True,
+            instance=instance,
+            message=json.dumps(row, indent=2, ensure_ascii=True),
+            data=row,
         )
-    selected = rows[offset : offset + limit]
+    selected = rows if all_rows else rows[offset : offset + limit]
+    next_offset = offset + len(selected) if offset + len(selected) < len(rows) else None
     lines = [
         f"Speech recordings: {len(rows)} retained, newest first. "
         f"Showing {len(selected)} from offset {offset}."
@@ -120,21 +139,36 @@ def debug_speech_recordings(
             f"{state} {inline_text(row.get('duration_ms'))} ms, "
             f"{inline_text(row.get('size_bytes'))} bytes"
         )
-    if offset + limit < len(rows):
+    if next_offset is not None:
         lines.append(
             "Next: "
             + format_command(
                 (
                     *list_command,
                     "--offset",
-                    str(offset + limit),
+                    str(next_offset),
                     "--limit",
                     str(limit),
                     *target_options(instance),
                 )
             )
         )
-    return CommandResult(ok=True, instance=instance, message="\n".join(lines))
+    return CommandResult(
+        ok=True,
+        instance=instance,
+        message="\n".join(lines),
+        data={
+            "recordings": [
+                public_fields(
+                    row, "recording_id", "timestamp", "duration_ms", "size_bytes", "error"
+                )
+                for row in selected
+            ],
+            "total": len(rows),
+            "offset": offset,
+            "next_offset": next_offset,
+        },
+    )
 
 
 def debug_speech_clear(instance: ServerInstance, confirm: bool) -> CommandResult:
@@ -151,6 +185,7 @@ def debug_speech_clear(instance: ServerInstance, confirm: bool) -> CommandResult
     return CommandResult(
         ok=True,
         message="Cleared all retained speech recordings and transcripts.",
+        data={"cleared": True},
         instance=instance,
     )
 
@@ -170,6 +205,7 @@ def debug_model_probe(
     return CommandResult(
         ok=isinstance(preview, dict) and "error" not in preview,
         message=_format_probe_result(instance, provider_id, payload.data),
+        data=public_fields(payload.data, "trace_id", "status_code", "duration_ms", "model_preview"),
         instance=instance,
     )
 

@@ -31,8 +31,15 @@ class SessionSearchRequest:
     timeline_only: bool = False
     include_inherited: bool = True
     with_agent_revisions: bool = False
+    page_timeline: bool = False
+    before_candidate: tuple[str, int] | None = None
+    end_sequence: int | None = None
 
     def __post_init__(self) -> None:
+        if (
+            self.page_timeline or self.before_candidate is not None or self.end_sequence is not None
+        ) and not (self.timeline_only and self.order == "newest" and self.page_timeline):
+            raise ValueError("Candidate paging requires a newest-first timeline search")
         if self.with_agent_revisions and self.agent_id is None:
             raise ValueError("A search with Session revisions requires an Agent")
         if self.timeline_only and not (self.agent_id and self.session_id):

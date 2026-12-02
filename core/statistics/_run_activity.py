@@ -20,6 +20,7 @@ def load_run_activity(
     since: datetime,
     until: datetime,
     limit: int,
+    offset: int = 0,
 ) -> tuple[int, list[RunActivity]]:
     """Return the overlap count and the latest-started listed Runs overlapping the interval.
 
@@ -43,7 +44,7 @@ def load_run_activity(
                 r.start_instant >= :low OR r.end_instant IS NULL OR r.end_instant > :low
             )
         """
-        params = {"low": low, "high": high, "limit": limit}
+        params = {"low": low, "high": high, "limit": limit, "offset": offset}
         total = int(connection.execute(f"SELECT COUNT(*) {overlapping}", params).fetchone()[0])
         rows = connection.execute(
             f"""
@@ -52,7 +53,7 @@ def load_run_activity(
                 r.estimated_input_tokens, r.output_tokens, r.estimated_output_tokens
             {overlapping}
             ORDER BY r.start_instant DESC, r.session_key, r.run_id
-            LIMIT :limit
+            LIMIT :limit OFFSET :offset
             """,
             params,
         ).fetchall()

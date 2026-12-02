@@ -38,7 +38,12 @@ from server.rpc.errors import (
     RpcError,
 )
 from server.rpc.learning_methods import _guard_learning_mutation
-from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
+from server.rpc.validation import (
+    _optional_bool,
+    _reject_unsupported,
+    _required_string,
+    rpc_request_fields,
+)
 
 JsonObject = dict[str, Any]
 
@@ -61,7 +66,11 @@ async def _librarian_status(state: Any, params: JsonObject) -> JsonObject:
 
 async def _librarian_overview(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("librarian.overview"), "librarian.overview")
-    return await _librarian(state).overview()
+    all_retained = _optional_bool(params, "all_retained", default=False)
+    try:
+        return await _librarian(state).overview(all_retained=all_retained)
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
 
 
 async def _librarian_run(state: Any, params: JsonObject) -> JsonObject:

@@ -139,6 +139,7 @@ def search(
         ),
         limit=request.limit,
         timeline_only=request.timeline_only,
+        page_timeline=request.page_timeline,
     )
 
     if use_fts:
@@ -154,7 +155,13 @@ def search(
                 hits, complete = check.run(
                     _scan_candidates(connection, search_filter, request.order)
                 )
-                return SessionSearchResult(tuple(hits), complete, "scan", "timeline_substring")
+                return SessionSearchResult(
+                    tuple(hits),
+                    complete,
+                    "scan",
+                    "timeline_substring",
+                    next_candidate=check.next_candidate,
+                )
             if (
                 conversation
                 and not has_trigram
@@ -163,7 +170,13 @@ def search(
                 hits, complete = check.run(
                     _scan_candidates(connection, search_filter, request.order)
                 )
-                return SessionSearchResult(tuple(hits), complete, "scan", "fts_unavailable")
+                return SessionSearchResult(
+                    tuple(hits),
+                    complete,
+                    "scan",
+                    "fts_unavailable",
+                    next_candidate=check.next_candidate,
+                )
             hits, complete = check.run(
                 _fts_candidates(connection, parts, search_filter, request.order, request.match_mode)
             )
@@ -177,12 +190,20 @@ def search(
                     if request.order == "relevance"
                     else None
                 )
-                return SessionSearchResult(tuple(hits), complete, "fts", rank_revision=revision)
+                return SessionSearchResult(
+                    tuple(hits),
+                    complete,
+                    "fts",
+                    rank_revision=revision,
+                    next_candidate=check.next_candidate,
+                )
             fallback_reason = "tool_inclusive"
         else:
             fallback_reason = "fts_unavailable"
     hits, complete = check.run(_scan_candidates(connection, search_filter, request.order))
-    return SessionSearchResult(tuple(hits), complete, "scan", fallback_reason)
+    return SessionSearchResult(
+        tuple(hits), complete, "scan", fallback_reason, next_candidate=check.next_candidate
+    )
 
 
 def _search_filter(request: SessionSearchRequest) -> _Filter:
@@ -227,6 +248,12 @@ def _search_filter(request: SessionSearchRequest) -> _Filter:
     if request.until is not None:
         clauses.append("e.created_at <= ?")
         entry_params.append(request.until_timestamp())
+    if request.before_candidate is not None:
+        clauses.append("(e.created_at, e.entry_key) < (?, ?)")
+        entry_params.extend(request.before_candidate)
+    if request.end_sequence is not None:
+        clauses.append("e.seq < ?")
+        entry_params.append(request.end_sequence)
     return _Filter(eligible, tuple(eligible_params), " AND ".join(clauses), tuple(entry_params))
 
 
@@ -318,6 +345,7 @@ class _Check:
         matches: Callable[[str], bool],
         limit: int,
         timeline_only: bool,
+        page_timeline: bool,
     ) -> None:
         from core.sessions.search_content import (
             RECALL_TOOL_RESULT_NAMES,
@@ -329,6 +357,8 @@ class _Check:
         self._matches = matches
         self._limit = limit
         self._timeline_only = timeline_only
+        self._page_timeline = page_timeline
+        self.next_candidate: tuple[str, int] | None = None
         self._roles = frozenset(SESSION_RECALL_CONVERSATION_ROLES)
         self._artifact_tools = RECALL_TOOL_RESULT_NAMES
 
@@ -336,16 +366,20 @@ class _Check:
         """Return the first ``limit`` matches and whether the budget covered them."""
         budget = _store_values._SEARCH_CANDIDATE_LIMIT
         hits: builtins.list[SessionSearchHit] = []
+        last_scanned: tuple[str, int] | None = None
         with closing(cursor):
             for batch in _batches(cursor, first=self._limit):
                 rows = self._rows(key for key, _ in batch)
                 for key, rank in batch:
-                    if budget == 0:
+                    if budget == 0 or len(hits) == self._limit:
+                        self.next_candidate = last_scanned
                         return hits, False
                     budget -= 1
                     row = rows.get(key)
                     if row is None:
                         continue
+                    if self._page_timeline:
+                        last_scanned = (str(row["created_at"]), key)
                     text = self._text(row)
                     if not text or not self._matches(text):
                         continue
@@ -361,7 +395,7 @@ class _Check:
                             run_id=row["run_id"],
                         )
                     )
-                    if len(hits) == self._limit:
+                    if len(hits) == self._limit and not self._page_timeline:
                         return hits, True
         return hits, True
 

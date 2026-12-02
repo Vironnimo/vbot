@@ -1,6 +1,7 @@
 """The external-history CLI is a bounded thin client with repeatable paging."""
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,86 @@ def test_external_show_keeps_source_paging_and_server_target(rpc: FakeRpc, run_c
     assert "--char-offset 6000" in follow and "--offset 0" in follow
     assert "--host" in follow and "--port" in follow and "--data-dir" in follow
     assert rpc.params("external.show")["source_session_id"] == "s"
+
+
+@pytest.mark.parametrize("next_char_offset", [3, 4], ids=["complete", "gap-in-entry"])
+def test_external_all_reassembles_entry_fragments(
+    rpc: FakeRpc, run_cli: RunCli, next_char_offset: int
+):
+    entry = {"ordinal": 0, "role": "tool", "characters": 7}
+    rpc.reply(
+        "external.show",
+        {
+            "items": [{**entry, "content": "abc", "char_offset": 0}],
+            "total": 2,
+            "next_offset": 0,
+            "next_char_offset": next_char_offset,
+        },
+    )
+    rpc.reply(
+        "external.show",
+        {
+            "items": [{**entry, "content": "defg", "char_offset": 3}],
+            "total": 2,
+            "next_offset": 1,
+            "next_char_offset": 0,
+        },
+    )
+    rpc.reply(
+        "external.show",
+        {
+            "items": [
+                {
+                    "ordinal": 1,
+                    "role": "assistant",
+                    "characters": 1,
+                    "content": "x",
+                    "char_offset": 0,
+                }
+            ],
+            "total": 2,
+            "next_offset": None,
+            "next_char_offset": 0,
+        },
+    )
+    code, out, _ = run_cli("external", "show", "codex", "s", "--limit", "1", "--all", "--json")
+    if next_char_offset != 3:
+        assert code == 1 and "inconsistent continuation" in json.loads(out)["error"]["message"]
+        assert len(rpc.calls) == 1
+        return
+    assert code == 0
+    assert [row["content"] for row in json.loads(out)["items"]] == ["abcdefg", "x"]
+    assert [(p["offset"], p["char_offset"]) for _, p in rpc.calls] == [(0, 0), (0, 3), (1, 0)]
+
+
+def test_external_all_rejects_a_reordered_list(rpc: FakeRpc, run_cli: RunCli):
+    row = {"id": "s1", "path": "database"}
+    rpc.reply("external.list", {"items": [row], "total": 2, "next_offset": 1})
+    rpc.reply("external.list", {"items": [row], "total": 2, "next_offset": None})
+    code, out, _ = run_cli("external", "list", "codex", "--limit", "1", "--all", "--json")
+    assert code == 1 and "source changed" in json.loads(out)["error"]["message"]
+
+
+def test_catalog_pages_end_at_complete_records(rpc: FakeRpc, run_cli: RunCli):
+    rows = [{"id": str(i), "name": "a" * 4000, "path": "."} for i in range(5)]
+    for _ in range(3):
+        rpc.reply("external.sources", {"items": rows})
+    rpc.reply("external.sources", {"items": [{"id": "new", "name": "", "path": "."}, *rows]})
+    code, first, _ = run_cli("external", "sources", "--limit", "4", "--output", "plain")
+    assert code == 0 and len(first) <= 10_000
+    assert "Showing 1–2 of 5." in first
+    next_call = shlex.split(first.splitlines()[-1].removeprefix("Next: "))
+    assert next_call[:3] == ["vbot", "external", "sources"]
+    assert {"--host", "--port", "--data-dir", "--output"} <= set(next_call)
+    code, second, _ = run_cli(*next_call[1:], "--json")
+    assert code == 0
+    data = json.loads(second)
+    assert data["items"] == rows[2:4] and data["page"]["offset"] == 2
+    code, all_rows, _ = run_cli("external", "sources", "--all", "--limit", "1", "--json")
+    assert code == 0 and json.loads(all_rows)["items"] == rows
+    assert all(params == {} for _, params in rpc.calls)
+    code, changed, _ = run_cli(*next_call[1:], "--json")
+    assert code == 2 and "Start again" in json.loads(changed)["error"]["message"]
 
 
 @pytest.mark.parametrize(

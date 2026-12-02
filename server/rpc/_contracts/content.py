@@ -382,7 +382,13 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "memory.history",
         "query",
-        _memory_params({"scope": nullable(_MEMORY_SCOPE), "limit": nullable(integer(1))}),
+        _memory_params(
+            {
+                "scope": nullable(_MEMORY_SCOPE),
+                "limit": nullable(integer(1)),
+                "before": nullable(integer(1)),
+            }
+        ),
         ("memories",),
         "Read Memory revisions, newest first, optionally filtered by scope.",
     ),
@@ -624,7 +630,14 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "archive.show",
         "query",
-        params({"entry_id": _ID, "session_limit": nullable(integer(1, 500))}, ("entry_id",)),
+        params(
+            {
+                "entry_id": _ID,
+                "session_limit": nullable(integer(1, 500)),
+                "session_offset": integer(0, 2**63 - 1),
+            },
+            ("entry_id",),
+        ),
         ("archive",),
         "Read archived entry details and its bounded Session listing.",
     ),
@@ -659,7 +672,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "librarian.overview",
         "query",
-        params(),
+        params({"all_retained": boolean()}),
         ("skills",),
         "Read Librarian availability and recent passes across Agents.",
     ),

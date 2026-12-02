@@ -897,7 +897,7 @@ def page(
 
 
 def members(
-    connection: sqlite3.Connection, entry_key: int, limit: int | None
+    connection: sqlite3.Connection, entry_key: int, limit: int | None, offset: int = 0
 ) -> tuple[ArchiveMember, ...]:
     """The first ``limit`` member Sessions of an entry (all for ``None``), in archive order."""
     rows = connection.execute(
@@ -905,8 +905,8 @@ def members(
         f"s.created_at, s.last_activity_at, {_MEMBER_REVIEW_FORK} AS review_fork "
         "FROM archive_entry_sessions AS m "
         "JOIN sessions AS s ON s.session_key = m.session_key WHERE m.entry_key = ? "
-        "ORDER BY m.session_key LIMIT ?",
-        (entry_key, -1 if limit is None else limit),
+        "ORDER BY m.session_key LIMIT ? OFFSET ?",
+        (entry_key, -1 if limit is None else limit, offset),
     ).fetchall()
     return tuple(
         ArchiveMember(

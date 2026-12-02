@@ -58,7 +58,8 @@ def _optional_content_from_args(args: argparse.Namespace) -> str | None:
 
 def stdin_is_terminal() -> bool:
     stdin = sys.stdin
-    return stdin is not None and not getattr(stdin, "closed", False) and stdin.isatty()
+    isatty = getattr(stdin, "isatty", None)
+    return not getattr(stdin, "closed", False) and callable(isatty) and bool(isatty())
 
 
 def _read_secret(prompt: str) -> str:
@@ -68,6 +69,10 @@ def _read_secret(prompt: str) -> str:
     """
 
     if stdin_is_terminal():
+        from cli._output import json_requested
+
+        if json_requested():
+            raise ValueError("Pipe the secret on stdin when using --json.")
         import getpass
 
         try:
@@ -83,6 +88,11 @@ def _read_stdin_utf8(*, preserve_newlines: bool = False) -> str:
     stdin = sys.stdin
     if stdin is None or getattr(stdin, "closed", False):
         raise OSError("Standard input is unavailable. Pipe the input into this command.")
+    if stdin_is_terminal():
+        from cli._output import json_requested
+
+        if json_requested():
+            raise ValueError("Pipe the input into this command when using --json.")
     buffer = getattr(stdin, "buffer", None)
     raw_value = stdin.read() if buffer is None else buffer.read()
     text = raw_value.decode("utf-8-sig") if isinstance(raw_value, bytes) else str(raw_value)

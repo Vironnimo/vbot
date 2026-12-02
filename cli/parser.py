@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Mapping, Sequence
 from difflib import get_close_matches
 from typing import NoReturn, override
 
+from cli._pagination import add_list_paging, prepare_list_paging
 from cli._parser_agent_secrets import _add_agent_secrets_parsers
 from cli._parser_agents import (
     _add_agent_parsers,
@@ -92,6 +94,7 @@ class _CliParser(argparse.ArgumentParser):
             kwargs["color"] = sys.stdout is not None and color_enabled(sys.stdout)
         super().__init__(*args, **kwargs)
         self._error_help_path = self.prog
+        self._json_errors = False
         self._unknown_options: list[str] = []
         self._selected_parser = self
         self.set_defaults(_command_path=self.prog.removeprefix("vbot "))
@@ -131,6 +134,20 @@ class _CliParser(argparse.ArgumentParser):
         details = "\n".join(
             [message, *hints, "No command was executed.", f"Help: {help_path} --help"]
         )
+        if self._json_errors:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "invalid_arguments",
+                            "message": message,
+                            "help": f"{help_path} --help",
+                            "hints": hints,
+                        },
+                    }
+                )
+            )
         self.exit(2, f"{status_line('error', details, stream=sys.stderr)}\n")
 
     @override
@@ -173,7 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
             "to inspect a setting before changing it. Put --url (or --host and --port) and "
             "--data-dir before the area or after the action, where that command accepts them; "
             "keep the same target on follow-up calls. Read mutation results for saved state "
-            "and pending work; exit 0 alone does not prove runtime readiness."
+            "and pending work; exit 0 alone does not prove runtime readiness. "
+            "For a script, pass --json before the area, between command names, or at "
+            "the action. Help shows which commands support JSON."
         ),
     )
     subparsers = parser.add_subparsers(dest="area", required=True, title="areas", metavar="<area>")
@@ -218,27 +237,93 @@ def build_parser() -> argparse.ArgumentParser:
     _add_doctor_parsers(subparsers)
     help_parser = subparsers.add_parser("help", help="Show help for any command path")
     help_parser.add_argument("path", nargs="*", help="Command path, e.g. skill create")
+    add_list_paging(parser)
+    _add_json_output(parser)
     return parser
+
+
+def _add_json_output(parser: argparse.ArgumentParser) -> None:
+    """Register machine output at command leaves, preserving existing JSON formats."""
+    group = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+    if group is not None:
+        for child in dict.fromkeys(group.choices.values()):
+            _add_json_output(child)
+    elif (
+        parser.prog
+        not in {
+            "vbot desktop",
+            "vbot help",
+            "vbot tui",
+            "vbot application tray",
+            "vbot devices pair",
+        }
+        and "--json" not in parser._option_string_actions
+    ):
+        parser.add_argument(
+            "--json",
+            action="store_true",
+            dest="_structured_output",
+            help="Print one JSON result for scripts (ok, result or error).",
+        )
+
+
+def _json_in_options(parser: argparse.ArgumentParser, operands: list[str]) -> bool:
+    """Recognize JSON before a literal -- or an Extension operation's own arguments."""
+    positionals = 0
+    index = 0
+    while index < len(operands):
+        token = operands[index]
+        if token == "--json":
+            return True
+        if token == "--":
+            break
+        if parser.prog == "vbot extensions run":
+            name, separator, _ = token.partition("=")
+            action = parser._option_string_actions.get(name)
+            if action is not None:
+                if (
+                    not separator
+                    and action.nargs != 0
+                    and index + 1 < len(operands)
+                    and not operands[index + 1].startswith("-")
+                ):
+                    index += 1
+            elif not token.startswith("-"):
+                positionals += 1
+                if positionals == 2:
+                    break
+        index += 1
+    return False
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse vBot CLI arguments without prompting for input."""
     parser = build_parser()
     tokens = list(sys.argv[1:] if argv is None else argv)
-    root_output, root_target = _take_root_options(parser, tokens)
+    root_output, root_target, root_error = _take_root_options(tokens)
     help_request = bool(tokens and tokens[0] == "help")
     if help_request:
         tokens.pop(0)
     if tokens and tokens[0] in AREA_ALIASES:
         tokens[0] = AREA_ALIASES[tokens[0]]
     _normalize_extension_operation(tokens)
+    path, command_end = _select_command(parser, tokens, root_target)
+    selected = path[-1]
+    machine_errors = "--json" in root_target or _json_in_options(selected, tokens[command_end:])
+    for error_parser in path:
+        if isinstance(error_parser, _CliParser):
+            error_parser._json_errors = machine_errors
+    if isinstance(parser, _CliParser) and isinstance(selected, _CliParser):
+        parser._error_help_path = selected.prog
+        parser._selected_parser = selected
+    if root_error:
+        parser.error(root_error)
     if tokens and tokens[0] in {"--server", "--restart", "--start", "--stop"}:
         parser.error(
             "Use an area followed by an action, for example: vbot server restart. "
             f"Put target options before the area or after the action (e.g. --port {DEFAULT_PORT}). "
             "Server lifecycle commands run on the machine that owns the server."
         )
-    selected, command_end = _select_command(parser, tokens)
     is_group = any(isinstance(action, argparse._SubParsersAction) for action in selected._actions)
     if is_group and tokens[command_end : command_end + 1] == ["--"]:
         selected.error("Place -- after the command path, before the command's positional values.")
@@ -257,6 +342,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         selected.print_help()
         selected.exit()
     if command_end == len(tokens) and is_group:
+        if machine_errors:
+            selected.error("Choose a command to return a JSON result.")
         tokens.append("--help")
     # Let the selected command own validation and defaults. Inserting before its
     # positionals also keeps Extension operation payloads after their own boundary.
@@ -264,11 +351,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         command_end += 1
     if not is_group:
         tokens[command_end:command_end] = root_target
-    if isinstance(parser, _CliParser):
-        parser._error_help_path = selected.prog
-        if isinstance(selected, _CliParser):
-            parser._selected_parser = selected
     args = parser.parse_args(tokens)
+    prepare_list_paging(selected, args, tokens)
     if getattr(args, "port", None) is not None and not 1 <= args.port <= 65535:
         parser.error("--port requires a number from 1 to 65535")
     if getattr(args, "area", None) == "extensions":
@@ -320,6 +404,27 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         )
     if getattr(args, "area", None) == "chat":
         _check_chat_arguments(parser, args)
+    if args.area == "session" and args.command == "search":
+        if args.limit is not None and not 1 <= args.limit <= 200:
+            parser.error("session search --limit must be between 1 and 200")
+        if args.after_entry is not None and (
+            args.all or args.limit is not None or args.cursor is not None
+        ):
+            parser.error(
+                "--after-entry continues a legacy search. Use the returned --cursor with "
+                "--limit, or start with --all."
+            )
+        if args.all and args.cursor is not None:
+            parser.error(
+                "--all starts at the beginning. Omit --cursor or continue one page without --all."
+            )
+    if machine_errors and args.area == "uninstall" and (not args.uninstall_mode or not args.yes):
+        parser.error("uninstall --json requires one removal mode and --yes")
+    if machine_errors and args.area == "devices" and args.command == "approve" and not args.yes:
+        parser.error(
+            "inspect the device with devices pending <code>, then pass --yes to approve it "
+            "with --json"
+        )
     if args.area == "setup":
         if args.browser and args.command != "open":
             parser.error("--browser is only available with vbot setup or vbot setup open")
@@ -329,6 +434,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             parser.error("--json is only available with vbot setup status or vbot setup finish")
     if getattr(args, "area", None) == "archive" and args.command == "purge":
         _check_archive_purge_selection(parser, args)
+    if args.area == "automation" and args.command in {"overview", "activity", "events"}:
+        if args.limit is not None and not 1 <= args.limit <= 40:
+            parser.error("--limit takes 1 to 40 text rows per page")
+        if args.all and args.cursor is not None:
+            parser.error("--all starts at the beginning. Omit --cursor to read every row.")
+        if args.json and args.limit is not None:
+            parser.error("--limit selects text rows. Omit --limit for the full JSON report.")
+    if (
+        args.area == "automation"
+        and args.command == "runs"
+        and args.all
+        and args.before is not None
+    ):
+        parser.error("--all starts with the newest Run. Omit --before to read every matching Run.")
     if args.area in {"update", "rollback", "application"}:
         from cli._parser_lifecycle import check_application_arguments
 
@@ -365,26 +484,32 @@ def _take_server_address(
 
 
 def _take_root_options(
-    parser: argparse.ArgumentParser, tokens: list[str]
-) -> tuple[str | None, list[str]]:
+    tokens: list[str],
+) -> tuple[str | None, list[str], str | None]:
+    """Defer errors until the selected command's output mode is known."""
     output = None
+    error = None
     target: list[str] = []
     while tokens:
         option, separator, value = tokens[0].partition("=")
+        if tokens[0] == "--json":
+            target.append(tokens.pop(0))
+            continue
         if option not in {"--output", "--host", "--port", "--url", "--data-dir"}:
             break
         tokens.pop(0)
         if not separator:
-            if not tokens:
-                parser.error(f"{option} requires a value")
+            if not tokens or tokens[0].startswith("--"):
+                error = error or f"{option} requires a value"
+                continue
             value = tokens.pop(0)
         if option == "--output":
             if value not in {"auto", "human", "plain"}:
-                parser.error("--output requires auto, human, or plain")
+                error = error or "--output requires auto, human, or plain"
             output = value
         else:
             target.extend([f"{option}={value}"] if separator else [option, value])
-    return output, target
+    return output, target, error
 
 
 def _check_archive_purge_selection(
@@ -454,6 +579,7 @@ def _check_chat_arguments(parser: argparse.ArgumentParser, args: argparse.Namesp
         return
     tui_options = not (
         args.slash_command
+        or args.wait is not None
         or args.json
         or args.workspace
         or args.ephemeral
@@ -469,10 +595,11 @@ def _check_chat_arguments(parser: argparse.ArgumentParser, args: argparse.Namesp
 
 
 def _select_command(
-    parser: argparse.ArgumentParser, tokens: list[str]
-) -> tuple[argparse.ArgumentParser, int]:
+    parser: argparse.ArgumentParser, tokens: list[str], leaf_options: list[str]
+) -> tuple[list[argparse.ArgumentParser], int]:
     """Locate the command through the shared presentation options of its groups."""
     index = 0
+    path = [parser]
     while index < len(tokens):
         commands = next(
             (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None
@@ -482,14 +609,17 @@ def _select_command(
         token = tokens[index]
         if token in commands.choices:
             parser = commands.choices[token]
+            path.append(parser)
             index += 1
-        elif token == "--output" and index + 1 < len(tokens):
-            index += 2
+        elif token == "--json":
+            leaf_options.append(tokens.pop(index))
+        elif token == "--output":
+            index += 2 if index + 1 < len(tokens) and not tokens[index + 1].startswith("-") else 1
         elif token.startswith("--output="):
             index += 1
         else:
             break
-    return parser, index
+    return path, index
 
 
 def _normalize_extension_operation(tokens: list[str]) -> None:
@@ -510,6 +640,9 @@ def _normalize_extension_operation(tokens: list[str]) -> None:
     index = 1
     while index < len(tokens):
         token = tokens[index]
+        if token == "--json":
+            index += 1
+            continue
         option, separator, _value = token.partition("=")
         if option in {"--host", "--port", "--url", "--data-dir", "--output"}:
             index += 1 if separator else 2

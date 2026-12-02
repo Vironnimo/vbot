@@ -23,6 +23,7 @@ class _FakeLibrarian:
         self.calls: list[tuple[str, str]] = []
         self.undo_started_at: str | None = None
         self.undo_actor: str | None = None
+        self.all_retained = False
 
     async def status(self, agent_id: str) -> dict[str, Any]:
         return await self._answer("status", agent_id)
@@ -30,7 +31,8 @@ class _FakeLibrarian:
     async def run(self, agent_id: str) -> dict[str, Any]:
         return await self._answer("run", agent_id)
 
-    async def overview(self) -> dict[str, Any]:
+    async def overview(self, *, all_retained: bool = False) -> dict[str, Any]:
+        self.all_retained = all_retained
         return await self._answer("overview", "librarian")
 
     async def undo(self, agent_id: str, started_at: str, *, actor: str = "rpc") -> dict[str, Any]:
@@ -61,6 +63,7 @@ def _state(librarian: _FakeLibrarian) -> Any:
         ("undo", {"agent_id": "main", "started_at": "2026-10-28T12:30:00Z"}, "main"),
         # Every Agent's passes at once, with the Librarian's availability.
         ("overview", {}, "librarian"),
+        ("overview", {"all_retained": True}, "librarian"),
     ],
 )
 async def test_librarian_methods_answer(
@@ -75,6 +78,7 @@ async def test_librarian_methods_answer(
 
     assert response == {"ok": True, "result": {"agent_id": agent_id, "running": method == "run"}}
     assert librarian.calls == [(method, agent_id)]
+    assert librarian.all_retained == params.get("all_retained", False)
     assert librarian.undo_started_at == params.get("started_at")
     assert librarian.undo_actor == (actor if method == "undo" else None)
 

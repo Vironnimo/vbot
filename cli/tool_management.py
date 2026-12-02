@@ -6,6 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+from cli._pagination import list_result
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
@@ -17,7 +18,7 @@ def tool_list(instance: ServerInstance) -> CommandResult:
     tools = _catalog(instance)
     if isinstance(tools, CommandResult):
         return tools
-    return CommandResult(ok=True, message=_format_tool_rows(tools), instance=instance)
+    return list_result(instance, tools, _format_tool_rows, key="tools")
 
 
 def tool_show(instance: ServerInstance, name: str) -> CommandResult:
@@ -27,7 +28,10 @@ def tool_show(instance: ServerInstance, name: str) -> CommandResult:
     for tool in tools:
         if isinstance(tool, dict) and tool.get("name") == name:
             return CommandResult(
-                ok=True, message=json.dumps(tool, indent=2, sort_keys=True), instance=instance
+                data={"tool": tool},
+                ok=True,
+                message=json.dumps(tool, indent=2, sort_keys=True),
+                instance=instance,
             )
     return CommandResult(
         ok=False,

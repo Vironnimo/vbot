@@ -8,11 +8,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from cli._pagination import encode_cursor
+from cli._pagination import encode_cursor, list_result
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
-from cli.rpc_client import RpcPayload
+from cli.rpc_client import RpcPayload, public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -61,13 +61,36 @@ _WEBHOOK_REACH = {
 }
 
 
+def _job_data(job: Mapping[str, Any]) -> dict[str, Any]:
+    return public_fields(
+        job,
+        "id",
+        "target",
+        "name",
+        "agent_id",
+        "project_id",
+        "schedule_type",
+        "schedule",
+        "status",
+        "next_fire_at",
+        "remaining_runs",
+        "event_id",
+        "session_id",
+    )
+
+
 def cron_create(instance: ServerInstance, fields: Mapping[str, Any]) -> CommandResult:
     """Create an automation via `automation.create` RPC."""
 
     payload = _rpc_call(instance, "automation.create", dict(fields))
     if not payload.ok:
         return payload.to_command_result()
-    result = CommandResult(True, _format_job_operation("created", payload.data), instance)
+    result = CommandResult(
+        True,
+        _format_job_operation("created", payload.data),
+        instance,
+        data=_job_data(payload.data),
+    )
     if fields.get("schedule_type") in {"webhook", "task"}:
         return _new_webhook_secret(result, payload.data.get("id"))
     return result
@@ -82,7 +105,7 @@ def cron_list(instance: ServerInstance) -> CommandResult:
     jobs = payload.data.get("jobs")
     if not isinstance(jobs, list):
         return CommandResult(ok=False, message="RPC result missing jobs list", instance=instance)
-    return CommandResult(ok=True, message=_format_job_rows(jobs), instance=instance)
+    return list_result(instance, jobs, _format_job_rows, key="jobs")
 
 
 def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
@@ -101,7 +124,7 @@ def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
             instance=instance,
         )
     return CommandResult(
-        ok=True, message=json.dumps(job, ensure_ascii=True, indent=2), instance=instance
+        ok=True, message=json.dumps(job, ensure_ascii=True, indent=2), instance=instance, data=job
     )
 
 
@@ -115,6 +138,8 @@ def _report_page(
     headers: list[str],
     rows: list[tuple[tuple[str, ...], str]],
     cursor: dict[str, object] | None,
+    limit: int | None,
+    all_rows: bool,
 ) -> CommandResult:
     # Use the exact last row's identity, independent of refreshed counters and titles.
     # A fixed-size token leaves room for the full target even with long legacy ids.
@@ -123,6 +148,8 @@ def _report_page(
         return hashlib.blake2s(data, digest_size=16).hexdigest()
 
     rows.sort(key=lambda row: row[0])
+    if all_rows:
+        return CommandResult(True, "\n".join([*headers, *(row for _, row in rows)]), instance)
     start = 0
     if cursor is not None:
         for index, (key, _) in enumerate(rows):
@@ -142,6 +169,7 @@ def _report_page(
             "vbot",
             "automation",
             *command,
+            *(("--limit", str(limit)) if limit is not None else ()),
             "--cursor",
             encode_cursor({"after": after}),
             *target_options(instance),
@@ -158,7 +186,7 @@ def _report_page(
     )
     used = 0
     shortened = False
-    for _, row in rows[start : start + _REPORT_PAGE_ROWS]:
+    for _, row in rows[start : start + (limit or _REPORT_PAGE_ROWS)]:
         if len(row) + 1 > remaining:
             if used:
                 break
@@ -175,7 +203,12 @@ def _report_page(
 
 
 def cron_report(
-    instance: ServerInstance, command: str, cursor: dict[str, object] | None, as_json: bool
+    instance: ServerInstance,
+    command: str,
+    cursor: dict[str, object] | None,
+    as_json: bool,
+    limit: int | None,
+    all_rows: bool,
 ) -> CommandResult:
     """Show the operator's attention counts or the server's schedule projection."""
     payload = _rpc_call(instance, "automation." + command, {})
@@ -263,6 +296,14 @@ def cron_report(
                         ),
                     )
                 )
+            if all_rows and upcoming.get("incomplete") is not False:
+                return _cron_error(
+                    instance,
+                    "The server did not confirm a complete schedule projection. "
+                    "Read automation overview without --all to inspect the available data.",
+                    as_json,
+                    partial=data,
+                )
             if upcoming.get("incomplete"):
                 lines.append("Note: The schedule projection is incomplete.")
     if not lines:
@@ -271,19 +312,33 @@ def cron_report(
         )
     if as_json:
         return CommandResult(True, json.dumps(data, ensure_ascii=True), instance)
-    return _report_page(instance, (command,), lines, rows, cursor)
+    return _report_page(instance, (command,), lines, rows, cursor, limit, all_rows)
 
 
 def _cron_error(
-    instance: ServerInstance, message: str, as_json: bool, *, refused: bool = False
+    instance: ServerInstance,
+    message: str,
+    as_json: bool,
+    *,
+    refused: bool = False,
+    partial: Mapping[str, Any] | None = None,
 ) -> CommandResult:
     if as_json:
-        message = json.dumps({"ok": False, "error": {"message": message}})
+        error: dict[str, Any] = {"ok": False, "error": {"message": message}}
+        if partial is not None:
+            error["result"] = partial
+        message = json.dumps(error, ensure_ascii=True)
     return CommandResult(False, message, instance, refused=refused)
 
 
 def cron_events(
-    instance: ServerInstance, start: str, end: str, cursor: dict[str, object] | None, as_json: bool
+    instance: ServerInstance,
+    start: str,
+    end: str,
+    cursor: dict[str, object] | None,
+    as_json: bool,
+    limit: int | None,
+    all_rows: bool,
 ) -> CommandResult:
     """Find the series id that an event-bound Automation requires."""
     payload = _rpc_call(instance, "calendar.window", {"from": start, "to": end})
@@ -298,6 +353,17 @@ def cron_events(
     ):
         return _cron_error(
             instance, "The server returned no valid Calendar occurrence list.", as_json
+        )
+    if all_rows and (
+        payload.data.get("calendar_incomplete") is not False
+        or (as_json and payload.data.get("cron_incomplete") is not False)
+    ):
+        return _cron_error(
+            instance,
+            "The server did not confirm a complete projection for this window. "
+            "Use a smaller date range, or omit --all to inspect the available data.",
+            as_json,
+            partial=payload.data,
         )
     if as_json:
         return CommandResult(True, json.dumps(payload.data, ensure_ascii=True), instance)
@@ -319,7 +385,7 @@ def cron_events(
         )
     if payload.data.get("calendar_incomplete"):
         lines.append("Note: Some occurrences could not be shown. Try a smaller window.")
-    return _report_page(instance, ("events", start, end), lines, rows, cursor)
+    return _report_page(instance, ("events", start, end), lines, rows, cursor, limit, all_rows)
 
 
 def cron_runs(
@@ -329,6 +395,7 @@ def cron_runs(
     limit: int,
     failed: bool,
     as_json: bool,
+    all_pages: bool,
 ) -> CommandResult:
     """List recent completed Runs or the Runs of a single Automation."""
     error = None
@@ -346,20 +413,50 @@ def cron_runs(
     if failed:
         params["failed_only"] = True
     method = "automation.runs" if job_id is not None else "automation.recent_runs"
-    payload = _rpc_call(instance, method, params)
-    if not payload.ok:
-        return _cron_rpc_error(payload, as_json)
-    rows = payload.data.get("runs")
-    following = payload.data.get("next_before")
-    if (
-        not isinstance(rows, list)
-        or not all(isinstance(row, dict) for row in rows)
-        or (following is not None and (type(following) is not int or following < 1))
-    ):
-        message = "The server returned no valid Run history page."
-        return _cron_error(instance, message, as_json)
+    rows: list[dict[str, Any]] = []
+    while True:
+        payload = _rpc_call(instance, method, params)
+        if not payload.ok:
+            return _cron_rpc_error(payload, as_json)
+        page = payload.data.get("runs")
+        following = payload.data.get("next_before")
+        if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+            return _cron_error(instance, "The server returned no valid Run history page.", as_json)
+        if following is not None and (
+            type(following) is not int
+            or following < 1
+            or not page
+            or following != page[-1].get("run_key")
+            or (before is not None and following >= before)
+        ):
+            return _cron_error(
+                instance, "The server returned an invalid Run history continuation.", as_json
+            )
+        if all_pages:
+            if "next_before" not in payload.data and len(page) >= limit:
+                return _cron_error(
+                    instance,
+                    "This server does not report whether older Runs exist. "
+                    "Update the server to read all Runs.",
+                    as_json,
+                )
+            previous = before
+            for row in page:
+                key = row.get("run_key")
+                if type(key) is not int or key < 1 or (previous is not None and key >= previous):
+                    return _cron_error(
+                        instance, "The server returned Run keys out of order.", as_json
+                    )
+                previous = key
+        rows.extend(page)
+        if not all_pages or following is None:
+            break
+        before = following
+        params = {**params, "before": before}
     if as_json:
-        return CommandResult(True, json.dumps(payload.data, ensure_ascii=True), instance)
+        return CommandResult(
+            True, json.dumps({**payload.data, "runs": rows}, ensure_ascii=True), instance
+        )
     scope = f"for {inline_text(job_id)}" if job_id is not None else "across all Automations"
     kinds = "failed or interrupted" if failed else "completed" if job_id is None else "recorded"
 
@@ -382,7 +479,8 @@ def cron_runs(
         return "Next: " + rendered
 
     shown: list[str] = []
-    header = f"{kinds} Runs {scope} on this page, newest first."
+    section = "" if all_pages else " on this page"
+    header = f"{kinds} Runs {scope}{section}, newest first."
     note = "Note: A Run row is shortened. Use --json for its full fields."
     # SQLite Run keys fit a signed 64-bit integer, including for legacy Sessions.
     remaining = _REPORT_TEXT_BUDGET - len(header) - len(next_command(2**63 - 1)) - len(note) - 12
@@ -403,7 +501,7 @@ def cron_runs(
                 *([f"unread={'yes' if row['unread'] else 'no'}"] if "unread" in row else []),
             ]
         )
-        if len(line) + 1 > remaining:
+        if not all_pages and len(line) + 1 > remaining:
             if shown:
                 following = rows[index - 1].get("run_key")
                 if type(following) is not int or following < 1:
@@ -460,7 +558,7 @@ def cron_mark_read(
     message = f"Automation {inline_text(job_id)}: marked {count} Run notifications as read."
     if alert_at is not None:
         message += f" The alert from {inline_text(alert_at)} is no longer unread."
-    return CommandResult(True, message, instance)
+    return CommandResult(True, message, instance, data={"id": job_id, "marked_read": count})
 
 
 def cron_convert_to_reminder(instance: ServerInstance, job_id: str) -> CommandResult:
@@ -485,7 +583,15 @@ def cron_convert_to_reminder(instance: ServerInstance, job_id: str) -> CommandRe
         f"Created reminder {inline_text(event['id'])} for Automation {inline_text(job_id)}."
         f"\n{_format_job_row(job)}"
     )
-    return CommandResult(True, message, instance)
+    return CommandResult(
+        True,
+        message,
+        instance,
+        data={
+            "event_id": event["id"],
+            "job": public_fields(job, "id", "name", "status", "schedule_type", "event_id"),
+        },
+    )
 
 
 def cron_update(
@@ -540,7 +646,10 @@ def cron_update(
     if not payload.ok:
         return payload.to_command_result()
     result = CommandResult(
-        True, _format_job_operation("updated", payload.data, fallback_id=job_id), instance
+        True,
+        _format_job_operation("updated", payload.data, fallback_id=job_id),
+        instance,
+        data=_job_data(payload.data),
     )
     if changes.get("schedule_type") in {"webhook", "task"}:
         return _new_webhook_secret(result, job_id)
@@ -554,7 +663,7 @@ def _stored_field(
     shown = cron_show(instance, job_id)
     if not shown.ok:
         return None, shown
-    value = json.loads(shown.message).get(name)
+    value = shown.data.get(name) if isinstance(shown.data, dict) else None
     if not isinstance(value, dict):
         return None, None
     if name == "email":
@@ -570,7 +679,10 @@ def cron_delete(instance: ServerInstance, job_id: str) -> CommandResult:
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
-        ok=True, message=f"deleted automation {inline_text(job_id)}", instance=instance
+        ok=True,
+        message=f"deleted automation {inline_text(job_id)}",
+        instance=instance,
+        data={"id": job_id, "deleted": True},
     )
 
 
@@ -609,7 +721,7 @@ def cron_retry_delivery(
                 for name in ("waiting", "uncertain", "platform_blocked")
             ]
         )
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(ok=True, message=message, instance=instance, data=payload.data)
 
 
 def cron_enable(instance: ServerInstance, job_id: str) -> CommandResult:
@@ -622,6 +734,7 @@ def cron_enable(instance: ServerInstance, job_id: str) -> CommandResult:
         ok=True,
         message=_format_job_operation("enabled", payload.data, fallback_id=job_id),
         instance=instance,
+        data=_job_data(payload.data),
     )
 
 
@@ -635,6 +748,7 @@ def cron_disable(instance: ServerInstance, job_id: str) -> CommandResult:
         ok=True,
         message=_format_job_operation("disabled", payload.data, fallback_id=job_id),
         instance=instance,
+        data=_job_data(payload.data),
     )
 
 
@@ -664,6 +778,7 @@ def cron_secret(instance: ServerInstance, job_id: str, *, rotate: bool) -> Comma
         ok=True,
         message=f"{first}\n{_format_webhook_secret(job_id, payload.data)}",
         instance=instance,
+        data={"id": job_id, **public_fields(payload.data, "secret", "webhook")},
     )
 
 
@@ -690,7 +805,12 @@ def _new_webhook_secret(result: CommandResult, job_id: object) -> CommandResult:
             failure=payload.failure,
         )
     return replace(
-        result, message=result.message + "\n" + _format_webhook_secret(job_id, payload.data)
+        result,
+        message=result.message + "\n" + _format_webhook_secret(job_id, payload.data),
+        data={
+            **(result.data if isinstance(result.data, dict) else {}),
+            **public_fields(payload.data, "secret", "webhook"),
+        },
     )
 
 

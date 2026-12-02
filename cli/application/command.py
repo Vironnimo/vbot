@@ -11,7 +11,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from cli._output import print_application_update_result
+from cli._output import (
+    json_requested,
+    print_application_update_result,
+    print_home_result,
+    print_local_json_result,
+)
 from cli._progress import ProgressPrinter
 from cli.application.state import ApplicationError, Installation, Operation, discover, exclusive
 from cli.formatting import output_mode
@@ -116,8 +121,10 @@ _INSTALLATION_AREAS = {
 }
 
 
-def _print(value, *, lines: list[str] | None = None) -> None:
-    if lines is None or output_mode.get() == "plain":
+def _print(value, *, lines: list[str] | None = None, error: str | None = None) -> None:
+    if json_requested():
+        print_local_json_result(value, error=error)
+    elif lines is None or output_mode.get() == "plain":
         print(json.dumps(value, ensure_ascii=False, indent=2))
     else:
         print("\n".join(lines))
@@ -155,6 +162,7 @@ def _confirm_update(releases: list[changelog.Release], *, yes: bool) -> bool:
         print(f"See all releases: {changelog.RELEASES_URL}", file=stream)
     if (
         yes
+        or json_requested()
         or not sys.stdin.isatty()
         or not sys.stdout.isatty()
         or os.environ.get("VBOT_UPDATE_HANDOFF")
@@ -165,12 +173,15 @@ def _confirm_update(releases: list[changelog.Release], *, yes: bool) -> bool:
 
 
 def _print_update_result(
-    install: Installation, operation: Operation, *, handoff: bool = False
+    install: Installation, operation: Operation, *, handoff: bool = False, failed: bool = False
 ) -> None:
     from cli.application.operations import public_result
 
     if output_mode.get() == "plain":
-        _print(public_result(operation))
+        _print(
+            public_result(operation),
+            error=(operation.error or operation.message) if failed else None,
+        )
     else:
         print_application_update_result(install, operation, handoff=handoff)
 
@@ -343,14 +354,12 @@ def _dispatch_installed(
         )
         return 0
     if args.area == "home":
-        print(f"vbot_root: {install.version() / 'app'}")
         data_directory = (
             str(Path(args.data_dir).expanduser().resolve())
             if args.data_dir
             else install.server_data_directory
         )
-        print(f"data_dir: {data_directory or 'not applicable (Desktop Client)'}")
-        print(f"application_root: {install.root}")
+        print_home_result(install.version() / "app", data_directory, application_root=install.root)
         return 0
     if args.area in {"server", "autostart"}:
         from urllib.parse import urlsplit
@@ -475,16 +484,18 @@ def _dispatch_installed(
             _print_update_result(install, operation, handoff=bool(handoff))
             return 0
         outcome = _wait_update(install, operation)
-        _print_update_result(install, outcome)
-        return 0 if outcome.phase == "completed" else 1
+        failed = outcome.phase != "completed"
+        _print_update_result(install, outcome, failed=failed)
+        return 1 if failed else 0
     if args.area == "update":
         if args.update_action == "status":
             value = operations.status(install, args.operation_id)
-            _print(
-                operations.public_result(value)
-                if value
-                else {"message": "No update operation has been recorded"}
-            )
+            if value is not None:
+                _print(operations.public_result(value))
+            elif json_requested():
+                print_local_json_result(None)
+            else:
+                _print({"message": "No update operation has been recorded"})
             return 0
         if args.operation_id and args.update_action != "activate":
             raise ApplicationError(
@@ -531,8 +542,9 @@ def _dispatch_installed(
             _print_update_result(install, operation, handoff=bool(handoff))
             return 0
         outcome = _wait_update(install, operation)
-        _print_update_result(install, outcome)
-        return 0 if outcome.phase in {"completed", "prepared"} else 1
+        failed = outcome.phase not in {"completed", "prepared"}
+        _print_update_result(install, outcome, failed=failed)
+        return 1 if failed else 0
     # Ordinary management RPCs use the installed target by default. Client-only
     # remains a remote accessor, whose explicit host/port is resolved normally.
     if install.owns_server and default_to_install:

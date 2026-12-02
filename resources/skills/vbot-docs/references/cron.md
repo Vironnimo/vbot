@@ -5,7 +5,7 @@ Schedule an Agent Run at a time, repeatedly, at every occurrence of a calendar e
 ```bash
 vbot automation list
 vbot automation events <from> <to>
-vbot automation runs [<job-id>] [--limit <count>] [--before <run-key>]
+vbot automation runs [<job-id>] [--limit <count>] [--before <run-key> | --all]
 vbot automation runs --failed
 vbot automation activity
 vbot automation overview
@@ -21,7 +21,11 @@ vbot automation secret <job-id> [--rotate]
 vbot automation retry-delivery <job-id> [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]] [--json]
 ```
 
-To find a calendar event id for `--event`, pass an ISO date range to `vbot automation events <from> <to>`; both dates are included. `runs` lists finished Runs across jobs. Pass a job id for that job's Runs, including active ones. Use `activity` for pending notifications and `overview` for Run totals over the last 24 hours and the last 7 days, plus upcoming jobs. Follow `Next:` for the remaining `events`, `activity` or `overview` rows, or use `--json` for their complete results. Use `--failed` across jobs to find failures. To mark results read, take the Run key from `runs` for `--through` or the unread alert timestamp from `show` for `--alert-at`. For a job whose `show` result allows conversion, `convert-to-reminder` creates a calendar event and keeps the job.
+To find a Calendar event id for `--event`, pass an ISO date range to `vbot automation events <from> <to>`. Both dates are included. To create, edit or delete the appointment or personal reminder itself, use the `calendar` Tool or Calendar in the WebUI.
+
+`runs` lists finished Runs across jobs. Pass a job id for that job's Runs, including active ones. Use `--failed` across jobs to find failures. To process every matching Run in a script, use `vbot automation runs --all --json`. To mark results read, take the Run key from `runs` for `--through` or the unread alert timestamp from `show` for `--alert-at`. For a job whose `show` result allows conversion, `convert-to-reminder` creates a calendar event and keeps the job.
+
+Use `activity` for pending notifications and `overview` for Run totals over the last 24 hours and the last 7 days, plus upcoming jobs. In `events`, `activity` and `overview`, follow `Next:` for another text page or use `--all` to show every row. `--json` gives the server's whole report. For a script that requires a complete projection, add `--all` so it receives an error when the server reports an incomplete result.
 
 Create requires exactly one schedule: `--cron` is minute/hour/day/month/weekday, `--every` is a positive whole-minute interval, `--at` is a one-time ISO timestamp, and `--event` is a calendar event id. Cron and offset-free timestamps use `vbot config get server.timezone`. Choose a future date for one-time jobs.
 

@@ -514,6 +514,11 @@ def test_restore_reports_how_it_left_data_and_server_when_another_operation_hold
     assert result.message.startswith(
         f"restored data snapshot {snapshot.name}" if taken == "after-stop" else "could not stop"
     )
+    if taken == "after-stop":
+        assert isinstance(result.data, dict)
+        assert result.data["snapshot_id"] == snapshot.name
+        assert result.data["change_status"] == "completed"
+        assert result.data["restart_status"] == "failed"
     assert stopped == ([install] if taken == "after-stop" else [])
     restored = ChatSessionManager(data_dir)
     try:
@@ -1089,12 +1094,20 @@ def test_secrets_set_and_unset_go_through_the_server_or_write_locally_while_none
 
     def answered(_instance, method: str, params: dict) -> _Answered:
         requests.append((method, params))
-        return _Answered({"name": params["name"], "changed": True, "source": "data_dir"})
+        return _Answered(
+            {
+                "name": params["name"],
+                "changed": True,
+                "source": "data_dir",
+                "value": params["value"],
+            }
+        )
 
     monkeypatch.setattr(data_store_management, "rpc_call", answered)
     through_server = data_store_management.data_store_secrets_set(instance, "GH_TOKEN", "ghp-x")
 
     assert through_server.ok and "ghp-x" not in through_server.message
+    assert through_server.data == {"name": "GH_TOKEN", "changed": True, "source": "data_dir"}
     assert requests == [("secrets.set", {"name": "GH_TOKEN", "value": "ghp-x"})]
     assert not (tmp_path / "secrets.json").exists()
     # Refused before anything is sent; a mistyped name is never repeated.

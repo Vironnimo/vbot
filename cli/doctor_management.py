@@ -64,7 +64,7 @@ def doctor_settings(
     data_dir: str | Path | None = None,
     *,
     json_output: bool = False,
-    limit: int = 20,
+    limit: int | None = 20,
     offset: int = 0,
 ) -> CommandResult:
     """Validate settings.json without starting a server or changing files."""
@@ -75,7 +75,7 @@ def doctor_config(
     data_dir: str | Path | None = None,
     *,
     json_output: bool = False,
-    limit: int = 20,
+    limit: int | None = 20,
     offset: int = 0,
 ) -> CommandResult:
     """Validate the durable JSON bundle, including Extension-owned documents."""
@@ -139,7 +139,7 @@ def _report_instance(root: Path) -> ServerInstance:
 
 
 def _doctor(
-    check: str, data_dir: str | Path | None, *, json_output: bool, limit: int, offset: int
+    check: str, data_dir: str | Path | None, *, json_output: bool, limit: int | None, offset: int
 ) -> CommandResult:
     root = _resolve_data_dir_without_loading_settings(data_dir)
     root_failure = _check_data_dir(root)
@@ -187,8 +187,8 @@ def _doctor(
         "total_findings": len(findings),
         "offset": offset,
     }
-    selected = findings[offset : offset + limit]
-    if not json_output:
+    selected = findings[offset : None if limit is None else offset + limit]
+    if not json_output and limit is not None:
         # Leave room for header, continuation and summary. JSON retains full text.
         remaining = _TEXT_BUDGET - 2000
         selected = []

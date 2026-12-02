@@ -7,8 +7,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from cli._pagination import list_result
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -27,16 +29,22 @@ def model_list(
     models = payload.data.get("models")
     if not isinstance(models, list):
         return CommandResult(ok=False, message="RPC result missing models list", instance=instance)
-    if payload.data.get("sort") == "usage" and models:
-        message = _format_models_by_usage(models, payload.data.get("usage_days"))
-    else:
-        message = _format_model_rows(models, filtered=filtered)
-        if payload.data.get("usage_unavailable") and models:
+
+    def render(page: list[Any]) -> str:
+        if payload.data.get("sort") == "usage" and page:
+            return _format_models_by_usage(page, payload.data.get("usage_days"), models)
+        message = _format_model_rows(page, filtered=filtered)
+        if payload.data.get("usage_unavailable") and page:
             message = (
                 "Note: Usage could not be read right now, so the Models are in name order.\n"
                 + message
             )
-    return CommandResult(ok=True, message=message, instance=instance)
+        return message
+
+    context = {
+        k: payload.data[k] for k in ("sort", "usage_days", "usage_unavailable") if k in payload.data
+    }
+    return list_result(instance, models, render, project=lambda page: {**context, "models": page})
 
 
 def model_show(instance: ServerInstance, model: str) -> CommandResult:
@@ -53,6 +61,7 @@ def model_show(instance: ServerInstance, model: str) -> CommandResult:
             instance=instance,
         )
     return CommandResult(
+        data={"model": model_data},
         ok=True,
         message=json.dumps(model_data, indent=2, ensure_ascii=False, sort_keys=True),
         instance=instance,
@@ -78,7 +87,9 @@ def model_forget_wire_facts(
         if count
         else f"no learned wire facts for {scope}"
     )
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(
+        data={**params, "forgotten": count}, ok=True, message=message, instance=instance
+    )
 
 
 def model_favorites(
@@ -109,13 +120,23 @@ def model_favorites(
         state = "is a favorite" if favorite else "is outside the favorites"
         message = f"{inline_text(model)} {state} across all Connections."
     else:
-        message = "\n".join(
-            [
-                f"{len(ids)} favorite Models in saved order.",
-                *(f"- {inline_text(item)}" for item in ids),
-            ]
+        return list_result(
+            instance,
+            ids,
+            lambda page: "\n".join(
+                [
+                    f"{len(ids)} favorite Models in saved order.",
+                    *(f"- {inline_text(item)}" for item in page),
+                ]
+            ),
+            key="models",
         )
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(
+        data={"model": model, "favorite": favorite, "models": ids},
+        ok=True,
+        message=message,
+        instance=instance,
+    )
 
 
 def model_refresh(
@@ -137,7 +158,16 @@ def model_refresh(
     payload = _rpc_call(instance, "model.refresh_db", params)
     if not payload.ok:
         return payload.to_command_result()
+    errors = payload.data.get("errors")
     return CommandResult(
+        data={
+            **public_fields(payload.data, "provider_id", "model_count", "refreshed_count"),
+            "errors": [
+                public_fields(entry, "provider_id", "connection_id", "message", "error")
+                for entry in (errors if isinstance(errors, list) else [])
+                if isinstance(entry, Mapping)
+            ],
+        },
         ok=not bool(payload.data.get("errors")),
         message=_format_refresh_result(payload.data, provider_id),
         instance=instance,
@@ -162,17 +192,23 @@ _USAGE_GROUP_HEADINGS = (
 )
 
 
-def _format_models_by_usage(models: Sequence[object], days: object) -> str:
+def _format_models_by_usage(
+    models: Sequence[object], days: object, catalog: Sequence[object]
+) -> str:
     entries = [model for model in models if isinstance(model, dict)]
-    if all(_usage(model).get("group", "other") == "other" for model in entries):
+    if all(
+        _usage(model).get("group", "other") == "other"
+        for model in catalog
+        if isinstance(model, dict)
+    ):
         return "\n".join(
             [
-                f"{len(models)} usable Models in name order; "
+                f"{len(catalog)} usable Models in name order; "
                 f"none was used in the last {days} days.",
                 *(_format_model_row(model) for model in models),
             ]
         )
-    lines = [f"{len(models)} usable Models, ordered by use in the last {days} days."]
+    lines = [f"{len(catalog)} usable Models, ordered by use in the last {days} days."]
     if any(model.get("preferred_id", model.get("id")) != model.get("id") for model in entries):
         lines.append(
             "Note: An id ending in ::<connection> keeps requests on the Connection used so far; "

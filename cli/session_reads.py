@@ -26,9 +26,15 @@ def session_show(
     cursor: dict[str, object] | None = None,
     run_id: str | None = None,
     entry: int | None = None,
-    offset: int = 0,
+    offset: int | None = None,
+    all_pages: bool = False,
     json_output: bool = False,
 ) -> CommandResult:
+    if offset is not None and entry is None:
+        return _session_list_failure(
+            CommandResult(False, "--offset requires --entry <seq>.", instance, refused=True),
+            json_output,
+        )
     params: JsonObject = {"session_id": session_id, "summary": summary, "limit": limit}
     for key, value in (
         ("agent_id", agent_id),
@@ -40,24 +46,61 @@ def session_show(
             params[key] = value
     if offset:
         params["offset"] = offset
+    first: JsonObject | None = None
+    pages: list[list[JsonObject]] = []
     while True:
         payload = _rpc_call(instance, "session.show", params)
         if not payload.ok:
             return _session_list_failure(payload.to_command_result(), json_output)
         data = dict(payload.data)
-        if not isinstance(data.get("session"), dict) or not isinstance(data.get("entries"), list):
+        session = data.get("session")
+        entries = data.get("entries")
+        if (
+            not isinstance(session, dict)
+            or not isinstance(session.get("agent_address"), str)
+            or not isinstance(session.get("id"), str)
+            or not isinstance(entries, list)
+            or any(not isinstance(row, dict) or type(row.get("seq")) is not int for row in entries)
+        ):
             return _failure(
                 instance, "RPC result missing Session or transcript entries", json_output
             )
         next_cursor = data.get("next_cursor")
-        if next_cursor is not None and not isinstance(next_cursor, dict):
-            return _failure(instance, SESSION_CURSOR_ERROR, json_output)
+        if next_cursor is not None:
+            previous = (params.get("cursor") or {}).get("before")
+            if (
+                not isinstance(next_cursor, dict)
+                or type(next_cursor.get("before")) is not int
+                or next_cursor["before"] < 0
+                or not entries
+                or next_cursor["before"] != entries[0]["seq"]
+                or (type(previous) is int and next_cursor["before"] >= previous)
+            ):
+                return _failure(instance, SESSION_CURSOR_ERROR, json_output)
+        if all_pages:
+            if first is None:
+                first = data
+            pages.append(entries)
+            if next_cursor is not None:
+                params = {
+                    **params,
+                    "agent_id": first["session"]["agent_address"],
+                    "cursor": next_cursor,
+                }
+                continue
+            # The newest page arrives first. Each page already runs oldest to newest.
+            data = {
+                **first,
+                "entry_format": "preview",
+                "next_cursor": None,
+                "entries": [row for page in reversed(pages) for row in page],
+            }
         if json_output:
             if next_cursor is not None:
                 data["next_cursor"] = encode_cursor(next_cursor)
             return _success(instance, json.dumps({"ok": True, **data}, ensure_ascii=True))
         message = _show_text(instance, data, params)
-        if len(message) + 1 <= SESSION_TEXT_BUDGET:
+        if all_pages or len(message) + 1 <= SESSION_TEXT_BUDGET:
             return _success(instance, message)
         if params["limit"] <= 1 or entry is not None:
             return _failure(
@@ -78,6 +121,9 @@ def session_search(
     own: bool,
     after_entry: int | None,
     json_output: bool,
+    limit: int | None = None,
+    cursor: dict[str, object] | None = None,
+    all_pages: bool = False,
 ) -> CommandResult:
     params: JsonObject = {
         "agent_id": agent_id,
@@ -85,24 +131,107 @@ def session_search(
         "query": query,
         "include_inherited": not own,
     }
-    payload = _rpc_call(instance, "chat.search", params)
-    if not payload.ok:
-        return _session_list_failure(payload.to_command_result(), json_output)
-    hits = payload.data.get("hits")
-    complete = payload.data.get("complete")
-    if (
-        not isinstance(complete, bool)
-        or not isinstance(hits, list)
-        or any(
-            not isinstance(hit, dict)
-            or type(hit.get("sequence")) is not int
-            or not isinstance(hit.get("snippet"), str)
-            for hit in hits
+    base = (
+        "vbot",
+        "session",
+        "search",
+        agent_id,
+        session_id,
+        f"--query={query}",
+        *(("--own",) if own else ()),
+        *target_options(instance),
+    )
+    safe_next = all(inline_text(part) == part for part in base)
+    paged = limit is not None or cursor is not None or all_pages
+    if cursor is not None and _search_position(cursor) is None:
+        return _session_list_failure(
+            CommandResult(
+                False, "Use the cursor returned by this Session search.", instance, refused=True
+            ),
+            json_output,
         )
-    ):
-        return _failure(
-            instance, "The server did not return usable Session search results.", json_output
-        )
+    if paged:
+        params["limit"] = limit or (200 if json_output or all_pages else 40)
+    hits: list[JsonObject] = []
+    while True:
+        if cursor is not None:
+            params = {**params, "cursor": cursor}
+        payload = _rpc_call(instance, "chat.search", params)
+        if not payload.ok:
+            return _session_list_failure(payload.to_command_result(), json_output)
+        page = payload.data.get("hits")
+        complete = payload.data.get("complete")
+        if (
+            not isinstance(complete, bool)
+            or not isinstance(page, list)
+            or any(
+                not isinstance(hit, dict)
+                or type(hit.get("sequence")) is not int
+                or not isinstance(hit.get("snippet"), str)
+                for hit in page
+            )
+        ):
+            return _failure(
+                instance, "The server did not return usable Session search results.", json_output
+            )
+        following = payload.data.get("next_cursor")
+        if paged and complete and following is not None:
+            return _failure(
+                instance,
+                "The server returned another search cursor for a completed page.",
+                json_output,
+            )
+        if paged and not complete:
+            position = _search_position(following)
+            if not isinstance(following, dict) or position is None:
+                return _failure(
+                    instance,
+                    "The server did not return a search continuation. "
+                    "Update the server to read further matches.",
+                    json_output,
+                )
+            previous = _search_position(cursor)
+            if cursor is not None and (
+                previous is None
+                or position >= previous
+                or following["scope"] != cursor["scope"]
+                or following["end"] != cursor["end"]
+            ):
+                return _failure(
+                    instance, "The server did not advance the Session search cursor.", json_output
+                )
+        if paged and not json_output and not all_pages:
+            lines = [
+                f"Session {_text(session_id)}: {len(page)} matches on this page, newest first."
+            ]
+            lines.extend(_search_hit_line(hit) for hit in page)
+            if following:
+                token = encode_cursor(following)
+                if safe_next:
+                    lines.append(
+                        "Next: "
+                        + format_command(
+                            (*base, "--limit", str(params["limit"]), "--cursor", token)
+                        )
+                    )
+                else:
+                    lines.append("Next cursor: " + token)
+            message = "\n".join(lines)
+            if len(message) + 1 <= SESSION_TEXT_BUDGET:
+                return _success(instance, message)
+            if len(page) <= 1:
+                return _failure(
+                    instance,
+                    "This page exceeds the text budget. Use --json for the complete result.",
+                    False,
+                )
+            # Retry the same cursor so the next cursor never skips an unseen match.
+            params = {**params, "limit": max(1, len(page) // 2)}
+            continue
+        hits.extend(page)
+        if not all_pages or complete:
+            break
+        cursor = following
     start = 0
     if after_entry is not None:
         for index, hit in enumerate(hits):
@@ -117,23 +246,15 @@ def session_search(
                 json_output,
             )
     if json_output:
+        report = {"ok": True, "hits": hits[start:], "complete": complete}
+        if paged:
+            report["next_cursor"] = encode_cursor(following) if following else None
         return _success(
             instance,
-            json.dumps({"ok": True, "hits": hits[start:], "complete": complete}, ensure_ascii=True),
+            json.dumps(report, ensure_ascii=True),
         )
-    base = (
-        "vbot",
-        "session",
-        "search",
-        agent_id,
-        session_id,
-        f"--query={query}",
-        *(("--own",) if own else ()),
-        *target_options(instance),
-    )
-    safe_next = all(inline_text(part) == part for part in base)
     lines = [""]
-    if not complete:
+    if not complete and not paged:
         lines.append(
             "Note: the server returned a partial set of matches. Narrow the query to find more."
         )
@@ -142,8 +263,8 @@ def session_search(
     budget = SESSION_TEXT_BUDGET - len(format_command(base)) - 240
     size = sum(len(line) + 1 for line in lines)
     for hit in hits[start:]:
-        row = f"  [{hit['sequence']}] {_text(hit.get('role'))}: {_text(hit['snippet'])}"
-        if size + len(row) + 1 > budget:
+        row = _search_hit_line(hit)
+        if not paged and size + len(row) + 1 > budget:
             break
         lines.append(row)
         size += len(row) + 1
@@ -157,6 +278,28 @@ def session_search(
         else:
             lines.append("Note: use --json to read the remaining matches.")
     return _success(instance, "\n".join(lines))
+
+
+def _search_hit_line(hit: JsonObject) -> str:
+    return f"  [{hit['sequence']}] {_text(hit.get('role'))}: {_text(hit['snippet'])}"
+
+
+def _search_position(cursor: object) -> tuple[str, int] | None:
+    if not isinstance(cursor, dict):
+        return None
+    key, end, stamp = cursor.get("key"), cursor.get("end"), cursor.get("time")
+    if (
+        type(key) is not int
+        or not 0 < key <= 2**63 - 1
+        or type(end) is not int
+        or not 0 <= end <= 2**63 - 1
+        or not isinstance(stamp, str)
+        or not stamp
+        or not isinstance(cursor.get("scope"), str)
+        or not cursor["scope"]
+    ):
+        return None
+    return stamp, key
 
 
 def session_usage(
@@ -231,7 +374,9 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
                 )
     entries = data["entries"]
     lines.append(
-        f"Entries: {len(entries)}, chronological within this page;"
+        f"Entry previews: {len(entries)}, oldest first."
+        if data.get("entry_format") == "preview"
+        else f"Entries: {len(entries)}, chronological within this page;"
         + (" older entries available below" if data.get("next_cursor") else " no older entries")
     )
     shortened = False

@@ -8,6 +8,7 @@ help, parse errors and local commands import no HTTP, database or Settings stack
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from cli._output import (
     FAILURE_EXIT_CODE,
     SUCCESS_EXIT_CODE,
+    USAGE_EXIT_CODE,
     command_arguments,
     exit_code_for,
     local_error_output,
@@ -23,6 +25,7 @@ from cli._output import (
     print_chat_command_result,
     print_command_result,
     print_config_command_result,
+    print_home_result,
     print_management_command_result,
     print_server_command_start,
     with_command_output,
@@ -130,6 +133,22 @@ def run(
     """Run the CLI and return an automation-safe process exit code."""
 
     args = command_arguments()
+    # The operator RPC resolves the Agent's Workspace on the server, outside the
+    # Run's file permissions. Refuse before reviewing operands or opening stdin.
+    if (
+        args.area == "agent"
+        and args.command == "soul"
+        and (app_instance is not None or os.environ.get("VBOT_RUN_AGENT_ID", "").strip())
+    ):
+        print(
+            local_error_output(
+                args,
+                "In an Agent Run, use the file Tools on SOUL.md in "
+                "the Agent's Workspace with your existing file permissions.",
+                "user_decision_required",
+            )
+        )
+        return USAGE_EXIT_CODE
     if app_instance is not None:
         from cli._server_target import CommandResult
         from cli.app_agent import bind_target
@@ -142,7 +161,7 @@ def run(
             print_management_command_result(
                 CommandResult(
                     ok=False,
-                    message=local_error_output(args, str(error)),
+                    message=str(error),
                     instance=app_instance,
                     refused=True,
                 )
@@ -155,8 +174,7 @@ def run(
         return application_result
     if args.area == "home":
         config = Config(data_dir=Path(args.data_dir) if args.data_dir is not None else None)
-        print(f"vbot_root: {VBOT_ROOT}")
-        print(f"data_dir: {config.data_dir.expanduser().resolve()}")
+        print_home_result(VBOT_ROOT, str(config.data_dir.expanduser().resolve()))
         return SUCCESS_EXIT_CODE
 
     if args.area == "server":
@@ -253,6 +271,13 @@ def run(
 
         result = dispatch_external(args, instance)
         print_management_command_result(result)
+        return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
+
+    if args.area == "session" and args.command == "wait":
+        from cli.chat_management import wait_for_run
+
+        result = wait_for_run(instance, args.agent, args.session, args.run, args.wait, args.json)
+        print_chat_command_result(result)
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
 
     if args.area == "session":

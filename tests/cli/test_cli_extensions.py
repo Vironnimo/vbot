@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 from typing import Any
 
@@ -380,7 +381,9 @@ def test_extensions_reload_with_an_extra_argument_is_a_usage_error(
 def test_extensions_show_prints_the_settings_without_secret_values(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
-    rpc.reply("extensions.list", _schema_payload())
+    catalog = _schema_payload()
+    catalog["extensions"][0]["config"]["token"] = "private-token"
+    rpc.reply("extensions.list", catalog)
 
     code, out, _err = run_cli("extensions", "homeassistant")
 
@@ -392,6 +395,13 @@ def test_extensions_show_prints_the_settings_without_secret_values(
     # A secret shows only its set-state, never a value.
     assert "  token (secret): not set   Access token" in lines
     assert "set with: vbot extensions set homeassistant <field> <value>" in lines
+
+    code, out, err = run_cli("extensions", "show", "homeassistant", "--json")
+    assert code == 0
+    fields = {field["key"]: field for field in json.loads(out)["result"]["fields"]}
+    assert fields["url"]["value"] == "http://homeassistant.local:8123"
+    assert fields["token"]["set"] is False and "value" not in fields["token"]
+    assert "private-token" not in out + err
 
 
 def test_extensions_show_suggests_a_close_name(rpc: FakeRpc, run_cli: RunCli) -> None:

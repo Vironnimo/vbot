@@ -176,7 +176,8 @@ async def test_profile_opened_for_one_incarnation_cannot_read_or_change_its_repl
     state.runtime.agents = store = _real_agent_state(tmp_path / "real", {}).runtime.agents
     original = store.create("reviewer")
     binding = {"id": original.id, "expected_incarnation": original.created_at}
-    soul = await rpc_result(state, "agent.soul.get", **binding)
+    soul = await rpc_result(state, "agent.soul.get", id=original.id)
+    assert soul["incarnation"] == original.created_at
     edited = await rpc_result(state, "agent.update", **binding, name="My reviewer")
     assert edited["name"] == "My reviewer"
     assert (await rpc_result(state, "agent.get", **binding))["name"] == "My reviewer"
@@ -185,6 +186,9 @@ async def test_profile_opened_for_one_incarnation_cannot_read_or_change_its_repl
         pass
     replacement = store.create("reviewer", name="New reviewer")
     assert replacement.created_at != original.created_at
+    new_soul = await rpc_result(state, "agent.soul.get", id=replacement.id)
+    assert new_soul["revision"] == soul["revision"]
+    assert new_soul["incarnation"] != soul["incarnation"]
     for method, arguments in (
         ("agent.get", {}),
         ("agent.update", {"name": "Stale edit", "custom_system_prompt_enabled": True}),

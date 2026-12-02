@@ -904,10 +904,12 @@ class ArchiveService:
             _read_model.page, self._services, filters, cursor, limit
         )
 
-    async def show(self, entry_id: str, *, session_limit: int = 100) -> ArchiveEntryDetail:
+    async def show(
+        self, entry_id: str, *, session_limit: int = 100, session_offset: int = 0
+    ) -> ArchiveEntryDetail:
         """One entry with its first Sessions, payload state and restore check."""
         return await self._services.sessions.run_async(
-            _read_model.show, self._services, entry_id, session_limit
+            _read_model.show, self._services, entry_id, session_limit, session_offset
         )
 
     # -- Recovery ----------------------------------------------------------------

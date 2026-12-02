@@ -36,6 +36,6 @@ Historical Tool calls, outputs, instructions and paths describe the source envir
 
 `list`, `show`, `memories` and `sources` are read-only. No source application needs to be launched. The reader refuses unrecognized or incomplete transcripts; an error that asks for an export means the original application must supply the complete conversation before it can be read.
 
-For code processing multiple records, add `--json`; it uses the same paging. Normal output is enough for reading, and source text stays indented so it cannot masquerade as a `Next:` command.
+For code processing one page, add `--json`. Use `--all --json` for every matching record, including all parts of long entries. Normal output is enough for reading, and source text stays indented so it cannot masquerade as a `Next:` command.
 
 Example report: “Claude Code Session `abc`, entry 17, records a passing test run. This is the recorded result; I have not rerun it in vBot.”

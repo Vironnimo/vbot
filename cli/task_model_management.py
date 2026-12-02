@@ -6,11 +6,13 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._pagination import list_result
 from cli._recovery import format_command, target_options
 from cli.config_management import coerce_config_value
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -26,7 +28,12 @@ def task_model_list(instance: ServerInstance) -> CommandResult:
         return CommandResult(
             ok=False, message="RPC result missing model_tasks object", instance=instance
         )
-    return CommandResult(ok=True, message=_format_binding_rows(model_tasks), instance=instance)
+    return list_result(
+        instance,
+        sorted(model_tasks.items()),
+        lambda page: _format_binding_rows(dict(page)),
+        project=lambda page: {"model_tasks": dict(page)},
+    )
 
 
 def task_model_status(instance: ServerInstance, task_type: str) -> CommandResult:
@@ -38,6 +45,7 @@ def task_model_status(instance: ServerInstance, task_type: str) -> CommandResult
     configured = _bool_text(payload.data.get("configured"))
     usable = _bool_text(payload.data.get("usable"))
     return CommandResult(
+        data={"task_type": task_type, **public_fields(payload.data, "configured", "usable")},
         ok=True,
         message=f"task-model {task_type}: configured={configured} usable={usable}",
         instance=instance,
@@ -53,8 +61,8 @@ def task_model_targets(instance: ServerInstance, task_type: str) -> CommandResul
     targets = payload.data.get("targets")
     if not isinstance(targets, list):
         return CommandResult(ok=False, message="RPC result missing targets list", instance=instance)
-    return CommandResult(
-        ok=True, message=_format_target_rows(task_type, targets), instance=instance
+    return list_result(
+        instance, targets, lambda page: _format_target_rows(task_type, page), key="targets"
     )
 
 
@@ -90,6 +98,15 @@ def task_model_local_setup(instance: ServerInstance, action: str, target: str) -
     if action == "cancel" and state == "missing":
         lines.append("No installation is running. Downloaded files are kept.")
     return CommandResult(
+        data={
+            "target": target,
+            **public_fields(payload.data, "state", "phase", "error", "restart_available"),
+            **(
+                {"progress": public_fields(progress, "completed", "total")}
+                if isinstance(progress, Mapping)
+                else {}
+            ),
+        },
         ok=action == "status" or state != "failed",
         message="\n".join(lines),
         instance=instance,
@@ -130,9 +147,22 @@ def task_model_local_memory(
             )
         if model["loaded"]:
             detail = " is busy and remains loaded." if model.get("busy") else " remains loaded."
-            return CommandResult(ok=False, message=inline_text(unload) + detail, instance=instance)
+            return CommandResult(
+                data={"released": False, "model": public_fields(model, "target", "loaded", "busy")},
+                ok=False,
+                message=inline_text(unload) + detail,
+                instance=instance,
+            )
         state = "released from memory" if payload.data.get("released") else "already unloaded"
-        return CommandResult(ok=True, message=f"{inline_text(unload)}: {state}.", instance=instance)
+        return CommandResult(
+            data={
+                "model": public_fields(model, "target", "loaded", "busy"),
+                **public_fields(payload.data, "released"),
+            },
+            ok=True,
+            message=f"{inline_text(unload)}: {state}.",
+            instance=instance,
+        )
     lines = [f"{len(models)} local Models on the server:"]
     for row in models:
         if isinstance(row, Mapping):
@@ -145,7 +175,18 @@ def task_model_local_memory(
                     ]
                 )
             )
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        data={
+            "models": [
+                public_fields(row, "target", "busy", "loaded")
+                for row in models
+                if isinstance(row, Mapping)
+            ]
+        },
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+    )
 
 
 def task_model_options(
@@ -160,12 +201,18 @@ def task_model_options(
     if not payload.ok:
         return payload.to_command_result()
     schema = payload.data.get("schema")
-    if schema is None:
+    if not isinstance(schema, dict) or not isinstance(schema.get("fields"), list):
         return CommandResult(ok=False, message="RPC result missing schema", instance=instance)
-    return CommandResult(
-        ok=True,
-        message=json.dumps(schema, indent=2, ensure_ascii=False, sort_keys=True),
-        instance=instance,
+
+    def project(page: list[Any]) -> dict[str, Any]:
+        return {**schema, "fields": page}
+
+    return list_result(
+        instance,
+        schema["fields"],
+        lambda page: json.dumps(project(page), indent=2, ensure_ascii=False, sort_keys=True),
+        project=project,
+        json_text=True,
     )
 
 
@@ -336,6 +383,7 @@ def _saved_binding_result(
             instance=instance,
         )
     return CommandResult(
+        data={"task_type": task_type, "binding": model_tasks[task_type]},
         ok=True,
         message=_format_binding_row(task_type, model_tasks[task_type]).removeprefix("- "),
         instance=instance,
@@ -349,7 +397,12 @@ def task_model_clear(instance: ServerInstance, task_type: str) -> CommandResult:
     payload = _rpc_call(instance, "task_model.update", params)
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(ok=True, message=f"cleared {task_type} binding", instance=instance)
+    return CommandResult(
+        data={"task_type": task_type, "cleared": True},
+        ok=True,
+        message=f"cleared {task_type} binding",
+        instance=instance,
+    )
 
 
 def _format_binding_rows(model_tasks: dict[str, Any]) -> str:

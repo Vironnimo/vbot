@@ -352,6 +352,8 @@ async def test_show_returns_sessions_files_details_and_the_restore_check(tmp_pat
         ("coder", False)
     ]
     assert result["session_count"] == 1
+    end = await rpc_result(state, "archive.show", entry_id=entry_id, session_offset=1)
+    assert end["sessions"] == [] and end["session_count"] == 1
     assert result["files"] == {
         "state": "present",
         "trees": [
