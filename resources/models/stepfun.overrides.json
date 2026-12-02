@@ -1,7 +1,30 @@
 {
-  "_comment": "Hand layer for StepFun: the agentic Chat Models vBot admits (resources/wire/stepfun.json refuses every other id) with names, limits, modalities, reasoning units, supported parameters and Connection memberships; these win over whatever a refresh discovers. step-3.5-flash deliberately has no effort ladder because StepFun documents none; step-router-v1 is a Step Plan-only record.",
+  "_comment": "Hand layer for StepFun: the documented agentic Chat Models with names, limits, modalities, reasoning units, supported parameters and Connection memberships; these win over whatever a refresh discovers. step-3.5-flash deliberately has no effort ladder because StepFun documents none; step-router-v1 is a Step Plan-only record.",
   "provider_id": "stepfun",
   "models": {
+    "step-5": {
+      "canonical": "stepfun/step-5",
+      "connections": [
+        "direct-api",
+        "step-plan"
+      ],
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "supported_parameters": [
+          "max_tokens",
+          "reasoning_effort",
+          "response_format",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ]
+      }
+    },
     "step-3.5-flash": {
       "canonical": "stepfun/step-3.5-flash",
       "capabilities": {

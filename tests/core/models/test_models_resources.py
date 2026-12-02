@@ -417,7 +417,7 @@ _FIVE_LEVELS = (True, "levels", ("low", "medium", "high", "xhigh", "max"))
                 "max_output_tokens": 65_536,
                 "tools": True,
                 "vision": True,
-                "reasoning": (True, None, ()),
+                "reasoning": _FIVE_LEVELS,
                 "replay_scope": "full_history",
             },
             id="step-5",

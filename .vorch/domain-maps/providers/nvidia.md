@@ -16,6 +16,7 @@ Evidence status: the integration was built without an API key. The public Model 
 - The `chat_template_kwargs` dialect is generic (`core/providers/reasoning_dialects.py`): `reasoning.options.switch` names the template switch and `reasoning.options.level_kwargs` adds template keys per rung, so Custom Providers on vLLM or SGLang can use it too. A caller or `request.extra_body` value for `chat_template_kwargs` replaces the rendered object; a `request.body_defaults` entry applies only when nothing was rendered.
 - Images go as `image_url` data URIs; the wire defaults declare JPEG, PNG, GIF and WebP as documented for the vision Models.
 - vBot streams every request. NVIDIA's cloud functions can answer a long request with 202 and an `NVCF-REQID` to poll; vBot has no polling path, and whether streamed integrate requests ever take it is unverified.
+- Inkling 2 Small accepts text, images and Tools. Its top-level `reasoning_effort` accepts none, minimal, low, medium, high, xhigh and max. [Hosted Model card](https://build.nvidia.com/thinkingmachines/inkling-2-small/modelcard) and [NIM reference](https://docs.nvidia.com/nim/large-language-models/2.1.6/get-started/advanced/get-started-inkling-2-small)
 - Kimi K3.1 Pro has the hosted API's per-request output cap. Other output limits come from the catalog, the Provider default `max_tokens: 16384`, and rejection learning, which reads the vLLM "maximum context length is N tokens" wording.
 
 ## Catalog policy

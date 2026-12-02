@@ -156,6 +156,11 @@
   ],
   "rules": [
     {
+      "when": {"ids": ["step-5"]},
+      "set": {"reasoning": {"off": "none"}},
+      "note": "Go returned an answer without reasoning with explicit none for two arithmetic prompts. Low returned reasoning on both (2026-12-03)."
+    },
+    {
       "when": {"ids": ["glm-5.3"]},
       "set": {"request": {"on_demand_tools": false}},
       "note": "Use the fixed call_tool transport for GLM 5.3 on Go: native unlisted calls repeatedly returned to load_tools, while three fresh dev Sessions reached their targets through the proxy (live 2026-11-17). This exact route exception does not change Ollama Cloud or other Go Models."
@@ -169,9 +174,9 @@
       "note": "Iceman consumes reasoning_details containing reasoning.encrypted in Tool continuations and later Tool/plain history after SQLite restore; readable-only replay loses it and the readable carrier is ignored. Raw none is rejected with the low/medium/high/xhigh ladder; off uses low (live 2026-11-04)."
     },
     {
-      "when": {"ids": ["beam-free", "step-5-preview"]},
+      "when": {"ids": ["beam-free", "beam-contributor", "step-5-preview"]},
       "set": {"reasoning": {"off": "low"}},
-      "note": "Beam Free rejects raw none; Step 5 Preview accepts it but keeps reasoning. Both accept low, so an off selection requests their lowest supported effort instead of the gateway default (live 2026-11-04)."
+      "note": "Beam Free rejects raw none; Beam Contributor and Step 5 Preview accept it but keep reasoning. All accept low, so an off selection requests their lowest supported effort instead of the gateway default (live 2026-11-04)."
     },
     {
       "when": {"ids": ["kimi-k3.1-pro"]},
