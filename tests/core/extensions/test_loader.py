@@ -23,6 +23,7 @@ from core.extensions import (
     ExtensionRegistry,
     purge_extension_modules,
 )
+from core.utils.file_status import is_file_strict
 from tests.core.extensions.extension_test_support import (
     fire_run_start,
     marker_lines,
@@ -142,6 +143,66 @@ def test_earlier_roots_shadow_bundled_copies_even_when_disabled(
         "gated": (bundled / "gated.py", str(gated_entry)),
         "from_extra": (bundled / "from_extra.py", str(extra / "from_extra.py")),
     }
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_same_root_name_conflict_reserves_owner_without_import(
+    tmp_path: Path, disabled: bool
+) -> None:
+    root, bundled = tmp_path / "extensions", tmp_path / "bundled"
+    marker = tmp_path / "imported.txt"
+    source = _import_marker_source("conflict", marker)
+    package = write_package(root, "weather", source, manifest="invalid JSON")
+    module = write_extension(root, "weather", source)
+    later = write_extension(bundled, "weather", source)
+    later_package = write_package(bundled, "weather", source)
+    write_extension(bundled, "unrelated", _import_marker_source("unrelated", marker))
+
+    registry = ExtensionRegistry.load(
+        root, disabled={"weather"} if disabled else set(), bundled_dir=bundled
+    )
+
+    conflict, *overridden = [item for item in registry.records() if item.name == "weather"]
+    assert conflict.status == ("disabled" if disabled else "failed")
+    assert conflict.manifest is None
+    assert (
+        conflict.error
+        and str(module) in conflict.error
+        and str(package / "__init__.py") in conflict.error
+    )
+    assert {item.entry_path for item in overridden if item.status == "overridden"} == {
+        later,
+        later_package / "__init__.py",
+    }
+    assert registry.installed_names() == {"weather", "unrelated"}
+    assert marker_lines(marker) == ["unrelated"]
+
+
+def test_unreadable_directory_with_py_suffix_keeps_both_possible_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "extensions"
+    package = write_package(root, "weather", "")
+    dotted = write_package(root, "weather.py", "")
+
+    def unknown_kind(path: Path) -> bool:
+        if path == dotted:
+            raise PermissionError(path)
+        return is_file_strict(path)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr("core.extensions._loading.is_file_strict", unknown_kind)
+        registry = ExtensionRegistry.load(root)
+    assert registry.installed_names() == {"weather", "weather.py"}
+    conflict = record(registry, "weather")
+    assert conflict.status == "failed" and conflict.error
+    assert str(dotted) in conflict.error and str(package / "__init__.py") in conflict.error
+    assert "access" in conflict.error
+
+    assert [(item.name, item.status) for item in ExtensionRegistry.load(root).records()] == [
+        ("weather", "loaded"),
+        ("weather.py", "loaded"),
+    ]
 
 
 def test_loaded_records_carry_manifest_config_and_disabled_state(tmp_path: Path) -> None:

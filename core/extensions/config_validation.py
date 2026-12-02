@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from core.config_validation import JsonDiagnostic, JsonValidationReport, discover_json_documents
-from core.extensions._loading import _discover_extension_paths
+from core.extensions._loading import _discover_extension_paths, _name_conflict
 from core.extensions.dependencies import managed_site
 from core.utils.config import VBOT_ROOT
 from core.utils.file_status import exists_strict, is_dir_strict
@@ -56,10 +56,14 @@ def validate_extension_documents(
         if candidates is None:
             reports.append(_failure(root, "Cannot inspect Extension directory"))
             continue
-        for candidate in candidates:
-            if candidate.name in seen:
+        for name, copies in candidates.items():
+            if name in seen:
                 continue
-            seen.add(candidate.name)
+            seen.add(name)
+            candidate = copies[0]
+            if len(copies) > 1:
+                reports.append(_failure(candidate.entry_path, _name_conflict(copies)))
+                continue
             if candidate.error:
                 reports.append(
                     _failure(candidate.entry_path, "Cannot inspect Extension entry point")

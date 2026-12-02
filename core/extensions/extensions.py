@@ -389,9 +389,9 @@ class ExtensionRegistry:
         ``extensions_dir`` first, then the user's *extra_dirs*, then the fixed
         *bundled_dir* (the install tree's shipped extensions) **last**. A ``None``
         *bundled_dir* is skipped. Identity is the filesystem name: the
-        first-discovered occurrence of a name wins and every later same-name
-        occurrence becomes an ``overridden`` record — never imported, its
-        ``overridden_by`` pointing at the winner's entry path. A ``disabled`` name
+        first root containing a name claims it. Multiple entries claiming the name
+        in that root suspend registration. Every copy in a later root becomes an
+        ``overridden`` record pointing at the earlier record. A ``disabled`` name
         still **claims** its identity in the earlier root, so disabling a name can
         never silently activate a different copy of it in a later root.
 
@@ -415,13 +415,13 @@ class ExtensionRegistry:
             if found is None:
                 registry._discovery_complete = False
                 continue
-            for discovered in found:
-                winner = claimed.get(discovered.name)
+            for name, copies in found.items():
+                winner = claimed.get(name)
                 if winner is not None:
-                    registry._records.append(_overridden_record(discovered, winner))
+                    registry._records.extend(_overridden_record(copy, winner) for copy in copies)
                     continue
                 record = _register_extension(
-                    discovered,
+                    copies,
                     disabled_names,
                     config_map,
                     pending,
@@ -429,7 +429,7 @@ class ExtensionRegistry:
                     credential_resolver=credential_resolver,
                 )
                 registry._records.append(record)
-                claimed[discovered.name] = record
+                claimed[name] = record
         return registry
 
     def install_handler(self, extension_name: str, event: str, handler: HookHandler) -> None:

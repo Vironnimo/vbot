@@ -482,7 +482,7 @@ def validate_data_dir_config(data_dir: str | Path) -> tuple[JsonValidationReport
                             (
                                 _error_diagnostic(
                                     "$",
-                                    "The Extension declares no validator for this document",
+                                    "No Extension validator is available for this document",
                                     code="missing_validator",
                                 ),
                             ),

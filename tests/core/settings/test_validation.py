@@ -1023,6 +1023,18 @@ def test_extension_documents_validate_without_running_the_extension(
     if validator in {"validate:check", "failed:check"}:
         assert any(item.file_path == nested and not item.ok for item in reports)
 
+    if validator == "validate:check":
+        module = extension.with_suffix(".py")
+        module.touch()
+        reports = validate_data_dir_config(tmp_path)
+        [conflict] = [
+            item for item in reports if item.file_path in {module, extension / "__init__.py"}
+        ]
+        assert not conflict.ok
+        assert str(module) in conflict.diagnostics[0].message
+        assert str(extension / "__init__.py") in conflict.diagnostics[0].message
+        assert all(item.file_path not in {document, nested} for item in reports)
+
 
 def test_doctor_continues_after_a_validator_exits_hangs_or_returns_invalid_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
