@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -1165,7 +1166,14 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
         skills_global_enabled=["deploy"],
         skills_bundled_enabled=[bundled],
     )
-    runtime.projects.create("a-project", "alpha", tmp_path / "empty")
+    other_repo = tmp_path / "other"
+    other_repo.mkdir()
+    runtime.projects.create(
+        "a-project",
+        "alpha",
+        other_repo,
+        sources=[{"id": f"folder:{project_root.as_posix()}", "enabled": True}],
+    )
 
     inventory = runtime.skill_inventory()
 
@@ -1208,3 +1216,27 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
     )
     package_ids = {skill["name"]: skill["package_id"] for skill in project["skills"]}
     assert package_ids[shadowed] == project_entries[shadowed]["id"]
+    other_project = inventory["projects"][0]
+    other_id = next(
+        skill["package_id"]
+        for skill in other_project["skills"]
+        if skill["name"] == "project-playbook"
+    )
+    assert other_id != package_ids["project-playbook"]
+    # Earlier inventories exposed the physical package id without a Project.
+    document = project_root / "project-playbook" / "SKILL.md"
+    previous_id = hashlib.sha256(
+        f"{project_root.resolve().as_posix()}\0{document.resolve().as_posix()}\0".encode()
+    ).hexdigest()
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(previous_id, disabled=True)
+    result = runtime.set_skill_package_disabled(other_id, disabled=True)
+    assert result["project_id"] == "a-project"
+    assert "project-playbook" not in {
+        skill.name for skill in runtime.project_context_skills("a-project")
+    }
+    assert "project-playbook" in {
+        skill.name for skill in runtime.project_context_skills("b-project")
+    }
+    runtime.projects.update("a-project", sources=[])
+    assert runtime.inspect_skill(previous_id)["content"] == document.read_text(encoding="utf-8")
