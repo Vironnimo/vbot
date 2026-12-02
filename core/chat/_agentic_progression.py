@@ -638,6 +638,11 @@ class AgenticProgression:
                             # generation while the Run is active.
                             session_generation_id=context.session_snapshot.cursor.generation_id,
                             chat_origin=context.chat_origin,
+                            session_owner_name=(
+                                context.request.temporary_binding.owner_name
+                                if context.request.temporary_binding is not None
+                                else ""
+                            ),
                             before_request=admit_model_request
                             if context.owner_binding is not None
                             else None,

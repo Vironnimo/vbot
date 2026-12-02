@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from core.secrets.store import SecretStore
     from core.sessions._live_generations import LiveSessionGenerations
     from core.sessions._types import BootstrapRunReceipt
+    from core.usage import RetainedUsageAttribution
 
 
 _LOGGER = get_logger("sessions")
@@ -143,11 +144,11 @@ class ChatSessionManager:
         """Accounting-only own audit across live and archived Session generations."""
         return self._store.usage_history(after_entry_key, limit=limit)
 
-    def retained_usage_origins(
+    def retained_usage_attribution(
         self, requests: Sequence[tuple[str, str | None]]
-    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
-        """Return generation, Run id/kind, owner and Sub-Agent flag for retained requests."""
-        return self._store.retained_usage_origins(requests)
+    ) -> dict[tuple[str, str | None], RetainedUsageAttribution]:
+        """Return accounting attribution for the exact retained request generations."""
+        return self._store.retained_usage_attribution(requests)
 
     async def run_async[Result](
         self, function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any

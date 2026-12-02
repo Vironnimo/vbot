@@ -172,6 +172,7 @@ class WireRequestRunner:
         shell_name: str | None = None,
         session_generation_id: str | None = None,
         chat_origin: ChatOrigin | None = None,
+        session_owner_name: str | None = None,
         before_request: Callable[[], Awaitable[None]] | None = None,
     ) -> _AssistantStep:
         """Send one Model step; its Assistant messages name ``public_model``.
@@ -315,6 +316,7 @@ class WireRequestRunner:
                                 session_generation_id=session_generation_id,
                                 connection_id=connection_id,
                                 chat_origin=chat_origin,
+                                session_owner_name=session_owner_name,
                             )
                         else:
                             deadline = budget.deadline(response_model)
@@ -345,6 +347,7 @@ class WireRequestRunner:
                                         session_generation_id=session_generation_id,
                                         connection_id=connection_id,
                                         chat_origin=chat_origin,
+                                        session_owner_name=session_owner_name,
                                     )
                             except TimeoutError as exc:
                                 raise ProviderTimeoutError(
@@ -436,12 +439,13 @@ class WireRequestRunner:
         session_generation_id: str | None = None,
         connection_id: str = "",
         chat_origin: ChatOrigin | None = None,
+        session_owner_name: str | None = None,
     ) -> tuple[_AssistantStep, str | None]:
         """Ask for a completed response: only after the Provider refused to stream."""
         send_started = time.perf_counter()
         recorder = self._dependencies.usage_recorder
         call_id = await self._start_usage_call(
-            public_model, run, session_generation_id, connection_id, chat_origin
+            public_model, run, session_generation_id, connection_id, chat_origin, session_owner_name
         )
         normalized: JsonObject | None = None
         try:
@@ -501,6 +505,7 @@ class WireRequestRunner:
         session_generation_id: str | None,
         connection_id: str,
         chat_origin: ChatOrigin | None,
+        session_owner_name: str | None,
     ) -> str | None:
         recorder = self._dependencies.usage_recorder
         if recorder is None:
@@ -517,6 +522,7 @@ class WireRequestRunner:
             session_generation_id=session_generation_id,
             connection_id=connection_id or None,
             chat_origin=chat_origin,
+            session_owner_name=session_owner_name,
         )
 
     async def _consume_stream_attempt(
@@ -545,11 +551,12 @@ class WireRequestRunner:
         session_generation_id: str | None = None,
         connection_id: str = "",
         chat_origin: ChatOrigin | None = None,
+        session_owner_name: str | None = None,
     ) -> tuple[_AssistantStep, str | None, bool]:
         accumulator = StreamingAccumulator(timer)
         recorder = self._dependencies.usage_recorder
         call_id = await self._start_usage_call(
-            public_model, run, session_generation_id, connection_id, chat_origin
+            public_model, run, session_generation_id, connection_id, chat_origin, session_owner_name
         )
         try:
             step = await consume_stream_response(

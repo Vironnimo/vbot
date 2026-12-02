@@ -22,12 +22,11 @@ Optional Agent, Project, Session, Run and Extension/group references are
 attribution snapshots without foreign keys to removable domain records.
 The optional `session_generation_id` identifies the exact canonical Session for
 Run diagnostics after moves; it never rewrites those accounting snapshots.
-Runtime injects Sessions into the recorder so `start` captures that generation
-off the Event Loop before dispatch. A caller that already knows it passes
-`session_generation_id` and `start` reads no Session: Chat passes its Run's
-admitted generation, which Run Admission Guards keep current while the Run is
-active (`runs.md`). Requests without a resolvable Session keep it absent;
-public address or Run-id reuse never proves historical ownership.
+At dispatch, Chat passes its admitted generation and actual Session binding directly.
+Otherwise the recorder reads the current generation at the supplied address and any missing
+binding for a grouped request by exact generation, off the Event Loop. An ordinary Session
+keeps its Agent even when an Extension owns its Run.
+Without a proven generation the saved attribution stands; address or Run-id reuse cannot supply it.
 
 ## Interfaces
 
@@ -114,7 +113,7 @@ public address or Run-id reuse never proves historical ownership.
   V5 revisits v4 calls missing group attribution. A retained Run owner establishes the group, even across Sessions, when call id, Run, kind and any recorded generation match. The same entry can supply the missing generation. Group recovery retains the Session binding separately for historical Agent attribution. Legacy ids include the source database, generation, entry key and Message id to distinguish key and id reuse.
   Runtime imports during synchronous bootstrap before lifecycle actions or accessors can delete history. Statistics catches up before reads.
 
-  `retained-chat-origins` pages by Usage revision and tracks source database and restore identities. It fills Chat provenance from the exact retained generation and own Run, or a proven Sub-Agent Session or Extension owner without a Run. Archive purge imports before deleting evidence. Unknown origins stay null and count toward totals.
+  `retained-request-attribution` pages by ledger revision independently of the history cursor. Even without an Assistant receipt it fills missing Chat provenance and the actual Session binding for grouped requests from their exact retained generation, live or archived. Archive purge imports first. Missing generations keep their original snapshots.
 
 `execution_totals(owner_name, group_id, run_ids=None)` reads settled requests for one owner/group, optionally exact Run ids, through an owner/group/Run index. It returns `calls`, `input_tokens`, `output_tokens`, `cost_usd`, `unreported_calls` and `unpriced_calls`; partial known costs remain visible, all-unpriced nonempty selections return null cost. It excludes in-flight requests, keeps failed/cancelled consumption, and sums stored USD snapshots in integer nano-USD without repricing. Whole-group reads use `usage_execution_totals`, maintained in the source mutation's transaction by additive triggers; exact Run selections retain the indexed call query. The named `owned_execution_totals` migration seeds existing groups once. Enrichment can decrease a sum; the projection subtracts the old settled contribution before adding the new one and preserves integer nano-USD. Triggers also cover history imports, restart interruption and older application writers. The canonical call ledger remains authoritative.
 

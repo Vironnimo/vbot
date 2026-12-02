@@ -59,6 +59,9 @@ CREATE UNIQUE INDEX usage_calls_by_revision ON usage_calls (revision);
 CREATE INDEX usage_calls_by_owner_group ON usage_calls (owner_name, group_id, run_id);
 CREATE INDEX usage_calls_without_chat_origin ON usage_calls (revision)
     WHERE kind = 'chat' AND chat_origin IS NULL AND session_generation_id IS NOT NULL;
+CREATE INDEX usage_calls_missing_attribution ON usage_calls (revision)
+    WHERE session_generation_id IS NOT NULL AND ((kind = 'chat' AND chat_origin IS NULL)
+        OR (owner_name IS NOT NULL AND session_owner_name IS NULL));
 
 -- Resumable, named Session-history import: insertion and cursor move are atomic.
 -- source_restore_id is the source database's latest restore when the cursor

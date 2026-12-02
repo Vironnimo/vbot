@@ -1,6 +1,6 @@
-"""Exact provenance for Model route ranking, independent of accounting attribution."""
+"""Retained Session attribution and the Chat origin used for Model route ranking."""
 
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from core.runs import UNATTENDED_RUN_KINDS, RunKind
 
@@ -8,6 +8,13 @@ type ChatOrigin = Literal[
     "user", "channel", "automation", "subagent", "extension", "system", "reflection"
 ]
 OWN_CHAT_ORIGINS: tuple[ChatOrigin, ...] = ("user", "channel", "automation")
+
+
+class RetainedUsageAttribution(NamedTuple):
+    """Attribution proven by one retained Session generation and its own Run."""
+
+    chat_origin: ChatOrigin | None
+    session_owner_name: str  # Empty for an ordinary Session.
 
 
 def classify_chat_origin(run_kind: str | None, *, subagent: bool, owned: bool) -> ChatOrigin | None:

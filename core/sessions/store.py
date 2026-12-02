@@ -72,6 +72,7 @@ if TYPE_CHECKING:
         SubagentLinkSnapshot,
         ToolResultFacts,
     )
+    from core.usage import RetainedUsageAttribution
 
 # ruff: noqa: E501
 
@@ -252,11 +253,11 @@ class SessionStore:
             lambda connection: _store_usage.usage_history(connection, after_entry_key, limit=limit)
         )
 
-    def retained_usage_origins(
+    def retained_usage_attribution(
         self, requests: Sequence[tuple[str, str | None]]
-    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
+    ) -> dict[tuple[str, str | None], RetainedUsageAttribution]:
         return self._read(
-            lambda connection: _store_usage.retained_usage_origins(connection, requests)
+            lambda connection: _store_usage.retained_usage_attribution(connection, requests)
         )
 
     # -- Session lifecycle -------------------------------------------------------
