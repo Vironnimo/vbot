@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, get_args
 
 from core.automation.cron import CronJobStatus
@@ -55,6 +55,7 @@ from core.tools._cron_schedule_arguments import (
 from core.tools._durations import (
     LATE_LIMITS_FIELD,
     LATE_LIMITS_PARAMETER,
+    late_limit_refusal,
     take_late_limits,
 )
 from core.tools.call_syntax import (
@@ -347,6 +348,30 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     value = _json_object(arguments)
     if value is None:
         return normalize_call_arguments(contract, arguments)
+    try:
+        return _normalized_job_call(contract, value, actions)
+    except ToolContractError as exc:
+        # A conflict can refuse the call before its operation wrappers are flattened.
+        wrappers = {"request", "arguments", *_WRAPPER_KEYS, *_PAYLOAD_KEYS, *actions}
+        fields = dict(_refused_call_fields(value, wrappers))
+        if note := take_late_limits(fields, _LATE_START):
+            raise ToolContractError(late_limit_refusal(str(exc), note, REFUSAL_PREFIX)) from exc
+        raise
+
+
+def _refused_call_fields(
+    arguments: dict[str, Any], wrappers: set[str], depth: int = 0
+) -> Iterator[tuple[str, Any]]:
+    for key, item in arguments.items():
+        if depth < 8 and spelling(key) in wrappers and (inner := _json_object(item)) is not None:
+            yield from _refused_call_fields(inner, wrappers, depth + 1)
+        elif not is_placeholder(item):
+            yield key, item
+
+
+def _normalized_job_call(
+    contract: ToolContract, value: dict[str, Any], actions: tuple[str, ...]
+) -> dict[str, Any]:
     problems = _Problems()
     value = _single_operation(contract, value, actions)
     value = _unwrap_job(value, problems)
@@ -372,22 +397,15 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
         ),
     )
     if not isinstance(normalized, dict):
-        return normalized
+        raise ToolContractError("Provide one JSON argument object.")
     late_limits = take_late_limits(normalized, _LATE_START)
-    try:
-        _read_job_fields(normalized, problems, actions)
-    except ToolContractError as exc:
-        if late_limits:
-            raise ToolContractError(f"{exc} {late_limits}") from exc
-        raise
+    _read_job_fields(normalized, problems, actions)
     if problems.texts or problems.choice:
         # A corrected call must not silently drop what the call also asked for.
         known = set(contract.input_schema["properties"])
         for key in normalized:
             if key not in known:
                 problems.add(f'"{key}" is not a parameter.')
-        if late_limits:
-            problems.add(late_limits)
     problems.raise_if_any(normalized)
     if late_limits:
         normalized[LATE_LIMITS_FIELD] = late_limits

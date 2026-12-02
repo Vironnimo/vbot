@@ -94,14 +94,15 @@ def test_two_real_operations_are_refused_with_both_calls(tool: CronTool) -> None
 
     message = tool.refused(
         {
-            "create": {"prompt": JOB_PROMPT, "schedule": "every 3h"},
+            "create": {"prompt": JOB_PROMPT, "schedule": "every 3h", "max_delay": "1h"},
             "delete": {"id": job_id},
         },
     )
 
     assert "asks for create and delete" in message
+    assert '"max_delay" has no effect.' in message.split('{"action":', 1)[0]
     assert '{"action":"create","prompt":"' in message
-    assert f'{{"action":"delete","id":"{job_id}"}}' in message
+    assert message.endswith(f'{{"action":"delete","id":"{job_id}"}}')
 
 
 @pytest.mark.parametrize("arguments", [{"list": "{}"}, {"list": {}}, {"list": True}, {}])
@@ -419,10 +420,11 @@ def test_a_check_vbot_cannot_run_is_refused_with_watch(
 
 
 def test_refusal_names_other_fields_the_corrected_call_drops(tool: CronTool) -> None:
+    prompt = "Summarize the status. Send: your conclusion."
     message = tool.refused(
         {
             "action": "create",
-            "prompt": JOB_PROMPT,
+            "prompt": prompt,
             "schedule": "every 2h",
             "deliver": "telegram:-100123",
             "region": "Europe",
@@ -432,6 +434,7 @@ def test_refusal_names_other_fields_the_corrected_call_drops(tool: CronTool) -> 
 
     assert '"region" is not a parameter.' in message
     assert '"max_delay" has no effect.' in message
+    assert prompt in message
 
 
 # -- Claude Code, Hermes, OpenClaw, scheduled-task Tools --------------------------------------

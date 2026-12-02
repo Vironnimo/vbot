@@ -61,9 +61,9 @@ from core.tools._cron_arguments import (
 )
 from core.tools._cron_run_options import EXECUTION_FIELDS, execution_changes, execution_fields
 from core.tools._cron_timezone import zoned_schedule
-from core.tools._durations import LATE_LIMITS_FIELD, with_late_limits_note
+from core.tools._durations import LATE_LIMITS_FIELD, late_limit_refusal, with_late_limits_note
 from core.tools.call_syntax import spelling
-from core.tools.contracts import ToolContract, compile_tool_contract
+from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -305,19 +305,29 @@ _LOGGER = get_logger("tools.cron")
 
 
 @cache
-def _repair_contract() -> ToolContract:
+def _call_contract(*, for_repair: bool = False) -> ToolContract:
+    schema = CRON_TOOL_PARAMETERS
+    if for_repair:
+        schema = {**schema, "properties": {**schema["properties"], **UNADVERTISED_PARAMETERS}}
     return compile_tool_contract(
         name=CRON_TOOL_NAME,
-        input_schema={
-            **CRON_TOOL_PARAMETERS,
-            "properties": {**CRON_TOOL_PARAMETERS["properties"], **UNADVERTISED_PARAMETERS},
-        },
+        input_schema=schema,
         require_closed_input=False,
     )
 
 
 def _normalize_cron_arguments(arguments: Any) -> Any:
-    return normalize_cron_arguments(_repair_contract(), arguments)
+    normalized = normalize_cron_arguments(_call_contract(for_repair=True), arguments)
+    if isinstance(normalized, dict) and isinstance(note := normalized.get(LATE_LIMITS_FIELD), str):
+        # Preserve the missed-start explanation on schema refusals too. Dispatch
+        # still receives all fields so its success result can name ignored ones.
+        try:
+            _call_contract().validate_with_inert_fields(
+                normalized, unadvertised=UNADVERTISED_PARAMETERS
+            )
+        except ToolContractError as error:
+            raise ToolContractError(late_limit_refusal(str(error), note, REFUSAL_PREFIX)) from error
+    return normalized
 
 
 # Actions that choose a job's target Agent and Project.

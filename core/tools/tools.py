@@ -279,20 +279,9 @@ def _checked_arguments(
                 if contract is tool.contract
                 else tool.contract.input_schema.get("properties", {})
             )
-            kept, ignored = contract.drop_inert_fields(
-                normalized, unadvertised=unadvertised, withheld=withheld
+            normalized, ignored = contract.validate_with_inert_fields(
+                normalized, unadvertised=unadvertised, withheld=withheld, display_name=display_name
             )
-            try:
-                contract.validate_arguments(
-                    kept, unadvertised=unadvertised, display_name=display_name
-                )
-            except ToolContractError:
-                if ignored:
-                    contract.validate_arguments(
-                        normalized, unadvertised=unadvertised, display_name=display_name
-                    )
-                raise
-            normalized = kept
     except ValueError as error:  # ToolContractError included
         if isinstance(received, dict) and not received:
             raise ToolContractError(

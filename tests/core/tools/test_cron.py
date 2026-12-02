@@ -678,11 +678,12 @@ def test_invalid_cron_fields_are_refused(tmp_path: Path) -> None:
 
 
 def test_invalid_action_is_a_contract_failure(tmp_path: Path) -> None:
-    envelope, _text = cron_tool(tmp_path).call({"action": "invalid"})
+    envelope, _text = cron_tool(tmp_path).call({"action": "invalid", "max_delay": "1h"})
 
     message = _error(envelope)["message"]
     assert '"action" must be one of "create", "list"' in message
     assert 'received "invalid"' in message
+    assert '"max_delay" has no effect.' in message
 
 
 @pytest.mark.parametrize("action", ["create", "update"])
@@ -769,10 +770,12 @@ def test_conflicting_target_spellings_create_nothing(tmp_path: Path) -> None:
             "schedule": "every 2h",
             "target": "builder@vbot",
             "agent_id": "reviewer@vbot",
+            "max_delay": "1h",
         }
     )
 
     assert "Conflicting values for target" in _error(envelope)["message"]
+    assert '"max_delay" has no effect.' in _error(envelope)["message"]
     assert tool.jobs() == []
 
 
