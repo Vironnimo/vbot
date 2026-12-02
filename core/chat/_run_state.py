@@ -54,6 +54,7 @@ from core.projects import (
     resolve_skill_scope,
     runtime_agent_body,
 )
+from core.projects._ssh_repository import SshSourceReads, ssh_source_resolution
 from core.projects.instructions import SshFolderInstructions
 from core.prompts import PinnedSkillCatalog, ProjectPromptContext
 from core.prompts.pinned_context import (
@@ -939,21 +940,40 @@ class SessionTitleNotifier(Protocol):
         ...
 
 
-def _resolve_working_project(
-    dependencies: ChatLoopDependencies,
-    working_project_id: str,
-    resolve_cwd: bool,
-    allow_ssh: bool | SshDirectory,
-    check_ssh: Callable[[], None],
-) -> tuple[Path | None, Project | None]:
-    """Read the Working Project's cwd and prompt Project. Blocking."""
-    try:
-        project = resolve_prompt_project(
-            dependencies.projects, working_project_id, allow_ssh=allow_ssh, check_ssh=check_ssh
-        )
-    except (ProjectError, OSError) as error:
-        raise ChatError(str(error)) from error
-    return project.local_cwd if resolve_cwd and project is not None else None, project
+class _RunProjectInputs:
+    """Share the authorized Project prompt read with the dependent Skill lookup at Run start."""
+
+    def __init__(self, dependencies: ChatLoopDependencies) -> None:
+        self._dependencies = dependencies
+        self._sources: SshSourceReads = {}
+        self._target: bool | SshDirectory = True
+
+    def working_project(
+        self,
+        working_project_id: str,
+        resolve_cwd: bool,
+        allow_ssh: bool | SshDirectory,
+        check_ssh: Callable[[], None],
+    ) -> tuple[Path | None, Project | None]:
+        try:
+            with ssh_source_resolution(self._sources):
+                project = resolve_prompt_project(
+                    self._dependencies.projects,
+                    working_project_id,
+                    allow_ssh=allow_ssh,
+                    check_ssh=check_ssh,
+                )
+        except (ProjectError, OSError) as error:
+            raise ChatError(str(error)) from error
+        if project is not None:
+            self._target = project.ssh_directory or False
+        return project.local_cwd if resolve_cwd and project is not None else None, project
+
+    def skills(self, project_id: str | None, identity_agent_id: str | None) -> SkillRegistry:
+        # The worker checks its current authority. A concurrent Anchor edit cannot
+        # redirect the read to a different target from the authorized Project prompt.
+        with ssh_work_scope(self._target), ssh_source_resolution(self._sources):
+            return self._dependencies.resolve_skills(project_id, identity_agent_id)
 
 
 async def refresh_run_permissions(
@@ -1172,13 +1192,13 @@ async def create_run_execution_context(
                     "Ask the user to check it through its Extension."
                 )
         check_ssh = partial(require_ssh_prompt_access, agent, permission_inputs.overrides.ceiling())
+        project_inputs = _RunProjectInputs(dependencies)
         if working_project_id is None:
             project_cwd, prompt_project = None, None
         else:
             # The Working Project's anchor and repository are read off the Event Loop.
             project_cwd, prompt_project = await _CHAT_TRANSFORM_WORKERS.run(
-                _resolve_working_project,
-                dependencies,
+                project_inputs.working_project,
                 working_project_id,
                 temporary_source is None,
                 request.allow_ssh,
@@ -1243,9 +1263,7 @@ async def create_run_execution_context(
             skill_project_id = working_project_id
             identity_agent_id = None
         skill_registry = await _CHAT_TRANSFORM_WORKERS.run(
-            dependencies.resolve_skills,
-            skill_project_id,
-            identity_agent_id,
+            project_inputs.skills, skill_project_id, identity_agent_id
         )
         skill_registry = owned_skill_registry(skill_registry, owner_binding)
         skill_catalog = await _CHAT_TRANSFORM_WORKERS.run(

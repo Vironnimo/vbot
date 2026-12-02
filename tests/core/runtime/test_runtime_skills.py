@@ -954,3 +954,66 @@ def test_ssh_agent_resolve_shares_fresh_snapshot_with_skill_discovery(
     runtime.invalidate_project_skills("p")
     assert runtime.skills_for("p", "main").get("ship").name == "ship"
     assert opened == [target, target, target]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("anchor_change", ["none", "rename", "redirect"])
+async def test_ssh_run_shares_its_prompt_snapshot_with_skill_discovery(
+    runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, anchor_change: str
+) -> None:
+    from contextlib import nullcontext
+
+    from core.computers.ssh import SshDirectory
+    from core.projects.projects import SshProjectAccessError
+    from core.utils.ssh_authority import admitted_ssh_scope
+    from tests.core.chat.chat_loop_support import (
+        StubAdapter,
+        StubAgent,
+        StubRuntime,
+        build_chat_loop,
+    )
+    from tests.core.projects.ssh_repository_support import Files
+
+    target = SshDirectory("work", "/repo")
+    files = Files()
+    skill_file = ".agents/skills/ship/SKILL.md"
+    files.files[skill_file] = b"---\nname: ship\ndescription: Ships\n---\nProject Skill."
+
+    def sftp(directory: SshDirectory):
+        assert directory == target
+        return nullcontext(files)
+
+    monkeypatch.setattr(SshDirectory, "sftp", sftp)
+    runtime.projects.create("p", "Remote", "/repo", ssh_directory=target)
+    files.reads.clear()
+    stub = StubRuntime(
+        data_dir=tmp_path / "chat",
+        agent=StubAgent(id="main", model="openai/gpt-5.2"),
+        adapter=StubAdapter([{"content": "Done", "tool_calls": None}]),
+        projects=runtime.projects,
+    )
+
+    def skills_for(project_id: str | None, agent_id: str | None) -> SkillRegistry:
+        if anchor_change == "redirect":
+            # A separate operator rebinds the Project between prompt and Skill reads.
+            with admitted_ssh_scope(True):
+                runtime.projects.update("p", ssh_directory=SshDirectory("other", "/repo"))
+        elif anchor_change == "rename":
+            # The same SSH target and input selections now belong to an edited Anchor.
+            runtime.projects.update("p", display_name="Edited")
+            files.files[skill_file] = files.files[skill_file].replace(b"Ships", b"Edited")
+        registry = runtime.skills_for(project_id, agent_id)
+        assert registry.get("ship").description == (
+            "Edited" if anchor_change == "rename" else "Ships"
+        )
+        return registry
+
+    monkeypatch.setattr(stub, "skills_for", skills_for)
+    session = stub.chat_sessions.create("main", working_project_id="p")
+    send = build_chat_loop(stub).send("main", "Work", session_id=session.id)
+    if anchor_change == "redirect":
+        with pytest.raises(SshProjectAccessError):
+            await send
+    else:
+        await send
+    assert files.reads.count(target.resolve(skill_file)) == (2 if anchor_change == "rename" else 1)
