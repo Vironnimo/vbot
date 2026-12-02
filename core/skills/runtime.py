@@ -20,7 +20,7 @@ from core.projects import (
     ProjectStore,
     effective_project_allowed_skills,
 )
-from core.projects._ssh_repository import ssh_source_resolution
+from core.projects._ssh_repository import require_source_access, ssh_source_resolution
 from core.skills._global_scanning import (
     _AGENTS_DIRNAME,
     _SKILLS_DIRNAME,
@@ -820,6 +820,10 @@ class SkillRuntime:
                 and cached.allowlist_exclusions == exclusions
                 and cached.selection_ceiling == ceiling
             ):
+                if project_id is not None:
+                    # Another lookup can replace both cache layers after this
+                    # caller checked the Project but before it requests the Agent layer.
+                    require_source_access(self._project_skills[project_id].project.ssh_directory)
                 return cached
             return None
 
@@ -1155,6 +1159,7 @@ class SkillRuntime:
     def _project_skill_bundle(self, project_id: str) -> _ProjectSkillBundle:
         while True:
             project = self._projects.get(project_id)
+            require_source_access(project.ssh_directory)
             checked_project = None
             with self._cache_lock:
                 cached = self._project_skills.get(project_id)
@@ -1179,7 +1184,10 @@ class SkillRuntime:
                         self._project_skills[project_id] = bundle
                         self._drop_agent_skills(lambda key: key[0] == project_id)
                         return bundle
-                    return self._project_skills.setdefault(project_id, bundle)
+                    if project_id not in self._project_skills:
+                        self._project_skills[project_id] = bundle
+                        return bundle
+                    # A competing lookup published first. Recheck its Anchor and target.
 
     def _build_project_skill_bundle(
         self,
