@@ -65,7 +65,7 @@ GLOBAL_SCOPE = ""
 # A Recall write waits this long for the database before failing as busy.
 WRITE_PATIENCE_S = 5.0
 # Refresh derived metadata once without discarding already-paid vectors.
-_CATALOG_POLICY_VERSION = 3
+_CATALOG_POLICY_VERSION = 4
 
 CATALOG_SCHEMA = """
 CREATE TABLE indexed_sessions (

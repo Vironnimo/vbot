@@ -36,6 +36,15 @@ SESSION_RECALL_DEFAULT_ROLES = (
 # Sessions owns this stored-history policy without importing Recall or the Tool layer.
 RECALL_TOOL_RESULT_NAMES = frozenset({"session_search", "session_read"})
 
+# Older writers marked imported Tool activity and source records searchable
+# under their carrier role. Check provenance on reads too, before paging.
+RECALL_SOURCE_SQL = (
+    "NOT EXISTS (SELECT 1 FROM entry_text AS t WHERE t.entry_key = e.entry_key "
+    "AND t.external_history_json IS NOT NULL AND ("
+    "json_extract(t.external_history_json, '$.kind') IS NOT 'message' OR "
+    "json_extract(t.external_history_json, '$.role') IS NOT e.role))"
+)
+
 
 def compact_text(text: str) -> str:
     """Collapse Unicode whitespace without changing the text's spelling."""
@@ -171,6 +180,11 @@ def content_block_to_text(block: Any) -> str:
 
 def message_is_searchable(message: Any) -> bool:
     """Test canonical eligibility without materializing Content Block text."""
+    source = getattr(message, "external_history", None)
+    if source is not None and (
+        source.get("kind") != "message" or source.get("role") != message.role
+    ):
+        return False
     return (
         getattr(message, "role", "") in SESSION_RECALL_CONVERSATION_ROLES
         and not getattr(message, "programmatic", False)
