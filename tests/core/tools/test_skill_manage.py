@@ -7,6 +7,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +30,7 @@ from core.tools import (
     SKILL_MANAGE_TOOL_PARAMETERS,
     ToolContext,
     ToolRegistry,
+    definition_change_announced,
     register_skill_manage_tool,
     tool_failure,
     tool_failure_for_exception,
@@ -271,7 +273,8 @@ async def test_admitted_write_runs_off_loop_and_settles_before_cancellation(
 
 
 def test_provider_schema_is_flat_and_hermes_shaped(tmp_path: Path) -> None:
-    definitions = _Harness(tmp_path).tools.provider_definitions([SKILL_MANAGE_TOOL_NAME])
+    tools = _Harness(tmp_path).tools
+    definitions = tools.provider_definitions([SKILL_MANAGE_TOOL_NAME])
     parameters = cast(dict[str, Any], definitions[0]["parameters"])
 
     assert parameters == SKILL_MANAGE_TOOL_PARAMETERS
@@ -287,6 +290,7 @@ def test_provider_schema_is_flat_and_hermes_shaped(tmp_path: Path) -> None:
         "new_string",
         "replace_all",
         "file_path",
+        "absorbed_into",
     }
     assert properties["action"]["enum"] == [
         "create",
@@ -298,6 +302,11 @@ def test_provider_schema_is_flat_and_hermes_shaped(tmp_path: Path) -> None:
         "publish",
     ]
     assert parameters["required"] == ["action", "name"]
+    pinned = deepcopy(definitions[0])
+    del pinned["parameters"]["properties"]["absorbed_into"]
+    assert definition_change_announced(
+        tools.get(SKILL_MANAGE_TOOL_NAME).announce_changes, pinned, definitions[0]
+    )
     assert "default" not in str(parameters)
     assert all(
         isinstance(property_schema.get("description"), str) and property_schema["description"]

@@ -7,7 +7,12 @@ from typing import Any, cast
 
 import pytest
 
-from core.memory import MEMORY_PROMPT_MODE_AGENT_USER, MEMORY_PROMPT_MODE_OFF, MemoryPromptMode
+from core.memory import (
+    MEMORY_PROMPT_MODE_AGENT_USER,
+    MEMORY_PROMPT_MODE_OFF,
+    MemoryPromptMode,
+    MemoryService,
+)
 from core.projects import ProjectStore
 from core.prompts.blocks import BlockDefinition, LayoutEntry
 from core.subagents import SubAgentPromptTarget
@@ -15,6 +20,7 @@ from core.tools import ToolAccess, ToolRegistry, model_names, tool_success
 from core.tools.command_manager import CommandManager
 from core.tools.file_state import FileReadState
 from core.tools.load_tools import register_load_tools_tool
+from core.tools.memory import register_memory_tool
 from core.tools.project import register_project_tool
 from core.tools.shell import register_shell_tool
 from core.tools.subagent import (
@@ -102,6 +108,51 @@ def test_shell_env_block_renders_only_for_permanent_agent_grants(
     assert "OPENAI_API_KEY" not in ungranted_prompt
     assert "OPENROUTER_API_KEY" not in ungranted_prompt
     assert "OPENAI_API_KEY" not in denied_prompt
+
+
+@pytest.mark.parametrize(
+    ("mode", "project", "workspace_enabled", "scopes"),
+    [
+        ("off", False, True, ()),
+        ("off", True, True, ("project",)),
+        ("agent", False, True, ("agent",)),
+        ("agent", True, True, ("agent", "project")),
+        ("agent_user", False, True, ("user", "agent")),
+        ("agent_user", True, True, ("user", "agent", "project")),
+        ("agent_user", True, False, ("project",)),
+    ],
+)
+def test_memory_definition_follows_configured_scopes(
+    tmp_path: Path,
+    workspace: Path,
+    mode: MemoryPromptMode,
+    project: bool,
+    workspace_enabled: bool,
+    scopes: tuple[str, ...],
+) -> None:
+    registry = ToolRegistry()
+    register_memory_tool(registry, MemoryService())
+    manager = _manager(tmp_path, tools=registry, block_store=_TOOLS_LIST_ON)
+    full = _agent(workspace, project_memory_enabled=True)
+    [canonical] = manager.provider_tool_definitions(full)
+    agent = _agent(
+        workspace if workspace_enabled else "",
+        memory_prompt_mode=mode,
+        project_memory_enabled=project,
+    )
+    definitions = manager.provider_tool_definitions(agent)
+    assert manager.provider_tool_definitions(replace(agent, root_project_id="test")) == definitions
+    if not scopes:
+        assert definitions == []
+        return
+    [definition] = definitions
+    parameters = definition["parameters"]["properties"]
+    assert tuple(parameters["scope"]["enum"]) == scopes
+    assert ("project_id" in parameters) == project
+    for scope in ("user", "agent", "project"):
+        assert (f"Scope {scope} " in definition["description"]) == (scope in scopes)
+    assert definition["description"] in manager.build_system_prompt(agent)
+    assert manager.provider_tool_definitions(full) == [canonical]
 
 
 def test_provider_tool_definitions_derive_session_read_from_session_search(

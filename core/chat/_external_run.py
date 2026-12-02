@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -55,8 +55,7 @@ from core.runs import (
     RunKind,
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSession, SessionAddress
-from core.tools import called_tool_name, tool_failure
-from core.tools._tool_readiness import tool_is_ready_async
+from core.tools import ToolDefinitionProfileContext, called_tool_name, tool_failure
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work, ssh_work_authority, ssh_work_scope
@@ -69,6 +68,7 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.secrets.agent_secrets import SecretMasker
     from core.skills.skills import SkillRegistry
+    from core.tools import ToolContract
 
 _LOGGER = get_logger("chat")
 
@@ -105,6 +105,7 @@ class ExternalRun:
         session: ChatSession,
         model: str,
         tool_definitions: Sequence[JsonObject],
+        tool_contracts: Mapping[str, ToolContract],
         allowed_tools: Sequence[str],
         session_tool_grants: tuple[str, ...],
         on_cancel: Callable[[], None] | None,
@@ -118,6 +119,7 @@ class ExternalRun:
         self._session = session
         self._model = model
         self._tool_definitions = tuple(dict(definition) for definition in tool_definitions)
+        self._tool_contracts = tool_contracts
         self._allowed_tools = tuple(allowed_tools)
         self._session_tool_grants = session_tool_grants
         self._on_cancel = on_cancel
@@ -497,6 +499,7 @@ class ExternalRun:
             skill_registry=self._skill_registry,
             base_allowed_tools=self._allowed_tools,
             session_tool_grants=self._session_tool_grants,
+            tool_contracts=self._tool_contracts,
             change_tracker=dependencies.change_tracker,
         )
 
@@ -548,23 +551,15 @@ async def start_external_run(
         offered = {str(definition.get("name")) for definition in definitions}
         extra = [name for name in dict.fromkeys(extra_tools) if name not in offered]
         if extra:
-            candidates = dependencies.tools.provider_definitions(extra, ready_only=False)
-            registered = [dependencies.tools.get(str(item["name"])) for item in candidates]
-            ready = await asyncio.gather(*(tool_is_ready_async(tool) for tool in registered))
-            current = {
-                tool.name: tool
-                for tool in dependencies.tools.list_tools(extra, include_internal=True)
-            }
+            candidates = await dependencies.tools.provider_definitions_async(
+                extra, profile_context=ToolDefinitionProfileContext.for_agent(agent)
+            )
             definitions = [
                 *definitions,
                 *(
                     definition
-                    for definition, tool, available in zip(
-                        candidates, registered, ready, strict=True
-                    )
-                    if available
-                    and current.get(tool.name) is tool
-                    and definition.get("name") in extra
+                    for definition in candidates
+                    if definition.get("name") in extra
                     and (
                         not prompt_project
                         or not prompt_project.ssh_directory
@@ -573,6 +568,9 @@ async def start_external_run(
                 ),
             ]
         allowed = [str(definition.get("name")) for definition in definitions]
+        tool_contracts = await _CHAT_TRANSFORM_WORKERS.run(
+            dependencies.tools.contracts_for_provider_definitions, definitions
+        )
         session = await dependencies.sessions.create_async(
             agent_id,
             run_kind=run_kind,
@@ -592,6 +590,7 @@ async def start_external_run(
             tool_definitions=_neutral_definitions(
                 definitions, ssh_directory=prompt_project.ssh_directory if prompt_project else None
             ),
+            tool_contracts=tool_contracts,
             allowed_tools=allowed,
             session_tool_grants=grants,
             on_cancel=on_cancel,

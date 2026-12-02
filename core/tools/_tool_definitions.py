@@ -7,11 +7,13 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Self
 
 from jsonschema import Draft202012Validator
 
+from core.memory import DEFAULT_MEMORY_PROMPT_MODE, MemoryPromptMode
 from core.secrets.agent_secrets import SINK_CLASSES
 from core.tools._tool_context import ToolContext, ToolHandler, ToolPreflight
 from core.tools._tool_display import ToolDisplay
@@ -81,10 +83,22 @@ class ToolFamily:
 
 @dataclass(frozen=True)
 class ToolDefinitionProfileContext:
-    """Stable configuration identity used to select model-facing Tool profiles."""
+    """Resolved Agent configuration used to select Model-facing Tool profiles."""
 
     agent_id: str
     project_id: str | None = None
+    memory_prompt_mode: MemoryPromptMode = DEFAULT_MEMORY_PROMPT_MODE
+    project_memory_enabled: bool = True
+
+    @classmethod
+    def for_agent(cls, agent: Any) -> Self:
+        has_workspace = bool(agent.workspace and Path(agent.workspace).parts)
+        return cls(
+            agent_id=agent.id,
+            project_id=getattr(agent, "project_id", None),
+            memory_prompt_mode=agent.memory_prompt_mode if has_workspace else "off",
+            project_memory_enabled=getattr(agent, "project_memory_enabled", False),
+        )
 
 
 @dataclass(frozen=True)

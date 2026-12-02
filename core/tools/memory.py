@@ -31,6 +31,8 @@ from core.tools.contracts import ToolContract, ToolContractError, compile_tool_c
 from core.tools.tools import (
     JsonObject,
     ToolContext,
+    ToolDefinitionProfile,
+    ToolDefinitionProfileContext,
     ToolDisplay,
     ToolDisplayPart,
     ToolRegistry,
@@ -39,25 +41,44 @@ from core.tools.tools import (
     tool_success,
 )
 
-MEMORY_TOOL_DESCRIPTION = (
-    "Manage Memory: facts shown to you in every future Session. Scope user holds facts "
-    "about the user and preferences that apply to all of their work; scope agent holds "
-    "stable environment facts; scope project holds lasting project decisions, user preferences "
-    "and corrections shared with other Agents working in that Project. A lesson for one kind "
-    "of task belongs in that "
-    "task's Skill, not in Memory. Change or remove an entry by old_text, any unique part of "
-    "its current text; a failed match returns the current entries."
-)
 MEMORY_ACTIONS = ("list", "add", "replace", "remove")
-MEMORY_SCOPES = ("user", "agent", "project")
-_MEMORY_SCOPE_PARAMETER: JsonObject = {
-    "type": "string",
-    "enum": list(MEMORY_SCOPES),
-    "description": (
-        "Required for add. Omit for list to show both scopes, or for replace and remove "
-        "to search both."
+MEMORY_SCOPES: tuple[MemoryScope, ...] = ("user", "agent", "project")
+_SCOPE_DESCRIPTIONS = {
+    "user": (
+        "Scope user holds facts about the user and preferences that apply to all of their work."
+    ),
+    "agent": "Scope agent holds stable environment facts.",
+    "project": (
+        "Scope project holds lasting project decisions, user preferences and corrections "
+        "shared with other Agents working in that Project."
     ),
 }
+
+
+def _memory_description(scopes: tuple[MemoryScope, ...]) -> str:
+    return " ".join(
+        (
+            "Manage Memory shown to you in future Sessions.",
+            *(_SCOPE_DESCRIPTIONS[scope] for scope in scopes),
+            "A lesson for one kind of task belongs in that task's Skill, not in Memory.",
+            "Change or remove an entry by old_text, any unique part of its current text; "
+            "a failed match returns the current entries.",
+        )
+    )
+
+
+def _scope_parameter(scopes: tuple[MemoryScope, ...]) -> JsonObject:
+    if scopes == ("project",):
+        description = "Use project for every action unless you supply project_id."
+    else:
+        personal = "user and agent Memory" if "user" in scopes else "agent Memory"
+        add = "For add, supply scope or project_id." if "project" in scopes else "Required for add."
+        selection = "Omit both" if "project" in scopes else "Omit"
+        description = f"{add} {selection} for list, replace or remove to use {personal}."
+    return {"type": "string", "enum": list(scopes), "description": description}
+
+
+MEMORY_TOOL_DESCRIPTION = _memory_description(MEMORY_SCOPES)
 _MEMORY_CONTENT_PARAMETER: JsonObject = {
     "type": "string",
     "minLength": 1,
@@ -80,13 +101,39 @@ MEMORY_TOOL_PARAMETERS: JsonObject = {
             "enum": list(MEMORY_ACTIONS),
             "description": "list shows current entries; add, replace, or remove changes one.",
         },
-        "scope": _MEMORY_SCOPE_PARAMETER,
-        "project_id": {"type": "string"},
+        "scope": _scope_parameter(MEMORY_SCOPES),
+        "project_id": {
+            "type": "string",
+            "description": (
+                "For Project Memory: id of the Working Project or a loaded Project Context. "
+                "Omit when only one is active."
+            ),
+        },
         "content": _MEMORY_CONTENT_PARAMETER,
         "old_text": _MEMORY_OLD_TEXT_PARAMETER,
     },
     "required": ["action"],
 }
+
+
+def _memory_profile(context: ToolDefinitionProfileContext) -> ToolDefinitionProfile | None:
+    personal = MEMORY_PROMPT_MODE_SCOPES[context.memory_prompt_mode]
+    scopes = tuple(
+        scope
+        for scope in MEMORY_SCOPES
+        if scope in personal or (scope == "project" and context.project_memory_enabled)
+    )
+    if not scopes:
+        return None
+    properties = {**MEMORY_TOOL_PARAMETERS["properties"], "scope": _scope_parameter(scopes)}
+    if "project" not in scopes:
+        del properties["project_id"]
+    return ToolDefinitionProfile(
+        key=",".join(scopes),
+        description=_memory_description(scopes),
+        parameters={**MEMORY_TOOL_PARAMETERS, "properties": properties},
+    )
+
 
 # Positional ids from results before entries were addressed by text. Accepted so an
 # id copied from older conversation history gets a precise refusal naming the entry
@@ -212,11 +259,7 @@ def memory_handler(
                 f"is {scope!r}. Omit project_id for {scope} Memory or set scope to project.",
             )
         scope = "project"
-    personal = (
-        MEMORY_PROMPT_MODE_SCOPES[context.memory_prompt_mode]
-        if context.workspace and Path(context.workspace).parts
-        else ()
-    )
+    personal = _personal_scopes(context)
     try:
         if scope == "project":
             result = _project_memory_result(context, arguments, memory_service, projects)
@@ -256,6 +299,12 @@ def memory_handler(
                 tracker, context.run_id, result["error"]["code"], result["error"]["message"]
             )
     return result
+
+
+def _personal_scopes(context: ToolContext) -> tuple[MemoryScope, ...]:
+    if not context.workspace or not Path(context.workspace).parts:
+        return ()
+    return MEMORY_PROMPT_MODE_SCOPES[context.memory_prompt_mode]
 
 
 def _active_projects(context: ToolContext) -> set[str]:
@@ -753,13 +802,16 @@ def _normalize_memory_arguments(
         action = args.get("action")
         scope = args.get("scope")
         if action == "list" and isinstance(scope, str) and spelling(scope) == "all":
-            if "project_id" in args or (
+            if context and context.project_memory_enabled and not _personal_scopes(context):
+                args["scope"] = "project"
+            elif "project_id" in args or (
                 context is not None and context.project_memory_enabled and _active_projects(context)
             ):
                 raise ToolContractError(
                     "Omit scope to list personal Memory. Use scope project to list Project Memory."
                 )
-            args.pop("scope")
+            else:
+                args.pop("scope")
         if isinstance(scope, str) and (
             not scope.strip()
             or (spelling(scope) and is_placeholder(scope))
@@ -796,7 +848,8 @@ def register_memory_tool(
         MEMORY_TOOL_DESCRIPTION,
         MEMORY_TOOL_PARAMETERS,
         make_memory_handler(memory_service, projects),
-        summary="Save lasting facts about the user and the environment.",
+        summary="Save lasting facts for future Sessions.",
+        definition_profile_resolver=_memory_profile,
         activation="memory_mode",
         open_input_schema=True,
         unadvertised_parameters=_MEMORY_UNADVERTISED_PARAMETERS,

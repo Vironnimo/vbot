@@ -19,7 +19,7 @@ from core.json_documents import document_change
 from core.permissions import normalize_permission_rules
 from core.runs import RunCancelledError, RunKind, RunStatus
 from core.secrets.agent_secrets import AgentSecrets
-from core.tools import ToolContext, ToolRegistry, tool_success
+from core.tools import ToolContext, ToolDefinitionProfile, ToolRegistry, tool_success
 from core.tools.change_tracker import ChangeTracker
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -76,9 +76,15 @@ def _tools(
     tools.register(
         "relay",
         "Relay a request.",
-        {"type": "object"},
+        {"type": "object", "properties": {"request": {"type": "integer"}}},
         lambda _context, arguments: tool_success({"relayed": arguments.get("request")}),
         requires_opt_in=True,
+        open_input_schema=True,
+        definition_profile_resolver=lambda context: ToolDefinitionProfile(
+            key=context.agent_id,
+            description=f"Relay a request for {context.agent_id}.",
+            parameters={"type": "object", "properties": {"request": {"type": "string"}}},
+        ),
     )
     return tools
 
@@ -129,6 +135,9 @@ async def test_external_run_records_the_conversation_and_runs_tool_calls(
         "relay",
         "bash",
     }
+    assert next(d["description"] for d in external.tool_definitions if d["name"] == "relay") == (
+        "Relay a request for coder."
+    )
     edits = (session_address("coder", external.session_id), external.run.id)
     runtime.change_tracker.record_write(edits, tmp_path / "notes.txt", "", "updated")
     await external.record_user("What is the weather?")

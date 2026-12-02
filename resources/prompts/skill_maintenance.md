@@ -10,4 +10,4 @@ Your own Skills, listed under "Your own skills", hold how you do recurring kinds
 - Save a script only after its exact content ran successfully; otherwise describe the method in prose. Add a support file only when the method uses it, with a pointer in SKILL.md saying when to read or run it.
 - Change a Skill listed under "Your global skills" only to fix an instruction that is wrong or no longer works, such as a failing command, or when the user asks for that change. Other Agents follow it too: never add your preferences, habits or extra steps to it.
 - Use `skill_manage` action `publish` only when the user asks to make one of your own Skills global.
-- For any other Skill, including one the user asks you to change, tell the user it is managed in the Skill controls; do not edit it through the CLI or file Tools and do not create a private copy.
+- For a read-only Project Skill, ask the user to update its Project source. For another read-only Skill, tell the user which Skill needs changing and where it came from. Do not change a read-only Skill through the CLI or file Tools or make a private copy.
