@@ -227,7 +227,7 @@ async def session_search_handler(
     resolved_sessions = sessions or _backend_sessions(recall_backend)
     resolved_name = _backend_name(recall_backend)
     try:
-        ignored: tuple[str, ...] = ()
+        call_note = context.ignored_fields_note if _arguments_prepared else None
         if not _arguments_prepared:
             # Direct handler callers do not pass through ToolRegistry.dispatch.
             repaired = _DIRECT_CALL_CONTRACT.normalize_arguments(
@@ -237,6 +237,8 @@ async def session_search_handler(
                 repaired, unadvertised=_HIDDEN_PARAMETERS
             )
             _DIRECT_CALL_CONTRACT.validate_arguments(arguments, unadvertised=_HIDDEN_PARAMETERS)
+            if ignored:
+                call_note = ignored_fields_note(SESSION_SEARCH_TOOL_NAME, ignored)
         # The loader reads Settings; keep that file access off the Event Loop.
         zone = (
             await run_tool_worker(_local_zone, timezone_name_loader)
@@ -254,6 +256,7 @@ async def session_search_handler(
             agent_roster,
             skill_check,
             secret_masker_for,
+            call_note=call_note,
         )
         if context.programmatic:
             emitted = data
@@ -271,8 +274,8 @@ async def session_search_handler(
             _serialized_result_bytes(emitted),
             round((time.perf_counter() - started) * 1000),
         )
-        if ignored:
-            emitted["note"] = ignored_fields_note(SESSION_SEARCH_TOOL_NAME, ignored)
+        if call_note and not _arguments_prepared:
+            emitted["note"] = call_note
         return tool_success(emitted)
     except ToolContractError as error:
         return tool_failure("invalid_arguments", str(error))
@@ -391,6 +394,8 @@ async def _search_sessions(
     agent_roster: AgentRoster | None = None,
     skill_check: SkillCheck | None = None,
     secret_masker_for: Callable[[ToolContext], SecretMasker] | None = None,
+    *,
+    call_note: str | None = None,
 ) -> JsonObject:
     query = _required_string(arguments, "query")
     requested = _optional_string(arguments.get("agent_id"))
@@ -524,6 +529,7 @@ async def _search_sessions(
         project_id=context.project_id,
         agent_id=agent_id,
         period=period.text if period is not None else None,
+        call_note=call_note,
         limit=limit,
         notes=notes,
         filtered=period is not None or session_id is not None,

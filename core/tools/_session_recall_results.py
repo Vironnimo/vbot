@@ -116,6 +116,7 @@ async def _render_search_page(
     filtered: bool = False,
     session_id: str | None = None,
     programmatic: bool = True,
+    call_note: str | None = None,
     other_agents_searchable: bool = False,
     other_agents: str | None = None,
     lookup_docs_skill: Callable[[], Awaitable[str | None]] | None = None,
@@ -176,6 +177,11 @@ async def _render_search_page(
         emitted = candidate if programmatic else _search_result_text(candidate)
         return _serialized_result_bytes(emitted)
 
+    budget = SESSION_SEARCH_RESULT_MAX_BYTES
+    if call_note:
+        # Both projections have a nonempty data object. Measure the exact extra
+        # JSON field, including its separator and any escaping, once.
+        budget -= len((',"note":' + json.dumps(call_note, ensure_ascii=False)).encode("utf-8"))
     count = min(len(hits), limit)
     maximum = min(
         max((len(hit.text) for hit in hits[:count]), default=0), SESSION_SEARCH_EXCERPT_MAX_CHARS
@@ -185,14 +191,14 @@ async def _render_search_page(
     # Clipping to the byte budget can introduce the first incomplete excerpt.
     if (
         lookup_docs_skill is not None
-        and (needs_read_path or measured > SESSION_SEARCH_RESULT_MAX_BYTES)
+        and (needs_read_path or measured > budget)
         and (skill := await lookup_docs_skill())
     ):
         request = replace(request, docs_skill=skill)
         if needs_read_path:
             candidate, _ = make_page(count, maximum)
             measured = size(candidate)
-    if measured <= SESSION_SEARCH_RESULT_MAX_BYTES:
+    if measured <= budget:
         return candidate
 
     def fit_oversized_page() -> JsonObject:
@@ -203,14 +209,14 @@ async def _render_search_page(
             if kept < count:
                 full, _ = make_page(kept, width)
                 full_size = size(full)
-                if full_size <= SESSION_SEARCH_RESULT_MAX_BYTES:
+                if full_size <= budget:
                     return full
-            if _minimum_page_bytes(full, programmatic) > SESSION_SEARCH_RESULT_MAX_BYTES:
+            if _minimum_page_bytes(full, programmatic) > budget:
                 continue
             unmasked = all(
                 session_contexts[hit.session_id].excerpts[hit] is None for hit in selected
             )
-            oversized_by = full_size - SESSION_SEARCH_RESULT_MAX_BYTES
+            oversized_by = full_size - budget
             while width > 1:
                 # A shorter unmasked window loses at most one source character
                 # (six escaped JSON bytes), an offset digit and a boolean byte
@@ -225,7 +231,7 @@ async def _render_search_page(
                 if width < 1:
                     break
                 smaller, _ = make_page(kept, width)
-                oversized_by = size(smaller) - SESSION_SEARCH_RESULT_MAX_BYTES
+                oversized_by = size(smaller) - budget
                 if oversized_by <= 0:
                     return smaller
         raise _SessionSearchError(
