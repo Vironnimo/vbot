@@ -176,6 +176,18 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
             "permission_denied" if other.permissions.restricted else "task_not_found"
         )
         assert "second line" not in str(denied)
+    # A missing spool prevents paging while ordinary status can still show
+    # the transcript captured in memory.
+    report.log_path.unlink()
+    unavailable_page = await dispatch_as_executor(shell.registry, background, args, allowed)
+    assert unavailable_page["error"]["code"] == "output_unavailable"
+    assert report.command_id in unavailable_page["error"]["message"]
+    status = data(
+        await dispatch_as_executor(
+            shell.registry, background, {"action": "status", "id": report.command_id}, allowed
+        )
+    )
+    assert "third line" in status["output"]
     from core.utils.ssh_authority import ssh_work_scope
 
     with ssh_work_scope(False):

@@ -514,7 +514,7 @@ class Project:
         if self.source_cache is None:
             raise ProjectError("The SSH Project has no configuration reader.")
         return self.source_cache.root(
-            self.ssh_directory, self.auto_load, self.sources, refresh=refresh
+            self.ssh_directory, self.auto_load, self.sources, refresh=refresh, project=self
         )
 
     @property

@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from weakref import WeakValueDictionary
 
 from core.projects._source_cache import Snapshot, SnapshotPath, SnapshotWorkspace
@@ -32,6 +32,7 @@ from core.utils.ssh_authority import require_ssh_work, ssh_work_scope
 if TYPE_CHECKING:
     from core.computers._sftp import SftpClient
     from core.computers.ssh import SshDirectory
+    from core.projects.projects import Project
     from core.projects.sources.profile import SourceSelection
 
 _MAX_CACHED = 16
@@ -41,18 +42,26 @@ _MAX_BYTES = 32 * 1024 * 1024
 
 type _SourceKey = tuple[SshDirectory, tuple[str, ...], tuple[str, ...]]
 
-_resolution_snapshots: ContextVar[dict[tuple[SshProjectSources, _SourceKey], Snapshot] | None] = (
-    ContextVar("ssh_source_resolution_snapshots", default=None)
+
+class _SourceRead(NamedTuple):
+    project: Project | None
+    snapshot: Snapshot
+
+
+type SshSourceReads = dict[tuple[SshProjectSources, _SourceKey], _SourceRead]
+
+_resolution_snapshots: ContextVar[SshSourceReads | None] = ContextVar(
+    "ssh_source_resolution_snapshots", default=None
 )
 
 
 @contextmanager
-def ssh_source_resolution() -> Iterator[None]:
-    """Share only snapshots downloaded inside one synchronous configuration read."""
-    if _resolution_snapshots.get() is not None:
+def ssh_source_resolution(snapshots: SshSourceReads | None = None) -> Iterator[None]:
+    """Share fresh configuration reads within an operation and its dependent reads."""
+    if snapshots is None and _resolution_snapshots.get() is not None:
         yield
         return
-    token = _resolution_snapshots.set({})
+    token = _resolution_snapshots.set(snapshots if snapshots is not None else {})
     try:
         yield
     finally:
@@ -192,6 +201,7 @@ class SshProjectSources:
         selections: Sequence[SourceSelection],
         *,
         refresh: bool = False,
+        project: Project | None = None,
     ) -> Path:
         require_source_access(directory)
         if not refresh and (current := self.cached(directory, additional, selections)) is not None:
@@ -203,10 +213,11 @@ class SshProjectSources:
                 raise OSError("The SSH Project store has closed.")
             if (
                 scoped is not None
-                and (current_snapshot := scoped.get((self, key))) is not None
-                and current_snapshot is self._latest.get(key)
+                and (read := scoped.get((self, key))) is not None
+                and read.project == project
+                and read.snapshot is self._latest.get(key)
             ):
-                return current_snapshot.path()
+                return read.snapshot.path()
             if self._workspace is None:
                 self._workspace = SnapshotWorkspace(self._parent)
             workspace = self._workspace
@@ -247,7 +258,7 @@ class SshProjectSources:
                     if len(self._latest) > _MAX_CACHED:
                         self._latest.popitem(last=False)
                     if scoped is not None:
-                        scoped[self, key] = snapshot
+                        scoped[self, key] = _SourceRead(project, snapshot)
                     result = snapshot.path()
             except BaseException:
                 temporary.cleanup()

@@ -26,7 +26,7 @@ from core.chat._run_permissions import (
     live_run_permission_boundary,
     require_ssh_prompt_access,
 )
-from core.chat._run_state import _resolve_working_project
+from core.chat._run_state import _RunProjectInputs
 from core.chat._secret_history import project_secret_result
 from core.chat._step_outcomes import _offered_tool_calls, _RegisteredNames, tool_result_facts
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
@@ -522,10 +522,10 @@ async def start_external_run(
         await preparation.bind_working_project(working_project_id)
         # The Working Project's cwd and repository, read off the Event Loop as a
         # Chat Run reads them; an unavailable repository refuses the start.
+        project_inputs = _RunProjectInputs(dependencies)
         project_cwd, prompt_project = (
             await _CHAT_TRANSFORM_WORKERS.run(
-                _resolve_working_project,
-                dependencies,
+                project_inputs.working_project,
                 working_project_id,
                 True,
                 ssh_work_authority(),
@@ -537,7 +537,7 @@ async def start_external_run(
         require_ssh_work(prompt_project.ssh_directory if prompt_project else None)
         skill_project_id, identity_agent_id = resolve_skill_scope(None, prompt_project, agent)
         skill_registry = await _CHAT_TRANSFORM_WORKERS.run(
-            dependencies.resolve_skills, skill_project_id, identity_agent_id
+            project_inputs.skills, skill_project_id, identity_agent_id
         )
         grants = app_chat_tool_grants(agent, ())
         definitions = await requests.tool_catalog.preview_tool_definitions(
