@@ -94,5 +94,19 @@ def test_missing_reviewed_memory_file_has_json_error(run_cli: RunCli, tmp_path: 
         str(tmp_path / "missing.txt"),
         "--json",
     )
-    assert code == 1
+    assert code == 2
     assert json.loads(out)["error"]["code"] == "invalid_entries_file"
+
+
+def test_external_import_session_can_return_a_preexisting_destination(
+    rpc: FakeRpc, run_cli: RunCli
+):
+    rpc.reply(
+        "external.import_session",
+        {"source": "hermes", "session_id": "stored", "agent_id": "coder@project", "entry_count": 4},
+    )
+    code, out, _ = run_cli(
+        "external", "import-session", "hermes", "src", "--agent", "coder@project"
+    )
+    assert code == 0 and "session show stored --agent coder@project" in out
+    assert "session delete" not in out and "Undo:" not in out
