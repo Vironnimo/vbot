@@ -233,6 +233,7 @@ async def test_run_once_job_fires_in_its_project_and_marks_completed(
         context_note=ANY,
         completion_activity=ANY,
         permission_ceiling=creator.ceiling(source="cron"),
+        context_note_factory=ANY,
     )
     fired_line = next(
         record.getMessage()
@@ -861,6 +862,7 @@ async def test_run_once_job_retries_completed_save_without_refiring(
         contributes_to_agent_activity=False,
         context_note=ANY,
         completion_activity=ANY,
+        context_note_factory=ANY,
     )
     assert save_attempts > 1
     updated = service.get_job(job.id)
@@ -1031,6 +1033,40 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
     assert (await restarted_service.update_job(recurring.id, prompt="Still editable")).prompt == (
         "Still editable"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settled", [True, False])
+async def test_restart_reports_only_the_exhausted_jobs_final_run(
+    tmp_path: Path, settled: bool
+) -> None:
+    service, _ = make_service(tmp_path)
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="Finite",
+        schedule_type="interval",
+        interval_seconds=60,
+        remaining_runs=2,
+    )
+    path = tmp_path / "cron" / "jobs.json"
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    catalog["jobs"][0].update(
+        remaining_runs=0,
+        last_fired_at="2030-01-10T10:00:00+00:00",
+        last_completed_at=("2030-01-10T10:01:00+00:00" if settled else "2030-01-10T09:59:00+00:00"),
+        last_outcome="failed",
+    )
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    restarted, trigger = make_service(tmp_path)
+    await restarted.start()
+    try:
+        result = restarted.get_job(job.id)
+        assert (result.status, result.last_outcome) == (
+            ("failed", "failed") if settled else ("completed", "unknown")
+        )
+        trigger.trigger_run.assert_not_awaited()
+    finally:
+        await restarted.aclose()
 
 
 @pytest.mark.asyncio

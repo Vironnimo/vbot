@@ -165,9 +165,7 @@ class StartupTriggers:
                 )
         except Exception as error:
             job = self._owner._jobs[job.id]
-            if job.startup_mode == "once":
-                job.status = "failed"
-            await execution._record_trigger_failure(job.id, error)
+            await execution.record_failure(job, None, error)
             return
         self._active_runs[job.id] = run
         job = self._owner._jobs[job.id]
@@ -187,8 +185,6 @@ class StartupTriggers:
             result = await run.wait()
         except Exception as error:
             job = self._owner._jobs[job.id]
-            if job.startup_mode == "once":
-                job.status = "failed"
             await execution.record_failure(job, run.status, error)
         else:
             job = self._owner._jobs[job.id]
@@ -243,6 +239,7 @@ class StartupTriggers:
                 # Admission and its receipt commit together. An absent receipt
                 # proves that the claim never reached Run admission.
                 continue
+            baseline = self._owner._execution._failure_baseline(job.id)
             if receipt is None or receipt.status == "running":
                 job.status = "failed"
                 job.last_outcome = None
@@ -250,6 +247,7 @@ class StartupTriggers:
                     "Previous Bootstrap attempt has no verified outcome. "
                     "Enable the job to run it again."
                 )
+                await self._owner._execution._alert_failure(job.id, baseline)
                 changed = True
                 continue
             job.last_run_id = receipt.run_id
@@ -263,6 +261,7 @@ class StartupTriggers:
             job.last_completed_at = receipt.completed_at
             if receipt.status != "completed":
                 job.last_error = f"Previous Bootstrap Run ended with status {receipt.status}"
+                await self._owner._execution._alert_failure(job.id, baseline, run_reports=True)
             changed = True
         if changed:
             await self._save()

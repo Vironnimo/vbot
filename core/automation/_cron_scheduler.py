@@ -147,8 +147,19 @@ class CronScheduler:
                 ):
                     # Application-ready startup resolves the actual Run receipt.
                     continue
-                job.status = "completed"
-                if job.last_outcome is None:
+                # The final outcome and terminal status can be separate saves.
+                # An older finish belongs to the preceding Run.
+                final_settled = (
+                    job.last_outcome in {"success", "failed", "cancelled"}
+                    and job.last_completed_at is not None
+                    and job.last_fired_at is not None
+                    and datetime.fromisoformat(job.last_completed_at)
+                    >= datetime.fromisoformat(job.last_fired_at)
+                )
+                job.status = (
+                    "failed" if final_settled and job.last_outcome != "success" else "completed"
+                )
+                if not final_settled:
                     job.last_outcome = "unknown"
                     job.last_error = "vBot restarted after the final Run was admitted"
                     job.last_run_silent = False
@@ -423,28 +434,8 @@ class CronScheduler:
             latest = self._owner._jobs.get(job.id)
             if latest is None or latest.status != "active" or latest.schedule_type != "once":
                 return
-            claimed_at = _timing._utc_now_iso()
-            try:
-                await self._claim_once_fire(latest, claimed_at)
-            except CronStorageError as error:
-                _LOGGER.error(
-                    "Cron once job fire claim failed for job=%s: %s",
-                    latest.id,
-                    error,
-                    exc_info=(type(error), error, error.__traceback__),
-                )
-                if job.id in self._owner._pending_restarts:
-                    return
-                failed_fire_attempts += 1
-                if await self._back_off_or_abandon_once_job(job.id, failed_fire_attempts):
-                    return
-                continue
-
-            if job.id in self._owner._pending_restarts:
-                await self._remove_claim(job.id)
-                return
             outcome = await self._owner._execution._trigger_job_run(
-                latest, owed=_schedule.OwedFire(due_at=run_at_utc)
+                latest, owed=_schedule.OwedFire(due_at=run_at_utc), claim_once=True
             )
             if outcome.admitted:
                 # Even an unsuccessful admitted Run consumes this fire. Keep
@@ -482,20 +473,20 @@ class CronScheduler:
             if await self._back_off_or_abandon_once_job(job.id, failed_fire_attempts):
                 return
 
-    async def _claim_once_fire(self, job: CronJob, claimed_at: str) -> None:
-        # A reschedule must wait for this claim to settle before replacing its
-        # task; otherwise the old task could leave or remove the new fire's claim.
-        self._owner._executing_jobs.add(job.id)
+    async def _claim_once_fire(self, job: CronJob) -> bool:
+        """Claim a fire while its execution guard and global slot are held."""
         try:
             await self._owner._writer.call_async(
-                partial(_claims.write, self._owner._once_fire_claims_dir, job, claimed_at)
+                partial(
+                    _claims.write, self._owner._once_fire_claims_dir, job, _timing._utc_now_iso()
+                )
             )
-        except asyncio.CancelledError:
-            # The ordered writer has settled, and admission has not started.
-            await self._remove_claim(job.id)
-            raise
-        finally:
-            self._owner._executing_jobs.discard(job.id)
+        except CronStorageError as error:
+            _LOGGER.error(
+                "Cron once job fire claim failed for job=%s: %s", job.id, error, exc_info=True
+            )
+            return False
+        return True
 
     async def _remove_claim(self, job_id: str) -> None:
         await self._owner._writer.call_async(
