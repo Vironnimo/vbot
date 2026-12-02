@@ -10,6 +10,8 @@ The level selector keeps showing an active filter when live updates remove its l
 
 ## Reconnect
 
-A WebUI log-stream reconnect reloads the catalog before re-reading and re-subscribing, preserving a still-valid selection and discovering files created while disconnected. A catalog or file-read failure during that recovery keeps the view in `reconnecting` and schedules the next bounded-backoff attempt; only selection change, teardown, or a successful replacement stream ends that retry chain.
+A WebUI log-stream reconnect reloads the catalog before re-reading and re-subscribing, preserving a still-valid selection and discovering files created while disconnected. A catalog or file-read failure during that recovery keeps the view in `reconnecting` and schedules the next bounded-backoff attempt; a manual Retry advances that recovery immediately and keeps the backoff active if the catalog or file is still unavailable. Selection change, teardown or a successful replacement stream ends that retry chain.
 
 A socket silent for 60 seconds reconnects through the same recovery. Heartbeats reset the deadline without changing entries. Selecting another file supersedes any pending reconnect catalog read.
+
+An empty catalog has no file socket. The tab rechecks it with bounded backoff until a file appears, including after retention removes the last file. Retrying a failed file read refreshes the catalog so a removed file falls back to its current default.

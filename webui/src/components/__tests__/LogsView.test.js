@@ -190,18 +190,24 @@ describe('LogsView', () => {
     );
   });
 
-  it('offers Retry only when the log catalog fails to load', async () => {
+  it('retries a failed catalog read and a listed file that vanished before opening', async () => {
     listLogsMock
       .mockRejectedValueOnce(new Error('catalog unavailable'))
+      .mockResolvedValueOnce({
+        files: ['removed.log'],
+        default_file: 'removed.log',
+      })
       .mockResolvedValueOnce({
         files: ['2026-05-11'],
         default_file: '2026-05-11',
       });
-    readLogFileMock.mockResolvedValue({
-      file: '2026-05-11',
-      entries: [entry({ message: 'Recovered' })],
-      cursor: 'cursor-recovered',
-    });
+    readLogFileMock
+      .mockRejectedValueOnce(new Error('file missing'))
+      .mockResolvedValue({
+        file: '2026-05-11',
+        entries: [entry({ message: 'Recovered' })],
+        cursor: 'cursor-recovered',
+      });
 
     mountedComponent = mount(LogsView, { target: document.body });
     flushSync();
@@ -213,10 +219,62 @@ describe('LogsView', () => {
     flushSync();
 
     await waitForCondition(() =>
+      document.body.textContent.includes(t('logs.readError')),
+    );
+    expect(readLogFileMock).toHaveBeenLastCalledWith('removed.log');
+    buttonByText(t('common.retry')).click();
+    flushSync();
+
+    await waitForCondition(() =>
       document.body.textContent.includes('Recovered'),
     );
     expect(buttonByText(t('common.retry'))).toBeNull();
     expect(buttonByText(t('common.refresh'))).toBeNull();
+  });
+
+  it('discovers new files from an empty catalog on opening and after retention', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    listLogsMock
+      .mockResolvedValueOnce({ files: [], default_file: null })
+      .mockRejectedValueOnce(new Error('catalog offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce({
+        files: ['first.log'],
+        default_file: 'first.log',
+      })
+      .mockResolvedValueOnce({ files: ['next.log'], default_file: 'next.log' });
+    readLogFileMock.mockImplementation(async (file) => ({
+      file,
+      entries: [entry({ message: file })],
+      cursor: file,
+    }));
+    mountedComponent = mount(LogsView, { target: document.body });
+    flushSync();
+    await waitForCondition(
+      () => document.body.textContent.includes(t('logs.emptyTitle')),
+      40,
+      true,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    buttonByText(t('common.retry')).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listLogsMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(logEntryMessages()).toEqual(['first.log']);
+
+    streamConnections[0].emitOpen();
+    streamConnections[0].emitEvent({
+      type: 'catalog',
+      file: 'first.log',
+      files: [],
+      default_file: null,
+    });
+    flushSync();
+    expect(logEntryMessages()).toEqual([]);
+    expect(streamConnections[0].close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(logEntryMessages()).toEqual(['next.log']);
   });
 
   it('filters and sorts entries locally through simple dropdown controls', async () => {
@@ -709,7 +767,7 @@ describe('LogsView', () => {
   it('reconnects with backoff after the live stream closes, also across a failed attempt', async () => {
     vi.useFakeTimers();
     // Pin reconnect jitter to its midpoint so the attempts fire at exactly the
-    // base delays of 1000ms and 2000ms this test advances by.
+    // base delays this test advances by.
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const catalog = { files: ['2026-05-11'], default_file: '2026-05-11' };
     listLogsMock
@@ -722,6 +780,7 @@ describe('LogsView', () => {
         entries: [entry({ message: 'Before restart' })],
         cursor: 'cursor-before-restart',
       })
+      .mockRejectedValueOnce(new Error('log unavailable'))
       .mockResolvedValue({
         file: '2026-05-11',
         entries: [entry({ message: 'After restart' })],
@@ -742,10 +801,15 @@ describe('LogsView', () => {
     expect(listLogsMock).toHaveBeenCalledTimes(2);
     expect(document.body.textContent).toContain(reconnecting);
 
-    await vi.advanceTimersByTimeAsync(2000);
+    // Retry now reaches the catalog, but the selected file still cannot be read.
+    buttonByText(t('common.retry')).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.body.textContent).toContain(reconnecting);
+    expect(document.body.textContent).toContain(t('logs.readError'));
+    await vi.advanceTimersByTimeAsync(4_000);
     await waitForCondition(() => streamConnections.length === 2, 40, true);
-    expect(listLogsMock).toHaveBeenCalledTimes(3);
-    expect(readLogFileMock).toHaveBeenCalledTimes(2);
+    expect(listLogsMock).toHaveBeenCalledTimes(4);
+    expect(readLogFileMock).toHaveBeenCalledTimes(3);
     expect(document.body.textContent).toContain('After restart');
     expect(subscribeLogEventsMock).toHaveBeenLastCalledWith(
       '2026-05-11',
@@ -759,7 +823,7 @@ describe('LogsView', () => {
     flushSync();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(streamConnections).toHaveLength(2);
-    expect(listLogsMock).toHaveBeenCalledTimes(3);
+    expect(listLogsMock).toHaveBeenCalledTimes(4);
     expect(document.body.textContent).not.toContain(reconnecting);
   });
 
