@@ -685,6 +685,7 @@ export function createComposerMedia(context) {
   };
 
   const handleDragOver = (event) => {
+    if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return;
     event.preventDefault();
     if (!context.disabled) {
       isDragOver = true;
@@ -701,14 +702,10 @@ export function createComposerMedia(context) {
   };
 
   const handleDrop = async (event) => {
-    event.preventDefault();
     isDragOver = false;
-
-    if (context.disabled) {
-      return;
-    }
-
     const files = event.dataTransfer?.files;
+    if (!files?.length) return;
+    event.preventDefault();
     await _handleFiles(files);
   };
   function destroy() {

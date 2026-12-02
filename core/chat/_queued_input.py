@@ -128,7 +128,7 @@ async def persist_steering_input(
     item: QueuedRunItem,
     dependencies: ChatLoopDependencies,
     content: str | list[ContentBlock],
-) -> None:
+) -> bool:
     """Append one user input before the Queue relinquishes it."""
     executor = item.executor
     if not isinstance(executor, QueuedChatInput):
@@ -142,6 +142,10 @@ async def persist_steering_input(
     reply_to_user = await switches_subagent_reply_to_user(
         context, reply_target, dependencies.sessions
     )
+    # Transcription, lock acquisition and the history reads above can all yield
+    # to Stop all. Leave the selected item for the successor until we commit it.
+    if item not in dependencies.run_manager.pending_steering(context.run):
+        return False
     session.begin_defer_notes()
     _append_reply_surface_note(
         session, request.reply_surface, messages=context.session_snapshot.active_messages
@@ -210,6 +214,7 @@ async def persist_steering_input(
         _LOGGER.warning(
             "Steering notification failed after commit (run=%s)", context.run.id, exc_info=True
         )
+    return True
 
 
 async def rebuild_after_steering(

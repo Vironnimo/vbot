@@ -108,6 +108,7 @@ class FakeServer:
         self.transcribed = threading.Event()
         self.uploads: list[bytes] = []
         self.urls: list[str] = []
+        self.cancel: threading.Event | None = None
         # Answer "Teil <n>" per upload that holds sound, "" for silence.
         self.numbered = False
         self.budget_bytes: int | SpeechServerError = 10_000_000
@@ -116,6 +117,7 @@ class FakeServer:
 
     def client(self, server_url: str, cancel: threading.Event) -> Any:
         self.urls.append(server_url)
+        self.cancel = cancel
         return _FakeClient(self)
 
 
@@ -742,6 +744,37 @@ def test_settings_persist_mode_and_shortcut_and_reject_invalid_changes(
     stored = json.loads(rig.path.read_text(encoding="utf-8"))["dictation"]
     assert stored["mode"] == "hold"
     assert stored["hotkey"]["key"] == "KeyJ"
+
+
+@pytest.mark.parametrize("change", ["rebind", "unregister", "registration-failure"])
+def test_a_take_ends_when_its_shortcut_is_replaced_or_lost(
+    make_rig: Any, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig: Rig = make_rig(mode="hold" if change == "rebind" else "toggle")
+    rig.api.down |= HELD_KEYS
+    rig.start_take()
+    if change == "registration-failure":
+        rig.api.messages.put(None)
+    elif change == "unregister":
+        rig.server.release_transcription.clear()
+        rig.press()
+        assert rig.server.transcribing.wait(2)
+        post = rig.api.post
+
+        def release_transcription_on_quit(thread_id: int, message: int, wparam: int) -> bool:
+            if message == hotkey.WM_QUIT:
+                assert rig.server.cancel is not None and rig.server.cancel.is_set()
+                rig.server.release_transcription.set()
+            return post(thread_id, message, wparam)
+
+        monkeypatch.setattr(rig.api, "post", release_transcription_on_quit)
+        rig.controller.update({"enabled": False})
+    else:
+        rig.controller.update({"key": "KeyJ"})
+    rig.wait_idle()
+    if change == "registration-failure":
+        assert "failed" in rig.cues.played
+    assert rig.inserter.inserted == ([("Hallo Welt", TARGET_WINDOW)] if change == "rebind" else [])
 
 
 @pytest.mark.parametrize("during", ["recording", "playing-done-cue", "transcribing"])

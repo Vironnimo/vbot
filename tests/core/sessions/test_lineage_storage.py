@@ -153,6 +153,7 @@ async def test_side_chat_freezes_live_history_and_finds_the_latest_live_fork(man
     nested = await manager.fork(side.address, side_chat_note="Nested context")
     assert manager.get_metadata(nested.address)["side_chat"] is True
     assert [m.content for m in nested.load()] == ["Nested context"]
+    assert [m.id for m in await nested.load_run_messages_async("live")] == [assistant.id]
     assert "side_chat" not in manager.get_metadata(
         (await manager.fork(side.address, target_project_id="work")).address
     )
@@ -239,8 +240,23 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
     _tool_run(source, "run-one", "needle")
     child = await manager.fork(source.address)
     grandchild = await manager.fork(child.address)
+    with pytest.raises(ChatSessionError):
+        grandchild.start_run("run-one")
     with sqlite3.connect(manager._store.path) as connection:
         shared = _rows(connection, "SELECT COUNT(*) FROM entries")
+        # Two disjoint segments of the same Run share a copy, including a
+        # Tool declaration and its result on opposite sides of the boundary.
+        [(key,)] = _rows(
+            connection, "SELECT session_key FROM sessions WHERE session_id = ?", child.id
+        )
+        connection.execute(
+            "INSERT INTO session_lineage SELECT session_key, 3, ancestor_key, upto_seq, as_of_seq "
+            "FROM session_lineage WHERE session_key = ? AND from_seq = 0",
+            (key,),
+        )
+        connection.execute(
+            "UPDATE session_lineage SET upto_seq = 3 WHERE session_key = ? AND from_seq = 0", (key,)
+        )
     assert shared == [(6,)]
     # A review fork follows its source: the delete takes it first, so it gets no copies.
     review = await manager.fork(source.address, run_kind=RunKind.MEMORY_REFLECTION)
@@ -327,6 +343,30 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
     assert sorted((hit.address.session_id, hit.role) for hit in hits) == sorted(
         (fork.id, role) for fork in (child, grandchild) for role in ("user", "tool", "assistant")
     )
+
+
+@pytest.mark.asyncio
+async def test_detaching_a_legacy_run_id_collision_preserves_both_sessions(manager):
+    source = manager.create("agent")
+    _tool_run(source, "shared", "ancestor")
+    child = await manager.fork(source.address)
+    _tool_run(child, "own", "child")
+    # Old writers allowed a fork to admit a Run under an already visible ancestor id.
+    with sqlite3.connect(manager._store.path) as connection:
+        connection.execute("UPDATE runs SET run_id = 'shared' WHERE run_id = 'own'")
+    before = child.load_active()
+    with pytest.raises(ChatSessionError):
+        manager.delete(source.address)
+    assert manager.exists(source.address)
+    assert child.load_active() == before
+    grandchild = await manager.fork(child.address)
+    manager.delete(child.address)
+    assert grandchild.load_active() == before
+    # The colliding Run is now a materialized copy of the middle generation.
+    with pytest.raises(ChatSessionError):
+        manager.delete(source.address)
+    assert manager.exists(source.address)
+    assert grandchild.load_active() == before
 
 
 @pytest.mark.asyncio

@@ -71,7 +71,7 @@ def _next_chunk(
             # The fence markers alone exhaust the chunk: continue as plain text.
             cut, resume = _choose_cut(rest, limit, measure)
             return rest[:cut], rest[resume:], None
-        cut, resume = _choose_cut(rest, budget, measure)
+        cut, resume = _choose_cut(rest, budget, measure, keep_opener=code_fences and not prefix)
         body = prefix + rest[:cut]
         fence = _open_fence(body) if code_fences else None
         closing = "\n" + fence.marker if fence is not None else ""
@@ -80,20 +80,29 @@ def _next_chunk(
         reserve = measure(closing)
 
 
-def _choose_cut(text: str, budget: int, measure: Callable[[str], int]) -> tuple[int, int]:
+def _choose_cut(
+    text: str, budget: int, measure: Callable[[str], int], *, keep_opener: bool = False
+) -> tuple[int, int]:
     """Return (chunk end, next start) within ``budget`` using the preferred boundary."""
     end = _fitting_length(text, budget, measure)
     if end == 0:
         # Not even one character fits; send one grapheme to guarantee progress.
         return (step := _grapheme_end(text, 1)), step
-    half = end // 2
+    earliest = 1
+    if keep_opener:
+        newline = text.find("\n", 0, end + 1)
+        if newline >= 0 and _FENCE_OPEN.fullmatch(text[:newline]):
+            # Keep some code with its opening line. Otherwise a long first
+            # token can put an entirely empty code block in its own message.
+            content = re.search(r"\S", text[newline + 1 : end])
+            earliest = newline + 2 + content.start() if content else end
     # A separator starting right after the window is as good as one inside it.
     for separator in ("\n\n", "\n"):
         index = text.rfind(separator, 0, end + len(separator))
-        if index >= max(half, 1):
+        if index >= max(end // 2, earliest):
             return index, index + len(separator)
     spaces = [match.start() for match in re.finditer(r"\s", text[: end + 1])]
-    if spaces and spaces[-1] > 0:
+    if spaces and spaces[-1] >= earliest:
         return spaces[-1], spaces[-1] + 1
     cut = _grapheme_start(text, end)
     if cut == 0:

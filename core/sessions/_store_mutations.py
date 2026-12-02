@@ -40,6 +40,7 @@ from core.sessions._types import (
 from core.sessions.errors import (
     AccessorInputConflictError,
     HistoryEditForkBlockedError,
+    SessionAlreadyExistsError,
     SessionNotFoundError,
     SessionStoreCorruptError,
 )
@@ -169,7 +170,10 @@ def create(
             connection, address, timestamp, working_project_id, ssh_directory
         )
     except sqlite3.IntegrityError as exc:
-        raise ChatSessionError(f"session already exists: {address.session_id}") from exc
+        existing = _store_values._find_live(connection, address)
+        if existing is None:
+            raise
+        raise SessionAlreadyExistsError(address.session_id, str(existing["generation_id"])) from exc
     if run_kind is not None:
         record_run_kind_by_key(connection, session_key, run_kind)
     if metadata:
@@ -745,9 +749,10 @@ def fork(
     # Live Tool calls and Run status can still change in place. Freeze their
     # committed entries locally, exactly as when detaching inherited history.
     if settled < point:
-        for segment in _store_lineage.clip(ranges, settled, point):
-            copies = _store_copies.copy_entries(connection, target_key=fork_key, view_range=segment)
-            _store_fts.fts_index_keys(connection, copies)
+        copies = _store_copies.copy_entries(
+            connection, target_key=fork_key, ranges=_store_lineage.clip(ranges, settled, point)
+        )
+        _store_fts.fts_index_keys(connection, copies)
     _store_prompts.carry_prompt_state(
         connection, source=state, target_key=fork_key, same_scope=_same_scope(source, target)
     )
@@ -789,20 +794,20 @@ def _detach_session(connection: sqlite3.Connection, session_key: int) -> None:
         sql, params = _store_lineage.superseded_candidates(inherited)
         candidates = [int(row[0]) for row in connection.execute(sql, params)]
         _store_fts.fts_forget_keys(connection, candidates)
-    for segment in connection.execute(
+    descendants: dict[int, list[_store_lineage.ViewRange]] = {}
+    for descendant_key, from_seq, upto_seq, as_of_seq in connection.execute(
         "SELECT session_key, from_seq, upto_seq, as_of_seq FROM session_lineage "
         "WHERE ancestor_key = ? ORDER BY session_key, from_seq",
         (session_key,),
-    ).fetchall():
-        descendant_key, from_seq, upto_seq, as_of_seq = (int(value) for value in segment)
-        copies = _store_copies.copy_entries(
-            connection,
-            target_key=descendant_key,
-            view_range=_store_lineage.ViewRange(session_key, from_seq, upto_seq, as_of_seq),
+    ):
+        descendants.setdefault(descendant_key, []).append(
+            _store_lineage.ViewRange(session_key, from_seq, upto_seq, as_of_seq)
         )
+    for descendant_key, ranges in descendants.items():
+        copies = _store_copies.copy_entries(connection, target_key=descendant_key, ranges=ranges)
         connection.execute(
-            "DELETE FROM session_lineage WHERE session_key = ? AND from_seq = ?",
-            (descendant_key, from_seq),
+            "DELETE FROM session_lineage WHERE session_key = ? AND ancestor_key = ?",
+            (descendant_key, session_key),
         )
         _store_fts.fts_index_keys(connection, copies)
         connection.execute(

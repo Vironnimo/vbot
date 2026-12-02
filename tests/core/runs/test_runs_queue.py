@@ -845,20 +845,25 @@ async def test_selected_input_no_run_took_starts_first_in_queue_order() -> None:
 
 
 @pytest.mark.parametrize(
-    "admission",
+    "admission, cancel",
     [
-        RunAdmission(owner=RunExecutionOwner("swarm", "group", "member", "gen", "epoch")),
-        RunAdmission(working_project_id="other"),
+        (RunAdmission(owner=RunExecutionOwner("swarm", "group", "member", "gen", "epoch")), False),
+        (RunAdmission(working_project_id="other"), False),
+        (RunAdmission(), True),
     ],
-    ids=["extension-owned-run", "other-working-project"],
+    ids=["extension-owned-run", "other-working-project", "stopping-run"],
 )
-async def test_input_an_active_run_cannot_take_stays_selected(admission: RunAdmission) -> None:
+async def test_input_an_active_run_cannot_take_stays_selected(
+    admission: RunAdmission, cancel: bool
+) -> None:
     manager = ChatRunManager()
     execute, _release = held()
     run = await manager.start(SESSION, execute, admission=admission)
     item = await manager.enqueue(SESSION, execute, steerable=True)
     manager.steer_queued("coder", "session-one", item.item_id, project_id=None)
     try:
+        if cancel:
+            run.request_cancel(reason="user")
         assert manager.pending_steering(run) == []
         assert item.steering
     finally:

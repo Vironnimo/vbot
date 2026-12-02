@@ -423,10 +423,19 @@ class SessionReadBatch:
 class SessionMessagePage:
     messages: tuple[ChatMessage, ...]
     has_more: bool
-    editable_message_ids: frozenset[str] = frozenset()
+    editable_sequences: frozenset[int] = frozenset()
     before_cursor: str | None = None
     record_sequences: tuple[int, ...] = ()
     record_run_ids: tuple[str | None, ...] = ()
+
+    @property
+    def editable_message_ids(self) -> frozenset[str]:
+        """Public ids an edit can address on this page; sequence identifies the row."""
+        return frozenset(
+            message.id
+            for seq, message in zip(self.record_sequences, self.messages, strict=True)
+            if seq in self.editable_sequences
+        )
 
 
 @dataclass(frozen=True)

@@ -67,6 +67,9 @@ class AgentProfile:
     # yet such as ``.claude/settings.local.json``: a restricted Session of the
     # member may read them where its rules allow but never change them.
     rule_files: tuple[Path, ...] = ()
+    input_unreadable: bool = False
+    # The adapter could identify only the file, not the Agent names it defines.
+    name_unconfirmed: bool = False
 
     @property
     def status(self) -> str:

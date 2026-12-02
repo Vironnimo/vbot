@@ -28,6 +28,7 @@ from core.sessions._types import (
     SessionRunRecord,
 )
 from core.sessions.errors import SessionNotFoundError
+from core.sessions.search_content import RECALL_SOURCE_SQL
 from core.usage import MAX_REQUEST_TOKENS
 
 if TYPE_CHECKING:
@@ -518,14 +519,13 @@ def read_batch(delta: HistoryDelta) -> SessionReadBatch:
 _RUN_COLUMNS = "r.run_key, r.run_id, r.work_id, r.start_seq, r.end_entry_key"
 
 
-def find_run(
+def _finished_run(
     connection: sqlite3.Connection,
     state: sqlite3.Row,
     ranges: Sequence[ViewRange],
     *,
     run_id: str | None = None,
     work_id: str | None = None,
-    finished: bool = False,
 ) -> sqlite3.Row | None:
     """Find a Run by id or Work id: the Session's own first, then the ones it inherits.
 
@@ -535,8 +535,7 @@ def find_run(
     field, value = ("r.run_id", run_id) if run_id is not None else ("r.work_id", work_id)
     own = connection.execute(
         f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? AND {field} = ? "
-        + ("AND r.end_entry_key IS NOT NULL " if finished else "")
-        + "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+        "AND r.end_entry_key IS NOT NULL ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
         (state["session_key"], value),
     ).fetchone()
     if own is not None:
@@ -566,10 +565,18 @@ def run_messages(
 ) -> Callable[[], list[ChatMessage]]:
     """Load the current entries one Run wrote in the requested Session generation."""
     state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
-    run = find_run(connection, state, ranges, run_id=run_id)
-    if run is None:
+    session_key = int(state["session_key"])
+    own = connection.execute(
+        "SELECT run_key FROM runs WHERE session_key = ? AND run_id = ?", (session_key, run_id)
+    ).fetchone()
+    key = (
+        int(own[0])
+        if own is not None
+        else _store_lineage.inherited_run_key(connection, session_key, run_id)
+    )
+    if key is None:
         return list
-    return view_batch(connection, ranges, where="e.run_key = ?", params=(run["run_key"],)).messages
+    return view_batch(connection, ranges, where="e.run_key = ?", params=(key,)).messages
 
 
 def _summary_batch(connection: sqlite3.Connection, run: sqlite3.Row) -> _store_codec.EntryBatch:
@@ -586,7 +593,7 @@ def run_summary(
     if (run_id is None) == (work_id is None):
         raise ChatSessionError("exactly one of run_id or work_id is required")
     state, ranges = current_view(connection, address)
-    run = find_run(connection, state, ranges, run_id=run_id, work_id=work_id, finished=True)
+    run = _finished_run(connection, state, ranges, run_id=run_id, work_id=work_id)
     if run is None:
         return lambda: None
     batch = _summary_batch(connection, run)
@@ -613,7 +620,7 @@ def run_result(
             (state["session_key"],),
         ).fetchone()
     else:
-        run = find_run(connection, state, ranges, run_id=run_id, work_id=work_id, finished=True)
+        run = _finished_run(connection, state, ranges, run_id=run_id, work_id=work_id)
     if run is None:
         return lambda: None
     if require_latest:
@@ -729,7 +736,7 @@ def recall_context(
         connection,
         ranges,
         columns="e.seq, e.role",
-        where="e.entry_id = ? AND e.searchable = 1",
+        where=f"e.entry_id = ? AND e.searchable = 1 AND {RECALL_SOURCE_SQL}",
         params=(message_id,),
         lower=0 if message_index is None else message_index,
         upper=_store_lineage.MAX_SEQ if message_index is None else message_index + 1,
@@ -741,15 +748,14 @@ def recall_context(
     seq = int(anchor[0]["seq"])
     wanted = {seq} if include_source else set()
     if anchor[0]["role"] in {"user", "assistant"}:
-        first = view_seq(connection, ranges, where="e.role = 'user'", upper=seq + 1)
+        user = f"e.role = 'user' AND {RECALL_SOURCE_SQL}"
+        first = view_seq(connection, ranges, where=user, upper=seq + 1)
         if first is not None:
-            following = view_seq(
-                connection, ranges, where="e.role = 'user'", lower=seq + 1, newest=False
-            )
+            following = view_seq(connection, ranges, where=user, lower=seq + 1, newest=False)
             answer = view_seq(
                 connection,
                 ranges,
-                where=f"e.role = 'assistant' AND e.searchable = 1 AND {_RECALL_HAS_TEXT}",
+                where=f"e.role = 'assistant' AND e.searchable = 1 AND {_RECALL_HAS_TEXT} AND {RECALL_SOURCE_SQL}",
                 lower=first + 1,
                 upper=_store_lineage.MAX_SEQ if following is None else following,
             )

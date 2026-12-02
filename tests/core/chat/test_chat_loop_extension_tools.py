@@ -27,6 +27,7 @@ from core.tools import ToolRegistry, tool_success
 from core.tools.availability import ToolAccess
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 from tests.core.chat.chat_loop_tools_test_support import WAIT_SECONDS
+from tests.core.chat.usage_recorder_support import RecordingUsageRecorder
 from tests.core.prompts.prompts_test_support import _manager
 
 
@@ -422,6 +423,7 @@ async def test_owned_model_admission_follows_compaction_and_each_physical_attemp
         ),
     )
     service: Any = object() if "compaction" in boundary else None
+    recorder = runtime.usage_recorder = RecordingUsageRecorder()
     loop = build_chat_loop(runtime, compaction_service=service)
     monkeypatch.setattr(loop._compaction_runs, "maybe_auto_compact_state", compact)
     if descendant:
@@ -441,6 +443,12 @@ async def test_owned_model_admission_follows_compaction_and_each_physical_attemp
         assert not compacted
     assert admissions == expected
     assert len(adapter.stream_requests) == (0 if "compaction" in boundary else 1)
+    for call in recorder.calls:
+        assert (call["owner_name"], call["group_id"]) == (
+            ("private", "group") if descendant else (None, None)
+        )
+        assert call["session_owner_name"] == ("" if descendant else "private")
+    assert len(recorder.calls) == len(adapter.stream_requests)
     assert adapter.requests == []
     assert deliveries == acknowledgments == ([] if descendant else [delivery])
     notes = [

@@ -20,7 +20,13 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
                 "session": {"id": "s", "title": "Previous\ud800work", "cwd": "/old\ud800"},
                 "messages": [
                     {"role": "user", "content": "hello\ud800"},
-                    {"role": "assistant", "content": "prior answer"},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "reasoning"},
+                            {"type": "text", "text": "prior answer"},
+                        ],
+                    },
                 ],
             }
         ),
@@ -30,11 +36,12 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
     result = await rpc_result(state, "external.import_session", **params)
     again = await rpc_result(state, "external.import_session", **params)
     assert again["session_id"] == result["session_id"]
-    assert result["entry_count"] == 2
+    assert result["entry_count"] == again["entry_count"] == 2
     saved = state.runtime.chat_sessions.get(
         SessionAddress(None, "coder", result["session_id"])
     ).load()
-    assert [m.content for m in saved] == ["hello\ufffd", "prior answer"]
+    assert len(saved) == 3
+    assert [saved[0].content, saved[-1].content] == ["hello\ufffd", "prior answer"]
     assert saved[0].external_history["raw"]["content"] == "hello\ud800"
     assert all(m.external_history["source"] == "hermes" for m in saved)
     error = await rpc_error(

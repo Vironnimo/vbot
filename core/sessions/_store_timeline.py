@@ -148,6 +148,41 @@ def latest_takeover(connection: sqlite3.Connection, ranges: Sequence[ViewRange])
     return -1 if seq is None else seq
 
 
+def _latest_user_positions(
+    connection: sqlite3.Connection, ranges: Sequence[ViewRange], message_ids: Sequence[str]
+) -> Iterator[tuple[str, int]]:
+    """Find the latest occurrence of each requested User id in each range."""
+    if not message_ids:
+        return
+    ids = _store_values._json_list(message_ids)
+    for span in ranges:
+        yield from connection.execute(
+            "SELECT e.entry_id, MAX(e.seq) FROM json_each(?) AS ids "
+            "CROSS JOIN entries AS e INDEXED BY entries_by_id WHERE e.entry_id = ids.value "
+            f"AND e.role = 'user' AND {_store_lineage.range_predicate()} GROUP BY e.entry_id",
+            (ids, *_store_lineage.range_params(span)),
+        )
+
+
+def _editable_sequences(
+    connection: sqlite3.Connection, ranges: Sequence[ViewRange], batch: _store_codec.EntryBatch
+) -> frozenset[int]:
+    """Only the newest current User row of a public id is addressable by an edit."""
+    takeover = latest_takeover(connection, ranges)
+    candidates = {
+        str(row["entry_id"]): int(row["seq"])
+        for row in batch.rows
+        if _editable(batch, row, takeover)
+    }
+    if not candidates:
+        return frozenset()
+    newest = dict(candidates)
+    later = _store_lineage.clip(ranges, min(candidates.values()) + 1, _store_lineage.MAX_SEQ)
+    for message_id, seq in _latest_user_positions(connection, later, list(candidates)):
+        newest[message_id] = max(newest[message_id], seq)
+    return frozenset(seq for message_id, seq in candidates.items() if newest[message_id] == seq)
+
+
 def _page(
     connection: sqlite3.Connection,
     state: sqlite3.Row,
@@ -160,7 +195,7 @@ def _page(
     excluded_roles: Sequence[str],
     complete_run_segment: bool,
     rows_only: bool,
-) -> tuple[_store_codec.EntryBatch, bool, frozenset[str], int | None]:
+) -> tuple[_store_codec.EntryBatch, bool, int | None]:
     """Read one page; with ``rows_only`` just its entry rows, for a caller that rereads them."""
     where, params = _role_filter(excluded_roles)
     cutoff = int(state["next_seq"])
@@ -218,16 +253,14 @@ def _page(
                     upper=cutoff,
                 )
     if rows_only or not rows:
-        return _store_codec.EntryBatch(rows), False, frozenset(), None
+        return _store_codec.EntryBatch(rows), False, None
     batch = _store_codec.select_batch(connection, rows)
     page_floor = int(rows[0]["seq"])
     has_more = (
         _store_history.view_seq(connection, ranges, where=where, params=params, upper=page_floor)
         is not None
     )
-    takeover = latest_takeover(connection, ranges)
-    editable = frozenset(str(row["entry_id"]) for row in rows if _editable(batch, row, takeover))
-    return batch, has_more, editable, page_floor
+    return batch, has_more, page_floor
 
 
 def _background_records(
@@ -383,7 +416,6 @@ def chat_history_snapshot(
     if skip_unchanged and incremental and after is not None and after[1] == through:
         unchanged = _unchanged_history_snapshot(generation, through)
         return lambda: unchanged
-    editable: frozenset[str]
     if incremental:
         assert after is not None
         through = min(after[1] + (limit or 500), through)
@@ -403,15 +435,10 @@ def chat_history_snapshot(
         if complete_runs:
             # The Runs these rows touch are read below, with their side rows.
             batch = _store_codec.EntryBatch(rows)
-            editable = frozenset()
         else:
             batch = _store_codec.select_batch(connection, rows)
-            takeover = latest_takeover(connection, ranges)
-            editable = frozenset(
-                str(row["entry_id"]) for row in batch.rows if _editable(batch, row, takeover)
-            )
     else:
-        batch, has_more, editable, page_floor = _page(
+        batch, has_more, page_floor = _page(
             connection,
             state,
             ranges,
@@ -450,10 +477,6 @@ def chat_history_snapshot(
             connection, ranges, where=where, params=params, lower=floor, upper=ceiling
         )
         through = max(through, ceiling)
-        takeover = latest_takeover(connection, ranges)
-        editable = frozenset(
-            str(row["entry_id"]) for row in batch.rows if _editable(batch, row, takeover)
-        )
         if not incremental:
             # Run boundaries may include hidden Notes; a before cursor must
             # anchor a visible entry, as the next page read validates it.
@@ -464,6 +487,34 @@ def chat_history_snapshot(
                 )
                 is not None
             )
+    if incremental and after is not None:
+        # A new occurrence also changes the edit control on an earlier page.
+        # Include the records past the requested limit that a complete Run adds.
+        user_ids = list(
+            {
+                str(row["entry_id"])
+                for row in batch.rows
+                if row["role"] == "user" and row["seq"] >= after[1]
+            }
+        )
+        prefix = _store_lineage.clip(ranges, 0, after[1])
+        if next(_latest_user_positions(connection, prefix, user_ids), None) is not None:
+            return chat_history_snapshot(
+                connection,
+                address,
+                limit=limit,
+                before_message_id=None,
+                before_sequence=None,
+                expected_generation_id=expected_generation_id,
+                excluded_roles=excluded_roles,
+                complete_run_segment=complete_run_segment,
+                background_tool_names=background_tool_names,
+                background_note_marker=background_note_marker,
+                complete_runs=complete_runs,
+                include_inherited=include_inherited,
+                lookup_historical_output=lookup_historical_output,
+            )
+    editable = _editable_sequences(connection, full_view, batch)
     usage = _store_history.session_usage(connection, state)
     context = _store_history.context_batch(connection, full_view)
     run_usage = _store_history.latest_run_usage(connection, full_view, context)
@@ -503,7 +554,7 @@ def chat_history_snapshot(
             page=SessionMessagePage(
                 messages=tuple(batch.messages()),
                 has_more=has_more,
-                editable_message_ids=editable,
+                editable_sequences=editable,
                 before_cursor=(
                     _encode_chat_history_cursor(generation, page_floor)
                     if has_more and page_floor is not None

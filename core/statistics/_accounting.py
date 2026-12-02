@@ -32,7 +32,9 @@ CREATE TABLE stat_usage_units (
     group_id TEXT NOT NULL,
     session_title TEXT,
     session_generation_id TEXT NOT NULL DEFAULT '',
-    UNIQUE (project_id, agent_id, session_id, owner_name, group_id, session_generation_id)
+    actor_owner_name TEXT NOT NULL DEFAULT '',
+    UNIQUE (project_id, agent_id, session_id, owner_name, group_id,
+            session_generation_id, actor_owner_name)
 );
 CREATE INDEX stat_usage_units_generation ON stat_usage_units(session_generation_id);
 CREATE TABLE stat_usage_records (
@@ -167,7 +169,8 @@ def _project_calls(
         unit = connection.execute(
             "SELECT session_key, session_title FROM stat_usage_units "
             "WHERE project_id = ? AND agent_id = ? AND session_id = ? "
-            "AND owner_name = ? AND group_id = ? AND session_generation_id = ?",
+            "AND owner_name = ? AND group_id = ? AND session_generation_id = ? "
+            "AND actor_owner_name = ?",
             _unit_address(record),
         ).fetchone()
         if unit is None:
@@ -254,7 +257,7 @@ class _LedgerRebuild:
         return int(unit[0])
 
 
-def _unit_address(record: UsageRecord) -> tuple[str, str, str, str, str, str]:
+def _unit_address(record: UsageRecord) -> tuple[str, ...]:
     return (
         record.project_id or "",
         record.agent_id or "",
@@ -262,6 +265,9 @@ def _unit_address(record: UsageRecord) -> tuple[str, str, str, str, str, str]:
         record.owner_name or "",
         record.group_id or "",
         record.session_generation_id or "",
+        record.session_owner_name
+        if record.session_owner_name is not None
+        else record.owner_name or "",
     )
 
 
@@ -270,8 +276,8 @@ def _insert_unit(connection: sqlite3.Connection, record: UsageRecord) -> int:
         connection.execute(
             "INSERT INTO stat_usage_units "
             "(project_id, agent_id, session_id, owner_name, group_id, "
-            "session_generation_id, session_title) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING session_key",
+            "session_generation_id, actor_owner_name, session_title) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING session_key",
             (*_unit_address(record), record.session_title),
         ).fetchone()[0]
     )

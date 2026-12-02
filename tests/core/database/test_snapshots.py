@@ -470,7 +470,13 @@ def test_an_online_snapshot_never_copies_inside_a_compound_mutation(data_dir: Pa
 
 
 @pytest.mark.parametrize(
-    "change", [{"observed_at": "2026-09-01T10:00:00Z"}, {"observed_at": 17}, {"state": []}]
+    "change",
+    [
+        {"observed_at": "2026-09-01T10:00:00Z"},
+        {"observed_at": 17},
+        {"state": []},
+        {"state": "degraded"},
+    ],
 )
 def test_a_health_record_with_invalid_fields_is_malformed(
     data_dir: Path, change: dict[str, object]
@@ -479,6 +485,8 @@ def test_a_health_record_with_invalid_fields_is_malformed(
     health_path = snapshot_root(data_dir) / SNAPSHOT_HEALTH_FILE_NAME
     payload = json.loads(health_path.read_text(encoding="utf-8"))
     assert read_snapshot_health(data_dir) == payload
+    if change == {"state": "degraded"}:
+        del payload["reason"]
     health_path.write_text(json.dumps({**payload, **change}), encoding="utf-8")
 
     health = read_snapshot_health(data_dir)

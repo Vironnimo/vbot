@@ -247,7 +247,7 @@
                 <DataTable
                   columns={participantColumns}
                   rows={group.participants ?? []}
-                  rowKey={(row) => row.session_id || row.participant_id}
+                  rowKey={(row) => row.participant_id}
                   ariaLabel={t('statistics.extensions.participants')}
                   initialSort={{ column: 'tokens', direction: 'desc' }}
                   limit={15}

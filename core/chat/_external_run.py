@@ -571,8 +571,8 @@ async def start_external_run(
         tool_contracts = await _CHAT_TRANSFORM_WORKERS.run(
             dependencies.tools.contracts_for_provider_definitions, definitions
         )
-        session = await dependencies.sessions.create_async(
-            agent_id,
+        session = await preparation.create_session(
+            dependencies.sessions,
             run_kind=run_kind,
             metadata={
                 **AgentOverrides().capture_access(agent).session_metadata(),
@@ -619,7 +619,7 @@ async def start_external_run(
         except BaseException:
             # The Run ends before its Session goes: a Run left on a removed Session
             # could never store its end, also when the caller was cancelled.
-            await preparation.release()
+            preparation.release()
             await settle_before_cancelling(handle.discard())
             raise
         return handle
@@ -631,7 +631,7 @@ async def _discard(
     """Remove the Session of a conversation that never started, unless a Run still holds it."""
     sessions = dependencies.sessions
     try:
-        async with dependencies.run_manager.session_admission_guard(address):
+        async with dependencies.run_manager.session_admission_guard(address, created_session=True):
             if await sessions.run_async(sessions.generation_address, generation_id) == address:
                 await sessions.run_async(sessions.delete, address)
     except ActiveRunError:

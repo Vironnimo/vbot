@@ -138,16 +138,10 @@ def write_settings(data_dir: Path, settings: dict[str, Any]) -> None:
 
 
 def rewrite_source(path: Path, source: str) -> None:
-    """Rewrite an Extension source file and bump its mtime past the cached bytecode.
-
-    A test rewrites v1 to v2 within the same wall-clock second and often at the
-    same byte length; CPython's timestamp-based ``.pyc`` invalidation would then
-    treat the bytecode written on the first import as current and re-execute the
-    stale code. Pushing the source mtime forward makes the reload recompile.
-    """
+    """Exercise a same-size edit inside the previous bytecode timestamp."""
+    previous = path.stat()
     path.write_text(source, encoding="utf-8")
-    future = path.stat().st_mtime + 10
-    os.utime(path, (future, future))
+    os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
 
 
 def marker_lines(marker: Path) -> list[str]:

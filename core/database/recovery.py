@@ -738,9 +738,10 @@ def _restore_data_snapshot_locked(
             raise DatabaseFormatError(f"snapshot member {name} cannot be opened by this vBot")
     document_members = manifest.documents if documents else None
     document_plan: DocumentRestore | None = None
+    verified_documents: dict[str, tuple[str, int]] = {}
     if document_members is not None:
-        verify_documents(snapshot_dir, document_members)
-        document_plan = plan_document_restore(data_dir, document_members)
+        verified_documents = verify_documents(snapshot_dir, document_members)
+        document_plan = plan_document_restore(data_dir, verified_documents)
     retired = (
         tuple(sorted(name for name in marker.databases if name not in manifest.members))
         if retire_unlisted
@@ -795,6 +796,7 @@ def _restore_data_snapshot_locked(
                 data_dir,
                 snapshot_dir,
                 document_members,
+                verified=verified_documents,
                 quarantine_batch=_new_quarantine_path(data_dir, DOCUMENT_QUARANTINE_NAME),
             )
     _LOGGER.info(

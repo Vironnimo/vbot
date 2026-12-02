@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from core.sessions._store_values import _json_from_payload
-from core.usage import normalize_request_usage
+from core.usage import RetainedUsageAttribution, classify_chat_origin, normalize_request_usage
 
 HISTORY_DELETE_BLOCKED = "Session deletion is paused until Model Usage can import its history"
 
@@ -40,17 +40,20 @@ _COUNTERS = (
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated")
 
 
-def retained_usage_origins(
+def retained_usage_attribution(
     connection: sqlite3.Connection, requests: Sequence[tuple[str, str | None]]
-) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]:
+) -> dict[tuple[str, str | None], RetainedUsageAttribution]:
     """Read exact generation and Run provenance, including archived Sessions."""
-    return tuple(
-        (generation, run_id, run_kind, owner_name, bool(subagent))
-        for generation, run_id, run_kind, owner_name, subagent in connection.execute(
+    return {
+        (generation, run_id): RetainedUsageAttribution(
+            classify_chat_origin(run_kind, subagent=bool(subagent), owned=bool(owner)),
+            binding or "",
+        )
+        for generation, run_id, run_kind, owner, subagent, binding in connection.execute(
             """
             SELECT s.generation_id, json_extract(p.value, '$[1]'),
                 r.run_kind, COALESCE(o.owner_name, b.owner_name),
-                s.is_subagent OR s.subagent_parent_agent_id IS NOT NULL
+                s.is_subagent OR s.subagent_parent_agent_id IS NOT NULL, b.owner_name
             FROM json_each(?) p
             JOIN sessions s ON s.generation_id = json_extract(p.value, '$[0]')
             LEFT JOIN runs r ON r.session_key = s.session_key
@@ -60,7 +63,7 @@ def retained_usage_origins(
             """,
             (json.dumps(requests),),
         )
-    )
+    }
 
 
 def usage_history(
@@ -73,7 +76,9 @@ def usage_history(
         "s.generation_id,s.agent_id,s.project_id,s.session_id,"
         "(s.is_subagent OR s.subagent_parent_agent_id IS NOT NULL) AS is_subagent,"
         "COALESCE(s.title,s.auto_title,s.session_id) AS session_title,"
-        "b.owner_name,b.group_id,o.owner_name AS run_owner_name,"
+        "COALESCE(o.owner_name,b.owner_name) AS owner_name,"
+        "COALESCE(o.group_id,b.group_id) AS group_id,o.owner_name AS run_owner_name,"
+        "b.owner_name AS session_owner_name,"
         "a.interrupted,a.usage_extra_json AS assistant_usage,"
         "CASE WHEN a.has_tool_calls=1 THEN EXISTS (SELECT 1 FROM tool_calls t "
         "WHERE t.entry_key=e.entry_key AND t.error_code IN ('tool_call_truncated',"
@@ -124,6 +129,7 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
                         "run_kind",
                         "owner_name",
                         "run_owner_name",
+                        "session_owner_name",
                         "group_id",
                     )
                 },

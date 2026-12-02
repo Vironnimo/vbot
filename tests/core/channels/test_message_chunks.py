@@ -64,6 +64,10 @@ def test_plain_text_mode_never_adds_fence_markers() -> None:
 def test_long_unbroken_token_is_hard_cut_at_the_limit() -> None:
     token = "x" * 25
     assert split_message(f"short {token}", 10) == ["short", "x" * 10, "x" * 10, "x" * 5]
+    fenced = split_message(f"```text\n{token}\n```", 20)
+    pieces = [chunk.removeprefix("```text\n").removesuffix("\n```") for chunk in fenced]
+    assert all(pieces) and "".join(pieces) == token
+    assert all(len(chunk) <= 20 for chunk in fenced)
 
 
 @pytest.mark.parametrize(

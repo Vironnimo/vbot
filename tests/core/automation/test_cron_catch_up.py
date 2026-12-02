@@ -143,7 +143,7 @@ async def test_a_fire_up_to_a_minute_late_starts_without_a_notice(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", sorted(_SCHEDULES))
-@pytest.mark.parametrize("wait_stage", ["capacity", "fire-save"])
+@pytest.mark.parametrize("wait_stage", ["capacity", "fire-save", "session-queue"])
 async def test_a_fire_delayed_before_admission_reports_its_actual_start(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -168,6 +168,16 @@ async def test_a_fire_delayed_before_admission_reports_its_actual_start(
     waiting = asyncio.Event()
     resume = asyncio.Event()
     held_slots = 0
+    notices: list[str] = []
+
+    async def admit(*_args: Any, **kwargs: Any) -> Any:
+        if wait_stage == "session-queue":
+            waiting.set()
+            await resume.wait()
+        notices.append(kwargs["context_note_factory"]())
+        return trigger.trigger_run.return_value
+
+    trigger.trigger_run.side_effect = admit
     if wait_stage == "capacity":
         for _ in range(MAX_CONCURRENT_CRON_RUNS):
             await service._run_slots.acquire()
@@ -179,7 +189,7 @@ async def test_a_fire_delayed_before_admission_reports_its_actual_start(
             return await acquire()
 
         monkeypatch.setattr(service._run_slots, "acquire", observed_acquire)
-    else:
+    elif wait_stage == "fire-save":
         save = service._execution._save_jobs_after_fire
 
         async def delayed_save(job_id: str) -> bool:
@@ -193,7 +203,7 @@ async def test_a_fire_delayed_before_admission_reports_its_actual_start(
     try:
         service.start()
         await waiting.wait()
-        trigger.trigger_run.assert_not_awaited()
+        assert trigger.trigger_run.await_count == int(wait_stage == "session-queue")
         clock.now = datetime(2026, 10, 5, 7, 0, tzinfo=UTC)
         if held_slots:
             service._run_slots.release()
@@ -202,7 +212,7 @@ async def test_a_fire_delayed_before_admission_reports_its_actual_start(
         await service._job_tasks[job.id]
 
         trigger.trigger_run.assert_awaited_once()
-        notice = trigger.trigger_run.await_args.kwargs["context_note"]
+        [notice] = notices
         assert "2026-10-05T08:00:00+02:00" in notice
         assert "2026-10-05T09:00:00+02:00" in notice
         assert service.get_job(job.id).last_fired_at == "2026-10-05T07:00:00+00:00"

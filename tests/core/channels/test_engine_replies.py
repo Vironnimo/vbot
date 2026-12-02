@@ -57,9 +57,13 @@ def _ended_after(end: str, *messages: dict[str, Any]) -> Callable[[], Run]:
                 run.emit(USER_MESSAGE_EVENT, {})
             else:
                 run.emit(ASSISTANT_OUTPUT_EVENT, {"message": message})
-        if end == "failed":
+        if end == "completed":
+            run.mark_completed("ok")
+        elif end == "failed":
             run.mark_failed(RuntimeError("could not record the Run's end"))
         else:
+            if end == "shutdown":
+                run.request_cancel("shutdown", initiator="shutdown")
             run.mark_cancelled()
         return run
 
@@ -105,6 +109,23 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
         (lambda: make_interrupted_run(output_text="preserved partial"), "preserved partial"),
         # A recovered Run forwards partial and continuation without added text.
         (_recovered_run, "preserved partial continuation"),
+        (
+            _ended_after("shutdown", {"content": "before steer"}, _STEERED_INPUT),
+            content_module._INTERRUPTED_REPLY,
+        ),
+        (
+            _cancelled_after({"content": "part ", "interrupted": True}, {"content": "two"}),
+            "part two",
+        ),
+        (
+            _ended_after(
+                "completed",
+                {"content": "old ", "interrupted": True},
+                _STEERED_INPUT,
+                {"content": "new answer"},
+            ),
+            "new answer",
+        ),
     ],
     ids=[
         "completed",
@@ -119,6 +140,9 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
         "cancelled-after-steered-input",
         "interrupted",
         "recovered",
+        "shutdown-after-steered-input",
+        "cancelled-after-recovered-answer",
+        "steered-after-partial",
     ],
 )
 async def test_each_run_outcome_becomes_one_reply(

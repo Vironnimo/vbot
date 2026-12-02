@@ -273,9 +273,9 @@ function findLastUsage(messages) {
 }
 
 export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
-  const targetIndex = (sessionState?.messages ?? []).findIndex(
-    (message) => message?.id === messageId,
-  );
+  const isTarget = (message) =>
+    message?.role === 'user' && message.id === messageId;
+  const targetIndex = (sessionState?.messages ?? []).findLastIndex(isTarget);
   if (targetIndex < 0) {
     return false;
   }
@@ -287,10 +287,10 @@ export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
   sessionState.runEvents = sessionState.runEvents.filter(
     (event) => acceptedRunId && event.run_id === acceptedRunId,
   );
-  const itemIndex = sessionState.timelineItems.findIndex(
+  const itemIndex = sessionState.timelineItems.findLastIndex(
     (item) =>
-      item.message?.id === messageId ||
-      item.items?.some((child) => child.message?.id === messageId),
+      isTarget(item.message) ||
+      item.items?.some((child) => isTarget(child.message)),
   );
   if (itemIndex >= 0)
     sessionState.timelineItems = sessionState.timelineItems.slice(0, itemIndex);

@@ -446,11 +446,13 @@ class HotkeyHandlers:
     registered Escape key does not fire while modifiers are held.
     ``on_escape`` is called for Escape only while the owner armed it
     (:meth:`HotkeyController.arm_escape`).
+    ``on_failure`` reports an active registration that unexpectedly stopped receiving keys.
     """
 
     on_press: Callable[[], None]
     on_release: Callable[[], None] | None = None
     on_escape: Callable[[], None] | None = None
+    on_failure: Callable[[], None] | None = None
 
 
 class _HotkeyThread:
@@ -561,8 +563,11 @@ class _HotkeyThread:
         finally:
             with self._lock:
                 self._registered = False
-                if not self._cancelled:
+                failed = not self._cancelled
+                if failed:
                     self._error_code = HOTKEY_ERROR_FAILED
+            if failed:
+                self._call(self._handlers.on_failure)
             self._set_escape(False)
             self._api.unregister(HOTKEY_ID)
             logger.info("%s unregistered: %s", self._label, describe_hotkey(self._spec))
@@ -681,13 +686,16 @@ class HotkeyController:
             error = self._thread.error_code if self._thread is not None else self._error_code
             return self._status(self._read(), error)
 
-    def update(self, changes: Any) -> dict[str, Any]:
+    def update(
+        self, changes: Any, *, before_reregister: Callable[[bool], None] | None = None
+    ) -> dict[str, Any]:
         """Merge a partial preference, persist it when valid, and re-register.
 
         ``changes`` may carry ``enabled``, ``ctrl``, ``alt``, ``shift``, ``win``
         and ``key``; other keys are ignored. An invalid combination is reported
         as ``hotkey_invalid`` and not persisted; turning the hotkey off always
-        succeeds.
+        succeeds. After a valid save and before replacing the registration,
+        ``before_reregister`` receives its new enabled state.
         """
 
         with self._lock:
@@ -708,6 +716,8 @@ class HotkeyController:
             if self._destination is not None:
                 merged = self._read()
             if self._active:
+                if before_reregister is not None:
+                    before_reregister(merged["enabled"])
                 self._apply(merged)
             return self._status(merged, self._error_code)
 

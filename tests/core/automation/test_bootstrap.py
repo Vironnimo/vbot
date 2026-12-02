@@ -12,7 +12,7 @@ from typing import Any, cast, override
 import pytest
 
 from core.automation import cron as cron_module
-from core.automation.cron import CronJobValidationError, CronService
+from core.automation.cron import CronDelivery, CronJobValidationError, CronService
 from core.chat import ChatMessage
 from core.computers.ssh import SshDirectory
 from core.database import DatabaseUnavailableError
@@ -20,6 +20,7 @@ from core.runs import Run, RunKind, RunStatus
 from core.sessions import ChatSession, ChatSessionManager
 from core.utils.ids import new_id
 from core.utils.ssh_authority import ssh_work_authority
+from tests.core.automation.cron_test_support import FakeChats
 from tests.core.sessions.history_fixtures import complete_run
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -316,25 +317,58 @@ async def test_running_job_cannot_be_mutated(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_once_job_can_be_rearmed_for_a_later_startup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rejected", [False, True], ids=["failed-run", "rejected-trigger"])
+async def test_failed_once_job_can_be_rearmed_for_a_later_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejected: bool
+) -> None:
+    chats = FakeChats(owners={"channel": "main"})
     creator = make_service(StubTriggerService(), tmp_path, "creator")
+    creator.set_chat_delivery(chats)
     created = await creator.create_job(
-        agent_id="main", prompt="Verify", schedule_type="startup", startup_mode="once"
+        agent_id="main",
+        prompt="Verify",
+        schedule_type="startup",
+        startup_mode="once",
+        delivery=CronDelivery(kind="chat", channel_id="channel", platform_target="conversation"),
+        remaining_runs=1,
     )
     trigger = StubTriggerService()
-    trigger.runs.append(StubRun("run-failed", "session-one", error=RuntimeError("boom")))
+    if rejected:
+
+        async def refuse(*_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(trigger, "trigger_run", refuse)
+    else:
+        trigger.runs.append(StubRun("run-failed", "session-one", error=RuntimeError("boom")))
     failed_service = make_service(trigger, tmp_path, "boot-a")
+    failed_service.set_chat_delivery(chats)
+    snapshots = []
+    failed_service.add_changed_callback(
+        lambda: snapshots.append(failed_service.get_job(created.id))
+    )
     failed_service.startup.activate()
     await failed_service.startup.wait_until_idle()
 
     assert failed_service.get_job(created.id).status == "failed"
-    rearmed = await failed_service.enable_job(created.id)
+    first_failure = next(checkpoint for checkpoint in snapshots if checkpoint.status == "failed")
+    assert len(first_failure.notifications) == 1
+    await failed_service._notifications.flush()
+    [(channel, message, target, _thread)] = chats.sent
+    assert (channel, target) == ("channel", "conversation")
+    assert "boom" in message
+    rearmed = (
+        await failed_service.enable_job(created.id)
+        if rejected
+        else await failed_service.update_job(created.id, prompt="Try again")
+    )
     assert rearmed.status == "active"
+    assert rearmed.remaining_runs == 1
     assert rearmed.last_run_id is None
     assert rearmed.last_session_id is None
     failed_service.startup.activate()
     await failed_service.startup.wait_until_idle()
-    assert len(trigger.calls) == 1
+    assert len(trigger.calls) == (0 if rejected else 1)
 
     retry_trigger = StubTriggerService()
     retry = make_service(retry_trigger, tmp_path, "boot-b")
@@ -428,8 +462,14 @@ async def test_restart_reconciles_terminal_run_before_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     creator = make_service(StubTriggerService(), tmp_path, "creator")
+    chats = FakeChats(owners={"channel": "main"})
+    creator.set_chat_delivery(chats)
     created = await creator.create_job(
-        agent_id="main", prompt="Verify", schedule_type="startup", startup_mode="once"
+        agent_id="main",
+        prompt="Verify",
+        schedule_type="startup",
+        startup_mode="once",
+        delivery=CronDelivery(kind="chat", channel_id="channel", platform_target="conversation"),
     )
     unrelated = await creator.create_job(
         agent_id="main", prompt="Unrelated", schedule_type="startup", startup_mode="once"
@@ -471,6 +511,8 @@ async def test_restart_reconciles_terminal_run_before_retry(
         sessions=sessions,
     )
 
+    service.set_chat_delivery(chats)
+
     def unavailable_summary(self: ChatSession, **_keys: Any) -> ChatMessage | None:
         raise DatabaseUnavailableError("temporary Session read failure")
 
@@ -491,6 +533,8 @@ async def test_restart_reconciles_terminal_run_before_retry(
     reconciled = service.get_job(created.id)
     assert reconciled.status == expected_job_status
     assert reconciled.last_outcome == expected_outcome
+    await service._notifications.flush()
+    assert len(chats.sent) == int(expected_job_status == "failed")
 
 
 @pytest.mark.asyncio

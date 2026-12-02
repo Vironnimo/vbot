@@ -89,6 +89,18 @@ def range_params(view_range: ViewRange, lower: int = 0, upper: int = MAX_SEQ) ->
 VIEW_MATCH = admits("e", "v.source_key", "v.from_seq", "v.upto_seq", "v.as_of_seq")
 
 
+def inherited_run_key(connection: sqlite3.Connection, session_key: int, run_id: str) -> int | None:
+    """Find a Run with any entry in an inherited segment, even without its summary."""
+    row = connection.execute(
+        "SELECT r.run_key FROM session_lineage AS l JOIN runs AS r "
+        "ON r.session_key = l.ancestor_key AND r.run_id = ? WHERE l.session_key = ? "
+        "AND EXISTS (SELECT 1 FROM entries AS e WHERE e.run_key = r.run_key "
+        f"AND {segment_admits()}) ORDER BY l.from_seq DESC LIMIT 1",
+        (run_id, session_key),
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
 def view_ranges(connection: sqlite3.Connection, session_key: int) -> tuple[ViewRange, ...]:
     """Return the current view of one Session as sorted disjoint ranges."""
     ranges: list[ViewRange] = []

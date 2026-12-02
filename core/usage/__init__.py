@@ -3,7 +3,12 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from core.usage._chat_origin import OWN_CHAT_ORIGINS, ChatOrigin, classify_chat_origin
+from core.usage._chat_origin import (
+    OWN_CHAT_ORIGINS,
+    ChatOrigin,
+    RetainedUsageAttribution,
+    classify_chat_origin,
+)
 from core.usage._request_usage import (
     MAX_REQUEST_TOKENS,
     bounded_usage_count,
@@ -32,6 +37,7 @@ __all__ = [
     "UsageRecord",
     "UsageRecorder",
     "ChatOrigin",
+    "RetainedUsageAttribution",
     "OWN_CHAT_ORIGINS",
     "MAX_REQUEST_TOKENS",
     "normalize_request_usage",

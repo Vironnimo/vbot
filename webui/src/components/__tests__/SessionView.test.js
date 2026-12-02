@@ -125,6 +125,36 @@ describe('SessionView', () => {
     }
   });
 
+  it.each(['agent', 'handoff'])(
+    'shows the /%s reply while staying on the embedded Session',
+    async (command) => {
+      const address = { agent_id: 'alpha', session_id: 'session-1' };
+      rpcMock.mockImplementation(
+        createChatRpcMock({
+          streamResponse: {
+            command_handled: true,
+            output: 'action',
+            reply: 'Destination acknowledged',
+            data: {
+              command,
+              agent_id: 'beta',
+              session_id: command === 'agent' ? 'session-1' : 'new-session',
+            },
+          },
+        }),
+      );
+      chat.mount({ target: document.body, props: { address } }, SessionView);
+      await waitForText('Hello');
+      sendComposerMessage('/' + command + ' beta');
+      await waitForText('Destination acknowledged');
+      expect(
+        rpcCalls('chat.timeline').every(
+          (params) => params.agent_id === 'alpha',
+        ),
+      ).toBe(true);
+    },
+  );
+
   it('captures the addressed Session and current UI context once per submission', async () => {
     const address = {
       agent_id: 'settings-specialist',

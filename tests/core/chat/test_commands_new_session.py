@@ -257,7 +257,7 @@ async def test_a_creating_command_keeps_its_session_only_when_it_used_it(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancellation", ["none", "callback", "caller"])
+@pytest.mark.parametrize("cancellation", ["none", "callback", "caller", "creation"])
 async def test_creating_command_cleanup_keeps_a_replacement_session(
     dispatcher: CommandDispatcher,
     sessions: ChatSessionManager,
@@ -266,6 +266,17 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
     cancellation: str,
 ) -> None:
     entered = asyncio.Event()
+    release = asyncio.Event()
+    if cancellation == "creation":
+        create = sessions.create_async
+
+        async def held_creation(*args, **kwargs):
+            session = await create(*args, **kwargs)
+            entered.set()
+            await release.wait()
+            return session
+
+        monkeypatch.setattr(sessions, "create_async", held_creation)
 
     async def handler(context: ExtensionCommandContext, argument: str | None) -> CommandOutcome:
         if cancellation == "callback":
@@ -282,7 +293,9 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
     replacement_generation = None
 
     @asynccontextmanager
-    async def replace_before_cleanup(address: SessionAddress) -> AsyncIterator[None]:
+    async def replace_before_cleanup(
+        address: SessionAddress, *, created_session: bool
+    ) -> AsyncIterator[None]:
         nonlocal replacement_generation
         # Another lifecycle operation wins after the command releases preparation.
         async with original_guard(address):
@@ -290,7 +303,7 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
             replacement_generation = sessions.create(
                 address.agent_id, session_id=address.session_id
             ).generation_id
-        async with original_guard(address):
+        async with original_guard(address, created_session=created_session):
             yield
 
     monkeypatch.setattr(chat_runs, "session_admission_guard", replace_before_cleanup)
@@ -299,9 +312,10 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
             _prepared(dispatcher, "/workflow"), replace(_context(), session_id="caller-session")
         )
     )
-    if cancellation == "caller":
+    if cancellation in {"caller", "creation"}:
         await asyncio.wait_for(entered.wait(), timeout=2)
         request.cancel()
+        release.set()
         with pytest.raises(asyncio.CancelledError):
             await request
     else:

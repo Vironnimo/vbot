@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,7 +185,7 @@ async def test_steer_keeps_same_run_and_follows_complete_tool_batch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "steering_transcription", ["success", "failure", "empty", "withdrawn", "abandoned"]
+    "steering_transcription", ["success", "failure", "empty", "withdrawn", "abandoned", "paused"]
 )
 async def test_voice_input_persists_with_its_transcription(
     tmp_path: Path, steering_transcription: str
@@ -210,6 +211,10 @@ async def test_voice_input_persists_with_its_transcription(
                     )
                 if steering_transcription == "abandoned":
                     item.future.cancel()
+                if steering_transcription == "paused":
+                    await pauses.enter_async_context(
+                        runtime.chat_run_manager.pause_queue(session_address("coder", "one"))
+                    )
                 if steering_transcription == "failure":
                     raise SpeechError("transcription unavailable")
                 if steering_transcription == "empty":
@@ -233,8 +238,17 @@ async def test_voice_input_persists_with_its_transcription(
     await asyncio.wait_for(adapter.entered.wait(), 5)
     item = await loop.queue_run("coder", [blocks[1]], session_id="one")
     runtime.chat_run_manager.steer_queued("coder", "one", item.item_id, project_id=None)
-    adapter.release.set()
-    await asyncio.wait_for(run.wait(), 10)
+    async with AsyncExitStack() as pauses:
+        adapter.release.set()
+        await asyncio.wait_for(run.wait(), 10)
+        if steering_transcription == "paused":
+            assert not item.future.done()
+            assert len(adapter.requests) == 1
+
+    if steering_transcription == "paused":
+        successor = await item.future
+        assert successor is not run
+        await successor.wait()
 
     session = runtime.chat_sessions.get(session_address("coder", "one"))
     users = [message for message in session.load() if message.role == "user"]
@@ -247,13 +261,12 @@ async def test_voice_input_persists_with_its_transcription(
     assert len(users) == 2
     assert users[1].content == (
         [replace(blocks[1], transcription="words of b.ogg")]
-        if steering_transcription == "success"
+        if steering_transcription in {"success", "paused"}
         else [blocks[1]]
     )
-    # Each voice message is transcribed once; requests reuse the persisted text.
     assert transcriber.calls == ["a.ogg", "b.ogg"]
     assert ("words of b.ogg" in str(adapter.requests[1]["messages"])) is (
-        steering_transcription == "success"
+        steering_transcription in {"success", "paused"}
     )
 
 

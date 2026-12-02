@@ -1,6 +1,7 @@
 """Project scan, Identity-Agent resolution, and working-Project scope tests."""
 
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
@@ -398,7 +399,9 @@ def test_selected_definition_priority_changes_on_rescan_or_source_mutation(
         resolver.resolve_agent("vbot", "builder")
 
 
-@pytest.mark.parametrize("refresh", ["source-change", "rescan", "invalidate", "invalidate-all"])
+@pytest.mark.parametrize(
+    "refresh", ["source-change", "rescan", "unavailable", "invalidate", "invalidate-all"]
+)
 def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo(
     agents: AgentStore,
     projects: ProjectStore,
@@ -412,6 +415,8 @@ def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo
     resolver = _resolver(agents, projects, _openai_configured())
     resolver.rescan_project(project)
 
+    if refresh == "unavailable":
+        _write_agent(repo, "older.md", model="openai/gpt-5.2")
     captured, release = threading.Event(), threading.Event()
     scan = resolver._team_resolution._scan_structure
 
@@ -424,7 +429,7 @@ def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo
 
     monkeypatch.setattr(resolver._team_resolution, "_scan_structure", paused_scan)
     with ThreadPoolExecutor(max_workers=1) as worker:
-        old_scan = worker.submit(resolver.rescan_project, project)
+        old_scan = worker.submit(resolver.scan_project_report, project)
         try:
             assert captured.wait(2)
             # A new Agent appears after an older worker captured its Team.
@@ -441,7 +446,13 @@ def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo
                     ],
                 )
             elif refresh == "rescan":
-                resolver.rescan_project(project)
+                resolver.scan_project_report(project)
+            elif refresh == "unavailable":
+                offline = repo.rename(repo.with_name("offline"))
+                try:
+                    assert resolver.scan_project_report(project).team == []
+                finally:
+                    offline.rename(repo)
             else:
                 resolver.invalidate_team_cache(
                     project.project_id if refresh == "invalidate" else None
@@ -451,8 +462,63 @@ def test_team_membership_uses_cache_until_a_refresh_that_older_scans_cannot_undo
         old_scan.result(timeout=2)
 
     # Late completion cannot replace a newer Team or undo invalidation.
+    if refresh == "unavailable":
+        assert [member.agent_id for member in resolver.team_for_project(project)] == ["builder"]
+        return
     resolved = resolver.resolve_agent(project.project_id, "planner")
     assert resolved.id == "planner"
+
+
+@pytest.mark.parametrize("unavailable", ["repository", "source", "definition"])
+def test_incomplete_team_reports_preserve_membership_until_a_readable_scan(
+    agents: AgentStore,
+    projects: ProjectStore,
+    repo: Path,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+    unavailable: str,
+) -> None:
+    folder = repo / ".claude" / "agents"
+    folder.mkdir(parents=True)
+    path = folder / "role.md"
+    path.write_text("---\nname: builder\nmodel: openai/gpt-5.2\n---\nBuild.", encoding="utf-8")
+    project = projects.create("vbot", "vBot", repo, sources=[{"id": "claude.agents"}])
+    resolver = _resolver(agents, projects, _openai_configured())
+    assert resolver.resolve_agent("vbot", "builder").id == "builder"
+
+    if unavailable == "repository":
+        offline = repo.rename(repo.with_name("offline"))
+    elif unavailable == "source":
+        deny_access(folder)
+    else:
+        # Enumeration still sees role.md. Only its contents (and real Agent id)
+        # are inaccessible, so the adapter reports an unavailable "role".
+        open_file = Path.open
+
+        def denied_read(file: Path, *args: Any, **kwargs: Any) -> Any:
+            if file == path:
+                raise PermissionError("definition temporarily unreadable")
+            return open_file(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", denied_read)
+    try:
+        partial = resolver.scan_project_report(project)
+        assert not any(
+            member.agent_id == "builder" and not member.unavailable_reason
+            for member in partial.team
+        )
+    finally:
+        if unavailable == "repository":
+            offline.rename(repo)
+        else:
+            monkeypatch.undo()
+
+    assert resolver.resolve_agent("vbot", "builder").id == "builder"
+    path.unlink()
+    assert resolver.scan_project_report(project).team == []
+    path.write_text("---\nname: builder\n---\nBack.", encoding="utf-8")
+    with pytest.raises(ResolutionAgentNotFoundError):
+        resolver.resolve_agent("vbot", "builder")
 
 
 def test_case_variant_addresses_resolve_as_unknown(

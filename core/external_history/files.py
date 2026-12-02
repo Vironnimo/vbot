@@ -12,6 +12,7 @@ from core.external_history.errors import ExternalHistoryError
 from core.external_history.records import (
     ExternalEntry,
     ExternalSession,
+    _assistant_parts,
     conversation_entry,
     text,
     timestamp,
@@ -152,7 +153,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 if item_kind == "message":
                     entry = conversation_entry({**payload, "timestamp": when}, when)
                     result.entries.append(
-                        ExternalEntry(entry.role, entry.content, when, row, entry.kind)
+                        ExternalEntry(entry.role, entry.content, when, row, entry.kind, entry.parts)
                     )
                 elif item_kind in {
                     "function_call",
@@ -254,20 +255,43 @@ def _opencode(result: ExternalSession, data: Any) -> None:
         message = row.get("info", row)
         role = str(message.get("role", message.get("type", "assistant")))
         parts = row.get("parts", message.get("content", []))
-        fragments = [text(message["text"])] if "text" in message else []
+        fragments: list[str] = []
+        part_kinds: list[str] = []
+        if "text" in message:
+            fragments.append(text(message["text"]))
+            part_kinds.append("message" if isinstance(message["text"], str) else "source_record")
         kind = "message"
         for part in parts if isinstance(parts, list) else [parts]:
+            part_kind = "message"
             if isinstance(part, dict) and part.get("type") in {"text", "reasoning"}:
+                if part.get("type") == "reasoning":
+                    part_kind = "reasoning"
+                elif part.get("synthetic") or not isinstance(part.get("text"), str):
+                    part_kind = "source_record"
                 fragments.append(text(part.get("text")))
             else:
                 fragments.append(text(part))
                 if isinstance(part, dict) and part.get("type") == "tool":
                     kind = "tool_activity"
+                    part_kind = "tool_activity"
+                elif not isinstance(part, str):
+                    part_kind = "source_record"
+            part_kinds.append(part_kind)
         if role not in {"user", "assistant"}:
             kind = "context"
             if not fragments:
                 fragments.append(text(message))
         if message.get("files"):
             fragments.append("Source attachments: " + text(message["files"]))
+            part_kinds.append("source_record")
         when = timestamp((message.get("time") or {}).get("created"), result.updated_at)
-        result.entries.append(ExternalEntry(role, "\n\n".join(fragments), when, row, kind))
+        result.entries.append(
+            ExternalEntry(
+                role,
+                "\n\n".join(fragments),
+                when,
+                row,
+                kind,
+                _assistant_parts(role, kind, part_kinds, fragments),
+            )
+        )

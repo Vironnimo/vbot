@@ -172,20 +172,30 @@ async def test_a_dispatcher_answer_and_edit_reach_the_tapped_message(
     async def dispatch(_event: InteractionEvent, responder: InteractionResponder) -> bool:
         await responder.answer("Saved", alert=True)
         await responder.edit(text="Updated")
+        await responder.edit(buttons=[])
+        await responder.edit(text="Closed")
         return True
 
     adapter, _sessions, _trigger, bot = make_adapter(
         tmp_path, monkeypatch, allowed_chat_ids=[12345], interaction_dispatcher=dispatch
     )
 
-    await adapter._handle_callback_query(make_callback_update(data="poll:yes"), None)
+    update = make_callback_update(
+        data="poll:yes", inline_keyboard=[[SimpleNamespace(text="Yes", callback_data="poll:yes")]]
+    )
+    await adapter._handle_callback_query(update, None)
 
     bot.answer_callback_query.assert_awaited_once_with(
         callback_query_id="cb1", text="Saved", show_alert=True
     )
-    bot.edit_message_text.assert_awaited_once_with(
-        text="Updated", chat_id=12345, message_id=777, reply_markup=None
-    )
+    edited, closed = (call.kwargs for call in bot.edit_message_text.await_args_list)
+    assert edited == {
+        "text": "Updated",
+        "chat_id": 12345,
+        "message_id": 777,
+        "reply_markup": update.effective_message.reply_markup,
+    }
+    assert closed == {"text": "Closed", "chat_id": 12345, "message_id": 777, "reply_markup": None}
     await adapter.stop()
 
 

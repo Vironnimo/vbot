@@ -54,7 +54,7 @@
     chatWorkingMode = 'normal',
     presentation = 'full',
     readOnly = false,
-    transientCards: sourceCards = [],
+    transientCards = [],
     submittedTurnScrollKey = 0,
     // Height of the floating composer stack overlaying this timeline's
     // bottom; the bottom padding reserves space for it so the newest
@@ -112,7 +112,6 @@
       ? conversationTimelineRows(sourceTimelineItems)
       : sourceTimelineItems,
   );
-  const transientCards = $derived(conversation ? [] : sourceCards);
   const timelineItems = $derived(
     timelineRowsForViewport(presentedItems, workingMode),
   );

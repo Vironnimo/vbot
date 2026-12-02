@@ -507,8 +507,18 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
         Run(run_id="owned", agent_id="before", session_id=session.id, execution_owner=owner)
     )
     session = session.for_run("owned")
+    generation = manager.list_history_versions([session.address])[session.address][0]
     call = await recorder.start(
-        model="chat/m", kind="chat", agent_id="before", session_id=session.id, run_id="owned"
+        model="chat/m",
+        kind="chat",
+        agent_id="before",
+        session_id=session.id,
+        run_id="owned",
+        owner_name=owner.extension,
+        group_id=owner.group_id,
+        session_generation_id=generation,
+        session_owner_name="",
+        chat_origin="extension",
     )
     usage = await recorder.finish(call, {"input_tokens": 5, "output_tokens": 1})
     session.append(_assistant(model="chat/m", at=BASE, usage=usage))
@@ -526,9 +536,28 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
             session_id=identifier,
             run_id="owned",
             session_title="Saved unavailable title" if identifier == "unrelated" else None,
+            owner_name=owner.extension if agent == "before" else None,
+            group_id=owner.group_id if agent == "before" else None,
         )
         await recorder.finish(call, {"input_tokens": tokens, "output_tokens": 2})
+    # Both the admitted Chat and an auxiliary request with no Assistant receipt
+    # capture the ordinary Session at dispatch, before history imports can help.
+    grouped = [record for record in read_ledger(recorder)[1] if record.owner_name]
+    assert [record.session_owner_name for record in grouped] == ["", ""]
     service.report()
+
+    # Older ledgers already had both execution owners and a fully advanced
+    # Session-history cursor. Only retained generation evidence is needed.
+    def before_session_attribution(connection):
+        connection.execute(
+            "UPDATE usage_calls SET session_owner_name=NULL WHERE owner_name='swarm'"
+        )
+        connection.execute(
+            "UPDATE usage_imports SET name='retained-chat-origins' "
+            "WHERE name='retained-request-attribution'"
+        )
+
+    recorder.database.write(before_session_attribution)
 
     moved_address = SessionAddress(None, "main", session.id)
     await manager.move(session.address, moved_address)
@@ -537,7 +566,7 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
     # deliberately keeps unrelated index scopes.
     group = await service.group_usage(owner_name="swarm", group_id="group")
     assert group["activity"]["totals"]["input_tokens"] == 15
-    with sqlite3.connect(index.index_path) as connection:
+    with closing(sqlite3.connect(index.index_path)) as connection:
         assert connection.execute(
             "SELECT COUNT(*) FROM stat_sessions WHERE session_id = ?", (session.id,)
         ).fetchone() == (1,)
@@ -555,6 +584,11 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
     assert (usage["totals"]["calls"], usage["totals"]["input_tokens"]) == (3, 115)
     chat = next(row for row in usage["recent_calls"] if row["model"] == "chat/m")
     assert (chat["agent_id"], chat["session_title"]) == ("before", "Moved title")
+    charged = await recorder.execution_totals("swarm", "group")
+    assert (charged["calls"], charged["input_tokens"]) == (2, 15)
+    assert [
+        record.session_owner_name for record in read_ledger(recorder)[1] if record.owner_name
+    ] == ["", ""]
 
     # Reusing the old address and Run id creates no association with the moved
     # generation, even when new requests have no saved Assistant Usage.
@@ -596,6 +630,10 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
         ("Moved title", 15),
         ("Replacement title", 7),
     }
+    manager.delete(moved_address)
+    index.discard()
+    calls = _usage(service)["recent_calls"]
+    assert next(row["agent_id"] for row in calls if row["model"] == "chat/m") == "before"
 
 
 @pytest.mark.asyncio

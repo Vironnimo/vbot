@@ -35,6 +35,7 @@ class ComposerSuggestions:
         self.catalogs: dict[tuple[Any, ...], list[Any]] = {}
         self.loading: set[tuple[Any, ...]] = set()
         self.catalog_revision = 0
+        self._completed: tuple[tuple[Any, ...], int, Trigger] | None = None
 
     def invalidate(self) -> None:
         """Retire cached and pending catalogs after server changes or reconnect."""
@@ -62,6 +63,8 @@ class ComposerSuggestions:
             or not view.available
             or composer is None
             or not composer.is_mounted
+            or not composer.selection.is_empty
+            or self.state.dismissed
             or self.modal_owns_the_screen()
         ):
             self.close()
@@ -69,7 +72,11 @@ class ComposerSuggestions:
         text = composer.text
         row, column = composer.cursor_location
         trigger = trigger_for(text, row, column)
-        if trigger is None or text == self.state.dismissed:
+        if self._completed == (view.key, row, trigger):
+            self.close()
+            return
+        self._completed = None
+        if trigger is None:
             self.close()
             return
         self.state.trigger = trigger
@@ -129,7 +136,15 @@ class ComposerSuggestions:
                         await self.app.client.rpc("files.list", view.params(draft=True, files=True))
                     ).get("files", [])
             except ClientError, OSError:
-                items = []
+                trigger = self.state.trigger
+                if (
+                    revision == self.catalog_revision
+                    and self.app.conversation is view
+                    and trigger is not None
+                    and (view.key, trigger.kind) == key
+                ):
+                    self.state.pending = False
+                return
             finally:
                 if revision == self.catalog_revision:
                     self.loading.discard(key)
@@ -156,6 +171,34 @@ class ComposerSuggestions:
         self.state.index = (self.state.index + step) % total
         self.app.bar.options.highlighted = self.state.index
 
+    def replace_token(
+        self,
+        view: Conversation,
+        editor: TextArea,
+        row: int,
+        trigger: Trigger,
+        value: str,
+        *,
+        separate: bool = True,
+    ) -> None:
+        """Keep surrounding prose and place the cursor after the completed token."""
+        end = trigger.end
+        line = editor.document.lines[row]
+        if separate:
+            if end == len(line) or (end == trigger.start and not line[end].isspace()):
+                value += " "
+            elif line[end].isspace():
+                value += line[end]
+                end += 1
+        editor.replace(value, (row, trigger.start), (row, end), maintain_selection_offset=False)
+        # A completed token next to punctuation would reopen the same popup on
+        # the editor's Changed/SelectionChanged events and take Enter twice.
+        completed = trigger_for(editor.text, *editor.cursor_location)
+        self._completed = (
+            (view.key, row, completed) if completed and completed.kind == trigger.kind else None
+        )
+        self.close()
+
     async def accept(self) -> None:
         """Take the highlighted suggestion, replacing the token it stands for."""
         view = self.app.conversation
@@ -168,16 +211,15 @@ class ComposerSuggestions:
         if suggestion.kind in {"command", "skill"}:
             # A command without an argument runs as soon as it is chosen; one with
             # an argument waits for the operator's text.
-            insertion = f"/{suggestion.value}" if suggestion.send else f"/{suggestion.value} "
+            insertion = f"/{suggestion.value}"
         elif suggestion.kind == "model":
             insertion = suggestion.value
         else:
-            insertion = format_mention(suggestion.value) + " "
+            insertion = format_mention(suggestion.value)
             if suggestion.value not in view.mentions:
                 view.mentions.append(suggestion.value)
-        editor.replace(insertion, (row, trigger.start), (row, trigger.end))
+        self.replace_token(view, editor, row, trigger, insertion, separate=not suggestion.send)
         editor.focus()
-        self.close()
         self.app._grow_composer(editor)
         self.app.submissions.changed(view)
         self.app._header()

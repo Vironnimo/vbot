@@ -41,6 +41,7 @@ from core.database._documents import (
     DOCUMENTS_DIRECTORY_NAME,
     DocumentMember,
     capture_documents,
+    document_modes_match,
     documents_present,
     documents_size,
     sync_documents,
@@ -194,6 +195,8 @@ def read_snapshot_health(data_dir: Path) -> dict[str, Any]:
     if (
         not isinstance(payload, dict)
         or payload.get("state") not in ("healthy", "degraded")
+        or "reason" not in payload
+        or (payload["reason"] is not None and not isinstance(payload["reason"], str))
         # The record is written with a canonical time; any other is damage.
         or not is_canonical_timestamp(payload.get("observed_at"))
     ):
@@ -679,7 +682,16 @@ def _reuse_offline_snapshot(
     child, manifest = max(candidates, key=lambda item: item[1].created_instant())
     if manifest.source_fingerprint != source.fingerprint:
         return None
-    if read_verified_manifest(data_dir, child, specs=specs) is None:
+    modes = {
+        path: status[3]
+        for path, status in source.state.items()
+        if status is not None and json_documents.is_snapshot_document_path(path)
+    }
+    if (
+        manifest.documents.keys() != modes.keys()
+        or read_verified_manifest(data_dir, child, specs=specs) is None
+        or not document_modes_match(child, modes)
+    ):
         _LOGGER.warning("Snapshot reuse rejected a damaged copy (snapshot=%s)", child.name)
         return None
     source.require_unchanged(data_dir)

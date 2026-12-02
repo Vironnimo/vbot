@@ -297,8 +297,14 @@ describe('App navigation', () => {
               { name: 'explain', type: 'command', argument: 'required' },
             ],
           }),
-          'chat.stream': ({ session_id, content }) =>
-            !content.startsWith('/btw')
+          'chat.stream': ({ session_id, content }) => {
+            if (content === '/status')
+              return {
+                command_handled: true,
+                output: 'transient',
+                reply: 'Side session status',
+              };
+            return !content.startsWith('/btw')
               ? { accepted: true, session_available: true, session_id: 'side' }
               : {
                   command_handled: true,
@@ -312,7 +318,8 @@ describe('App navigation', () => {
                         session_id === 'source' ? 'side' : 'nested-side',
                     },
                   },
-                },
+                };
+          },
           'session.get': ({ agent_id, session_id }) => ({
             session: { agent_id, id: session_id },
           }),
@@ -353,6 +360,13 @@ describe('App navigation', () => {
     expect(main.querySelector('.composer-stop-run')).toBeTruthy();
     const popup = document.querySelector('.session-popup');
     expect(popup.textContent).not.toContain('Main conversation');
+    submit(popup, '/status');
+    await waitForCondition(() =>
+      expect(popup.querySelector('.transient-card')?.textContent).toContain(
+        'Side session status',
+      ),
+    );
+    expect(main.querySelector('.transient-card')).toBeNull();
     const messages = popup.querySelector('.messages');
     Object.defineProperties(messages, {
       scrollHeight: { configurable: true, value: 1000 },
@@ -807,7 +821,7 @@ describe('App navigation', () => {
           });
         return {
           command_handled: true,
-          output: 'notice',
+          output: 'transient',
           reply: 'Already admitted',
         };
       }
@@ -840,7 +854,9 @@ describe('App navigation', () => {
     );
     popup().querySelector('button[type="submit"]').click();
     await waitForCondition(() =>
-      expect(popup().textContent).toContain('Already admitted'),
+      expect(popup().querySelector('.transient-card')?.textContent).toContain(
+        'Already admitted',
+      ),
     );
     expect(commands).toHaveLength(2);
     expect(commands[0]).toMatchObject({

@@ -700,9 +700,12 @@ def test_a_selected_unavailable_profile_never_uses_a_shadowed_definition(
     assert type(error.value) is AgentResolutionError
     # A full rescan still reports unreadable definitions and keeps independent
     # Team members; parser limits are configuration failures, not scan crashes.
-    rescanned = scan_project(repo, sources=project.sources)
+    rescanned = resolver.scan_project_report(project)
     assert any(member.agent_id == "healthy" for member in rescanned.team)
     assert any(finding.type is FindingType.INVALID_SOURCE for finding in rescanned.report.findings)
+    with pytest.raises(AgentResolutionError) as error:
+        resolver.resolve_agent("repo", "reviewer")
+    assert type(error.value) is AgentResolutionError
 
 
 def test_a_codex_profile_with_a_non_text_sandbox_mode_keeps_its_finding(repo):
@@ -921,6 +924,12 @@ async def test_inherit_uses_the_delegating_model_without_requiring_a_project_def
     )
     assert agent.model == "openai/gpt-5.2"
     assert not agent.model_inherit
+    projects.set_override("repo", "reviewer", "model", "openai/retired-model")
+    agent = await resolver.resolve_delegated_agent_async(
+        "repo", "reviewer", caller_model="openai/gpt-mini"
+    )
+    assert agent.model == "openai/gpt-mini"
+    assert agent.model_inherit
     projects.clear_override("repo", "reviewer", "model")
     projects.update("repo", default_model="openai/gpt-5.2")
     write(repo, ".claude/agents/reviewer.md", "---\nmodel: unmapped-wish\n---\nReview.")

@@ -66,8 +66,9 @@ async def test_start_enables_message_content_intent(
     class FakeGatewayClient:
         created: list[FakeGatewayClient] = []
 
-        def __init__(self, *, intents: FakeIntents) -> None:
+        def __init__(self, *, intents: FakeIntents, max_ratelimit_timeout: float) -> None:
             self.intents = intents
+            self.max_ratelimit_timeout = max_ratelimit_timeout
             self.user = SimpleNamespace(id=999)
             self.events: dict[str, Any] = {}
             self.started_with: str | None = None
@@ -101,6 +102,7 @@ async def test_start_enables_message_content_intent(
 
     client = FakeGatewayClient.created[0]
     assert client.intents.message_content is True
+    assert client.max_ratelimit_timeout == 30.0
     assert client.started_with == "test-token"
     assert set(client.events) == {"on_message", "on_ready"}
     assert adapter._bot_id == "999"

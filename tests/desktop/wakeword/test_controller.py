@@ -559,13 +559,29 @@ def test_no_speech_after_the_wake_phrase_sends_nothing(voice_rig: Callable[..., 
     assert rig.cues.played == ["listen", "no_speech"]
 
 
+@pytest.mark.parametrize("before_start", [False, True])
 def test_the_user_stop_ends_the_recording_and_sends_what_was_said(
     voice_rig: Callable[..., Rig],
+    monkeypatch: pytest.MonkeyPatch,
+    before_start: bool,
 ) -> None:
     gate = threading.Event()
     rig = voice_rig(server=FakeVoiceServer(transcribe_gate=gate))
     rig.wait_ready()
+    if before_start:
+        start = CommandRecorder.start
+
+        def stop_then_start(recorder: CommandRecorder, *args: Any, **kwargs: Any) -> bool:
+            assert rig.voice.stop_recording()["recording"] is not None
+            return start(recorder, *args, **kwargs)
+
+        monkeypatch.setattr(CommandRecorder, "start", stop_then_start)
     rig.say_wake_phrase()
+    if before_start:
+        rig.sink.wait_for_event("no_speech")
+        assert rig.voice.status()["recording"] is None
+        assert not rig.server.uploads
+        return
 
     rig.sd.feed(tone(0.4, 16000))  # no silence follows, so only the stop can end the recording
     wait_until(rig.heard_speech)

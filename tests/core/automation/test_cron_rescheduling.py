@@ -234,8 +234,11 @@ async def test_failed_once_reschedule_keeps_a_fire_admitted_during_its_save(
         ("claim", "reschedule"),
         ("claim", "pause"),
         ("claim", "shutdown"),
+        ("slot", "shutdown"),
+        ("queue", "shutdown"),
         ("fire", "reschedule"),
         ("fire", "pause"),
+        ("fire", "shutdown"),
     ],
 )
 async def test_unadmitted_once_claim_is_withdrawn_before_restart(
@@ -271,7 +274,25 @@ async def test_unadmitted_once_claim_is_withdrawn_before_restart(
         assert release.wait(timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
 
     monkeypatch.setattr(cron_timing, "_sleep_until_utc", reach_first_fire)
-    if phase == "claim":
+    if phase == "slot":
+
+        class FullSlots:
+            async def __aenter__(self):
+                entered.set()
+                await asyncio.Future()
+
+            async def __aexit__(self, *_exception):
+                pass
+
+        monkeypatch.setattr(service, "_run_slots", FullSlots())
+    elif phase == "queue":
+
+        async def wait_in_queue(*_args: Any, **_kwargs: Any) -> None:
+            entered.set()
+            await asyncio.Future()
+
+        trigger.trigger_run.side_effect = wait_in_queue
+    elif phase == "claim":
         monkeypatch.setattr(cron_claims, "write", hold_written_state)
     else:
         monkeypatch.setattr(service, "_write_jobs", hold_written_state)
@@ -280,6 +301,8 @@ async def test_unadmitted_once_claim_is_withdrawn_before_restart(
     try:
         assert await asyncio.to_thread(entered.wait, _ASYNC_COORDINATION_TIMEOUT_SECONDS)
         firing = service._job_tasks[job.id]
+        if phase == "slot":
+            assert not cron_claims.path_for(service._once_fire_claims_dir, job.id).exists()
         # An edit reaches the job task at once; its save queues behind the claim or fire save.
         release.set()
         if change == "reschedule":
@@ -290,7 +313,7 @@ async def test_unadmitted_once_claim_is_withdrawn_before_restart(
         if change != "shutdown":
             await asyncio.wait_for(firing, timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
         await asyncio.wait_for(service.aclose(), timeout=_ASYNC_COORDINATION_TIMEOUT_SECONDS)
-        trigger.trigger_run.assert_not_awaited()
+        assert trigger.trigger_run.await_count == (1 if phase == "queue" else 0)
         assert not cron_claims.path_for(service._once_fire_claims_dir, job.id).exists()
     finally:
         release.set()
@@ -304,8 +327,7 @@ async def test_unadmitted_once_claim_is_withdrawn_before_restart(
         assert restored.run_at == expected_run_at
         assert restored.last_outcome is None
         restarted_trigger.trigger_run.assert_not_awaited()
-        if change == "reschedule":
-            # The withdrawn fire must leave the replacement armed, including after restart.
+        if change != "pause":
             restarted_trigger.trigger_run.return_value = SimpleNamespace(
                 id="replacement-run", wait=AsyncMock()
             )

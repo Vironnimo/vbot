@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from core.projects._resolution_values import _overridden_model, effective_project_allowed_skills
 from core.projects._runtime_agent import AgentResolutionError, ResolutionAgentNotFoundError
+from core.projects._source_cache import SnapshotPath
 from core.projects._ssh_repository import require_source_access
 from core.projects.scan_report import FindingType, ScanFinding
 from core.projects.sources import AgentProfile, ScanResult, Translation, read_profile, scan_project
@@ -41,14 +42,19 @@ class TeamResolution:
         return replace(profile, body="\n\n".join(part for part in body if part))
 
     def scan_project_report(self, project: Project) -> ScanResult:
-        """Scan the repository and add its current configuration and pointer findings."""
-        return self._with_live_report(project, self._scan_structure(project))
+        """Refresh Team membership and report current configuration and pointer findings."""
+        return self._with_live_report(project, self._refresh_structure(project))
 
     def _scan_structure(self, project: Project) -> ScanResult:
+        with self._cache_lock:
+            cached = self._owner._team_cache.get(project.project_id)
+        previous = cached[1].team if cached is not None and cached[0] == _team_key(project) else ()
         return scan_project(
             _project_root(project),
             adapters=self._owner._source_adapters,
             sources=project.sources,
+            previous_team=previous,
+            source_path=project.source_path,
         )
 
     def _with_live_report(self, project: Project, result: ScanResult) -> ScanResult:
@@ -66,10 +72,6 @@ class TeamResolution:
         )
         return list(self._project_team(project))
 
-    def rescan_project(self, project: Project) -> ScanResult:
-        """Re-scan the repository and serve the report on its new Team."""
-        return self._with_live_report(project, self._refresh_structure(project))
-
     def _refresh_structure(self, project: Project) -> ScanResult:
         token = object()
         with self._cache_lock:
@@ -79,7 +81,7 @@ class TeamResolution:
             with self._cache_lock:
                 # Scans run on workers. An older read must not undo a newer
                 # refresh or repopulate a cache invalidated while it read files.
-                if self._pending_scans.get(project.project_id) is token:
+                if result.team_complete and self._pending_scans.get(project.project_id) is token:
                     self._owner._team_cache[project.project_id] = (_team_key(project), result)
             return result
         finally:
@@ -142,7 +144,13 @@ class TeamResolution:
                 and project.ssh_directory is not None
                 and not selected.source_path.is_relative_to(root)
             ):
-                selected = None
+                path = selected.source_path
+                if isinstance(path, SnapshotPath) and path.snapshot is not None:
+                    selected = replace(
+                        selected, source_path=root / path.relative_to(path.snapshot.path())
+                    )
+                else:
+                    selected = None
             member = read_profile(
                 root,
                 project.sources,

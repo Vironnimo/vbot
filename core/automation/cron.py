@@ -1217,7 +1217,7 @@ class CronService:
 
     async def _record_alert(
         self, job_id: str, message: str, *, kind: AlertKind = "failure"
-    ) -> None:
+    ) -> bool:
         """Store an alert no Run reports on its job as unread, then raise it to subscribers.
 
         A later alert replaces an unread earlier one. The alert is raised even
@@ -1225,15 +1225,15 @@ class CronService:
         """
         job = self._jobs.get(job_id)
         if job is None:
-            return
+            return False
         job.unread_alert = CronAlert(
             message=message[:ALERT_MAX_CHARS],
             at=format_canonical_timestamp(_timing._utc_now()),
             kind=kind,
         )
-        await self._execution._save_jobs_after_fire(job_id)
+        saved = await self._execution._save_terminal(job)
         if job.notification_policy == "muted":
-            return
+            return saved
         self._raise_failure_alert(
             CronFailureAlert(
                 job_id=job.id,
@@ -1243,6 +1243,7 @@ class CronService:
                 message=message,
             )
         )
+        return saved
 
     async def _edit(
         self,
@@ -1641,7 +1642,7 @@ class CronService:
             and ("schedule_type" in fields or "interval_seconds" in fields)
         ):
             candidate.interval_anchor_at = _timing._utc_now_iso()
-        if fields.get("status") == "active" and job.status == "failed":
+        if candidate.status == "active" and job.status == "failed":
             candidate.consecutive_failures = 0
             # Enabling the stopped job again answers the alert about its failures.
             if candidate.unread_alert is not None and candidate.unread_alert.kind == "failure":

@@ -22,6 +22,7 @@ from core.sessions import _store_fts, _store_lineage, _store_values
 from core.sessions._search_request import SessionSearchRequest
 from core.sessions._types import SessionSearchHit, SessionSearchOrder, SessionSearchResult
 from core.sessions.schema import FTS_TABLE, FTS_TRIGRAM_ROLES, FTS_TRIGRAM_TABLE
+from core.sessions.search_content import RECALL_SOURCE_SQL
 
 # ruff: noqa: E501
 
@@ -206,7 +207,7 @@ def _search_filter(request: SessionSearchRequest) -> _Filter:
         eligible += " AND s.session_id NOT IN (SELECT value FROM json_each(?))"
         eligible_params.append(_store_values._json_list(request.excluded_session_ids))
     eligible += ")"
-    clauses: list[str] = ["e.searchable = 1"]
+    clauses: list[str] = ["e.searchable = 1", RECALL_SOURCE_SQL]
     entry_params: list[Any] = []
     if request.timeline_only:
         clauses.append("e.role IN ('user', 'assistant')")
@@ -366,12 +367,6 @@ class _Check:
 
     def _rows(self, keys: Iterable[int]) -> dict[int, sqlite3.Row]:
         """Read each candidate's text and the Session its hit is reported for."""
-        external_fields = (
-            "json_extract(t.external_history_json, '$.kind') AS external_kind, "
-            "json_extract(t.external_history_json, '$.role') AS external_role, "
-            if self._timeline_only
-            else ""
-        )
         return {
             int(row["entry_key"]): row
             for row in self._connection.execute(
@@ -380,7 +375,7 @@ class _Check:
                 "FROM entries AS e WHERE e.entry_key IN (SELECT value FROM json_each(?))) "
                 "SELECT e.entry_key, e.entry_id, e.seq, e.role, e.created_at, r.run_id, "
                 "COALESCE(t.content, t.search_text) AS text, c.name AS tool_name, "
-                f"{external_fields}s.project_id, s.agent_id, s.session_id "
+                "t.external_history_json IS NOT NULL AS imported, s.project_id, s.agent_id, s.session_id "
                 "FROM candidates AS k JOIN entries AS e ON e.entry_key = k.entry_key "
                 "JOIN sessions AS s ON s.session_key = k.reported_key "
                 "LEFT JOIN runs AS r ON r.run_key = e.run_key "
@@ -397,16 +392,10 @@ class _Check:
         and never the persisted results of earlier Recall searches.
         """
         role = row["role"]
-        if self._timeline_only:
+        if self._timeline_only and not row["imported"] and role == "assistant":
             from core.runs import is_silent_answer
 
-            if row["external_kind"] is not None:
-                if row["external_kind"] != "message" or row["external_role"] not in (
-                    "user",
-                    "assistant",
-                ):
-                    return ""
-            elif role == "assistant" and is_silent_answer(row["text"]):
+            if is_silent_answer(row["text"]):
                 return ""
         if role not in self._roles or (role == "tool" and row["tool_name"] in self._artifact_tools):
             return ""

@@ -651,6 +651,32 @@ describe('ChatComposer', () => {
       },
     );
 
+    it('leaves dragged text to the input and accepts dropped files', async () => {
+      composer.mount();
+      const drag = (type, types, files = []) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        event.dataTransfer = { types, files };
+        composerInput().dispatchEvent(event);
+        flushSync();
+        return event.defaultPrevented;
+      };
+      expect(drag('dragover', ['text/plain'])).toBe(false);
+      expect(document.querySelector('.drag-over')).toBeNull();
+      expect(drag('drop', ['text/plain'])).toBe(false);
+      expect(uploadAttachment).not.toHaveBeenCalled();
+
+      const file = new File(['note'], 'note.txt', { type: 'text/plain' });
+      uploadAttachment.mockResolvedValue(
+        uploaded('attachment-1', file.name, file.type),
+      );
+      expect(drag('dragover', ['Files'])).toBe(true);
+      expect(document.querySelector('.drag-over')).toBeTruthy();
+      expect(drag('drop', ['Files'], [file])).toBe(true);
+      await settle();
+      expect(uploadAttachment.mock.calls[0][0]).toBe(file);
+      expect(document.querySelector('.drag-over')).toBeNull();
+    });
+
     it('names a pasted screenshot by the time in the application zone', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       // 20:00:05 on New Year's Eve in New York is 2027 in UTC.

@@ -29,6 +29,19 @@ async def test_preparation_keeps_lifecycle_scopes_until_installation(
         with pytest.raises(RunAdmissionBlockedError):
             async with manager.session_admission_guard(address):
                 pytest.fail("the Session is being prepared")
+        if session_id is None:
+            async with manager.session_admission_guard(address, created_session=True):
+                async with manager.prepare_admission("builder", project_id=None):
+                    pass
+                with pytest.raises(RunAdmissionBlockedError):
+                    async with manager.prepare_admission(
+                        "builder", project_id=None, session_id=address.session_id
+                    ):
+                        pytest.fail("the discarded Session is guarded")
+        else:
+            with pytest.raises(RunAdmissionBlockedError):
+                async with manager.session_admission_guard(address, created_session=True):
+                    pytest.fail("the exact Session is being used")
         await preparation.bind_working_project("work")
         with pytest.raises(RunAdmissionBlockedError):
             async with manager.project_admission_guard("work"):

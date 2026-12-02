@@ -683,6 +683,15 @@ def flatten(items: list[JsonObject]) -> list[JsonObject]:
     return result
 
 
+def transcript_item_text(item: JsonObject) -> str:
+    """The complete loaded row for conversation search, copy and export."""
+    if item.get("type") == "tool_call":
+        title = terminal_text(tool_title(item))
+        detail = tool_detail(item)
+        return f"{title}\n{detail}" if detail else title
+    return item_text(item)
+
+
 def file_links(items: list[JsonObject]) -> list[tuple[str, str]]:
     """Expose delivery links for an explicit local download; never fetch them here."""
     result: dict[str, str] = {}

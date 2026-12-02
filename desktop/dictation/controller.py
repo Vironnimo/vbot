@@ -240,6 +240,7 @@ class DictationController:
                 on_press=self._on_press,
                 on_release=self._on_release,
                 on_escape=self._on_escape,
+                on_failure=self._shortcut_failed,
             ),
             supported=hotkey_supported,
             api_factory=hotkey_api_factory,
@@ -325,14 +326,10 @@ class DictationController:
         hotkey_changes = {name: changes[name] for name in _HOTKEY_FIELDS if name in changes}
         with self._mutation_lock:
             hotkey_status = (
-                self._hotkey.update(hotkey_changes) if hotkey_changes else self._hotkey.status()
+                self._update_shortcut(hotkey_changes) if hotkey_changes else self._hotkey.status()
             )
             if hotkey_status["error_code"] == HOTKEY_ERROR_INVALID:
                 return self._compose(hotkey_status)
-            if hotkey_changes.get("enabled") is False:
-                with self._lock:
-                    if self._take is not None:
-                        self._take.cancel()
             if _MODE_KEY in changes:
                 mode = changes[_MODE_KEY]
                 desktop_settings.update_section(
@@ -342,6 +339,33 @@ class DictationController:
                 )
                 logger.info("Dictation mode set to %s", mode)
         return self._compose(hotkey_status)
+
+    def _update_shortcut(self, changes: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._switching = True
+        try:
+            status = self._hotkey.update(changes, before_reregister=self._changing_shortcut)
+            if status["error_code"] not in (None, HOTKEY_ERROR_INVALID):
+                self._shortcut_failed()
+            return status
+        finally:
+            with self._lock:
+                self._switching = False
+
+    def _shortcut_failed(self) -> None:
+        with self._lock:
+            cancelled = self._take is not None and self._take.cancel()
+        if cancelled:
+            self._play(CUE_FAILED)
+
+    def _changing_shortcut(self, enabled: bool) -> None:
+        """Settle the take before its shortcut stops observing the original keys."""
+        with self._lock:
+            if self._take is not None:
+                if not enabled:
+                    self._take.cancel()
+                elif self._take.mode == MODE_HOLD:
+                    self._take.finish_requested.set()
 
     def _settings(self) -> dict[str, Any]:
         return desktop_settings.read_section(desktop_settings.DICTATION_KEY, self._settings_path)

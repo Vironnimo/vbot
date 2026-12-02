@@ -14,6 +14,7 @@ from core.chat.messages import ToolCall
 from core.runs import Run, RunExecutionOwner
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.tools import tool_failure
+from core.usage import UsageRecorder
 from tests.core.sessions.history_fixtures import complete_run
 from tests.core.statistics.statistics_test_support import (
     BASE,
@@ -69,8 +70,12 @@ def _usage(input_tokens: int, output_tokens: int = 1) -> dict[str, Any]:
     return {"input_tokens": input_tokens, "output_tokens": output_tokens}
 
 
+@pytest.mark.parametrize("legacy_call_id", [False, True], ids=["history-only", "ledger-receipt"])
 async def test_group_usage_slices_exact_owned_run_in_reused_session(
-    manager: ChatSessionManager, statistics: StatisticsFactory
+    manager: ChatSessionManager,
+    statistics: StatisticsFactory,
+    ledger: UsageRecorder,
+    legacy_call_id: bool,
 ) -> None:
     session = manager.create("reused").start_run("outside")
     session.append(_assistant(model="outside", at=BASE, usage=_usage(99)))
@@ -79,7 +84,17 @@ async def test_group_usage_slices_exact_owned_run_in_reused_session(
     )
     _address, owner = _participant(manager, epoch="0")
     session = await _start_owned_run(manager, session, "owned", owner)
-    session.append(_assistant(model="fallback", at=BASE, usage=_usage(2, 3)))
+    measured: dict[str, Any] = _usage(2, 3)
+    if legacy_call_id:
+        identifier = await ledger.start(
+            model="fallback",
+            kind="chat",
+            run_id="owned",
+            session_id=session.id,
+            agent_id=session.address.agent_id,
+        )
+        measured = await ledger.finish(identifier, measured)
+    session.append(_assistant(model="fallback", at=BASE, usage=measured))
     session.append(_compaction(at=BASE, before=20, after=10))
     complete_run(session, _run_summary(status="completed", at=BASE, duration_ms=1, run_id="owned"))
 
@@ -90,6 +105,36 @@ async def test_group_usage_slices_exact_owned_run_in_reused_session(
     assert usage["activity"]["totals"]["output_tokens"] == 3
     assert usage["activity"]["models"][0]["model"] == "fallback"
     assert usage["activity"]["compactions"] == 1
+
+    ledger.import_session_history(manager)
+    known = await ledger.execution_totals(owner.extension, owner.group_id)
+    assert (known["calls"], known["input_tokens"], known["output_tokens"]) == (1, 2, 3)
+
+    # A v4 history import classified the owned Run but missed its group in this Session.
+    ledger.database.write(
+        lambda connection: connection.execute(
+            "UPDATE usage_calls SET owner_name=NULL, group_id=NULL, session_owner_name=NULL, "
+            "session_generation_id=CASE WHEN ? THEN NULL ELSE session_generation_id END "
+            "WHERE run_id='owned'",
+            (legacy_call_id,),
+        )
+    )
+    path = ledger.database.path
+    ledger.close()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "UPDATE usage_imports SET name='session-history-v4' WHERE name='session-history-v5'"
+        )
+        connection.execute("DELETE FROM kernel_migrations WHERE name='history_run_owners'")
+    reopened = UsageRecorder(path)
+    try:
+        reopened.import_session_history(manager)
+        assert await reopened.execution_totals(owner.extension, owner.group_id) == known
+        cursor = next(reopened.read_since()).revision
+        reopened.import_session_history(manager)
+        assert next(reopened.read_since(cursor)).records == ()
+    finally:
+        reopened.close()
 
 
 async def test_group_usage_stops_open_owned_run_at_ordinary_successor(

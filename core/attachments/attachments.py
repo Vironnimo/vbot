@@ -62,6 +62,7 @@ _OOXML_WILDCARD = "application/vnd.openxmlformats-officedocument.*"
 # stored/DEFLATE entries are admitted below, where ZipExtFile bounds decoded bytes.
 _MAX_OOXML_CONTENT_TYPES_BYTES = 1_048_576
 _OOXML_CONTENT_TYPES_NAMESPACE = "http://schemas.openxmlformats.org/package/2006/content-types"
+_ID3_RESERVED_FLAGS = {2: 0x3F, 3: 0x1F, 4: 0x0F}
 _OOXML_MAIN_MEDIA_TYPES = {
     f"{_OOXML_PREFIX}{subtype}.main+xml": f"{_OOXML_PREFIX}{subtype}"
     for subtype in (
@@ -599,14 +600,22 @@ def _sniff_audio_video_media_type(data: bytes) -> str | None:
         return "audio/ogg"
     if (
         data.startswith(b"ID3")
-        and len(data) >= 5
-        and data[3] in (2, 3, 4)
+        and len(data) >= 10
+        and data[3] in _ID3_RESERVED_FLAGS
         and data[4] != 0xFF
+        and (data[5] & _ID3_RESERVED_FLAGS[data[3]]) == 0
         and all(byte < 0x80 for byte in data[6:10])
     ):
         return "audio/mpeg"
-    if data.startswith((b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")):
-        # Raw MP3 frame sync without an ID3 tag.
+    if (
+        len(data) >= 4
+        and data[0] == 0xFF
+        # MPEG-1, MPEG-2 or MPEG-2.5 Layer III, with or without the CRC.
+        and (data[1] & 0xFE) in (0xFA, 0xF2, 0xE2)
+        and data[2] >> 4 != 0xF  # reserved bitrate
+        and (data[2] & 0x0C) != 0x0C  # reserved sample rate
+        and (data[3] & 0x03) != 2  # reserved emphasis
+    ):
         return "audio/mpeg"
     if (
         data.startswith(b"fLaC")

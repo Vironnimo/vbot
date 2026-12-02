@@ -339,8 +339,8 @@ class ReportContext:
         self.sessions_table  # noqa: B018 - Session address ids come first.
         rows = []
         for key, project, agent, session_id, owner, title, generation in self.connection.execute(
-            "SELECT session_key, project_id, agent_id, session_id, owner_name, session_title, "
-            "session_generation_id "
+            "SELECT session_key, project_id, agent_id, session_id, "
+            "actor_owner_name, session_title, session_generation_id "
             "FROM stat_usage_units"
         ):
             address: int | None = None

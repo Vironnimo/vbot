@@ -69,17 +69,24 @@ describe('SettingsArchivePanel', () => {
 
   it('saves a period of days, ignores one out of range, and saves never as null', async () => {
     const commits = [];
+    const onError = vi.fn();
     mountPanel({
       settings: { archive: { retention_days: 30 } },
       onCommit: (next) => commits.push(next),
+      onError,
     });
 
     expect(toggle().getAttribute('aria-checked')).toBe('true');
     expect(daysField().value).toBe('30');
     // A value out of range marks the field and saves nothing.
-    typeDays('0');
+    typeDays('3');
+    typeDays('3651');
     expect(daysField().getAttribute('aria-invalid')).toBe('true');
-    expect(document.querySelector('.save-status button')).toBeNull();
+    save();
+    expect(onError).toHaveBeenCalledWith(
+      expect.stringContaining(t('settings.archive.invalidDays')),
+    );
+    expect(rpcMock).not.toHaveBeenCalled();
 
     typeDays('7');
     save();

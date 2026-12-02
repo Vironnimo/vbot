@@ -16,6 +16,7 @@ from core.chat.imported_history import import_transition_note
 from core.external_history import ExternalHistory, ExternalHistoryError
 from core.external_history import files as transcript_files
 from core.external_history.history import import_metadata
+from core.sessions.search_content import message_is_searchable
 
 
 @pytest.mark.parametrize("source", ["codex", "claude-code", "opencode", "hermes", "openclaw"])
@@ -281,6 +282,59 @@ def test_large_entries_page_without_losing_text_and_invalid_logs_refuse(tmp_path
     )
     with pytest.raises(ExternalHistoryError):
         reader.read("claude-code", "broken", path=str(invalid))
+
+
+@pytest.mark.parametrize("source", ["claude-code", "opencode"])
+def test_mixed_assistant_record_keeps_answer_and_activity_in_source_order(
+    tmp_path: Path, source: str
+) -> None:
+    raw: dict[str, Any]
+    if source == "claude-code":
+        raw = {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "First"},
+                    {"type": "thinking", "thinking": "Working"},
+                    {"type": "tool_use", "name": "old_tool", "input": {}},
+                    {"type": "text", "text": "Answer"},
+                    {"type": "redacted_thinking", "data": "opaque-record"},
+                ],
+            },
+        }
+        path = tmp_path / "s.jsonl"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+    else:
+        raw = {
+            "info": {"role": "assistant"},
+            "parts": [
+                {"type": "text", "text": "First"},
+                {"type": "reasoning", "text": "Working"},
+                {"type": "tool", "tool": "old_tool"},
+                {"type": "text", "text": "Answer"},
+                {"type": "step-finish", "reason": "tool-calls", "snapshot": "opaque-record"},
+            ],
+        }
+        path = tmp_path / "s.json"
+        path.write_text(json.dumps({"info": {"id": "s"}, "messages": [raw]}), encoding="utf-8")
+    exported = ExternalHistory().read(source, "s", path=str(path))
+    assert len(exported.entries) == 1
+    messages = exported.messages()
+    provenance = [m.external_history for m in messages if m.external_history is not None]
+    assert len(provenance) == len(messages)
+    assert [p["kind"] for p in provenance] == [
+        "message",
+        "reasoning",
+        "tool_activity",
+        "message",
+        "source_record",
+    ]
+    assert [m.content for m in messages if message_is_searchable(m)] == ["First", "Answer"]
+    assert "opaque-record" in str(messages[-1].content)
+    assert provenance[0]["raw"] == raw
+    assert all(p["source_message_id"] == messages[0].id for p in provenance[1:])
 
 
 def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access) -> None:

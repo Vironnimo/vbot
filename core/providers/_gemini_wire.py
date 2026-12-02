@@ -309,6 +309,7 @@ class GeminiStreamDecoder:
         self.finished = False
         self._sent_parts = 0
         self._cache_read_tokens = 0
+        self._output_counts: dict[str, int] = {}
 
     def normalize(self, chunk: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Return the deltas of one parsed stream chunk."""
@@ -398,13 +399,25 @@ class GeminiStreamDecoder:
                     ),
                 }
             )
-        usage = _normalize_gemini_usage(
-            chunk.get("usageMetadata"), prior_cache_read=self._cache_read_tokens
-        )
+        usage = self._stream_usage(chunk.get("usageMetadata"))
         if usage is not None:
             self._cache_read_tokens = usage.get("cache_read_tokens", self._cache_read_tokens)
             deltas.append({"type": "usage", **usage})
         return deltas
+
+    def _stream_usage(self, raw: Any) -> dict[str, Any] | None:
+        # Candidate and thought counts are cumulative but can arrive in separate
+        # chunks. Recompute their sum from the latest measurement of each.
+        if isinstance(raw, Mapping):
+            counts = {
+                field: count
+                for field in ("candidatesTokenCount", "thoughtsTokenCount")
+                if (count := request_token_count(raw.get(field))) is not None
+            }
+            if counts:
+                self._output_counts.update(counts)
+                raw = {**raw, **self._output_counts}
+        return _normalize_gemini_usage(raw, prior_cache_read=self._cache_read_tokens)
 
     def pending_replay(self) -> dict[str, Any] | None:
         """Return the replay snapshot delta when parts arrived since the last one, else ``None``."""

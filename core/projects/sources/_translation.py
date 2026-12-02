@@ -90,7 +90,10 @@ def profile(
     )
 
 
-def unavailable(source: str, path: Path, name: str, reason: str) -> AgentProfile:
+def unavailable(
+    source: str, path: Path, name: str, problem: str | Exception, *, name_unconfirmed: bool = False
+) -> AgentProfile:
+    reason = str(problem)
     try:
         agent_id = slugify_agent_id(name)
     except ValueError:
@@ -107,6 +110,8 @@ def unavailable(source: str, path: Path, name: str, reason: str) -> AgentProfile
         source_path=path,
         allowed_tools=frozenset(),
         unavailable_reason=reason,
+        input_unreadable=isinstance(problem, OSError),
+        name_unconfirmed=name_unconfirmed,
         translations=(Translation("metadata", "not_supported", reason),),
     )
 

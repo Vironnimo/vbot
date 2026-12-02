@@ -48,12 +48,14 @@ class _TelegramInteractionResponder:
         chat_id: int,
         message_id: int,
         channel_id: str,
+        reply_markup: Any,
     ) -> None:
         self._bot = bot
         self._callback_id = callback_id
         self._chat_id = chat_id
         self._message_id = message_id
         self._channel_id = channel_id
+        self._reply_markup = reply_markup
         self.answered = False
 
     async def answer(self, text: str | None = None, *, alert: bool = False) -> None:
@@ -71,7 +73,9 @@ class _TelegramInteractionResponder:
     ) -> None:
         # An empty keyboard means "remove the inline keyboard": Telegram clears it
         # only for reply_markup=None, not for an empty InlineKeyboardMarkup.
-        markup = _buttons_to_markup(buttons) if buttons else None
+        markup = self._reply_markup
+        if buttons is not None:
+            markup = _buttons_to_markup(buttons) if buttons else None
         with _telegram_error_boundary(self._channel_id):
             if text is not None:
                 await self._bot.edit_message_text(
@@ -86,6 +90,7 @@ class _TelegramInteractionResponder:
                     message_id=self._message_id,
                     reply_markup=markup,
                 )
+        self._reply_markup = markup
 
 
 def _buttons_to_markup(rows: list[list[InteractionButton]]) -> Any:

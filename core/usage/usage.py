@@ -32,7 +32,7 @@ from core.models.pricing import (
 from core.sessions import SessionAddress
 from core.usage import _execution_totals
 from core.usage._calibration import InputEstimateCalibration, LearnedSample
-from core.usage._chat_origin import ChatOrigin, classify_chat_origin
+from core.usage._chat_origin import ChatOrigin, RetainedUsageAttribution, classify_chat_origin
 from core.usage._failures import classify_failure
 from core.usage._repair import next_revision as _revision
 from core.usage._request_usage import (
@@ -55,12 +55,12 @@ if TYPE_CHECKING:
 _COLUMNS = (
     "id,revision,timestamp,model,kind,status,usage_json,agent_id,project_id,"
     "session_id,run_id,connection_id,session_title,owner_name,group_id,session_generation_id,"
-    "duration_ms,failure_class,http_status,chat_origin"
+    "duration_ms,failure_class,http_status,chat_origin,session_owner_name"
 )
 _PLACEHOLDERS = ",".join("?" for _ in _COLUMNS.split(","))
 _COUNTERS = TOKEN_COUNTERS
 _FLAGS = ("input_tokens_estimated", "output_tokens_estimated", "estimated")
-_CHAT_ORIGIN_IMPORT = "retained-chat-origins"
+_ATTRIBUTION_IMPORT = "retained-request-attribution"
 READ_PAGE_SIZE = 1000
 _LOGGER = get_logger("usage")
 
@@ -73,9 +73,9 @@ class UsageHistorySource(Protocol):
         self, after_entry_key: int = 0, *, limit: int = 1000
     ) -> tuple[dict[str, Any], ...]: ...
 
-    def retained_usage_origins(
+    def retained_usage_attribution(
         self, requests: Sequence[tuple[str, str | None]]
-    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]: ...
+    ) -> dict[tuple[str, str | None], RetainedUsageAttribution]: ...
 
 
 class UsageSessionSource(Protocol):
@@ -84,6 +84,10 @@ class UsageSessionSource(Protocol):
     def list_history_versions(
         self, addresses: list[SessionAddress]
     ) -> dict[SessionAddress, tuple[str, int]]: ...
+
+    def retained_usage_attribution(
+        self, requests: Sequence[tuple[str, str | None]]
+    ) -> dict[tuple[str, str | None], RetainedUsageAttribution]: ...
 
     async def run_async[Result](
         self, function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any
@@ -112,6 +116,9 @@ class UsageRecord:
     failure_class: str | None = None
     http_status: int | None = None
     chat_origin: ChatOrigin | None = None
+    # The retained Session binding when known: empty for an ordinary Agent.
+    # An older record without this evidence keeps its original owner snapshot.
+    session_owner_name: str | None = None
 
 
 class _Settlement(NamedTuple):
@@ -503,6 +510,7 @@ class UsageRecorder:
         group_id: str | None = None,
         session_generation_id: str | None = None,
         chat_origin: ChatOrigin | None = None,
+        session_owner_name: str | None = None,
     ) -> str:
         """Durably record a call immediately before its dispatch; returns its id.
 
@@ -521,6 +529,18 @@ class UsageRecorder:
             )
             if version := versions.get(address):
                 generation_id = version[0]
+        if (
+            owner_name
+            and session_owner_name is None
+            and generation_id
+            and self._session_source is not None
+        ):
+            request = (generation_id, run_id)
+            evidence = await self._session_source.run_async(
+                self._session_source.retained_usage_attribution, [request]
+            )
+            if request in evidence:
+                session_owner_name = evidence[request].session_owner_name
         identifier = new_id("use")
         stamp = utc_now_timestamp()
         dispatched = self._clock()
@@ -549,6 +569,7 @@ class UsageRecorder:
                     None,
                     None,
                     chat_origin,
+                    session_owner_name,
                 ),
             )
             return identifier
@@ -993,7 +1014,7 @@ class UsageRecorder:
         """
         with self._import_lock:
             self._import_history(sessions)
-            self._import_chat_origins(sessions)
+            self._import_request_attribution(sessions)
             if self._protected_history is sessions:
                 self._protected_history.set_usage_history_protection(False)
                 self._protected_history = None
@@ -1038,8 +1059,8 @@ class UsageRecorder:
                         else ("legacy_" + hashlib.sha256(identity.encode()).hexdigest())
                     )
                     existing = connection.execute(
-                        "SELECT status,usage_json,kind,run_id,owner_name,session_generation_id,"
-                        "chat_origin,model,duration_ms "
+                        "SELECT status,usage_json,kind,run_id,owner_name,group_id,"
+                        "session_generation_id,chat_origin,model,duration_ms,session_owner_name "
                         "FROM usage_calls WHERE id=?",
                         (identifier,),
                     ).fetchone()
@@ -1047,7 +1068,7 @@ class UsageRecorder:
                         classify_chat_origin(
                             record["run_kind"],
                             subagent=record["is_subagent"],
-                            owned=bool(record["owner_name"] or record["run_owner_name"]),
+                            owned=bool(record["owner_name"]),
                         )
                         if record["kind"] == "chat"
                         else None
@@ -1062,6 +1083,19 @@ class UsageRecorder:
                         if existing["status"] not in {"started", "interrupted"}:
                             status = existing["status"]
                         generation_id = existing["session_generation_id"] or record["generation_id"]
+                        owner, group = existing["owner_name"], existing["group_id"]
+                        session_owner = existing["session_owner_name"]
+                        if (
+                            owner is None
+                            and group is None
+                            and record["run_owner_name"]
+                            and generation_id == record["generation_id"]
+                            and existing["run_id"] == record["run_id"]
+                            and existing["kind"] == record["kind"]
+                        ):
+                            owner, group = record["owner_name"], record["group_id"]
+                            if session_owner is None:
+                                session_owner = record["session_owner_name"] or ""
                         previous_origin = existing["chat_origin"]
                         if (
                             previous_origin is not None
@@ -1078,10 +1112,12 @@ class UsageRecorder:
                             or status != existing["status"]
                             or generation_id != existing["session_generation_id"]
                             or origin != previous_origin
+                            or owner != existing["owner_name"]
                         ):
                             connection.execute(
                                 "UPDATE usage_calls SET revision=?,status=?,usage_json=?,"
-                                "session_generation_id=?,chat_origin=? "
+                                "session_generation_id=?,chat_origin=?,owner_name=?,group_id=?,"
+                                "session_owner_name=? "
                                 "WHERE id=?",
                                 (
                                     _revision(connection),
@@ -1089,6 +1125,9 @@ class UsageRecorder:
                                     encoded,
                                     generation_id,
                                     origin,
+                                    owner,
+                                    group,
+                                    session_owner,
                                     identifier,
                                 ),
                             )
@@ -1116,6 +1155,7 @@ class UsageRecorder:
                             None,
                             None,
                             origin,
+                            record["session_owner_name"] or "",
                         ),
                     )
                 _import_cursor(connection, source_id, source_restore_id, batch[-1]["entry_key"])
@@ -1129,7 +1169,7 @@ class UsageRecorder:
                 lambda connection: _import_cursor(connection, source_id, source_restore_id, 0)
             )
 
-    def _import_chat_origins(self, sessions: UsageHistorySource) -> None:
+    def _import_request_attribution(self, sessions: UsageHistorySource) -> None:
         """Keep provable legacy provenance before retained Session evidence leaves."""
         source = sessions.database
         source_id, restore_id = source.database_id, source.restore_id
@@ -1137,7 +1177,7 @@ class UsageRecorder:
             cursor_row = connection.execute(
                 "SELECT cursor FROM usage_imports WHERE name=? "
                 "AND source_id=? AND source_restore_id IS ?",
-                (_CHAT_ORIGIN_IMPORT, source_id, restore_id),
+                (_ATTRIBUTION_IMPORT, source_id, restore_id),
             ).fetchone()
             cursor = int(cursor_row[0]) if cursor_row is not None else 0
             high = int(
@@ -1148,50 +1188,55 @@ class UsageRecorder:
         while cursor < high:
             with self.database.read() as connection:
                 rows = connection.execute(
-                    "SELECT id,revision,session_generation_id,run_id,owner_name FROM usage_calls "
-                    "WHERE revision>? AND revision<=? AND kind='chat' AND chat_origin IS NULL "
-                    "AND session_generation_id IS NOT NULL ORDER BY revision LIMIT ?",
+                    "SELECT id,revision,session_generation_id,run_id,owner_name,kind,chat_origin,"
+                    "session_owner_name FROM usage_calls WHERE revision>? AND revision<=? "
+                    "AND session_generation_id IS NOT NULL "
+                    "AND ((kind='chat' AND chat_origin IS NULL) "
+                    "OR (owner_name IS NOT NULL AND session_owner_name IS NULL)) "
+                    "ORDER BY revision LIMIT ?",
                     (cursor, high, READ_PAGE_SIZE),
                 ).fetchall()
             requests = tuple(
                 dict.fromkeys((row["session_generation_id"], row["run_id"]) for row in rows)
             )
-            evidence = sessions.retained_usage_origins(requests) if requests else ()
-            origins = {
-                (generation, run_id): classify_chat_origin(
-                    run_kind, subagent=subagent, owned=bool(owner_name)
-                )
-                for generation, run_id, run_kind, owner_name, subagent in evidence
-            }
+            evidence = sessions.retained_usage_attribution(requests) if requests else {}
             cursor = int(rows[-1]["revision"]) if len(rows) == READ_PAGE_SIZE else high
 
             def save(
                 connection: sqlite3.Connection,
                 rows: list[sqlite3.Row] = rows,
-                origins: dict[tuple[str, str | None], ChatOrigin | None] = origins,
+                evidence: dict[tuple[str, str | None], RetainedUsageAttribution] = evidence,
                 cursor: int = cursor,
             ) -> None:
                 for row in rows:
-                    origin = (
-                        "extension"
-                        if row["owner_name"]
-                        else origins.get((row["session_generation_id"], row["run_id"]))
-                    )
-                    if origin is not None:
+                    facts = evidence.get((row["session_generation_id"], row["run_id"]))
+                    origin = row["chat_origin"]
+                    if origin is None and row["kind"] == "chat":
+                        if row["owner_name"]:
+                            origin = "extension"
+                        elif facts is not None:
+                            origin = facts.chat_origin
+                    session_owner = row["session_owner_name"]
+                    if session_owner is None and row["owner_name"] and facts is not None:
+                        session_owner = facts.session_owner_name
+                    if (origin, session_owner) != (row["chat_origin"], row["session_owner_name"]):
                         connection.execute(
-                            "UPDATE usage_calls SET chat_origin=?,revision=? "
-                            "WHERE id=? AND chat_origin IS NULL AND kind='chat' "
-                            "AND session_generation_id=? AND run_id IS ? AND owner_name IS ?",
+                            "UPDATE usage_calls SET chat_origin=?,session_owner_name=?,revision=? "
+                            "WHERE id=? AND session_generation_id=? AND run_id IS ? "
+                            "AND owner_name IS ? AND chat_origin IS ? AND session_owner_name IS ?",
                             (
                                 origin,
+                                session_owner,
                                 _revision(connection),
                                 row["id"],
                                 row["session_generation_id"],
                                 row["run_id"],
                                 row["owner_name"],
+                                row["chat_origin"],
+                                row["session_owner_name"],
                             ),
                         )
-                _import_cursor(connection, source_id, restore_id, cursor, name=_CHAT_ORIGIN_IMPORT)
+                _import_cursor(connection, source_id, restore_id, cursor, name=_ATTRIBUTION_IMPORT)
 
             self.database.write(save)
 

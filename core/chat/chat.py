@@ -71,7 +71,7 @@ from core.sessions import (
     WorkingProjectChoice,
     editable_session_message_index,
 )
-from core.sessions.errors import SessionNotFoundError
+from core.sessions.errors import SessionAlreadyExistsError, SessionNotFoundError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 
@@ -79,7 +79,6 @@ if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, ReflectionNotifier, SessionTitleNotifier
     from core.compaction import CompactionService
     from core.computers.ssh import SshDirectory
-    from core.projects import RuntimeAgent
 
 _LOGGER = get_logger("chat")
 
@@ -345,14 +344,28 @@ class ChatLoop:
         exactly unchanged); a set ``project_id`` opens the session under the
         project anchor and resolves tool cwd to the project repo.
         """
-        run = await self._start_run(
-            agent_id,
-            content,
-            session_id=session_id,
-            create_missing=True,
-            input_origin=input_origin,
-            project_id=project_id,
-        )
+        try:
+            run = await self._start_run(
+                agent_id,
+                content,
+                session_id=session_id,
+                create_missing=True,
+                input_origin=input_origin,
+                project_id=project_id,
+            )
+        except SessionAlreadyExistsError as conflict:
+            if session_id is None:
+                raise
+            # A concurrent creator won after our lookup. Resolve the Agent and
+            # Working Project again against the generation that actually exists.
+            run = await self.start_run(
+                agent_id,
+                content,
+                session_id=session_id,
+                expected_session_generation_id=conflict.generation_id,
+                input_origin=input_origin,
+                project_id=project_id,
+            )
         return cast(ChatMessage, await run.wait())
 
     async def start_run(
@@ -604,9 +617,7 @@ class ChatLoop:
             agent_id, project_id=project_id, session_id=session_id
         ) as preparation:
             _validate_run_tool_iteration_limit(max_tool_iterations)
-            session = await self._get_session_async(
-                agent_id, session_id, create_missing=False, project_id=project_id
-            )
+            session = await self._get_session_async(agent_id, session_id, project_id=project_id)
             if expected_session_generation_id not in (None, session.generation_id):
                 raise SessionNotFoundError("The target Session was replaced")
             await self._input_binding(session.address)
@@ -717,9 +728,7 @@ class ChatLoop:
                 run_overrides=executor.request.run_overrides,
             )
         await _CHAT_TRANSFORM_WORKERS.run(validate_run_model, self._dependencies, agent)
-        session = await self._get_session_async(
-            agent_id, session_id, create_missing=False, project_id=project_id
-        )
+        session = await self._get_session_async(agent_id, session_id, project_id=project_id)
         masker = self._dependencies.secret_masker_for(
             session.address, passed_only=await self._dependencies.input_passed_only(session.address)
         )
@@ -753,9 +762,7 @@ class ChatLoop:
             if compaction_service is None:
                 raise CompactionUnavailableError("Compaction is not available.")
 
-            session = await self._get_session_async(
-                agent_id, session_id, create_missing=False, project_id=project_id
-            )
+            session = await self._get_session_async(agent_id, session_id, project_id=project_id)
             resolver = self._dependencies.agent_resolver
             sessions = self._dependencies.sessions
             metadata = await sessions.get_metadata_async(session.address)
@@ -884,11 +891,12 @@ class ChatLoop:
             if new_session is None:
                 try:
                     session = await self._get_session_async(
-                        agent_id, session_id, create_missing=False, project_id=project_id
+                        agent_id, session_id, project_id=project_id
                     )
                 except SessionNotFoundError:
                     if not create_missing:
                         raise
+                    new_session = _NewSession(session_id=session_id)
             binding = None
             if session_id is not None:
                 binding = await self._input_binding(
@@ -917,8 +925,6 @@ class ChatLoop:
                 agent = await resolver.resolve_agent_async(
                     project_id, agent_id, session_id=session_id, run_overrides=run_overrides
                 )
-                # A Session that does not exist yet (``create_missing``) starts in the
-                # Agent's default Project.
                 working_project_id = await resolver.resolve_working_project_async(
                     project_id, agent, session_id=session_id
                 )
@@ -947,25 +953,15 @@ class ChatLoop:
                     require_model=False,
                 )
             if new_session is not None:
-                session = await self._dependencies.sessions.create_async(
-                    agent_id,
-                    session_id=new_session.session_id,
-                    project_id=project_id,
+                session = await preparation.create_session(
+                    self._dependencies.sessions,
                     actor=new_session.actor,
                     metadata=new_session.metadata(session_agent, permission_ceiling),
                     ssh_directory=new_session.ssh_directory,
                     working_project_id=_stored_working_project(project_id, working_project_id),
                 )
-            elif session is None:
-                session = await self._get_session_async(
-                    agent_id,
-                    session_id,
-                    create_missing=create_missing,
-                    project_id=project_id,
-                    working_project_id=_stored_working_project(project_id, working_project_id),
-                    initial_agent=session_agent,
-                )
-            if new_session is None:
+            else:
+                assert session is not None
                 await self._dependencies.sessions.run_async(
                     resolver.capture_session_settings, session.address, session_agent
                 )
@@ -990,7 +986,7 @@ class ChatLoop:
                 )
             except BaseException:
                 if new_session is not None:
-                    await preparation.release()
+                    preparation.release()
                     await self._discard_new_session(session)
                 raise
             request = _RunRequest(
@@ -1042,7 +1038,7 @@ class ChatLoop:
             except BaseException:
                 # Another request may already have used the Session we just created.
                 if new_session is not None:
-                    await preparation.release()
+                    preparation.release()
                     await self._discard_new_session(session)
                 raise
 
@@ -1051,14 +1047,18 @@ class ChatLoop:
         sessions = self._dependencies.sessions
         address = session.address
         try:
-            async with self._dependencies.run_manager.session_admission_guard(address):
+            async with self._dependencies.run_manager.session_admission_guard(
+                address, created_session=True
+            ):
                 if session.generation_id is not None:
                     discarded = await sessions.run_async(
                         sessions.discard_unused, address, session.generation_id
                     )
                     if discarded and self._dependencies.secrets is not None:
                         await self._dependencies.secrets.run_async(
-                            self._dependencies.secrets.remove_session, address
+                            self._dependencies.secrets.remove_session,
+                            address,
+                            generation_id=session.generation_id,
                         )
         except ActiveRunError:
             # Active/queued work or another lifecycle operation owns this Session now.
@@ -1114,7 +1114,6 @@ class ChatLoop:
             await self._get_session_async(
                 binding.address.agent_id,
                 binding.address.session_id,
-                create_missing=False,
                 project_id=binding.address.project_id,
             )
             request = _RunRequest(
@@ -1182,7 +1181,6 @@ class ChatLoop:
             session = await self._get_session_async(
                 address.agent_id,
                 address.session_id,
-                create_missing=False,
                 project_id=address.project_id,
             )
             if expected_session_generation_id not in (None, session.generation_id):
@@ -1243,31 +1241,13 @@ class ChatLoop:
         agent_id: str,
         session_id: str | None,
         *,
-        create_missing: bool,
         project_id: str | None = None,
-        working_project_id: str | None = None,
-        initial_agent: RuntimeAgent | None = None,
     ) -> ChatSession:
-        """Return the Session, creating a missing one in *working_project_id* on request."""
-        session_manager = self._dependencies.sessions
         if session_id is None:
             raise ChatSessionError("session id is required")
-        try:
-            return await session_manager.get_async(
-                SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
-            )
-        except ChatSessionError:
-            if not create_missing:
-                raise
-            return await session_manager.create_async(
-                agent_id,
-                session_id=session_id,
-                project_id=project_id,
-                working_project_id=working_project_id,
-                metadata=AgentOverrides().capture_access(initial_agent).session_metadata()
-                if initial_agent is not None
-                else None,
-            )
+        return await self._dependencies.sessions.get_async(
+            SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
+        )
 
     async def preview_tool_definitions(
         self,

@@ -835,6 +835,9 @@ class AgentResolver:
         # Read the global tier once and feed it to all three chains, so one resolve
         # never reads the settings file three times (model + temp + thinking).
         global_defaults = AgentDefaults.from_dict(self._global_agent_defaults())
+        inherits_model = scanned.model == "inherit" and not self._usable_model_preference(
+            _overridden_model(project, agent_id)
+        )
         if model_override is not None:
             if require_model:
                 self.require_model_configured(model_override)
@@ -843,11 +846,7 @@ class AgentResolver:
             resolved_model = str(
                 self._config_model_source(project, scanned, global_defaults)["value"] or ""
             )
-        elif (
-            scanned.model == "inherit"
-            and inherit_model
-            and not project.overrides.get(agent_id, {}).get("model")
-        ):
+        elif inherits_model and inherit_model:
             self.require_model_configured(inherit_model)
             resolved_model = inherit_model
         else:
@@ -897,8 +896,7 @@ class AgentResolver:
             project_memory_enabled=project.overrides.get(agent_id, {}).get(
                 "project_memory_enabled", True
             ),
-            model_inherit=scanned.model == "inherit"
-            and not project.overrides.get(agent_id, {}).get("model"),
+            model_inherit=inherits_model,
         )
 
     def effective_config(
@@ -995,12 +993,12 @@ class AgentResolver:
             mode="selected", allowed=tool_selection(access, self._tool_names), denied=access.denied
         )
 
-    def effective_tools_for_member(self, project: Project, member: AgentProfile) -> dict[str, Any]:
-        """Project repository-owned Tool settings for one current Team member."""
+    def effective_tools_for_member(
+        self, project: Project, member: AgentProfile, team: list[AgentProfile]
+    ) -> dict[str, Any]:
+        """Project repository-owned Tool settings against the Team in the same scan."""
         tool_access = _project_agent_tool_access(project, member, self.default_tool_access())
-        allowed_agents = _effective_allowed_agents(
-            member, self._team_resolution._project_team(project)
-        )
+        allowed_agents = _effective_allowed_agents(member, team)
         return _project_agent_tools(tool_access, allowed_agents)
 
     def effective_config_for_member(
@@ -1125,13 +1123,16 @@ class AgentResolver:
             ("global_default", str(global_defaults.model or "")),
         )
         for source, candidate in tiers:
-            # A pinned workspace remains the selected route even after its catalog
-            # changes. Chat must either use an explicit fallback or report the refusal.
-            if candidate and self._model_checker.is_configured(
-                candidate, defer_workspace_access="::" in candidate
-            ):
+            if self._usable_model_preference(candidate):
                 return {"value": candidate, "source": source}
         return {"value": None, "source": None}
+
+    def _usable_model_preference(self, model: str) -> bool:
+        # A pinned workspace remains the selected route even after its catalog
+        # changes. Chat must either use an explicit fallback or report the refusal.
+        return bool(model) and self._model_checker.is_configured(
+            model, defer_workspace_access="::" in model
+        )
 
     def scan_project_report(self, project: Project) -> ScanResult:
         """Scan a project into Team + a **complete** report (incl. model + pointer findings).
@@ -1158,7 +1159,7 @@ class AgentResolver:
         Team-membership cache so subsequent ``resolve_agent`` calls see the new
         Team without re-walking the repo.
         """
-        return self._team_resolution.rescan_project(project)
+        return self.scan_project_report(project)
 
     def invalidate_team_cache(self, project_id: str | None = None) -> None:
         """Drop the cached Team for one project, or for all when ``None``."""

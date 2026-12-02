@@ -309,11 +309,30 @@ def effective_compaction_messages(
     projection = [
         message
         for entry in checkpoint.projection
-        if not (message := _records.ChatMessage.from_dict(entry)).programmatic
+        if not (message := _checkpoint_projection_message(entry)).programmatic
     ]
     return project_compaction_messages(
         messages[:checkpoint_index], projection, messages[checkpoint_index + 1 :]
     )
+
+
+def _checkpoint_projection_message(entry: _records.JsonObject) -> _records.ChatMessage:
+    message = _records.ChatMessage.from_dict(entry)
+    # Previous writers included a foreign source record in the historical User quote.
+    content = message.content
+    if (
+        message.role == "note"
+        and isinstance(content, str)
+        and content.startswith(_records.COMPACTION_USER_QUOTE_PREFIX)
+        and '"external_history"' in content
+    ):
+        try:
+            quoted = json.loads(content.removeprefix(_records.COMPACTION_USER_QUOTE_PREFIX))
+        except ValueError, RecursionError:
+            return message
+        if isinstance(quoted, dict) and "external_history" in quoted:
+            return replace(message, content=_records.compaction_user_quote_text(quoted))
+    return message
 
 
 def project_compaction_messages(

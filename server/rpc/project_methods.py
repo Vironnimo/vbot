@@ -404,7 +404,6 @@ async def _show_project(state: Any, params: JsonObject) -> JsonObject:
                 project = await workers.run(store.refresh_sources, project_id, binding=binding)
                 if reloading is not None:
                     await reloading
-                _agent_resolver(state).invalidate_team_cache(project_id)
                 return await workers.run(
                     store.read_projection,
                     project_id,
@@ -501,10 +500,13 @@ def _update_project_record(
                 {source.id for source in current_project.sources},
             )
         project = _projects(state).update(project_id, **changes)
+        before, after = current_project.to_dict(), project.to_dict()
+        # A local cwd also clears the saved SSH target, even when the path
+        # string on both hosts is identical.
         changed_fields = sorted(
             field
-            for field in changes
-            if getattr(current_project, field, None) != getattr(project, field, None)
+            for field in (before.keys() | after.keys()) - {"created_at", "updated_at"}
+            if before.get(field) != after.get(field)
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -1164,16 +1166,21 @@ def _instruction_status(project: Project, root: Path | None) -> JsonObject:
 
 def _scan_response(resolver: Any, result: ScanResult, project: Project) -> JsonObject:
     return {
-        "team": [_team_member_response(resolver, member, project) for member in result.team],
+        "team": [
+            _team_member_response(resolver, member, project, result.team) for member in result.team
+        ],
         "report": _report_response(result.report, project),
         "sources": list(result.sources),
         "shadowed": [
-            _team_member_response(resolver, member, project) for member in result.shadowed
+            _team_member_response(resolver, member, project, result.team)
+            for member in result.shadowed
         ],
     }
 
 
-def _team_member_response(resolver: Any, member: AgentProfile, project: Project) -> JsonObject:
+def _team_member_response(
+    resolver: Any, member: AgentProfile, project: Project, team: list[AgentProfile]
+) -> JsonObject:
     return {
         "agent_id": member.agent_id,
         "display_name": member.display_name,
@@ -1190,7 +1197,7 @@ def _team_member_response(resolver: Any, member: AgentProfile, project: Project)
         "source_path": project.source_path(member.source_path),
         # The vBot Tools this agent's repository definition turns off, sorted.
         "denied_tools": sorted(member.denied_tools),
-        "tools": resolver.effective_tools_for_member(project, member),
+        "tools": resolver.effective_tools_for_member(project, member, team),
         # The agent's override object (vBot-owned, the top tier of each chain), or
         # null when this agent has none — the Projects tab renders/clears it per row.
         "overrides": project.overrides.get(member.agent_id) or None,

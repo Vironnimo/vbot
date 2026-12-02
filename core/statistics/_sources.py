@@ -22,6 +22,7 @@ from core.statistics.report import JsonObject
 
 if TYPE_CHECKING:
     from core.database import Database
+    from core.usage import RetainedUsageAttribution
 
 
 class _AgentLike(Protocol):
@@ -77,9 +78,9 @@ class SessionSource(Protocol):
         self, after_entry_key: int = 0, *, limit: int = 1000
     ) -> tuple[JsonObject, ...]: ...
 
-    def retained_usage_origins(
+    def retained_usage_attribution(
         self, requests: Sequence[tuple[str, str | None]]
-    ) -> tuple[tuple[str, str | None, str | None, str | None, bool], ...]: ...
+    ) -> dict[tuple[str, str | None], RetainedUsageAttribution]: ...
 
     def list_summaries(
         self,

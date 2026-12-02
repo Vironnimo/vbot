@@ -212,22 +212,39 @@ class StreamState:
             ):
                 return None
             normalized = {}
-        normalized_calls = [
-            extract_anthropic_usage({"usage": value}) or {}
-            for value in self._usage_by_message.values()
-        ]
         if len(self._usage_by_message) > 1:
             # The SDK reports message start on receipt. The dispatch time of this
             # internal Model request is unavailable to the Chat timer.
             normalized["last_request_usage"] = dict(normalized)
-        for field in ("output_tokens", "reasoning_tokens"):
-            values = [item[field] for item in normalized_calls if field in item]
-            if values:
-                set_request_token_sum(normalized, field, values)
+            normalized_calls = [
+                extract_anthropic_usage({"usage": value}) or {}
+                for value in self._usage_by_message.values()
+            ]
+            for field in (
+                "input_tokens",
+                "output_tokens",
+                "reasoning_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+            ):
+                values = [item[field] for item in normalized_calls if field in item]
+                if values:
+                    set_request_token_sum(normalized, field, values)
         self.usage = normalized
         if self.subscription:
             normalized["reported_cost_usd"] = 0.0
         return {"type": "usage", **normalized}
+
+    def result_usage(self, message: JsonObject) -> JsonObject | None:
+        """A single-call Result can complete counters even when its outcome is an error."""
+        if (
+            message.get("parent_tool_use_id") is None
+            and message.get("num_turns") == 1
+            and len(self._usage_by_message) <= 1
+        ):
+            return self.update_usage(message.get("usage"))
+        # Multi-call Result totals include prior Tool steps.
+        return None
 
     def consume(self, message: JsonObject) -> list[JsonObject]:
         parts: list[JsonObject] = []
@@ -343,12 +360,6 @@ class StreamState:
                 or (message.get("api_error_status") or 0) >= 400
             ):
                 self.raise_error(message)
-            if message.get("num_turns") == 1 and len(self._usage_by_message) <= 1:
-                # A one-call result can complete partial streaming counters. A
-                # multi-call result totals the turn and would count prior steps twice.
-                usage = self.update_usage(message.get("usage"))
-                if usage:
-                    parts.append(usage)
             if self.calls:
                 # Older native versions can omit message_stop on a cut stream.
                 raise ProviderError(

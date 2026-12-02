@@ -92,6 +92,7 @@ from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
     from core.automation.automation import TriggerService
+    from core.extensions._declarations import ExtensionRegistrationIdentity
     from core.secrets.agent_secrets import AgentSecrets
     from core.secrets.store import SecretStore
 
@@ -246,7 +247,7 @@ class ExtensionHostFactory:
         self._decisions = decisions
         self._cron = cron
         self._trigger_handlers = None if cron is None else ExtensionTriggerHandlers(cron)
-        self._temporary_groups: list[TemporaryExecutionGroups] = []
+        self._temporary_groups: dict[ExtensionRegistrationIdentity, TemporaryExecutionGroups] = {}
         self._statistics_service: StatisticsService | None = None
         self.databases = ExtensionDatabases(host.data_dir)
         self.services = ExtensionServiceCatalog()
@@ -281,6 +282,7 @@ class ExtensionHostFactory:
         )
 
     def close_services(self) -> None:
+        self._temporary_groups.clear()
         for computers in self._computer_hosts.values():
             computers._retire()
         self._computer_hosts.clear()
@@ -303,6 +305,7 @@ class ExtensionHostFactory:
         )
 
     async def _release_owner(self, identity: Any) -> None:
+        self._temporary_groups.pop(identity, None)
         if computers := self._computer_hosts.pop(identity, None):
             computers._retire()
         await self.services.release_owner(identity)
@@ -319,26 +322,29 @@ class ExtensionHostFactory:
         self._ensure_started()
         state_dir = self._host.data_dir / "extension-data" / identity.name
         state_dir.mkdir(parents=True, exist_ok=True)
-        groups = TemporaryExecutionGroups(
-            self._temporary_agents,
-            self.chat_loop,
-            lambda candidate: (
-                self._extensions is not None and self._extensions.is_registration_current(candidate)
-            ),
-            identity,
-            run_manager=self.chat_run_manager,
-            resources=self._resources,
-            validate_binding=self._validate_extension_session_binding,
-            usage=lambda group_id, query: self._extension_group_usage(
-                identity.name, group_id, query
-            ),
-            title=lambda group_id, source_text: self._extension_group_title(
-                identity.name, group_id, source_text
-            ),
-            close_session_work=self._close_session_work,
-            scratch_areas=self._scratch_areas,
-        )
-        self._temporary_groups.append(groups)
+        groups = self._temporary_groups.get(identity)
+        if groups is None:
+            groups = TemporaryExecutionGroups(
+                self._temporary_agents,
+                self.chat_loop,
+                lambda candidate: (
+                    self._extensions is not None
+                    and self._extensions.is_registration_current(candidate)
+                ),
+                identity,
+                run_manager=self.chat_run_manager,
+                resources=self._resources,
+                validate_binding=self._validate_extension_session_binding,
+                usage=lambda group_id, query: self._extension_group_usage(
+                    identity.name, group_id, query
+                ),
+                title=lambda group_id, source_text: self._extension_group_title(
+                    identity.name, group_id, source_text
+                ),
+                close_session_work=self._close_session_work,
+                scratch_areas=self._scratch_areas,
+            )
+            groups = self._temporary_groups.setdefault(identity, groups)
         computers = self._computer_hosts.get(identity)
         if computers is None:
             computers = ExtensionComputers(
@@ -599,7 +605,9 @@ class ExtensionHostFactory:
     def _validate_temporary_admission(self, address: Any, admission: Any) -> None:
         if admission.owner is None:
             return
-        matching = [groups for groups in self._temporary_groups if groups.owns(admission.owner)]
+        matching = [
+            groups for groups in self._temporary_groups.values() if groups.owns(admission.owner)
+        ]
         if len(matching) != 1:
             raise RunAdmissionBlockedError(
                 "This Session is no longer available. Check its state through its Extension."
@@ -1345,7 +1353,7 @@ class ExtensionHostFactory:
         expected_session_generation_id: str | None = None,
     ) -> Any:
         self._validate_owned_completion(address, owner)
-        groups = next(groups for groups in self._temporary_groups if groups.owns(owner))
+        groups = next(groups for groups in self._temporary_groups.values() if groups.owns(owner))
         return await groups.continue_completion(
             address,
             owner,

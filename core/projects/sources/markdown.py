@@ -89,7 +89,7 @@ class MarkdownAdapter:
             return agent
         return replace(agent, rule_files=tuple(root / name for name in CLAUDE_SETTINGS_FILES))
 
-    def _settings(self, root: Path) -> tuple[dict[str, Any], str | None]:
+    def _settings(self, root: Path) -> tuple[dict[str, Any], Exception | None]:
         settings: dict[str, Any] = {"other": []}
         problem = None
         if self.source == "claude":
@@ -112,18 +112,19 @@ class MarkdownAdapter:
                             elif key not in settings["other"]:
                                 settings["other"].append(key)
             except (OSError, ValueError) as error:
-                problem = str(error)
+                problem = error
         return settings, problem
 
     def _read(
         self,
         path: Path,
         settings: dict[str, Any],
-        problem: str | None,
+        problem: Exception | None,
         *,
         unavailable_name: str | None = None,
     ) -> AgentProfile | None:
         name = path.stem.removesuffix(".agent")
+        name_read = False
         try:
             content = reading.read_text(path)
             copilot_named_profile = self.source == "copilot" and path.name.endswith(".agent.md")
@@ -131,11 +132,18 @@ class MarkdownAdapter:
                 return None  # Agent definitions declare frontmatter; other files document.
             fields, body = reading.markdown(content)
             name = reading.string(fields, "name", name)
-            if problem:
-                raise reading.SourceError(problem)
+            name_read = True
+            if problem is not None:
+                return unavailable(self.source, path, name, problem)
             return self._convert(path, fields, body, settings)
         except (OSError, ValueError) as error:
-            return unavailable(self.source, path, unavailable_name or name, str(error))
+            return unavailable(
+                self.source,
+                path,
+                name if name_read else unavailable_name or name,
+                error,
+                name_unconfirmed=not name_read,
+            )
 
     def _convert(
         self, path: Path, fields: dict[str, Any], body: str, settings: dict[str, Any]

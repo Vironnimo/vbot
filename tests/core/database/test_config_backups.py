@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -80,6 +82,7 @@ def test_a_backup_holds_the_configuration_files_and_nothing_else(data_dir: Path)
     }
     for relative, text in configuration.items():
         _write(data_dir, relative, text)
+    (data_dir / "secrets.json").chmod(0o600)
     # Workspace files, Skills, blob sidecars, plaintext credential files and the
     # backups themselves stay out.
     _write(data_dir, ".env", "OPENAI_API_KEY=plaintext\n")
@@ -321,15 +324,53 @@ def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replac
         restore_config_backup(data_dir, earlier, paths=["cron/jobs.json"])
 
 
+def test_restoring_read_only_configuration_restores_content_and_permissions(data_dir: Path) -> None:
+    note = _write(data_dir, NOTE, "first")
+    writable = _backup(data_dir)
+    note.chmod(stat.S_IRUSR)
+    protected = _backup(data_dir, now=NOW + timedelta(minutes=1))
+    try:
+        assert describe_config_backup(data_dir, writable)["files"][NOTE]["state"] == "differs"
+        if os.name == "nt":
+            alias = data_dir / "shared-note"
+            alias.hardlink_to(note)
+            try:
+                with pytest.raises(ValueError):
+                    restore_config_backup(data_dir, writable, paths=[NOTE])
+                assert not alias.stat().st_mode & stat.S_IWRITE
+                assert read_maintenance(data_dir) is None
+            finally:
+                note.chmod(stat.S_IWRITE)
+                alias.unlink()
+                note.chmod(stat.S_IREAD)
+        assert restore_config_backup(data_dir, writable, paths=[NOTE]).restored == (NOTE,)
+        note.write_text("second", encoding="utf-8")
+        note.chmod(stat.S_IRUSR)
+        assert restore_config_backup(data_dir, protected, paths=[NOTE]).restored == (NOTE,)
+        assert note.read_text(encoding="utf-8") == "first"
+        assert not note.stat().st_mode & stat.S_IWRITE
+        assert restore_config_backup(data_dir, protected, paths=[NOTE]).unchanged == (NOTE,)
+        assert read_maintenance(data_dir) is None
+    finally:
+        note.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
 def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_folders_alone(
     data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova"}\n')
     _write(data_dir, "agents/gone/agent.json", '{"format_version": 1, "id": "gone"}\n')
+    _write(data_dir, "agents/old/agent.json", '{"format_version": 1, "id": "old"}\n')
     _write(data_dir, "agents/linked/agent.json", '{"format_version": 1, "id": "linked"}\n')
+    _write(data_dir, "cron/jobs.json", "{}")
     _write(data_dir, "secrets.json", '{"format_version": 1, "credentials": {"KEY": "old"}}\n')
     backup_id = _backup(data_dir)
+    old = data_dir / "agents" / "old"
+    old.rename(old.with_name("Old"))
+    _write(data_dir, "agents/Old/agent.json", '{"id":"Old"}')
+    (data_dir / "cron").rename(data_dir / "Cron")
+    _write(data_dir, "Cron/jobs.json", '{"replacement":true}')
     # Credentials changed after the backup: only a restore naming the store replaces it.
     newer_secrets = '{"format_version": 1, "credentials": {"KEY": "newer"}}\n'
     _write(data_dir, "secrets.json", newer_secrets)
@@ -356,6 +397,10 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
     for check_only in (True, False):
         with pytest.raises(ValueError):
             restore_config_backup(
+                data_dir, backup_id, paths=["cron/jobs.json"], check_only=check_only
+            )
+        with pytest.raises(ValueError):
+            restore_config_backup(
                 data_dir,
                 backup_id,
                 paths=["agents/nova/agent.json", "settings.json"],
@@ -368,6 +413,8 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
 
     assert restored.restored == ("agents/nova/agent.json",)
     assert set(restored.skipped) == {
+        "cron/jobs.json",
+        "agents/old/agent.json",
         "agents/gone/agent.json",
         "agents/linked/agent.json",
         "secrets.json",
@@ -375,7 +422,9 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
     }
     assert "name this file" in restored.skipped["secrets.json"]
     assert _read(data_dir, "secrets.json") == newer_secrets
-    assert restored.created_after == ("agents/new/agent.json",)
+    assert restored.created_after == ("agents/Old/agent.json", "agents/new/agent.json")
+    assert _read(data_dir, "agents/Old/agent.json") == '{"id":"Old"}'
+    assert _read(data_dir, "Cron/jobs.json") == '{"replacement":true}'
     assert not data_dir.joinpath("agents", "gone").exists()
     assert data_dir.joinpath("agents", "new", "agent.json").exists()
     assert (outside / "agent.json").read_text(encoding="utf-8") == "outside\n"

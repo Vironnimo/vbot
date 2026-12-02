@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -111,7 +112,9 @@ def test_reload_rebuilds_the_extension_layer_like_a_restart(config: Config, tmp_
     write_extension(data_dir, "swap", tool_extension_source("swap_echo", "v1"))
     package = _write_package_extension(data_dir, "pkgext", "v1")
     write_extension(data_dir, "toggler", tool_extension_source("toggler_echo"))
-    write_extension(data_dir, "fixme", "raise RuntimeError('boom at import')\n")
+    broken = extensions / "fixme"
+    broken.mkdir()
+    (broken / "__init__.py").write_text("from .helper import register\n", encoding="utf-8")
     write_extension(data_dir, "gone", tool_extension_source("gone_echo"))
     write_extension(data_dir, "workflow_ext", command_extension_source("v1"))
     write_extension(data_dir, "blockone", _prompt_block_source("b_one", "One block text."))
@@ -201,7 +204,9 @@ def test_reload_rebuilds_the_extension_layer_like_a_restart(config: Config, tmp_
         rewrite_source(extensions / "swap.py", tool_extension_source("swap_echo", "v2"))
         rewrite_source(package / "helper.py", "VALUE = 'v2'\n")
         runtime.storage.update_settings_sections({"extensions": {"disabled": [], "config": {}}})
-        rewrite_source(extensions / "fixme.py", tool_extension_source("fixme_echo"))
+        stamp = broken.stat()
+        (broken / "helper.py").write_text(tool_extension_source("fixme_echo"), encoding="utf-8")
+        os.utime(broken, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         (extensions / "gone.py").unlink()
         rewrite_source(extensions / "workflow_ext.py", command_extension_source("v2"))
         transport_source = extensions / "transport_ext.py"

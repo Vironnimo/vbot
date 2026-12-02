@@ -9,6 +9,7 @@ the durable source after the Run releases this projection.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from datetime import datetime
 from typing import Any
@@ -25,9 +26,6 @@ _MESSAGE_KEYS_SHOWN_ELSEWHERE = frozenset(
     {"tool_calls", "reasoning", "reasoning_summary", "reasoning_meta", "reasoning_timing"}
 )
 _TEXT_KINDS = ("reasoning", "assistant_output")
-# Only these events make a row stream; until one arrives, as when folding
-# durable History, no row streams.
-_STREAMING_EVENTS = frozenset({"reasoning_delta", "assistant_output_delta", "tool_call_delta"})
 SILENT_ANSWER = "[SILENT]"
 
 
@@ -81,7 +79,7 @@ class RunTimeline:
             "events": [],
         }
         self._counts: dict[str, int] = {}
-        self._first_user: str | None = None
+        self._has_input = False
         self._snapshot: list[JsonObject] | None = None
         self._tool_previews: dict[str, ToolArgumentPreview] = {}
         self._dirty_children: set[str] = set()
@@ -101,10 +99,9 @@ class RunTimeline:
         # These sets hold every value a row ever had, never fewer: a value
         # outside them matches no row, so the scan is skipped; one inside
         # still scans.
-        self._streamed = False
-        self._text_message_ids: set[tuple[str, Any]] = set()
+        self._streaming_text = False
+        self._message_deliveries: set[tuple[str, int | str | bytes]] = set()
         self._tool_keys: set[str] = set()
-        self._row_message_ids: set[Any] = set()
         self._note_row_ids: set[str] = set()
         # Reasoning rows a delta streamed, which `_freeze_reasoning` may time.
         self._unfrozen_reasoning: dict[str, JsonObject] = {}
@@ -200,8 +197,6 @@ class RunTimeline:
         self.sequence = max(self.sequence, int(event.get("sequence") or 0))
         self._snapshot = None
         kind = event.get("type", "")
-        if kind in _STREAMING_EVENTS:
-            self._streamed = True
         payload = event.get("payload") or {}
         timestamp = event.get("timestamp")
         message = payload.get("message") or {}
@@ -249,19 +244,26 @@ class RunTimeline:
             self.run.update(providerHeartbeat=None, providerRequestStatus=None)
 
         if kind == "user_message_persisted" and message:
-            self._user(message, event)
+            if self._new_delivery("user", payload):
+                self._user(message, event)
         elif kind == "error_message_persisted" and message:
-            self._message(self.after, message)
+            if self._new_delivery("error", payload):
+                self._message(self.after, message)
         elif kind == "run_started":
             self.run["startTimestamp"] = timestamp
         elif kind in {"reasoning_delta", "assistant_output_delta"}:
+            self._streaming_text = True
             child_type = "reasoning" if kind == "reasoning_delta" else "assistant_output"
             text = payload.get(
                 "reasoning_delta" if child_type == "reasoning" else "content_delta", ""
             )
             self._text(child_type, text, event, streaming=True)
         elif kind in {"reasoning", "assistant_output"}:
-            if message and not message.get("programmatic"):
+            if (
+                message
+                and not message.get("programmatic")
+                and self._new_delivery("assistant", payload)
+            ):
                 self._finalize_text(message, event)
             if kind == "assistant_output":
                 if message.get("interrupted"):
@@ -300,6 +302,7 @@ class RunTimeline:
             # survive; the next attempt gets the same vacated text slots.
             self.run["items"] = [item for item in self.run["items"] if not item.get("streaming")]
             self._recount_text_slots()
+            self._streaming_text = False
         elif kind == "model_fallback_activated":
             self._fallback(event)
         elif kind == "goal_event_recorded":
@@ -328,41 +331,48 @@ class RunTimeline:
         elif kind.removeprefix("run_") in _TERMINAL and kind.startswith("run_"):
             self._finish(payload.get("status") or kind.removeprefix("run_"), event)
 
+    def _new_delivery(self, role: str, payload: JsonObject) -> bool:
+        if self.run["source"] == "history":
+            return True
+        # Reasoning and output can announce the same Message. Chat identifies
+        # that delivery by its first event, and a Steer by its Queue item.
+        identity = payload.get("message_sequence") or payload.get("queue_item_id")
+        if identity is None:
+            # Older emitters supply only the public Message. Deduplicate an
+            # exact redelivery without retaining a second copy of its body.
+            encoded = json.dumps(payload["message"], sort_keys=True, separators=(",", ":"))
+            identity = hashlib.sha256(encoded.encode("ascii")).digest()
+        key = (role, identity)
+        if key in self._message_deliveries:
+            return False
+        self._message_deliveries.add(key)
+        return True
+
     def _message(self, target: list[JsonObject], message: JsonObject) -> None:
-        item = {
-            "id": f"message-{message['id']}",
-            "type": "message",
-            "runId": self.run_id,
-            "run_id": self.run_id,
-            "message": copy.deepcopy(message),
-        }
-        index = next((index for index, row in enumerate(target) if row["id"] == item["id"]), None)
-        if index is None:
-            target.append(item)
-        else:
-            target[index] = item
+        target.append(
+            {
+                "id": self._new_id("message"),
+                "type": "message",
+                "runId": self.run_id,
+                "run_id": self.run_id,
+                "message": copy.deepcopy(message),
+            }
+        )
 
     def _user(self, message: JsonObject, event: JsonObject) -> None:
         # A goal or widget-state row of the Run's input precedes its message and
         # keeps it the Run's input.
         if (
-            self._first_user is None
+            not self._has_input
             and all(item["type"] in {"goal_event", "widget_state"} for item in self.run["items"])
             and not (event.get("payload") or {}).get("queue_item_id")
         ):
-            self._first_user = message["id"]
-        if message["id"] == self._first_user:
+            self._has_input = True
             self._message(self.before, message)
             return
-        # A compaction row holds no message until its checkpoint arrives.
-        if message["id"] in self._row_message_ids and any(
-            (item.get("message") or {}).get("id") == message["id"] for item in self.run["items"]
-        ):
-            return
-        self._row_message_ids.add(message["id"])
         self.run["items"].append(
             {
-                "id": f"steer-{message['id']}",
+                "id": self._new_id("steer"),
                 "type": "user_message",
                 "content": message.get("content"),
                 "message": copy.deepcopy(message),
@@ -378,23 +388,13 @@ class RunTimeline:
         different messages and must survive either kind of finalization.
         """
         items = self.run["items"]
-        message_id = message.get("id")
-        if not self._streamed and not any(
-            (kind, message_id) in self._text_message_ids for kind in _TEXT_KINDS
-        ):
-            # No row streams and none holds this message: the phase is empty,
-            # and the canonical sections append in order.
+        if not self._streaming_text:
             for kind, content in zip(
                 _TEXT_KINDS, (message.get("reasoning"), message.get("content")), strict=True
             ):
                 self._text(kind, content, event, streaming=False)
             return
-        phase = [
-            item
-            for item in items
-            if item["type"] in {"reasoning", "assistant_output"}
-            and (item.get("streaming") or (message_id and item.get("messageId") == message_id))
-        ]
+        phase = [item for item in items if item["type"] in _TEXT_KINDS and item.get("streaming")]
         position = items.index(phase[0]) if phase else len(items)
         phase_ids = {item["id"] for item in phase}
         self.run["items"] = [item for item in items if item["id"] not in phase_ids]
@@ -407,13 +407,11 @@ class RunTimeline:
                 continue
             child = next((item for item in phase if item["type"] == kind), None)
             if child is not None:
-                child["messageId"] = message_id
-                self._text_message_ids.add((kind, message_id))
-                child["streaming"] = True
                 self.run["items"].append(child)
             self._text(kind, content, event, streaming=False)
             canonical.append(self.run["items"].pop())
         self.run["items"][position:position] = canonical
+        self._streaming_text = False
         retained_ids = {item["id"] for item in canonical}
         for child_id in phase_ids - retained_ids:
             self._text_parts.pop(child_id, None)
@@ -426,34 +424,14 @@ class RunTimeline:
         message = (event.get("payload") or {}).get("message") or {}
         message_id = message.get("id")
         items = self.run["items"]
-        # While no row streams, only a row of this message can be reused.
-        matching = (
-            []
-            if not streaming
-            and not self._streamed
-            and (kind, message_id) not in self._text_message_ids
-            else [item for item in items if item["type"] == kind]
-        )
-        child = next(
-            (
-                item
-                for item in reversed(matching)
-                if message_id and item.get("messageId") == message_id
-            ),
-            None,
-        )
-        if child is None and matching:
+        matching = [item for item in items if item["type"] == kind] if self._streaming_text else []
+        child = None
+        if matching:
             latest = matching[-1]
             later = items[items.index(latest) + 1 :]
             same_phase = all(
                 item["type"] == "tool_call"
-                or (
-                    item["type"] in _TEXT_KINDS
-                    and (
-                        item.get("streaming")
-                        or (not streaming and item.get("messageId") == message_id)
-                    )
-                )
+                or (item["type"] in _TEXT_KINDS and item.get("streaming"))
                 for item in later
             )
             if latest.get("streaming") and same_phase:
@@ -494,7 +472,6 @@ class RunTimeline:
             self._unfrozen_reasoning[child["id"]] = child
         if message:
             child["messageId"] = message_id
-            self._text_message_ids.add((kind, message_id))
             if kind == "assistant_output":
                 # A streamed prefix can still be followed by Tool calls. The
                 # settled message is the first shared live/History boundary
@@ -825,7 +802,6 @@ class RunTimeline:
         child["durationMs"] = payload.get("duration_ms", usage.get("compaction_duration_ms"))
         if message:
             child["message"] = copy.deepcopy(message)
-            self._row_message_ids.add(message.get("id"))
 
     def finish_history(self, status: str | None) -> None:
         """Settle a historical projection even when its records end before the summary."""

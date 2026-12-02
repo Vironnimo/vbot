@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -749,12 +750,14 @@ class AgentStore:
     def restore_delegation_grants(
         self, agent_id: str, grants: Iterable[Mapping[str, Any]]
     ) -> tuple[str, ...]:
-        """Re-add ``agent_id`` to the recorded delegation lists; best effort, idempotent."""
+        """Re-add ``agent_id`` to proven delegation lists and report failed writes for retry."""
         return _archive.restore_delegation_grants(self, agent_id, builtins.list(grants))
 
-    def place_in_roster(self, agent_id: str, index: int | None) -> None:
-        """Move a restored Agent to its recorded roster position; best effort, idempotent."""
-        _archive.place_in_roster(self, agent_id, index)
+    def restore_roster_positions(
+        self, positions: Iterable[tuple[str, int]], *, expected_revision: int
+    ) -> None:
+        """Restore a group's archived positions together if the roster revision still matches."""
+        _archive.restore_roster_positions(self, positions, expected_revision)
 
     def read_soul(self, agent_id: str) -> SoulFile:
         """Return the Agent's SOUL.md from its Workspace with the revision a write must name."""
@@ -811,6 +814,11 @@ class AgentStore:
             )
             self._write_agent(updated_agent)
             return _apply_defaults(updated_agent, self._agent_defaults())
+
+    def configuration_revision(self, agent_id: str) -> str:
+        """Fingerprint the persisted document, including old files without an update timestamp."""
+        with self._write_lock:
+            return sha256(self._require_agent_path(agent_id).read_bytes()).hexdigest()
 
     def current_session_selection(self, agent_id: str) -> tuple[str | None, str | None, str]:
         """Snapshot an Identity Agent's exact selection and persisted revision."""

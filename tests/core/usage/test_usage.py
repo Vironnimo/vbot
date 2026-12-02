@@ -687,7 +687,12 @@ async def test_upgrading_revisits_history_for_provider_estimates_or_chat_speed(
             migrations=tuple(
                 m
                 for m in spec(path).migrations
-                if m.name not in {"history_provider_charges", "history_effective_output"}
+                if m.name
+                not in {
+                    "history_provider_charges",
+                    "history_effective_output",
+                    "history_run_owners",
+                }
             ),
         ),
     )
@@ -1111,9 +1116,13 @@ async def test_a_known_session_generation_is_recorded_without_a_session_read(tmp
             agent_id="agent",
             session_id="session",
             session_generation_id="generation-one",
+            owner_name="extension",
+            group_id="group",
+            session_owner_name="",
         )
         [record] = read_ledger(owner)[1]
         assert record.session_generation_id == "generation-one"
+        assert record.session_owner_name == ""
     finally:
         owner.close()
 

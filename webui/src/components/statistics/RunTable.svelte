@@ -159,7 +159,7 @@
 <DataTable
   {columns}
   {rows}
-  rowKey={(row) => `${row.agent_id}|${row.session_id}|${row.run_id}`}
+  rowKey={(row) => row}
   {ariaLabel}
   {limit}
   {initialSort}

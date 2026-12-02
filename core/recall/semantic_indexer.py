@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import functools
 import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,7 +52,7 @@ from core.model_tasks import (
 )
 from core.model_tasks.task_execution import TASK_BINDING_WORKERS
 from core.models.pricing import TokenPricing
-from core.providers.errors import ProviderAuthError
+from core.providers.errors import ProviderAuthError, ProviderContextOverflowError
 from core.providers.task_client import TaskRequestRoute
 from core.recall._passage_catalog import SourceReadError
 from core.recall.canonical import RecallScope
@@ -219,7 +220,7 @@ class _BatchOutcome:
     routes: set[TaskRequestRoute | None] = field(default_factory=set)
     usage: EmbeddingUsage = field(default_factory=EmbeddingUsage)
     rejected: dict[str, str] = field(default_factory=dict)
-    first_rejection: _Classified | None = None
+    unconfirmed_rejection: _Classified | None = None
 
 
 @dataclass(frozen=True)
@@ -679,10 +680,10 @@ class SemanticIndexer:
                 header = await self._embed(binding, header, batch, outcome, totals)
                 self._require_current_pass(totals.revision)
                 if outcome.rejected:
-                    if not outcome.embedded and len(batch) > 1 and outcome.first_rejection:
-                        # Every text failed alone: the provider rejects this
-                        # request shape, not individual texts.
-                        rejection = outcome.first_rejection
+                    if not outcome.embedded and len(batch) > 1 and outcome.unconfirmed_rejection:
+                        # Unexplained failures of every singleton can indicate a
+                        # bad request shape. Confirmed input overflows can be skipped.
+                        rejection = outcome.unconfirmed_rejection
                         raise _HaltError(_Classified("configuration", rejection.failure))
                     async with self._rebuild_lock:
                         self._require_current_pass(totals.revision)
@@ -795,8 +796,8 @@ class SemanticIndexer:
                 raise _HaltError(classified) from error
             if len(items) == 1:
                 outcome.rejected[items[0][0]] = classified.failure.code
-                if outcome.first_rejection is None:
-                    outcome.first_rejection = classified
+                if classified.failure.code != "context_overflow":
+                    outcome.unconfirmed_rejection = outcome.unconfirmed_rejection or classified
                 return header
             outcome.routes.add(getattr(error, "request_route", None))
             middle = len(items) // 2
@@ -951,7 +952,11 @@ def _classify(error: BaseException, *, local: bool = False) -> _Classified:
             IndexFailure.of(code),
             retry_after=float(retry_after) if isinstance(retry_after, int | float) else None,
         )
-    if isinstance(error, EmbeddingInputTooLongError) or _is_context_overflow(error):
+    if (
+        isinstance(error, EmbeddingInputTooLongError)
+        or isinstance(cause, ProviderContextOverflowError)
+        or (status in {None, 400, 422} and _is_context_overflow(error))
+    ):
         return _Classified("permanent", IndexFailure.of("context_overflow"))
     if status in (400, 413, 422):
         return _Classified("permanent", IndexFailure.of("provider_rejected"))
@@ -961,18 +966,13 @@ def _classify(error: BaseException, *, local: bool = False) -> _Classified:
 
 
 def _is_context_overflow(error: BaseException) -> bool:
-    """True when an embedding error is the provider's context-length rejection.
-
-    The provider's 4xx body reaches Recall only through the error message.
-    OpenRouter wraps the upstream ``BadRequestError`` text verbatim, so the
-    stable phrases that identify a token-window overflow are matched.
-    """
-    message = str(error).lower()
-    return (
-        "context length" in message
-        or "maximum context" in message
-        or "context_length_exceeded" in message
-        or "input_tokens" in message
+    """Recognize the older OpenRouter input-limit diagnostic without a structured error code."""
+    return bool(
+        re.search(
+            r"this model's maximum context length is [0-9]+ tokens\.\s*\(parameter=input_tokens\)",
+            str(error),
+            re.IGNORECASE,
+        )
     )
 
 

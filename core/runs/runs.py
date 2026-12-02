@@ -40,7 +40,9 @@ from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
-    from core.sessions import SessionAddress
+    from core.computers.ssh import SshDirectory
+    from core.runs.run import RunKind
+    from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 
 
 _LOGGER = logging.getLogger("vbot.runs")
@@ -159,16 +161,66 @@ class _AdmissionPreparation:
                 raise ValueError("admission preparation cannot change its Session")
             self.session_id = session_id
 
-    async def release(self) -> None:
-        """End preparation before a caller's guarded cleanup, or on context exit."""
-        async with self.manager._lock:
-            self.manager._preparing.discard(self)
+    async def create_session(
+        self,
+        sessions: ChatSessionManager,
+        *,
+        metadata: JsonObject,
+        working_project_id: str | None,
+        actor: str | None = None,
+        ssh_directory: SshDirectory | None = None,
+        run_kind: RunKind | None = None,
+    ) -> ChatSession:
+        """Bind the allocated generation or discard it if its caller is cancelled."""
+        creation = asyncio.create_task(
+            sessions.create_async(
+                self.agent_id,
+                session_id=self.session_id,
+                project_id=self.project_id,
+                metadata=metadata,
+                working_project_id=working_project_id,
+                actor=actor,
+                ssh_directory=ssh_directory,
+                run_kind=run_kind,
+            )
+        )
+        try:
+            session = await settle_before_cancelling(creation)
+            await self.bind_session(session.id)
+            return session
+        except asyncio.CancelledError:
+            if not creation.cancelled() and creation.exception() is None:
+                await settle_before_cancelling(self.discard_created(sessions, creation.result()))
+            raise
 
-    def includes(self, address: SessionAddress) -> bool:
+    async def discard_created(self, sessions: ChatSessionManager, session: ChatSession) -> None:
+        """Release preparation and discard only the unused generation we created."""
+        self.release()
+        assert session.generation_id is not None
+        try:
+            async with self.manager.session_admission_guard(session.address, created_session=True):
+                await sessions.run_async(
+                    sessions.discard_unused, session.address, session.generation_id
+                )
+        except RunAdmissionBlockedError:
+            pass  # Another preparation or Run holds the Session.
+        except Exception:
+            _LOGGER.warning("Could not discard unused Session %s", session.address, exc_info=True)
+
+    def release(self) -> None:
+        """Hand off installed work without a cancellation point on context exit."""
+        # All checks of this Event Loop's reservations are synchronous. Removal
+        # can only relax a guard and must not suspend before returning a new Run.
+        self.manager._preparing.discard(self)
+
+    def includes(self, address: SessionAddress, *, created_session: bool = False) -> bool:
         return (
             self.project_id == address.project_id
             and self.agent_id == address.agent_id
-            and self.session_id in (None, address.session_id)
+            and (
+                self.session_id == address.session_id
+                or (self.session_id is None and not created_session)
+            )
         )
 
 
@@ -205,7 +257,9 @@ class ChatRunManager:
         self._active_by_session: dict[SessionAddress, Run] = {}
         self._queues: dict[SessionAddress, deque[QueuedRunItem]] = {}
         self._paused_queues: Counter[SessionAddress] = Counter()
-        self._guarded_sessions: set[SessionAddress] = set()
+        # Rollback guards protect an already-created Session. An unspecified
+        # new-Session id can only allocate a different live Session.
+        self._guarded_sessions: dict[SessionAddress, bool] = {}
         self._guarded_agents: set[tuple[str | None, str]] = set()
         self._guarded_projects: set[str] = set()
         self._preparing: set[_AdmissionPreparation] = set()
@@ -380,7 +434,10 @@ class ChatRunManager:
             if self._closed or (
                 (project_id, agent_id) in self._guarded_agents
                 or project_id in self._guarded_projects
-                or any(preparation.includes(address) for address in self._guarded_sessions)
+                or any(
+                    preparation.includes(address, created_session=created_session)
+                    for address, created_session in self._guarded_sessions.items()
+                )
             ):
                 raise RunAdmissionBlockedError(
                     "run admission is blocked while its Session, Agent, or Project is transitioning"
@@ -390,19 +447,22 @@ class ChatRunManager:
         try:
             yield preparation
         finally:
-            await settle_before_cancelling(preparation.release())
+            preparation.release()
 
     @asynccontextmanager
     async def session_admission_guard(
         self,
         *session_addresses: SessionAddress,
+        created_session: bool = False,
     ) -> AsyncIterator[None]:
         """Hold one atomic no-Run boundary across a Session transition.
 
         Every supplied Session must be idle when the guard is acquired. While
         held, both immediate starts and queued admission are rejected. Supplying
         source and destination addresses together protects an Agent Takeover
-        through the destination divider/note writes as one transition.
+        through the destination divider/note writes as one transition. A caller
+        compensating its own creation may set ``created_session``: preparations
+        for other newly allocated Sessions cannot be using that generation.
         """
         guarded_sessions = frozenset(session_addresses)
         if not guarded_sessions:
@@ -411,14 +471,17 @@ class ChatRunManager:
         async with self._lock:
             if any(
                 self._has_activity_for_session_locked(address)
-                or any(preparation.includes(address) for preparation in self._preparing)
+                or any(
+                    preparation.includes(address, created_session=created_session)
+                    for preparation in self._preparing
+                )
                 or self._run_admission_is_guarded_locked(address, working_project_id=None)
                 for address in guarded_sessions
             ):
                 raise RunAdmissionBlockedError(
                     "session transition conflicts with active, queued, or guarded work"
                 )
-            self._guarded_sessions.update(guarded_sessions)
+            self._guarded_sessions.update(dict.fromkeys(guarded_sessions, created_session))
         try:
             yield
         finally:
@@ -694,7 +757,7 @@ class ChatRunManager:
 
     @asynccontextmanager
     async def pause_queue(self, address: SessionAddress) -> AsyncIterator[None]:
-        """Accept queued work while preventing another Run from starting in the Session."""
+        """Accept queued work while preventing Run starts and steering delivery."""
         async with self._lock:
             self._paused_queues[address] += 1
         try:
@@ -862,12 +925,18 @@ class ChatRunManager:
         An Extension-owned Run keeps its input to its owner, and input admitted
         for another working Project needs its own cwd; both start next instead.
         """
-        if run.execution_owner is not None:
+        address = _session_address(run.project_id, run.agent_id, run.session_id)
+        if (
+            run.cancel_requested
+            or run.execution_owner is not None
+            or address in self._paused_queues
+        ):
             return []
         return [
             item
-            for item in self.list_queued(run.agent_id, run.session_id, project_id=run.project_id)
+            for item in self._queues.get(address, ())
             if item.steering
+            and not item.withdrawn
             and not item.abandoned
             and item.admission.working_project_id == run.working_project_id
         ]
@@ -882,6 +951,8 @@ class ChatRunManager:
             # Claim selection together with Queue mutations, so a durable removal
             # already in progress can finish before this item starts preparing.
             async with self._lock:
+                if address in self._paused_queues:
+                    break
                 if item not in self._queues.get(address, ()):
                     continue
                 if item.future.done() and item.admission.accessor_input_id is None:
@@ -1109,7 +1180,8 @@ class ChatRunManager:
         self, guarded_sessions: frozenset[SessionAddress]
     ) -> None:
         async with self._lock:
-            self._guarded_sessions.difference_update(guarded_sessions)
+            for address in guarded_sessions:
+                del self._guarded_sessions[address]
 
     async def _release_agent_admission_guard(self, agent_key: tuple[str | None, str]) -> None:
         async with self._lock:

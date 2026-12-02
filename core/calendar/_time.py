@@ -66,6 +66,38 @@ def input_span(
     return first.isoformat(), last.replace(tzinfo=zone).astimezone(UTC).isoformat()
 
 
+def endpoints_match_zone(
+    start: datetime, end: datetime, first: datetime, last: datetime, zone: tzinfo
+) -> bool:
+    """Whether these instants realize the stored wall interval in this zone."""
+
+    def wall(moment: datetime) -> datetime:
+        return moment.astimezone(zone).replace(tzinfo=None)
+
+    normalized_start = wall(start.replace(tzinfo=zone).astimezone(UTC))
+    shift = normalized_start - start
+    possible_ends = {
+        wall(value.replace(tzinfo=zone).astimezone(UTC)) for value in (end, end + shift)
+    }
+    backwards_overlap = wall(last) <= wall(first) and last - first == end - start
+    return wall(first) == normalized_start and (wall(last) in possible_ends or backwards_overlap)
+
+
+def span_in_new_zone(
+    start: datetime, end: datetime, first: str | None, last: str | None, zone: tzinfo
+) -> tuple[str, str]:
+    """Keep an exact overlap selection when its endpoints fit the destination zone."""
+    if (
+        first is not None
+        and last is not None
+        and endpoints_match_zone(
+            start, end, datetime.fromisoformat(first), datetime.fromisoformat(last), zone
+        )
+    ):
+        return first, last
+    return input_span(start, end, zone)
+
+
 def _parse_iso_datetime(value: str, *, field_name: str) -> datetime:
     try:
         return datetime.fromisoformat(value)

@@ -16,7 +16,7 @@ from . import _execution_totals
 from ._repair import OUTLIER_INDEX_SQL
 
 DATABASE_NAME = "model_usage"
-HISTORY_IMPORT = "session-history-v4"
+HISTORY_IMPORT = "session-history-v5"
 
 SCHEMA_SQL = """
 CREATE TABLE usage_revision (
@@ -45,7 +45,8 @@ CREATE TABLE usage_calls (
     failure_class TEXT,
     http_status INTEGER,
     input_calibrated INTEGER NOT NULL DEFAULT 0,
-    chat_origin TEXT
+    chat_origin TEXT,
+    session_owner_name TEXT
 ) STRICT;
 
 -- duration_ms: dispatch to settlement, measured by the recorder; NULL when
@@ -58,6 +59,9 @@ CREATE UNIQUE INDEX usage_calls_by_revision ON usage_calls (revision);
 CREATE INDEX usage_calls_by_owner_group ON usage_calls (owner_name, group_id, run_id);
 CREATE INDEX usage_calls_without_chat_origin ON usage_calls (revision)
     WHERE kind = 'chat' AND chat_origin IS NULL AND session_generation_id IS NOT NULL;
+CREATE INDEX usage_calls_missing_attribution ON usage_calls (revision)
+    WHERE session_generation_id IS NOT NULL AND ((kind = 'chat' AND chat_origin IS NULL)
+        OR (owner_name IS NOT NULL AND session_owner_name IS NULL));
 
 -- Resumable, named Session-history import: insertion and cursor move are atomic.
 -- source_restore_id is the source database's latest restore when the cursor
@@ -106,6 +110,19 @@ def _resume_history_without_speed_evidence(connection: sqlite3.Connection) -> No
         "WHERE kind='chat' AND status='completed' AND ((duration_ms>0 "
         "AND json_extract(usage_json, '$.output_tokens')>0) "
         "OR json_extract(usage_json, '$.speed.basis')='provider'))",
+        ("session-history-v4",),
+    )
+
+
+def _resume_history_without_missing_run_owners(connection: sqlite3.Connection) -> None:
+    """Only replay if retained Run ownership could fill missing group accounting."""
+    connection.execute(
+        "INSERT OR IGNORE INTO usage_imports (name, source_id, cursor, source_restore_id) "
+        "SELECT ?, source_id, cursor, source_restore_id FROM usage_imports "
+        "WHERE name = 'session-history-v4' AND NOT EXISTS (SELECT 1 FROM usage_calls "
+        "WHERE owner_name IS NULL AND group_id IS NULL AND run_id IS NOT NULL "
+        "AND (kind='compaction' "
+        "OR (kind='chat' AND (chat_origin IS NULL OR chat_origin='extension'))))",
         (HISTORY_IMPORT,),
     )
 
@@ -123,6 +140,7 @@ def usage_database_spec(path: Path) -> DatabaseSpec:
             Migration("owned_execution_totals", apply=_execution_totals.backfill),
             Migration("history_provider_charges", apply=_resume_history_without_provider_estimates),
             Migration("history_effective_output", apply=_resume_history_without_speed_evidence),
+            Migration("history_run_owners", apply=_resume_history_without_missing_run_owners),
         ),
         snapshot_facts=SnapshotFacts(
             {

@@ -79,6 +79,23 @@ async def test_team_member_reports_effective_repo_owned_agent_targets(tmp_path: 
     assert _member(result, "builder")["tools"] == {
         "subagent": {"allowed_agents": ["orchestrator", "reviewer"]}
     }
+    resolver = state.runtime.agent_resolver
+    resolver.resolve_agent("vbot", "reviewer")
+    agents_dir.joinpath("reviewer.md").rename(agents_dir / "editor.md")
+    updated = await rpc_result(
+        state,
+        "project.set_override",
+        project_id="vbot",
+        agent_id="editor",
+        field="model",
+        value="openai/gpt-mini",
+    )
+    assert _member(updated, "builder")["tools"]["subagent"]["allowed_agents"] == [
+        "editor",
+        "orchestrator",
+    ]
+    assert _member(updated, "orchestrator")["tools"]["subagent"]["allowed_agents"] == []
+    assert resolver.resolve_agent("vbot", "editor").model == "openai/gpt-mini"
 
 
 # ---------------------------------------------------------------------------

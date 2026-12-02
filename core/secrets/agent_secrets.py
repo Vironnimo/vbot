@@ -1024,14 +1024,17 @@ class AgentSecrets:
             self._notify(SecretChange("changed", secret, f"session:{address.session_id}"))
         return granted
 
-    def remove_session(self, address: SessionAddress) -> None:
+    def remove_session(self, address: SessionAddress, *, generation_id: str | None = None) -> None:
         """Withdraw the Session's own and derived grants, without touching namesakes."""
         generations = self._session_generations
-        generation_id = generations.lookup((address,))[0] if generations else None
+        if generations is not None and generation_id is None:
+            generation_id = generations.lookup((address,))[0]
         if generations is None or generation_id is not None:
             self._remove_sessions(
                 frozenset((address,)),
-                generation_ids=frozenset((generation_id,)) if generation_id else None,
+                generation_ids=frozenset((generation_id,))
+                if generations and generation_id
+                else None,
             )
 
     def remove_archived_sessions(

@@ -78,6 +78,7 @@ class Recording:
     subscription: FakeSubscription
     results: list[RecordingResult] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
+    finish_requested: threading.Event = field(default_factory=threading.Event)
 
     def on_done(self, result: RecordingResult) -> None:
         self.results.append(result)
@@ -100,7 +101,10 @@ class RecorderHarness:
     ) -> Recording:
         recording = Recording(subscription or FakeSubscription())
         assert self.recorder.start(
-            pre_roll or [], cast(CaptureSubscription, recording.subscription), recording.on_done
+            pre_roll or [],
+            cast(CaptureSubscription, recording.subscription),
+            recording.on_done,
+            finish_requested=recording.finish_requested,
         )
         return recording
 
@@ -198,7 +202,7 @@ def test_a_user_stop_keeps_the_audio_captured_so_far(
     speech = recording.subscription.push_audio(tone(0.4, 16000))
     wait_until(lambda: recording.subscription.empty)
 
-    rig.recorder.stop()
+    recording.finish_requested.set()
 
     result = recording.result()
     assert result.outcome == "audio"

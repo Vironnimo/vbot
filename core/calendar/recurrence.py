@@ -186,7 +186,12 @@ def _check_parts(parts: dict[str, str], *, all_day: bool) -> None:
         raise CalendarValidationError(
             "an all-day event repeats on days; rrule must not give BYHOUR or BYMINUTE"
         )
-    starts = len(parts.get("BYHOUR", "0").split(",")) * len(parts.get("BYMINUTE", "0").split(","))
+    starts = 1
+    for name in ("BYHOUR", "BYMINUTE"):
+        try:
+            starts *= len({int(value) for value in parts.get(name, "0").split(",")})
+        except ValueError as error:
+            raise CalendarValidationError(f"rrule {name} must list whole numbers") from error
     if starts > MAX_DAILY_STARTS:
         raise CalendarValidationError(
             f"rrule must not repeat more than {MAX_DAILY_STARTS} times a day"
@@ -236,6 +241,12 @@ def _build(
         ]
         if not weekdays:
             raise CalendarValidationError("rrule produces no occurrence")
+        plain = {day for day in weekdays if re.fullmatch(_WEEKDAY, day)}
+        if plain and any(_weekday_ordinal(day) is not None for day in weekdays):
+            # dateutil intersects its plain and numbered weekday masks. Give
+            # it one numbered mask so BYDAY is a union, before BYSETPOS/COUNT.
+            weekdays = [day for day in weekdays if day not in plain]
+            weekdays.extend(f"{n}{day}" for day in sorted(plain) for n in range(1, maximum + 1))
         parts = {**parts, "BYDAY": ",".join(weekdays)}
     anchor = None if anchor_utc is None else datetime.fromisoformat(anchor_utc)
     bound_start = False

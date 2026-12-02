@@ -60,6 +60,8 @@
   // Null until the first list arrives.
   let calls = $state(null);
   let callsError = $state('');
+  let modelsVersion = 0;
+  let toolsVersion = 0;
   let callsVersion = 0;
   let disposed = false;
 
@@ -102,31 +104,34 @@
   }
 
   async function loadModelCatalogs() {
+    const current = ++modelsVersion;
     try {
       const [modelsResult, connectionsResult] = await Promise.all([
         listModels(),
         listConnections(),
       ]);
-      if (disposed) return;
+      if (disposed || current !== modelsVersion) return;
       availableModels = modelsResult.models;
       availableConnections = connectionsResult.connections;
     } catch (error) {
-      if (!disposed)
+      if (!disposed && current === modelsVersion)
         onError(`${t('settings.models.loadError')} ${error.message}`);
     }
   }
 
   // The Live Agents with the Tool catalog their editors list.
   async function loadAgents() {
+    const current = ++toolsVersion;
     void voiceAgent.load();
     void backendAgent.load();
     try {
       const result = await listTools();
-      if (disposed) return;
+      if (disposed || current !== toolsVersion) return;
       tools = Array.isArray(result?.tools) ? result.tools : [];
       toolsError = '';
     } catch (error) {
-      if (!disposed) toolsError = error?.message || String(error);
+      if (!disposed && current === toolsVersion)
+        toolsError = error?.message || String(error);
     }
   }
 

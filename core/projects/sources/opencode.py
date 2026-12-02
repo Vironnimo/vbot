@@ -112,14 +112,17 @@ class OpenCodeAdapter:
                     else:
                         definitions.append((path, name, fields))
             except (OSError, ValueError) as error:
-                problem = str(error)
+                problem = error
                 if selected is None or path == selected.source_path:
                     name = path.stem if selected is None else selected.display_name
-                    result.append(unavailable(self.source, path, name, problem))
+                    result.append(
+                        unavailable(self.source, path, name, problem, name_unconfirmed=True)
+                    )
         for path, name, fields in definitions:
             try:
-                if problem:
-                    raise reading.SourceError(problem)
+                if problem is not None:
+                    result.append(unavailable(self.source, path, name, problem))
+                    continue
                 body = reading.string(fields, "prompt")
                 references: tuple[Path, ...] = ()
                 if body.startswith("{file:") and body.endswith("}"):
@@ -129,7 +132,7 @@ class OpenCodeAdapter:
                 converted = self._convert(path, name, fields, body, global_fields)
                 result.append(replace(converted, rule_files=references))
             except (OSError, ValueError) as error:
-                result.append(unavailable(self.source, path, name, str(error)))
+                result.append(unavailable(self.source, path, name, error))
         # Markdown definitions outrank JSON definitions in this adapter. Keep
         # duplicates visible for the source report instead of silently dropping them.
         markdown: list[AgentProfile] = []
@@ -146,11 +149,12 @@ class OpenCodeAdapter:
             for path in paths:
                 try:
                     fields, body = reading.markdown(reading.read_text(path))
-                    if problem:
-                        raise reading.SourceError(problem)
+                    if problem is not None:
+                        markdown.append(unavailable(self.source, path, path.stem, problem))
+                        continue
                     markdown.append(self._convert(path, path.stem, fields, body, global_fields))
                 except (OSError, ValueError) as error:
-                    markdown.append(unavailable(self.source, path, path.stem, str(error)))
+                    markdown.append(unavailable(self.source, path, path.stem, error))
         return [*markdown, *result]
 
     def _convert(

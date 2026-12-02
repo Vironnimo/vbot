@@ -933,7 +933,8 @@ async def test_side_chat_pages_its_own_messages_and_defaults_to_the_full_convers
 async def test_history_cursor_is_positional_when_message_ids_repeat(
     history: _History, method: str
 ) -> None:
-    history.session().append_many(
+    session = history.session()
+    session.append_many(
         [
             replace(ChatMessage.user("zero"), id="zero"),
             replace(ChatMessage.user("older duplicate"), id="duplicate"),
@@ -947,9 +948,33 @@ async def test_history_cursor_is_positional_when_message_ids_repeat(
     second = await history.read(limit=2, before=first["next_before"], method=method)
 
     assert [message["content"] for message in second["messages"]] == ["older duplicate", "two"]
+    assert first["messages"][0]["editable"] is True
+    assert "editable" not in second["messages"][0]
     if method == "chat.timeline":
         ids = [item["id"] for page in (first, second) for item in page["items"]]
         assert len(ids) == len(set(ids))
+
+    run = session.start_run("later")
+    run.append_many(
+        [
+            ChatMessage.assistant(content="update", model="test"),
+            replace(ChatMessage.user("last duplicate"), id="duplicate"),
+        ]
+    )
+    # Timeline expands a one-record delta to the whole touched Run. The
+    # repeated id outside the soft limit still invalidates the old page.
+    limit = 1 if method == "chat.timeline" else 50
+    continued = await history.read(after=first["next_after"], method=method, limit=limit)
+    full = await history.read(method=method, limit=limit)
+    assert continued["history_reset"] and not continued["incremental"]
+    assert continued["messages"] == full["messages"]
+    assert [
+        row["content"]
+        for row in full["messages"]
+        if row["id"] == "duplicate" and row.get("editable")
+    ] == ["last duplicate"]
+    if method == "chat.timeline":
+        assert continued["items"] == full["items"]
 
 
 @pytest.mark.asyncio

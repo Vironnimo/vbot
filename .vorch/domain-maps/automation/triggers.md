@@ -18,6 +18,8 @@ A 202 response identifies the request, Session and status URL; a queued request 
 
 Before starting a once job, the catalog saves its private `last_work_id`. Session admission persists the receipt together with the exact Run and generation; completion updates it, including startup interruption. The receipt survives deletion of the Session and a crash before the job could save its Run references. On restart a verified missing receipt means admission never happened and permits a retry. A temporary database failure holds the job, and an uncertain admitted attempt needs a verified terminal outcome or explicit rearming. An older attempt with only Run and Session references is reconciled against its exact terminal summary. An edit or explicit rearm clears the claim. Older Session writers are fenced by migration `sessions.0017_bootstrap_run_receipts`.
 
+When a once startup job fails, its terminal checkpoint includes the configured chat alert, including when admission failed. Recovery also alerts when it discovers the failure. Editing a failed startup job to rearm it replenishes an exhausted Run budget just as explicit activation does.
+
 Coverage: `tests/core/automation/test_inputs.py`, `test_bootstrap.py`, `tests/server/test_direct_inputs.py`, `tests/server/rpc/test_application_methods.py`, and the durable recovery tests under Chat and Sessions.
 
 ## Agent-facing text

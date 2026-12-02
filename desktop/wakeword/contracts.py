@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from desktop.speech.cues import (
@@ -88,3 +89,4 @@ class _Recording:
     model_id: str
     agent_id: str | None
     session_behavior: str
+    finish_requested: threading.Event = field(default_factory=threading.Event)

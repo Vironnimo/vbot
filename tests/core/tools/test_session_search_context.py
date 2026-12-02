@@ -9,6 +9,7 @@ import pytest
 
 from core.chat import ChatMessage
 from core.chat.messages import ToolCall
+from core.external_history.records import ExternalEntry
 from core.recall import (
     HybridRecallBackend,
     RecallBackendContext,
@@ -48,9 +49,17 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
     )
     answer = ChatMessage.assistant(model="test", content="Correction: keep thirty days.")
     session.append_many([question, interim, tool, answer])
+    # Earlier imports persisted foreign activity as searchable Assistant text.
+    imported_output = ExternalEntry(
+        "tool", "Retention shell output", answer.timestamp, {}, "tool_activity"
+    ).message("codex", "rollout", 3)
+    with monkeypatch.context() as old_writer:
+        old_writer.setattr("core.sessions._store_fts._message_is_searchable", lambda _: True)
+        session.append(imported_output)
     if inherited:
         session = await sessions.fork(session.address, target_project_id="p1")
-    session.append(ChatMessage.user("Unrelated question"))
+    unanswered = ChatMessage.user("Unrelated question")
+    session.append_many([unanswered, replace(imported_output, id="last-output")])
     sessions.create("coder", session_id="target").append(ChatMessage.user("Retention wrong scope"))
 
     def reject_load(*_args: object) -> None:
@@ -67,12 +76,20 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
             )
         )
         missing = success(await search(tmp_path, {"query": "absent"}, backend, project_id="p1"))
+        open_turn = success(
+            await search(
+                tmp_path, {"query": "Unrelated", "session_id": session.id}, backend, project_id="p1"
+            )
+        )
     finally:
         if isinstance(backend, HybridRecallBackend):
             backend.close()
 
     hit = data["items"][0]
-    assert hit["message_id"] == interim.id
+    assert [item["message_id"] for item in data["items"]] == [interim.id]
+    assert [(item["message_id"], item["context"]) for item in open_turn["items"]] == [
+        (unanswered.id, [])
+    ]
     assert [item["message_id"] for item in hit["context"]] == [question.id, answer.id]
     assert [item["text"] for item in hit["context"]] == [question.content, answer.content]
     assert "read_ref" not in hit

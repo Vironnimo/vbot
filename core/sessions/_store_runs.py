@@ -14,6 +14,7 @@ from core.sessions import (
     _store_accessor_inputs,
     _store_codec,
     _store_fts,
+    _store_lineage,
     _store_mutations,
     _store_notifications,
     _store_values,
@@ -141,6 +142,8 @@ def admit_run(
                 connection, address, admission.accessor_input_id, int(existing["run_key"])
             )
         return []
+    if _store_lineage.inherited_run_key(connection, session_key, admission.run_id) is not None:
+        raise ChatSessionError("A settled or inherited Run cannot be admitted again")
     if owner is not None:
         # The owner's participant binding must still name the generation the
         # owner holds. The Run may execute in that Session or in a descendant

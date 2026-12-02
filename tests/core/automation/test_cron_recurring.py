@@ -83,6 +83,7 @@ async def test_run_cron_job_fires_and_continues_after_trigger_failure(
         notification_policy=ANY,
         contributes_to_agent_activity=False,
         context_note=ANY,
+        context_note_factory=ANY,
         completion_activity=ANY,
     )
     updated = service.get_job(job.id)

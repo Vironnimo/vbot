@@ -273,6 +273,29 @@ def test_until_bounds_the_repetition_inclusively(
     ("rule", "lower", "upper", "expected"),
     [
         (
+            "FREQ=DAILY;BYHOUR=17,17,17,17,17;BYMINUTE=0,00,1,2,3,4;COUNT=5",
+            "2030-01-01",
+            "2030-01-01",
+            [f"2030-01-01T17:0{minute}:00" for minute in range(5)],
+        ),
+        (
+            "FREQ=MONTHLY;BYDAY=FR,1MO;COUNT=4",
+            "2030-01-01",
+            "2030-01-31",
+            [
+                "2030-01-04T17:00:00",
+                "2030-01-07T17:00:00",
+                "2030-01-11T17:00:00",
+                "2030-01-18T17:00:00",
+            ],
+        ),
+        (
+            "FREQ=YEARLY;BYDAY=FR,1MO;BYSETPOS=-1;COUNT=2",
+            "2030-01-01",
+            "2031-12-31",
+            ["2030-12-27T17:00:00", "2031-12-26T17:00:00"],
+        ),
+        (
             "FREQ=MONTHLY;BYDAY=10MO,1MO;COUNT=2",
             "2030-01-01",
             "2030-02-28",

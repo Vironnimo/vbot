@@ -51,9 +51,9 @@ export function niceScaleMax(value, { integer = false } = {}) {
     }
   }
   const step = CHART_SCALE_STEPS.find(
-    (candidate) => candidate * magnitude >= number - 1e-9,
+    (candidate) => candidate * magnitude >= number,
   );
-  return step * magnitude;
+  return step === undefined ? number : step * magnitude;
 }
 
 function parseDateKey(dateKey) {
@@ -107,11 +107,18 @@ export function rollupSeries(series, granularity = 'day') {
     for (const [field, value] of Object.entries(row)) {
       if (field === 'date') continue;
       if (typeof value === 'number' || value === null) {
-        period[field] = addValue(period[field], value);
+        // An empty day's zero does not price another day's calls.
+        const contribution =
+          field === 'cost_usd' && row.calls === 0 ? null : value;
+        period[field] = addValue(period[field], contribution);
       }
     }
   }
-  return [...periods.values()];
+  const result = [...periods.values()];
+  for (const period of result) {
+    if (period.calls === 0 && 'cost_usd' in period) period.cost_usd = 0;
+  }
+  return result;
 }
 
 const TREND_METRICS = Object.freeze({
@@ -162,17 +169,19 @@ export function trendColumns(series, metric = 'cost', granularity = 'day') {
   const columns = rollupSeries(series, granularity).map((row) => {
     const segments = definition.segments.map(([id, value]) => ({
       id,
-      value: Math.max(0, toFiniteNumber(value(row))),
+      value: finite(value(row)),
     }));
-    const segmentSum = segments.reduce((sum, entry) => sum + entry.value, 0);
     return {
       key: granularity === 'hour' ? row.hour_start : row.date,
       row,
-      total: Math.max(toFiniteNumber(definition.total(row)), segmentSum),
+      total: finite(definition.total(row)),
       segments,
     };
   });
-  const max = columns.reduce((top, column) => Math.max(top, column.total), 0);
+  const max = columns.reduce(
+    (top, column) => Math.max(top, column.total ?? 0),
+    0,
+  );
   return {
     columns,
     scaleMax: niceScaleMax(max, { integer: Boolean(definition.integer) }),
@@ -195,7 +204,9 @@ export function formatChartTick(value, metric = 'cost', locale = 'en') {
       style: 'currency',
       currency: 'USD',
       notation: 'compact',
-      maximumFractionDigits: number > 0 && number < 1 ? 2 : 1,
+      ...(number > 0 && number < 0.01
+        ? { maximumSignificantDigits: 2 }
+        : { maximumFractionDigits: number > 0 && number < 1 ? 2 : 1 }),
     }).format(number);
   }
   if (metric === 'tokens') return formatTokens(number, locale);

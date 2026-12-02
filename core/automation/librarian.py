@@ -977,34 +977,40 @@ class LibrarianService:
         )
         title = f"Skills of {active.agent_name} · {self._clock().astimezone().date().isoformat()}"
         sessions = self._runtime.chat_sessions
-        session = await sessions.create_async(
-            LIBRARIAN_AGENT_ID,
-            run_kind=RunKind.LIBRARIAN,
-            # The Librarian maintains Skills in its own Workspace, never in a Project.
-            working_project_id=None,
-            metadata={
-                SKILL_AGENT_ID_KEY: agent_id,
-                SKILL_AGENT_CREATED_AT_KEY: active.agent_created_at,
-                SESSION_AUTO_TITLE_KEY: title,
-                SESSION_AUTO_TITLE_INITIALIZED_KEY: True,
-            },
-        )
-        try:
-            run_manager = self._runtime.chat_run_manager
-            run = await self._runtime.chat_loop.start_run(
-                LIBRARIAN_AGENT_ID,
-                brief,
-                session_id=session.id,
-                internal=True,
+        run_manager = self._runtime.chat_run_manager
+        async with run_manager.prepare_admission(
+            LIBRARIAN_AGENT_ID, project_id=None
+        ) as preparation:
+            session = await preparation.create_session(
+                sessions,
                 run_kind=RunKind.LIBRARIAN,
+                # The Librarian maintains Skills in its own Workspace.
+                working_project_id=None,
+                metadata={
+                    SKILL_AGENT_ID_KEY: agent_id,
+                    SKILL_AGENT_CREATED_AT_KEY: active.agent_created_at,
+                    SESSION_AUTO_TITLE_KEY: title,
+                    SESSION_AUTO_TITLE_INITIALIZED_KEY: True,
+                },
             )
-        except Exception as error:
-            # Nothing ran in the new Session: remove it rather than leave it empty.
-            with suppress(Exception):
-                await _LIBRARIAN_WORKERS.run(sessions.delete, session.address)
-            _LOGGER.warning("Librarian consolidation did not start (agent=%s): %s", agent_id, error)
-            active.consolidation = "failed"
-            return str(error) or type(error).__name__
+            try:
+                run = await self._runtime.chat_loop.start_run(
+                    LIBRARIAN_AGENT_ID,
+                    brief,
+                    session_id=session.id,
+                    expected_session_generation_id=session.generation_id,
+                    internal=True,
+                    run_kind=RunKind.LIBRARIAN,
+                )
+            except (Exception, asyncio.CancelledError) as error:
+                await settle_before_cancelling(preparation.discard_created(sessions, session))
+                if isinstance(error, asyncio.CancelledError):
+                    raise
+                _LOGGER.warning(
+                    "Librarian consolidation did not start (agent=%s): %s", agent_id, error
+                )
+                active.consolidation = "failed"
+                return str(error) or type(error).__name__
         active.session_id, active.run_id = session.id, run.id
         active.consolidation = "failed"
         try:

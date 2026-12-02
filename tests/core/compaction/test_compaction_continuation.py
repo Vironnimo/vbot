@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from core.chat import effective_compaction_messages
 from core.compaction import (
     CompactionInsufficientReclaimError,
     CompactionService,
@@ -68,6 +69,28 @@ class _WireAdapter(StubAdapter):
         self, messages: list[dict[str, Any]], *, model_id: str, tools: Any = None
     ) -> int:
         return 10 * len(messages)
+
+
+@pytest.mark.asyncio
+async def test_continuation_counts_a_replayed_batch_only_when_it_leaves_context() -> None:
+    active = _WireAdapter("CHECKPOINT")
+    history = [user("question", "Please continue"), *tool_step("call", "result")]
+    counts = []
+    for step in range(3):
+        if step == 2:
+            history.append(assistant("answer", "Finished"))
+        result = await compact(
+            history,
+            settings=_CONTINUATION,
+            active_adapter=active,
+            active_model_id="active",
+            request_messages=provider_request(effective_compaction_messages(history)),
+        )
+        history.append(result)
+        assert result.usage
+        counts.append(result.usage["compacted_token_count"])
+    # The User, then no new compacted content, then the Tool pair and its answer.
+    assert counts == [10, 10, 40]
 
 
 @pytest.mark.asyncio

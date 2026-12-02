@@ -521,7 +521,7 @@
       <DataTable
         columns={sessionColumns}
         rows={section.top_sessions ?? []}
-        rowKey={(row) => `${row.agent_id}|${row.session_id}`}
+        rowKey={(row) => row}
         ariaLabel={t('statistics.usage.topSessions')}
         initialSort={{ column: 'cost_usd', direction: 'desc' }}
         limit={10}
@@ -537,8 +537,7 @@
       <DataTable
         columns={callColumns}
         rows={section.recent_calls ?? []}
-        rowKey={(row) =>
-          `${row.timestamp}|${row.model}|${row.session_id ?? ''}|${row.kind}`}
+        rowKey={(row) => row}
         ariaLabel={t('statistics.cost.recent')}
         limit={15}
         filter={{

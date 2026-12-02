@@ -117,6 +117,7 @@ class CronExecution:
         event_due: _events.EventDue | None = None,
         change: WatchChange | None = None,
         inbox: bool = False,
+        claim_once: bool = False,
     ) -> CronRunOutcome:
         """Start the job's Run and record its outcome.
 
@@ -129,6 +130,8 @@ class CronExecution:
         otherwise.
         """
         admitted = False
+        once_claim_started = False
+        admission_reached = False
         queue: CronInbox[Any] | None = self._owner._inbox_of(job) if inbox else None
         batch: InboxBatch[Any] | None = None
         event_claim: tuple[CronJob, CronJob] | None = None
@@ -167,6 +170,10 @@ class CronExecution:
                     latest.last_error = None
                     self._owner._jobs[latest.id] = latest
                     await self._save_jobs_after_fire(latest.id)
+                    if claim_once:
+                        once_claim_started = True
+                        if not await self._owner._scheduler._claim_once_fire(latest):
+                            return CronRunOutcome(succeeded=False, admitted=False)
                 # Before admission begins, a scheduling edit withdraws this fire;
                 # the replacement task must wait for the new schedule.
                 latest = self._owner._jobs.get(job.id)
@@ -215,8 +222,16 @@ class CronExecution:
                     ),
                 )
                 if latest.owner is not None:
+                    handler = self._owner._owner_handler(latest)
+                    if handler is None:
+                        await self._record_trigger_failure(
+                            job.id,
+                            RuntimeError(f"Extension {latest.owner.extension} is not running"),
+                        )
+                        return CronRunOutcome(succeeded=False, admitted=False)
+                    admission_reached = True
                     outcome = await self._fire_owned(
-                        latest, owed=owed, late=late, batch=batch, queue=queue
+                        latest, handler, owed=owed, late=late, batch=batch, queue=queue
                     )
                     admitted = outcome.admitted
                     return outcome
@@ -233,20 +248,28 @@ class CronExecution:
                 result: Any = None
                 firing_once_at = latest.run_at if latest.schedule_type == "once" else None
                 start_options: dict[str, Any] = {}
-                event_admission_reached = False
                 if latest.operator_approved:
                     start_options["cron_approval_scope"] = latest.operator_approval
-                if event_claim is not None and event_due is not None:
-                    before, claimed = event_claim
-                    due_at_admission = event_due
+                if owed is not None:
+                    # Chat calls the factory at actual admission, after any Queue wait.
+                    firing_job, scheduled_fire = latest, owed
 
-                    def event_context() -> str:
-                        nonlocal event_admission_reached
-                        note = self._event_context_at_start(before, claimed, due_at_admission)
-                        event_admission_reached = True
+                    def context_at_start() -> str:
+                        nonlocal admission_reached
+                        if event_claim is not None and event_due is not None:
+                            note = self._event_context_at_start(*event_claim, event_due)
+                        else:
+                            zone = self._owner._timezone
+                            note = _context.run_context(
+                                firing_job,
+                                zone,
+                                late=_context.late_fire(scheduled_fire, zone),
+                                change=change,
+                            )
+                        admission_reached = True
                         return note
 
-                    start_options["context_note_factory"] = event_context
+                    start_options["context_note_factory"] = context_at_start
                 try:
                     # Cron Runs never show as the Agent's running work; a job that
                     # delivers to vBot reports the finished Run there, decided by
@@ -320,7 +343,7 @@ class CronExecution:
                     if callable(wait_for_run):
                         result = await wait_for_run()
                 except asyncio.CancelledError:
-                    if event_claim is not None and not admitted and not event_admission_reached:
+                    if event_claim is not None and not admitted and not admission_reached:
                         # Clean shutdown cancelled the producer before admission. A
                         # queued Run cannot install after its Future was cancelled.
                         await settle_before_cancelling(
@@ -404,6 +427,11 @@ class CronExecution:
                 return await self.record_success(
                     latest, result, getattr(run, "id", None), getattr(run, "session_id", None)
                 )
+        except asyncio.CancelledError:
+            if once_claim_started and not admitted and not admission_reached:
+                # The writer has settled and Chat (or the Extension) did not start work.
+                await settle_before_cancelling(self._owner._scheduler._remove_claim(job.id))
+            raise
         finally:
             try:
                 if queue is not None and batch is not None and not admitted:
@@ -446,18 +474,32 @@ class CronExecution:
             return await self._save_jobs_after_fire(job.id)
         return saved
 
-    async def record_failure(self, job: CronJob, status: RunStatus, error: BaseException) -> None:
+    async def record_failure(
+        self, job: CronJob, status: RunStatus | None, error: BaseException
+    ) -> None:
+        """Record a failure. No Run status means admission itself failed."""
         baseline = self._failure_baseline(job.id)
-        if self._note_run_failure(job.id, error):
+        if status is None:
+            self._note_trigger_failure(job, error)
+        elif self._note_run_failure(job.id, error):
             if status == RunStatus.CANCELLED:
                 job.last_outcome = "cancelled"
-            await self._save_terminal(job)
+        else:
+            return
+        if job.startup_mode == "once":
+            # The first durable terminal checkpoint includes the failure notification.
+            job.status = "failed"
+            await self._save_and_alert(job.id, baseline, run_reports=status is not None)
+            return
+        await self._save_terminal(job)
+        if status is not None:
             await self._finalize_exhausted_job(job.id)
-            await self._alert_failure(job.id, baseline, run_reports=True)
+        await self._alert_failure(job.id, baseline, run_reports=status is not None)
 
     async def _fire_owned(
         self,
         job: CronJob,
+        handler: OwnerFireHandler,
         *,
         owed: _schedule.OwedFire | None,
         late: _context.LateFire | None,
@@ -468,17 +510,9 @@ class CronExecution:
 
         The fire counts as admitted only when the handler returned: a webhook
         fire's requests are forgotten then and wait for the next attempt
-        otherwise. A missing handler (the Extension is not running) fails the
-        fire without counting toward the failure stop; a handler that raises
-        counts like a failed Run.
+        otherwise. A handler that raises counts like a failed Run.
         """
         assert job.owner is not None
-        handler = self._owner._owner_handler(job)
-        if handler is None:
-            await self._record_trigger_failure(
-                job.id, RuntimeError(f"Extension {job.owner.extension} is not running")
-            )
-            return CronRunOutcome(succeeded=False, admitted=False)
         firing_once_at = job.run_at if job.schedule_type == "once" else None
         fire = CronFire(
             job_id=job.id,
@@ -605,11 +639,13 @@ class CronExecution:
         job = self._owner._jobs.get(job_id)
         if job is None:
             return
+        self._note_trigger_failure(job, error)
+        await self._save_jobs_after_fire(job_id)
+
+    def _note_trigger_failure(self, job: CronJob, error: BaseException) -> None:
         job.last_outcome = "failed"
         job.last_error = self._masked_error(str(error) or type(error).__name__)
         job.last_run_silent = False
-        self._owner._jobs[job_id] = job
-        await self._save_jobs_after_fire(job_id)
 
     async def _finalize_exhausted_job(self, job_id: str) -> None:
         job = self._owner._jobs.get(job_id)
@@ -640,11 +676,15 @@ class CronExecution:
             return None
         return FailureBaseline(was_failed=job.status == "failed", failures=job.consecutive_failures)
 
-    async def _save_and_alert(self, job_id: str, baseline: FailureBaseline | None) -> bool:
-        """Persist a failure recorded outside a firing task, then alert on it."""
-        saved = await self._save_jobs_after_fire(job_id)
-        await self._alert_failure(job_id, baseline)
-        return saved
+    async def _save_and_alert(
+        self, job_id: str, baseline: FailureBaseline | None, *, run_reports: bool = False
+    ) -> bool:
+        """Persist a failure together with any alert it raises."""
+        alerted = await self._alert_failure(job_id, baseline, run_reports=run_reports)
+        if alerted is not None:
+            return alerted
+        job = self._owner._jobs.get(job_id)
+        return job is not None and await self._save_terminal(job)
 
     async def _alert_failure(
         self,
@@ -653,7 +693,7 @@ class CronExecution:
         *,
         check: bool = False,
         run_reports: bool = False,
-    ) -> None:
+    ) -> bool | None:
         """Send the fixed failure alert to the job's delivery once a failure is recorded.
 
         It goes out at the second failure of a streak and when the job stops;
@@ -665,21 +705,21 @@ class CronExecution:
         """
         job = self._owner._jobs.get(job_id)
         if job is None or baseline is None:
-            return
+            return None
         kind = _delivery.delivery_kind(job)
         if kind == "none" or (kind == "app" and run_reports):
-            return
+            return None
         text = _delivery.failure_alert(
             job, was_failed=baseline.was_failed, failures_before=baseline.failures, check=check
         )
         if text is None:
-            return
+            return None
         if kind == "app":
-            await self._owner._record_alert(job.id, text)
-            return
+            return await self._owner._record_alert(job.id, text)
         self._owner._notifications.stage(job, text)
-        await self._save_jobs_after_fire(job.id)
+        saved = await self._save_terminal(job)
         self._owner._notifications.wake()
+        return saved
 
     async def _persist_after_fire(self, job_id: str) -> bool:
         """Persist job state after a fire, giving up after bounded retries.
