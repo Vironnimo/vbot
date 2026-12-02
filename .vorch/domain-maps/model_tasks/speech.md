@@ -400,8 +400,10 @@ All speech requests honor the universal `extra_options` escape hatch: for JSON p
 
 Executable TTS targets send JSON to `/audio/speech`. TTS is billed and non-idempotent: connect/connect-timeout/pool-timeout failures and HTTP 429 remain retryable, but ambiguous read/write/remote-protocol failures, every unverified 5xx response (including 502/503/504), and empty/unusable 2xx results stop after one attempt with `ProviderOutcomeUnknownError`. No current TTS endpoint profile sends an idempotency header. `voice` is taken from stored task-model options, populated from `model.capabilities.supported_voices` when the model provides them - OpenRouter models get model-specific voice lists (e.g. Kokoro 54, Gemini TTS 30, Voxtral 30); OpenAI models get the canonical OpenAI voice list; other providers fall back to free-text `voice` input.
 
+OpenRouter TTS uses a published voice by default when one is available. Stored lowercase voice IDs resolve to their original wire spelling when the match is unique.
+
 OpenAI-compatible TTS returns raw audio bytes. `response_format` is Provider-specific
-(OpenRouter `mp3`/`pcm`; OpenAI `mp3`/`opus`/`aac`/`flac`/`wav`/`pcm`). Numeric `speed`
+(OpenRouter uses the Model's published formats when available and otherwise offers `mp3` and `pcm`; OpenAI `mp3`/`opus`/`aac`/`flac`/`wav`/`pcm`). Numeric `speed`
 stays top-level. OpenRouter receives only OpenAI speaking instructions nested under
 `provider.options.openai.instructions` when `instructions` is set (gated on
 `model.capabilities.supported_parameters`); other OpenAI-compatible Providers receive

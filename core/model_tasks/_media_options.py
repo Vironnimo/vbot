@@ -82,7 +82,8 @@ def _tts_voice_field(model: Model | None, provider_id: str) -> TaskModelOptionFi
     * ``model.capabilities.supported_voices`` non-empty → ``select`` with
       those voices (the only authoritative list — published by the
       provider per model). Its default is the catalog's ``voice`` default
-      when that voice is listed.
+      when that voice is listed. OpenRouter falls back to the first listed
+      voice when the dedicated speech catalog is unavailable.
     * Otherwise, ``provider_id == "openai"`` → ``select`` with the OpenAI
       canonical voice list (kokoro, gemini-tts, voxtral, … may also
       accept these names, but we do not invent them as a default).
@@ -105,19 +106,19 @@ def _tts_voice_field(model: Model | None, provider_id: str) -> TaskModelOptionFi
             TaskModelOptionChoice(value=voice_id, label=voice_id)
             for voice_id in model.capabilities.supported_voices
         )
+        default_voice = None
+        if catalog_default in model.capabilities.supported_voices:
+            default_voice = catalog_default
+        elif provider_id == "openrouter":
+            default_voice = choices[0].value
+        elif provider_id == "mistral" and "gb_jane_neutral" in model.capabilities.supported_voices:
+            default_voice = "gb_jane_neutral"
         return TaskModelOptionField(
             name="voice",
             type="select",
             label="Voice",
             required=True,
-            default=(
-                catalog_default
-                if catalog_default in model.capabilities.supported_voices
-                else "gb_jane_neutral"
-                if provider_id == "mistral"
-                and "gb_jane_neutral" in model.capabilities.supported_voices
-                else None
-            ),
+            default=default_voice,
             options=choices,
         )
     if provider_id == "openai":
@@ -201,6 +202,7 @@ def _speech_catalog_fields(
     labels = {
         "voice": "Voice",
         "response_format": "Format",
+        "speed": "Speed",
         "instructions": "Instructions",
         "style": "Style",
         "language": "Language",

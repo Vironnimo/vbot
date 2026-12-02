@@ -756,7 +756,7 @@ class TaskModelService:
         # wire dropped it) is inert: it never reaches a request.
         names = {field.name for field in schema.fields}
         stored = {name: value for name, value in binding.options.items() if name in names}
-        return {**schema.default_options(), **stored}
+        return {**schema.default_options(), **schema.resolve_voice_spelling(stored)}
 
     def _provider_targets(self, task_type: str) -> list[TaskModelTarget]:
         """Return provider targets for *task_type*, filtered by capability and credentials.

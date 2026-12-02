@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from core.model_tasks.constants import TASK_TEXT_TO_SPEECH
 from core.models import Model
 
 JsonObject = dict[str, Any]
@@ -310,6 +311,23 @@ class TaskModelOptionSchema:
     task_type: str
     target: str
     fields: tuple[TaskModelOptionField, ...] = ()
+
+    def resolve_voice_spelling(self, options: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Recover the published spelling of a voice saved by older lowercase catalogs."""
+        voice = options.get("voice")
+        if (
+            self.task_type == TASK_TEXT_TO_SPEECH
+            and isinstance(voice, str)
+            and voice == voice.lower()
+        ):
+            for field in self.fields:
+                if field.name == "voice" and field.type == "select":
+                    matches = [
+                        choice.value for choice in field.options if choice.value.lower() == voice
+                    ]
+                    if len(matches) == 1 and matches[0] != voice:
+                        return {**options, "voice": matches[0]}
+        return options
 
     def default_options(self) -> JsonObject:
         """Return defaults for fields that define one."""

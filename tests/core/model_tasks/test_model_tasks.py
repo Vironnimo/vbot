@@ -208,7 +208,7 @@ def test_patch_options_preserves_siblings_and_validates_tts_voice() -> None:
                     "microsoft/mai-voice-2",
                     (TASK_TEXT_TO_SPEECH,),
                     supported_voices=(
-                        "de-de-klaus:mai-voice-2",
+                        "de-DE-Klaus:MAI-Voice-2",
                         "en-us-harper:mai-voice-2",
                         "es-mx-valeria:mai-voice-2",
                         "fr-fr-soleil:mai-voice-2",
@@ -219,6 +219,9 @@ def test_patch_options_preserves_siblings_and_validates_tts_voice() -> None:
         _Credentials(),
         storage,
     )
+
+    binding = service.binding_for(TASK_TEXT_TO_SPEECH)
+    assert service.options_with_defaults(binding)["voice"] == "de-DE-Klaus:MAI-Voice-2"
 
     saved = service.patch_options(
         TASK_TEXT_TO_SPEECH,

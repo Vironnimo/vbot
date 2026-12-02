@@ -161,6 +161,7 @@ def validate_task_model_options(
 
     if not isinstance(options, Mapping):
         raise TaskModelOptionValidationError(f"{schema.task_type} options must be an object")
+    options = schema.resolve_voice_spelling(options)
     fields = {field.name: field for field in schema.fields}
     unknown = sorted(set(options) - set(fields))
     if unknown:

@@ -309,7 +309,7 @@ def _choices(field: TaskModelOptionField) -> list[str]:
         pytest.param(
             "openrouter",
             _make_model("hexgrad/kokoro-82m", supported_voices=_KOKORO_VOICES),
-            ("select", True, None, list(_KOKORO_VOICES)),
+            ("select", True, "af_alloy", list(_KOKORO_VOICES)),
             ["mp3", "pcm"],
             id="model-voices",
         ),

@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-02T22:42:57.126037+00:00",
+  "fetched_at": "2026-12-02T23:27:58.617063+00:00",
   "models": {
     "aion-labs/aion-2.0": {
       "capabilities": {
@@ -2502,6 +2502,24 @@
           "aai-titus",
           "aai-troy"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "aai-antonioluis",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -3759,6 +3777,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -3792,6 +3832,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -4328,6 +4390,30 @@
           "multi_male_zhuangzhou_v3_uranus_bigtts",
           "multi_male_zhubajie_v3_uranus_bigtts"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "multi_male_mpho_v3_uranus_bigtts",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -5548,8 +5634,32 @@
           "leo",
           "mia",
           "tara",
-          "zac"
+          "zac",
+          "zoe"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 4,
+                "min": 0.25,
+                "type": "range"
+              },
+              "voice": {
+                "default": "tara",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -6201,6 +6311,29 @@
           "aura-2-viktoria-de",
           "aura-2-zeus-en"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.5,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "aura-2-thalia-en",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -6271,6 +6404,29 @@
           "flux-wade-en",
           "flux-wes-en"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.5,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "flux-alexis-en",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7168,7 +7324,7 @@
           "modality": "text+image->text"
         }
       },
-      "name": "DeepSeek: DeepSeek V4.1 Flash 1017 (tee)"
+      "name": "DeepSeek: DeepSeek V4.1 Flash 1017 (TEE)"
     },
     "elevenlabs/eleven-flash-v2": {
       "capabilities": {
@@ -7206,6 +7362,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7261,6 +7440,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7316,6 +7518,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7371,6 +7596,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7426,6 +7674,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7481,6 +7752,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7536,6 +7830,29 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.2,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7591,6 +7908,24 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7646,6 +7981,24 @@
           "sarah",
           "will"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "george",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7818,6 +8171,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7851,6 +8226,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7884,6 +8281,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -7917,6 +8336,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -8313,37 +8754,55 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "achernar",
-          "achird",
-          "algenib",
-          "algieba",
-          "alnilam",
-          "aoede",
-          "autonoe",
-          "callirrhoe",
-          "charon",
-          "despina",
-          "enceladus",
-          "erinome",
-          "fenrir",
-          "gacrux",
-          "iapetus",
-          "kore",
-          "laomedeia",
-          "leda",
-          "orus",
-          "puck",
-          "pulcherrima",
-          "rasalgethi",
-          "sadachbia",
-          "sadaltager",
-          "schedar",
-          "sulafat",
-          "umbriel",
-          "vindemiatrix",
-          "zephyr",
-          "zubenelgenubi"
+          "Achernar",
+          "Achird",
+          "Algenib",
+          "Algieba",
+          "Alnilam",
+          "Aoede",
+          "Autonoe",
+          "Callirrhoe",
+          "Charon",
+          "Despina",
+          "Enceladus",
+          "Erinome",
+          "Fenrir",
+          "Gacrux",
+          "Iapetus",
+          "Kore",
+          "Laomedeia",
+          "Leda",
+          "Orus",
+          "Puck",
+          "Pulcherrima",
+          "Rasalgethi",
+          "Sadachbia",
+          "Sadaltager",
+          "Schedar",
+          "Sulafat",
+          "Umbriel",
+          "Vindemiatrix",
+          "Zephyr",
+          "Zubenelgenubi"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "voice": {
+                "default": "Zephyr",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -8458,37 +8917,55 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "achernar",
-          "achird",
-          "algenib",
-          "algieba",
-          "alnilam",
-          "aoede",
-          "autonoe",
-          "callirrhoe",
-          "charon",
-          "despina",
-          "enceladus",
-          "erinome",
-          "fenrir",
-          "gacrux",
-          "iapetus",
-          "kore",
-          "laomedeia",
-          "leda",
-          "orus",
-          "puck",
-          "pulcherrima",
-          "rasalgethi",
-          "sadachbia",
-          "sadaltager",
-          "schedar",
-          "sulafat",
-          "umbriel",
-          "vindemiatrix",
-          "zephyr",
-          "zubenelgenubi"
+          "Achernar",
+          "Achird",
+          "Algenib",
+          "Algieba",
+          "Alnilam",
+          "Aoede",
+          "Autonoe",
+          "Callirrhoe",
+          "Charon",
+          "Despina",
+          "Enceladus",
+          "Erinome",
+          "Fenrir",
+          "Gacrux",
+          "Iapetus",
+          "Kore",
+          "Laomedeia",
+          "Leda",
+          "Orus",
+          "Puck",
+          "Pulcherrima",
+          "Rasalgethi",
+          "Sadachbia",
+          "Sadaltager",
+          "Schedar",
+          "Sulafat",
+          "Umbriel",
+          "Vindemiatrix",
+          "Zephyr",
+          "Zubenelgenubi"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "voice": {
+                "default": "Zephyr",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -9305,37 +9782,55 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "achernar",
-          "achird",
-          "algenib",
-          "algieba",
-          "alnilam",
-          "aoede",
-          "autonoe",
-          "callirrhoe",
-          "charon",
-          "despina",
-          "enceladus",
-          "erinome",
-          "fenrir",
-          "gacrux",
-          "iapetus",
-          "kore",
-          "laomedeia",
-          "leda",
-          "orus",
-          "puck",
-          "pulcherrima",
-          "rasalgethi",
-          "sadachbia",
-          "sadaltager",
-          "schedar",
-          "sulafat",
-          "umbriel",
-          "vindemiatrix",
-          "zephyr",
-          "zubenelgenubi"
+          "Achernar",
+          "Achird",
+          "Algenib",
+          "Algieba",
+          "Alnilam",
+          "Aoede",
+          "Autonoe",
+          "Callirrhoe",
+          "Charon",
+          "Despina",
+          "Enceladus",
+          "Erinome",
+          "Fenrir",
+          "Gacrux",
+          "Iapetus",
+          "Kore",
+          "Laomedeia",
+          "Leda",
+          "Orus",
+          "Puck",
+          "Pulcherrima",
+          "Rasalgethi",
+          "Sadachbia",
+          "Sadaltager",
+          "Schedar",
+          "Sulafat",
+          "Umbriel",
+          "Vindemiatrix",
+          "Zephyr",
+          "Zubenelgenubi"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "voice": {
+                "default": "Zephyr",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -9965,37 +10460,55 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "achernar",
-          "achird",
-          "algenib",
-          "algieba",
-          "alnilam",
-          "aoede",
-          "autonoe",
-          "callirrhoe",
-          "charon",
-          "despina",
-          "enceladus",
-          "erinome",
-          "fenrir",
-          "gacrux",
-          "iapetus",
-          "kore",
-          "laomedeia",
-          "leda",
-          "orus",
-          "puck",
-          "pulcherrima",
-          "rasalgethi",
-          "sadachbia",
-          "sadaltager",
-          "schedar",
-          "sulafat",
-          "umbriel",
-          "vindemiatrix",
-          "zephyr",
-          "zubenelgenubi"
+          "Achernar",
+          "Achird",
+          "Algenib",
+          "Algieba",
+          "Alnilam",
+          "Aoede",
+          "Autonoe",
+          "Callirrhoe",
+          "Charon",
+          "Despina",
+          "Enceladus",
+          "Erinome",
+          "Fenrir",
+          "Gacrux",
+          "Iapetus",
+          "Kore",
+          "Laomedeia",
+          "Leda",
+          "Orus",
+          "Puck",
+          "Pulcherrima",
+          "Rasalgethi",
+          "Sadachbia",
+          "Sadaltager",
+          "Schedar",
+          "Sulafat",
+          "Umbriel",
+          "Vindemiatrix",
+          "Zephyr",
+          "Zubenelgenubi"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "voice": {
+                "default": "Zephyr",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -10029,37 +10542,55 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "achernar",
-          "achird",
-          "algenib",
-          "algieba",
-          "alnilam",
-          "aoede",
-          "autonoe",
-          "callirrhoe",
-          "charon",
-          "despina",
-          "enceladus",
-          "erinome",
-          "fenrir",
-          "gacrux",
-          "iapetus",
-          "kore",
-          "laomedeia",
-          "leda",
-          "orus",
-          "puck",
-          "pulcherrima",
-          "rasalgethi",
-          "sadachbia",
-          "sadaltager",
-          "schedar",
-          "sulafat",
-          "umbriel",
-          "vindemiatrix",
-          "zephyr",
-          "zubenelgenubi"
+          "Achernar",
+          "Achird",
+          "Algenib",
+          "Algieba",
+          "Alnilam",
+          "Aoede",
+          "Autonoe",
+          "Callirrhoe",
+          "Charon",
+          "Despina",
+          "Enceladus",
+          "Erinome",
+          "Fenrir",
+          "Gacrux",
+          "Iapetus",
+          "Kore",
+          "Laomedeia",
+          "Leda",
+          "Orus",
+          "Puck",
+          "Pulcherrima",
+          "Rasalgethi",
+          "Sadachbia",
+          "Sadaltager",
+          "Schedar",
+          "Sulafat",
+          "Umbriel",
+          "Vindemiatrix",
+          "Zephyr",
+          "Zubenelgenubi"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "voice": {
+                "default": "Zephyr",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -11890,6 +12421,29 @@
           "zm_yunxia",
           "zm_yunyang"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 4,
+                "min": 0.25,
+                "type": "range"
+              },
+              "voice": {
+                "default": "af_alloy",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -12318,6 +12872,23 @@
           "vincent",
           "weston"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "nadine",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -12376,6 +12947,23 @@
           "vincent",
           "weston"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "pcm",
+                "type": "enum",
+                "values": [
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "nadine",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -15319,11 +15907,34 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "de-de-klaus:mai-voice-2",
-          "en-us-harper:mai-voice-2",
-          "es-mx-valeria:mai-voice-2",
-          "fr-fr-soleil:mai-voice-2"
+          "de-DE-Klaus:MAI-Voice-2",
+          "en-US-Harper:MAI-Voice-2",
+          "es-MX-Valeria:MAI-Voice-2",
+          "fr-FR-Soleil:MAI-Voice-2"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "en-US-Harper:MAI-Voice-2",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -15357,11 +15968,34 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "de-de-klaus:mai-voice-2",
-          "en-us-harper:mai-voice-2",
-          "es-mx-valeria:mai-voice-2",
-          "fr-fr-soleil:mai-voice-2"
+          "de-DE-Klaus:MAI-Voice-2",
+          "en-US-Harper:MAI-Voice-2",
+          "es-MX-Valeria:MAI-Voice-2",
+          "fr-FR-Soleil:MAI-Voice-2"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "en-US-Harper:MAI-Voice-2",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -15395,104 +16029,127 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "cs-cz-grant:mai-voice-2.1",
-          "cs-cz-harper:mai-voice-2.1",
-          "da-dk-grant:mai-voice-2.1",
-          "da-dk-harper:mai-voice-2.1",
-          "de-de-grant:mai-voice-2.1",
-          "de-de-harper:mai-voice-2.1",
-          "de-de-klaus:mai-voice-2.1",
-          "de-de-mia:mai-voice-2.1",
-          "en-au-isla:mai-voice-2.1",
-          "en-gb-emily:mai-voice-2.1",
-          "en-gb-harry:mai-voice-2.1",
-          "en-in-dhruv:mai-voice-2.1",
-          "en-in-priya:mai-voice-2.1",
-          "en-us-ethan:mai-voice-2.1",
-          "en-us-grant:mai-voice-2.1",
-          "en-us-harper:mai-voice-2.1",
-          "en-us-iris:mai-voice-2.1",
-          "en-us-jasper:mai-voice-2.1",
-          "en-us-olivia:mai-voice-2.1",
-          "en-us-sage:mai-voice-2.1",
-          "es-es-marta:mai-voice-2.1",
-          "es-mx-alejo:mai-voice-2.1",
-          "es-mx-grant:mai-voice-2.1",
-          "es-mx-harper:mai-voice-2.1",
-          "es-mx-valeria:mai-voice-2.1",
-          "fi-fi-grant:mai-voice-2.1",
-          "fi-fi-harper:mai-voice-2.1",
-          "fr-fr-grant:mai-voice-2.1",
-          "fr-fr-harper:mai-voice-2.1",
-          "fr-fr-marc:mai-voice-2.1",
-          "fr-fr-soleil:mai-voice-2.1",
-          "hi-in-arjun:mai-voice-2.1",
-          "hi-in-dhruv:mai-voice-2.1",
-          "hi-in-grant:mai-voice-2.1",
-          "hi-in-harper:mai-voice-2.1",
-          "hi-in-kavya:mai-voice-2.1",
-          "hi-in-priya:mai-voice-2.1",
-          "hu-hu-bence:mai-voice-2.1",
-          "hu-hu-grant:mai-voice-2.1",
-          "hu-hu-harper:mai-voice-2.1",
-          "hu-hu-levente:mai-voice-2.1",
-          "hu-hu-lilla:mai-voice-2.1",
-          "hu-hu-reka:mai-voice-2.1",
-          "id-id-grant:mai-voice-2.1",
-          "id-id-harper:mai-voice-2.1",
-          "it-it-grant:mai-voice-2.1",
-          "it-it-harper:mai-voice-2.1",
-          "it-it-luca:mai-voice-2.1",
-          "it-it-rosa:mai-voice-2.1",
-          "ko-kr-grant:mai-voice-2.1",
-          "ko-kr-haena:mai-voice-2.1",
-          "ko-kr-harper:mai-voice-2.1",
-          "ko-kr-junho:mai-voice-2.1",
-          "nb-no-grant:mai-voice-2.1",
-          "nb-no-harper:mai-voice-2.1",
-          "nl-nl-grant:mai-voice-2.1",
-          "nl-nl-harper:mai-voice-2.1",
-          "nl-nl-sander:mai-voice-2.1",
-          "pl-pl-grant:mai-voice-2.1",
-          "pl-pl-harper:mai-voice-2.1",
-          "pt-br-caio:mai-voice-2.1",
-          "pt-br-grant:mai-voice-2.1",
-          "pt-br-harper:mai-voice-2.1",
-          "pt-br-luana:mai-voice-2.1",
-          "pt-br-pedro:mai-voice-2.1",
-          "pt-br-rafael:mai-voice-2.1",
-          "pt-pt-grant:mai-voice-2.1",
-          "pt-pt-harper:mai-voice-2.1",
-          "pt-pt-rui:mai-voice-2.1",
-          "ro-ro-andrei:mai-voice-2.1",
-          "ro-ro-elena:mai-voice-2.1",
-          "ro-ro-grant:mai-voice-2.1",
-          "ro-ro-harper:mai-voice-2.1",
-          "ro-ro-ioana:mai-voice-2.1",
-          "ro-ro-radu:mai-voice-2.1",
-          "ru-ru-grant:mai-voice-2.1",
-          "ru-ru-harper:mai-voice-2.1",
-          "ru-ru-lev:mai-voice-2.1",
-          "ru-ru-masha:mai-voice-2.1",
-          "sv-se-grant:mai-voice-2.1",
-          "sv-se-harper:mai-voice-2.1",
-          "th-th-grant:mai-voice-2.1",
-          "th-th-harper:mai-voice-2.1",
-          "th-th-krit:mai-voice-2.1",
-          "th-th-nattapong:mai-voice-2.1",
-          "tr-tr-aydin:mai-voice-2.1",
-          "tr-tr-elif:mai-voice-2.1",
-          "tr-tr-grant:mai-voice-2.1",
-          "tr-tr-harper:mai-voice-2.1",
-          "vi-vn-grant:mai-voice-2.1",
-          "vi-vn-harper:mai-voice-2.1",
-          "zh-cn-bo:mai-voice-2.1",
-          "zh-cn-grant:mai-voice-2.1",
-          "zh-cn-harper:mai-voice-2.1",
-          "zh-cn-lan:mai-voice-2.1",
-          "zh-cn-mei:mai-voice-2.1",
-          "zh-cn-wei:mai-voice-2.1"
+          "cs-CZ-Grant:MAI-Voice-2.1",
+          "cs-CZ-Harper:MAI-Voice-2.1",
+          "da-DK-Grant:MAI-Voice-2.1",
+          "da-DK-Harper:MAI-Voice-2.1",
+          "de-DE-Grant:MAI-Voice-2.1",
+          "de-DE-Harper:MAI-Voice-2.1",
+          "de-DE-Klaus:MAI-Voice-2.1",
+          "de-DE-Mia:MAI-Voice-2.1",
+          "en-AU-Isla:MAI-Voice-2.1",
+          "en-GB-Emily:MAI-Voice-2.1",
+          "en-GB-Harry:MAI-Voice-2.1",
+          "en-IN-Dhruv:MAI-Voice-2.1",
+          "en-IN-Priya:MAI-Voice-2.1",
+          "en-US-Ethan:MAI-Voice-2.1",
+          "en-US-Grant:MAI-Voice-2.1",
+          "en-US-Harper:MAI-Voice-2.1",
+          "en-US-Iris:MAI-Voice-2.1",
+          "en-US-Jasper:MAI-Voice-2.1",
+          "en-US-Olivia:MAI-Voice-2.1",
+          "en-US-Sage:MAI-Voice-2.1",
+          "es-ES-Marta:MAI-Voice-2.1",
+          "es-MX-Alejo:MAI-Voice-2.1",
+          "es-MX-Grant:MAI-Voice-2.1",
+          "es-MX-Harper:MAI-Voice-2.1",
+          "es-MX-Valeria:MAI-Voice-2.1",
+          "fi-FI-Grant:MAI-Voice-2.1",
+          "fi-FI-Harper:MAI-Voice-2.1",
+          "fr-FR-Grant:MAI-Voice-2.1",
+          "fr-FR-Harper:MAI-Voice-2.1",
+          "fr-FR-Marc:MAI-Voice-2.1",
+          "fr-FR-Soleil:MAI-Voice-2.1",
+          "hi-IN-Arjun:MAI-Voice-2.1",
+          "hi-IN-Dhruv:MAI-Voice-2.1",
+          "hi-IN-Grant:MAI-Voice-2.1",
+          "hi-IN-Harper:MAI-Voice-2.1",
+          "hi-IN-Kavya:MAI-Voice-2.1",
+          "hi-IN-Priya:MAI-Voice-2.1",
+          "hu-HU-Bence:MAI-Voice-2.1",
+          "hu-HU-Grant:MAI-Voice-2.1",
+          "hu-HU-Harper:MAI-Voice-2.1",
+          "hu-HU-Levente:MAI-Voice-2.1",
+          "hu-HU-Lilla:MAI-Voice-2.1",
+          "hu-HU-Reka:MAI-Voice-2.1",
+          "id-ID-Grant:MAI-Voice-2.1",
+          "id-ID-Harper:MAI-Voice-2.1",
+          "it-IT-Grant:MAI-Voice-2.1",
+          "it-IT-Harper:MAI-Voice-2.1",
+          "it-IT-Luca:MAI-Voice-2.1",
+          "it-IT-Rosa:MAI-Voice-2.1",
+          "ko-KR-Grant:MAI-Voice-2.1",
+          "ko-KR-Haena:MAI-Voice-2.1",
+          "ko-KR-Harper:MAI-Voice-2.1",
+          "ko-KR-Junho:MAI-Voice-2.1",
+          "nb-NO-Grant:MAI-Voice-2.1",
+          "nb-NO-Harper:MAI-Voice-2.1",
+          "nl-NL-Grant:MAI-Voice-2.1",
+          "nl-NL-Harper:MAI-Voice-2.1",
+          "nl-NL-Sander:MAI-Voice-2.1",
+          "pl-PL-Grant:MAI-Voice-2.1",
+          "pl-PL-Harper:MAI-Voice-2.1",
+          "pt-BR-Caio:MAI-Voice-2.1",
+          "pt-BR-Grant:MAI-Voice-2.1",
+          "pt-BR-Harper:MAI-Voice-2.1",
+          "pt-BR-Luana:MAI-Voice-2.1",
+          "pt-BR-Pedro:MAI-Voice-2.1",
+          "pt-BR-Rafael:MAI-Voice-2.1",
+          "pt-PT-Grant:MAI-Voice-2.1",
+          "pt-PT-Harper:MAI-Voice-2.1",
+          "pt-PT-Rui:MAI-Voice-2.1",
+          "ro-RO-Andrei:MAI-Voice-2.1",
+          "ro-RO-Elena:MAI-Voice-2.1",
+          "ro-RO-Grant:MAI-Voice-2.1",
+          "ro-RO-Harper:MAI-Voice-2.1",
+          "ro-RO-Ioana:MAI-Voice-2.1",
+          "ro-RO-Radu:MAI-Voice-2.1",
+          "ru-RU-Grant:MAI-Voice-2.1",
+          "ru-RU-Harper:MAI-Voice-2.1",
+          "ru-RU-Lev:MAI-Voice-2.1",
+          "ru-RU-Masha:MAI-Voice-2.1",
+          "sv-SE-Grant:MAI-Voice-2.1",
+          "sv-SE-Harper:MAI-Voice-2.1",
+          "th-TH-Grant:MAI-Voice-2.1",
+          "th-TH-Harper:MAI-Voice-2.1",
+          "th-TH-Krit:MAI-Voice-2.1",
+          "th-TH-Nattapong:MAI-Voice-2.1",
+          "tr-TR-Aydin:MAI-Voice-2.1",
+          "tr-TR-Elif:MAI-Voice-2.1",
+          "tr-TR-Grant:MAI-Voice-2.1",
+          "tr-TR-Harper:MAI-Voice-2.1",
+          "vi-VN-Grant:MAI-Voice-2.1",
+          "vi-VN-Harper:MAI-Voice-2.1",
+          "zh-CN-Bo:MAI-Voice-2.1",
+          "zh-CN-Grant:MAI-Voice-2.1",
+          "zh-CN-Harper:MAI-Voice-2.1",
+          "zh-CN-Lan:MAI-Voice-2.1",
+          "zh-CN-Mei:MAI-Voice-2.1",
+          "zh-CN-Wei:MAI-Voice-2.1"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "cs-CZ-Grant:MAI-Voice-2.1",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -15526,104 +16183,127 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "cs-cz-grant:mai-voice-2.1-flash",
-          "cs-cz-harper:mai-voice-2.1-flash",
-          "da-dk-grant:mai-voice-2.1-flash",
-          "da-dk-harper:mai-voice-2.1-flash",
-          "de-de-grant:mai-voice-2.1-flash",
-          "de-de-harper:mai-voice-2.1-flash",
-          "de-de-klaus:mai-voice-2.1-flash",
-          "de-de-mia:mai-voice-2.1-flash",
-          "en-au-isla:mai-voice-2.1-flash",
-          "en-gb-emily:mai-voice-2.1-flash",
-          "en-gb-harry:mai-voice-2.1-flash",
-          "en-in-dhruv:mai-voice-2.1-flash",
-          "en-in-priya:mai-voice-2.1-flash",
-          "en-us-ethan:mai-voice-2.1-flash",
-          "en-us-grant:mai-voice-2.1-flash",
-          "en-us-harper:mai-voice-2.1-flash",
-          "en-us-iris:mai-voice-2.1-flash",
-          "en-us-jasper:mai-voice-2.1-flash",
-          "en-us-olivia:mai-voice-2.1-flash",
-          "en-us-sage:mai-voice-2.1-flash",
-          "es-es-marta:mai-voice-2.1-flash",
-          "es-mx-alejo:mai-voice-2.1-flash",
-          "es-mx-grant:mai-voice-2.1-flash",
-          "es-mx-harper:mai-voice-2.1-flash",
-          "es-mx-valeria:mai-voice-2.1-flash",
-          "fi-fi-grant:mai-voice-2.1-flash",
-          "fi-fi-harper:mai-voice-2.1-flash",
-          "fr-fr-grant:mai-voice-2.1-flash",
-          "fr-fr-harper:mai-voice-2.1-flash",
-          "fr-fr-marc:mai-voice-2.1-flash",
-          "fr-fr-soleil:mai-voice-2.1-flash",
-          "hi-in-arjun:mai-voice-2.1-flash",
-          "hi-in-dhruv:mai-voice-2.1-flash",
-          "hi-in-grant:mai-voice-2.1-flash",
-          "hi-in-harper:mai-voice-2.1-flash",
-          "hi-in-kavya:mai-voice-2.1-flash",
-          "hi-in-priya:mai-voice-2.1-flash",
-          "hu-hu-bence:mai-voice-2.1-flash",
-          "hu-hu-grant:mai-voice-2.1-flash",
-          "hu-hu-harper:mai-voice-2.1-flash",
-          "hu-hu-levente:mai-voice-2.1-flash",
-          "hu-hu-lilla:mai-voice-2.1-flash",
-          "hu-hu-reka:mai-voice-2.1-flash",
-          "id-id-grant:mai-voice-2.1-flash",
-          "id-id-harper:mai-voice-2.1-flash",
-          "it-it-grant:mai-voice-2.1-flash",
-          "it-it-harper:mai-voice-2.1-flash",
-          "it-it-luca:mai-voice-2.1-flash",
-          "it-it-rosa:mai-voice-2.1-flash",
-          "ko-kr-grant:mai-voice-2.1-flash",
-          "ko-kr-haena:mai-voice-2.1-flash",
-          "ko-kr-harper:mai-voice-2.1-flash",
-          "ko-kr-junho:mai-voice-2.1-flash",
-          "nb-no-grant:mai-voice-2.1-flash",
-          "nb-no-harper:mai-voice-2.1-flash",
-          "nl-nl-grant:mai-voice-2.1-flash",
-          "nl-nl-harper:mai-voice-2.1-flash",
-          "nl-nl-sander:mai-voice-2.1-flash",
-          "pl-pl-grant:mai-voice-2.1-flash",
-          "pl-pl-harper:mai-voice-2.1-flash",
-          "pt-br-caio:mai-voice-2.1-flash",
-          "pt-br-grant:mai-voice-2.1-flash",
-          "pt-br-harper:mai-voice-2.1-flash",
-          "pt-br-luana:mai-voice-2.1-flash",
-          "pt-br-pedro:mai-voice-2.1-flash",
-          "pt-br-rafael:mai-voice-2.1-flash",
-          "pt-pt-grant:mai-voice-2.1-flash",
-          "pt-pt-harper:mai-voice-2.1-flash",
-          "pt-pt-rui:mai-voice-2.1-flash",
-          "ro-ro-andrei:mai-voice-2.1-flash",
-          "ro-ro-elena:mai-voice-2.1-flash",
-          "ro-ro-grant:mai-voice-2.1-flash",
-          "ro-ro-harper:mai-voice-2.1-flash",
-          "ro-ro-ioana:mai-voice-2.1-flash",
-          "ro-ro-radu:mai-voice-2.1-flash",
-          "ru-ru-grant:mai-voice-2.1-flash",
-          "ru-ru-harper:mai-voice-2.1-flash",
-          "ru-ru-lev:mai-voice-2.1-flash",
-          "ru-ru-masha:mai-voice-2.1-flash",
-          "sv-se-grant:mai-voice-2.1-flash",
-          "sv-se-harper:mai-voice-2.1-flash",
-          "th-th-grant:mai-voice-2.1-flash",
-          "th-th-harper:mai-voice-2.1-flash",
-          "th-th-krit:mai-voice-2.1-flash",
-          "th-th-nattapong:mai-voice-2.1-flash",
-          "tr-tr-aydin:mai-voice-2.1-flash",
-          "tr-tr-elif:mai-voice-2.1-flash",
-          "tr-tr-grant:mai-voice-2.1-flash",
-          "tr-tr-harper:mai-voice-2.1-flash",
-          "vi-vn-grant:mai-voice-2.1-flash",
-          "vi-vn-harper:mai-voice-2.1-flash",
-          "zh-cn-bo:mai-voice-2.1-flash",
-          "zh-cn-grant:mai-voice-2.1-flash",
-          "zh-cn-harper:mai-voice-2.1-flash",
-          "zh-cn-lan:mai-voice-2.1-flash",
-          "zh-cn-mei:mai-voice-2.1-flash",
-          "zh-cn-wei:mai-voice-2.1-flash"
+          "cs-CZ-Grant:MAI-Voice-2.1-Flash",
+          "cs-CZ-Harper:MAI-Voice-2.1-Flash",
+          "da-DK-Grant:MAI-Voice-2.1-Flash",
+          "da-DK-Harper:MAI-Voice-2.1-Flash",
+          "de-DE-Grant:MAI-Voice-2.1-Flash",
+          "de-DE-Harper:MAI-Voice-2.1-Flash",
+          "de-DE-Klaus:MAI-Voice-2.1-Flash",
+          "de-DE-Mia:MAI-Voice-2.1-Flash",
+          "en-AU-Isla:MAI-Voice-2.1-Flash",
+          "en-GB-Emily:MAI-Voice-2.1-Flash",
+          "en-GB-Harry:MAI-Voice-2.1-Flash",
+          "en-IN-Dhruv:MAI-Voice-2.1-Flash",
+          "en-IN-Priya:MAI-Voice-2.1-Flash",
+          "en-US-Ethan:MAI-Voice-2.1-Flash",
+          "en-US-Grant:MAI-Voice-2.1-Flash",
+          "en-US-Harper:MAI-Voice-2.1-Flash",
+          "en-US-Iris:MAI-Voice-2.1-Flash",
+          "en-US-Jasper:MAI-Voice-2.1-Flash",
+          "en-US-Olivia:MAI-Voice-2.1-Flash",
+          "en-US-Sage:MAI-Voice-2.1-Flash",
+          "es-ES-Marta:MAI-Voice-2.1-Flash",
+          "es-MX-Alejo:MAI-Voice-2.1-Flash",
+          "es-MX-Grant:MAI-Voice-2.1-Flash",
+          "es-MX-Harper:MAI-Voice-2.1-Flash",
+          "es-MX-Valeria:MAI-Voice-2.1-Flash",
+          "fi-FI-Grant:MAI-Voice-2.1-Flash",
+          "fi-FI-Harper:MAI-Voice-2.1-Flash",
+          "fr-FR-Grant:MAI-Voice-2.1-Flash",
+          "fr-FR-Harper:MAI-Voice-2.1-Flash",
+          "fr-FR-Marc:MAI-Voice-2.1-Flash",
+          "fr-FR-Soleil:MAI-Voice-2.1-Flash",
+          "hi-IN-Arjun:MAI-Voice-2.1-Flash",
+          "hi-IN-Dhruv:MAI-Voice-2.1-Flash",
+          "hi-IN-Grant:MAI-Voice-2.1-Flash",
+          "hi-IN-Harper:MAI-Voice-2.1-Flash",
+          "hi-IN-Kavya:MAI-Voice-2.1-Flash",
+          "hi-IN-Priya:MAI-Voice-2.1-Flash",
+          "hu-HU-Bence:MAI-Voice-2.1-Flash",
+          "hu-HU-Grant:MAI-Voice-2.1-Flash",
+          "hu-HU-Harper:MAI-Voice-2.1-Flash",
+          "hu-HU-Levente:MAI-Voice-2.1-Flash",
+          "hu-HU-Lilla:MAI-Voice-2.1-Flash",
+          "hu-HU-Reka:MAI-Voice-2.1-Flash",
+          "id-ID-Grant:MAI-Voice-2.1-Flash",
+          "id-ID-Harper:MAI-Voice-2.1-Flash",
+          "it-IT-Grant:MAI-Voice-2.1-Flash",
+          "it-IT-Harper:MAI-Voice-2.1-Flash",
+          "it-IT-Luca:MAI-Voice-2.1-Flash",
+          "it-IT-Rosa:MAI-Voice-2.1-Flash",
+          "ko-KR-Grant:MAI-Voice-2.1-Flash",
+          "ko-KR-Haena:MAI-Voice-2.1-Flash",
+          "ko-KR-Harper:MAI-Voice-2.1-Flash",
+          "ko-KR-Junho:MAI-Voice-2.1-Flash",
+          "nb-NO-Grant:MAI-Voice-2.1-Flash",
+          "nb-NO-Harper:MAI-Voice-2.1-Flash",
+          "nl-NL-Grant:MAI-Voice-2.1-Flash",
+          "nl-NL-Harper:MAI-Voice-2.1-Flash",
+          "nl-NL-Sander:MAI-Voice-2.1-Flash",
+          "pl-PL-Grant:MAI-Voice-2.1-Flash",
+          "pl-PL-Harper:MAI-Voice-2.1-Flash",
+          "pt-BR-Caio:MAI-Voice-2.1-Flash",
+          "pt-BR-Grant:MAI-Voice-2.1-Flash",
+          "pt-BR-Harper:MAI-Voice-2.1-Flash",
+          "pt-BR-Luana:MAI-Voice-2.1-Flash",
+          "pt-BR-Pedro:MAI-Voice-2.1-Flash",
+          "pt-BR-Rafael:MAI-Voice-2.1-Flash",
+          "pt-PT-Grant:MAI-Voice-2.1-Flash",
+          "pt-PT-Harper:MAI-Voice-2.1-Flash",
+          "pt-PT-Rui:MAI-Voice-2.1-Flash",
+          "ro-RO-Andrei:MAI-Voice-2.1-Flash",
+          "ro-RO-Elena:MAI-Voice-2.1-Flash",
+          "ro-RO-Grant:MAI-Voice-2.1-Flash",
+          "ro-RO-Harper:MAI-Voice-2.1-Flash",
+          "ro-RO-Ioana:MAI-Voice-2.1-Flash",
+          "ro-RO-Radu:MAI-Voice-2.1-Flash",
+          "ru-RU-Grant:MAI-Voice-2.1-Flash",
+          "ru-RU-Harper:MAI-Voice-2.1-Flash",
+          "ru-RU-Lev:MAI-Voice-2.1-Flash",
+          "ru-RU-Masha:MAI-Voice-2.1-Flash",
+          "sv-SE-Grant:MAI-Voice-2.1-Flash",
+          "sv-SE-Harper:MAI-Voice-2.1-Flash",
+          "th-TH-Grant:MAI-Voice-2.1-Flash",
+          "th-TH-Harper:MAI-Voice-2.1-Flash",
+          "th-TH-Krit:MAI-Voice-2.1-Flash",
+          "th-TH-Nattapong:MAI-Voice-2.1-Flash",
+          "tr-TR-Aydin:MAI-Voice-2.1-Flash",
+          "tr-TR-Elif:MAI-Voice-2.1-Flash",
+          "tr-TR-Grant:MAI-Voice-2.1-Flash",
+          "tr-TR-Harper:MAI-Voice-2.1-Flash",
+          "vi-VN-Grant:MAI-Voice-2.1-Flash",
+          "vi-VN-Harper:MAI-Voice-2.1-Flash",
+          "zh-CN-Bo:MAI-Voice-2.1-Flash",
+          "zh-CN-Grant:MAI-Voice-2.1-Flash",
+          "zh-CN-Harper:MAI-Voice-2.1-Flash",
+          "zh-CN-Lan:MAI-Voice-2.1-Flash",
+          "zh-CN-Mei:MAI-Voice-2.1-Flash",
+          "zh-CN-Wei:MAI-Voice-2.1-Flash"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "cs-CZ-Grant:MAI-Voice-2.1-Flash",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -16513,52 +17193,75 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "english_animecharacter",
-          "english_assertivequeen",
-          "english_aussie_bloke",
-          "english_bossyleader",
-          "english_calmwoman",
-          "english_captivating_female1",
-          "english_captivatingstoryteller",
-          "english_comedian",
-          "english_compelling_lady1",
-          "english_confidentwoman",
-          "english_debator",
-          "english_decentyoungman",
-          "english_deep-voicedgentleman",
-          "english_diligent_man",
-          "english_expressive_narrator",
-          "english_friendlyperson",
-          "english_gentle-voiced_man",
-          "english_graceful_lady",
-          "english_imposingmanner",
-          "english_jovialman",
-          "english_kind-heartedgirl",
-          "english_lovelygirl",
-          "english_magnetic_voiced_man",
-          "english_manwithdeepvoice",
-          "english_matureboss",
-          "english_maturepartner",
-          "english_passionatewarrior",
-          "english_patientman",
-          "english_playfulgirl",
-          "english_radiant_girl",
-          "english_reservedyoungman",
-          "english_sadteen",
-          "english_sentimentallady",
-          "english_serenewoman",
-          "english_soft-spokengirl",
-          "english_steadymentor",
-          "english_stressedlady",
-          "english_strong-willedboy",
-          "english_trustworth_man",
-          "english_upbeat_woman",
-          "english_upsetgirl",
-          "english_whimsicalgirl",
-          "english_whispering_girl",
-          "english_wiselady",
-          "english_wisescholar"
+          "English_AnimeCharacter",
+          "English_AssertiveQueen",
+          "English_Aussie_Bloke",
+          "English_BossyLeader",
+          "English_CalmWoman",
+          "English_CaptivatingStoryteller",
+          "English_Comedian",
+          "English_ConfidentWoman",
+          "English_Debator",
+          "English_DecentYoungMan",
+          "English_Deep-VoicedGentleman",
+          "English_Diligent_Man",
+          "English_FriendlyPerson",
+          "English_Gentle-voiced_man",
+          "English_Graceful_Lady",
+          "English_ImposingManner",
+          "English_Jovialman",
+          "English_Kind-heartedGirl",
+          "English_LovelyGirl",
+          "English_ManWithDeepVoice",
+          "English_MatureBoss",
+          "English_MaturePartner",
+          "English_PassionateWarrior",
+          "English_PatientMan",
+          "English_PlayfulGirl",
+          "English_ReservedYoungMan",
+          "English_SadTeen",
+          "English_SentimentalLady",
+          "English_SereneWoman",
+          "English_Soft-spokenGirl",
+          "English_Steadymentor",
+          "English_StressedLady",
+          "English_Strong-WilledBoy",
+          "English_Trustworth_Man",
+          "English_Upbeat_Woman",
+          "English_UpsetGirl",
+          "English_WhimsicalGirl",
+          "English_Whispering_girl",
+          "English_WiseScholar",
+          "English_Wiselady",
+          "English_captivating_female1",
+          "English_compelling_lady1",
+          "English_expressive_narrator",
+          "English_magnetic_voiced_man",
+          "English_radiant_girl"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "English_expressive_narrator",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -16592,52 +17295,75 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "english_animecharacter",
-          "english_assertivequeen",
-          "english_aussie_bloke",
-          "english_bossyleader",
-          "english_calmwoman",
-          "english_captivating_female1",
-          "english_captivatingstoryteller",
-          "english_comedian",
-          "english_compelling_lady1",
-          "english_confidentwoman",
-          "english_debator",
-          "english_decentyoungman",
-          "english_deep-voicedgentleman",
-          "english_diligent_man",
-          "english_expressive_narrator",
-          "english_friendlyperson",
-          "english_gentle-voiced_man",
-          "english_graceful_lady",
-          "english_imposingmanner",
-          "english_jovialman",
-          "english_kind-heartedgirl",
-          "english_lovelygirl",
-          "english_magnetic_voiced_man",
-          "english_manwithdeepvoice",
-          "english_matureboss",
-          "english_maturepartner",
-          "english_passionatewarrior",
-          "english_patientman",
-          "english_playfulgirl",
-          "english_radiant_girl",
-          "english_reservedyoungman",
-          "english_sadteen",
-          "english_sentimentallady",
-          "english_serenewoman",
-          "english_soft-spokengirl",
-          "english_steadymentor",
-          "english_stressedlady",
-          "english_strong-willedboy",
-          "english_trustworth_man",
-          "english_upbeat_woman",
-          "english_upsetgirl",
-          "english_whimsicalgirl",
-          "english_whispering_girl",
-          "english_wiselady",
-          "english_wisescholar"
+          "English_AnimeCharacter",
+          "English_AssertiveQueen",
+          "English_Aussie_Bloke",
+          "English_BossyLeader",
+          "English_CalmWoman",
+          "English_CaptivatingStoryteller",
+          "English_Comedian",
+          "English_ConfidentWoman",
+          "English_Debator",
+          "English_DecentYoungMan",
+          "English_Deep-VoicedGentleman",
+          "English_Diligent_Man",
+          "English_FriendlyPerson",
+          "English_Gentle-voiced_man",
+          "English_Graceful_Lady",
+          "English_ImposingManner",
+          "English_Jovialman",
+          "English_Kind-heartedGirl",
+          "English_LovelyGirl",
+          "English_ManWithDeepVoice",
+          "English_MatureBoss",
+          "English_MaturePartner",
+          "English_PassionateWarrior",
+          "English_PatientMan",
+          "English_PlayfulGirl",
+          "English_ReservedYoungMan",
+          "English_SadTeen",
+          "English_SentimentalLady",
+          "English_SereneWoman",
+          "English_Soft-spokenGirl",
+          "English_Steadymentor",
+          "English_StressedLady",
+          "English_Strong-WilledBoy",
+          "English_Trustworth_Man",
+          "English_Upbeat_Woman",
+          "English_UpsetGirl",
+          "English_WhimsicalGirl",
+          "English_Whispering_girl",
+          "English_WiseScholar",
+          "English_Wiselady",
+          "English_captivating_female1",
+          "English_compelling_lady1",
+          "English_expressive_narrator",
+          "English_magnetic_voiced_man",
+          "English_radiant_girl"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "English_expressive_narrator",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -17943,6 +18669,24 @@
           "gb_oliver_neutral",
           "gb_oliver_sad"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "en_paul_sad",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -18043,6 +18787,24 @@
           "voice_591",
           "voice_592"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "voice_3150",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -26744,6 +27506,29 @@
           "loongjohn",
           "loongmary"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "loongjohn",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -26780,6 +27565,29 @@
           "longanlingxin",
           "longanlufeng"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "longanlingxin",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -26813,26 +27621,28 @@
         },
         "supported_parameters": [],
         "supported_voices": [
-          "abby_v3.1",
+          "Abby_v3.1",
+          "Andy_v3.1",
+          "Annie_v3.1",
+          "Ava_v3.1",
+          "Beth_v3.1",
+          "Betty_v3.1",
+          "Brian_v3.1",
+          "Cally_v3.1",
+          "Cindy_v3.1",
+          "David_v3.1",
+          "Donna_v3.1",
+          "Emily_v3.1",
+          "Eric_v3.1",
+          "Luca_v3.1",
+          "Luna_v3.1",
           "andi_v3.1",
-          "andy_v3.1",
           "anmingyuan_v3.1",
-          "annie_v3.1",
           "anruorou_v3.1",
           "anxiaolan_v3.1",
           "anyuqing_v3.1",
-          "ava_v3.1",
           "baianran_v3.1",
           "baiqinglan_v3.1",
-          "beth_v3.1",
-          "betty_v3.1",
-          "brian_v3.1",
-          "cally_v3.1",
-          "cindy_v3.1",
-          "david_v3.1",
-          "donna_v3.1",
-          "emily_v3.1",
-          "eric_v3.1",
           "guyunshu_v3.1",
           "huozhuoshi_v3.1",
           "libai_v3.1",
@@ -26885,8 +27695,6 @@
           "longzhe_v3.1",
           "loongbella_v3.1",
           "loongstella_v3.1",
-          "luca_v3.1",
-          "luna_v3.1",
           "qiaoxiaojiao_v3.1",
           "qwen-audio-3.1-tts-flash-aava_fi",
           "qwen-audio-3.1-tts-flash-alba_ca",
@@ -26967,6 +27775,29 @@
           "yunhuanhuan_v3.1",
           "yuxiaoyun_v3.1"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "longanhuan_v3.1",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -27005,6 +27836,29 @@
           "longanlingxin_v3.1",
           "xunanchuan_v3.1"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "longanlingxin_v3.1",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -31363,7 +32217,7 @@
       },
       "name": "Recraft: Recraft V4.1 Vector"
     },
-    "recursive/flint-v1.0:free": {
+    "recursive/flint-v1.1:free": {
       "capabilities": {
         "input_modalities": [
           "text"
@@ -31401,21 +32255,13 @@
         "api-key"
       ],
       "context_window": 262144,
-      "family": "flint-free",
       "max_output_tokens": 235929,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
         }
       },
-      "name": "Recursive: Flint (free)",
-      "pricing": {
-        "rates": {
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "models.dev:openrouter/recursive/flint-v1.0:free"
-      }
+      "name": "Recursive: Flint 1.1 (free)"
     },
     "reflection/beam-1.0-501b-a23b": {
       "capabilities": {
@@ -32462,49 +33308,6 @@
         "source": "models.dev:openrouter/scaledown/summarize"
       }
     },
-    "scaledown/toolcall:free": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "supported": false
-        },
-        "supported_parameters": [
-          "tool_choice",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output"
-        ],
-        "tools": true,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 1000000,
-      "max_output_tokens": 900000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text->text"
-        }
-      },
-      "name": "ScaleDown: Toolcall (free)",
-      "pricing": {
-        "rates": {
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "models.dev:openrouter/scaledown/toolcall:free"
-      }
-    },
     "sentence-transformers/all-minilm-l12-v2": {
       "capabilities": {
         "input_modalities": [
@@ -32722,6 +33525,29 @@
           "read_speech_c",
           "read_speech_d"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 4,
+                "min": 0.25,
+                "type": "range"
+              },
+              "voice": {
+                "default": "conversational_a",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -33226,6 +34052,29 @@
           "byronagent",
           "geffen_32"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "default": "geffen_32",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -36187,6 +37036,29 @@
           "rex",
           "sal"
         ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "speed": {
+                "max": 1.5,
+                "min": 0.7,
+                "type": "range"
+              },
+              "voice": {
+                "default": "eve",
+                "type": "string"
+              }
+            }
+          }
+        },
         "task_types": [
           "audio_generation",
           "text_to_speech"
@@ -37344,7 +38216,7 @@
           "modality": "text+image+video->text"
         }
       },
-      "name": "Z.ai: GLM 5.3 Flash (tee)"
+      "name": "Z.ai: GLM 5.3 Flash (TEE)"
     },
     "z-ai/glm-5.3-flashx": {
       "capabilities": {
@@ -38174,7 +39046,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek",
-      "max_output_tokens": 131072,
+      "max_output_tokens": 384000,
       "metadata": {
         "openrouter": {
           "modality": "text->text"

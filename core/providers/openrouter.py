@@ -25,13 +25,14 @@ from core.providers._chat_completions_catalog import (
 )
 from core.providers._openrouter_catalog import (
     _image_catalog_model,
-    _normalize_image_parameters,
+    _normalize_task_parameters,
     _normalize_video_options,
     _openrouter_reasoning,
     _openrouter_runtime_metadata,
     _openrouter_task_types,
     _passthrough_from_detail,
     _read_optional_string_list,
+    _speech_catalog_model,
     _task_catalog_pricing,
     _video_catalog_model,
 )
@@ -526,7 +527,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         normalized_models: Mapping[str, Model],
         fetch_json: Callable[[str], Awaitable[Any]],
     ) -> dict[str, Model]:
-        """Discover image/video models and their typed option schemas.
+        """Discover media models and their typed option schemas.
 
         Fetches the dedicated image API catalog plus the per-model endpoint
         details and projects them into ``capabilities.task_options`` under the
@@ -541,27 +542,28 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         task_payloads = await asyncio.gather(
             fetch_json(IMAGE_MODELS_ENDPOINT),
             fetch_json(VIDEO_MODELS_ENDPOINT),
+            fetch_json("/audio/speech/models"),
             return_exceptions=True,
         )
-        image_payload_result: Any = task_payloads[0]
-        video_payload_result: Any = task_payloads[1]
-        if isinstance(image_payload_result, BaseException):
-            raise image_payload_result
-        if isinstance(video_payload_result, BaseException) and not isinstance(
-            video_payload_result, Exception
-        ):
-            raise video_payload_result
-        if isinstance(video_payload_result, Exception):
-            _LOGGER.warning("Video model catalog fetch failed: %s", video_payload_result)
-            video_payload_result = {"data": []}
-        payload: Any = image_payload_result
-        video_payload: Any = video_payload_result
-        entries = payload.get("data") if isinstance(payload, Mapping) else None
-        if not isinstance(entries, list):
-            raise ValueError("Image models response must contain a data list")
-        video_entries = video_payload.get("data") if isinstance(video_payload, Mapping) else None
-        if not isinstance(video_entries, list):
-            raise ValueError("Video models response must contain a data list")
+        catalogs: list[list[Any]] = []
+        available = False
+        for name, payload in zip(("Image", "Video", "Speech"), task_payloads, strict=True):
+            if isinstance(payload, BaseException) and not isinstance(payload, Exception):
+                raise payload
+            data = payload.get("data") if isinstance(payload, Mapping) else None
+            if isinstance(data, list):
+                catalogs.append(data)
+                available = True
+            else:
+                _LOGGER.warning(
+                    "%s model catalog unavailable: %s",
+                    name,
+                    payload if isinstance(payload, Exception) else "missing data list",
+                )
+                catalogs.append([])
+        if not available:
+            raise ValueError("No OpenRouter media model catalog returned a data list")
+        entries, video_entries, speech_entries = catalogs
 
         valid_entries = [
             entry
@@ -590,7 +592,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
                 detail = None
 
             image_options: dict[str, Any] = {}
-            parameters = _normalize_image_parameters(entry.get("supported_parameters"))
+            parameters = _normalize_task_parameters(entry.get("supported_parameters"))
             if parameters:
                 image_options["parameters"] = parameters
             passthrough = _passthrough_from_detail(detail)
@@ -636,6 +638,12 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
                 )
                 continue
             discovered[model_id] = _video_catalog_model(entry, video_options)
+        for entry in speech_entries:
+            if not isinstance(entry, Mapping) or not isinstance(model_id := entry.get("id"), str):
+                continue
+            existing = discovered.get(model_id) or normalized_models.get(model_id)
+            if existing is not None and "text_to_speech" in existing.capabilities.task_types:
+                discovered[model_id] = _speech_catalog_model(entry, existing)
         return discovered
 
     @classmethod

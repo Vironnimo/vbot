@@ -113,7 +113,7 @@ def test_local_target_schema_comes_from_its_descriptor() -> None:
                 )
             ],
             "openrouter/hexgrad/kokoro-82m::api-key",
-            None,
+            "af_heart",
             ["af_heart", "af_bella"],
             id="registry-model",
         ),
