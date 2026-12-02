@@ -69,8 +69,8 @@
     get onError() {
       return onError;
     },
-    get onRefreshProviderSettings() {
-      return onRefreshProviderSettings;
+    get onCommitProviderSettings() {
+      return onCommitProviderSettings;
     },
   });
 

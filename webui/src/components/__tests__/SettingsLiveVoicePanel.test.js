@@ -5,6 +5,7 @@ import { flushSync, mount, unmount } from 'svelte';
 
 import { init } from '../../lib/i18n.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 const rpcMock = vi.fn();
 
@@ -92,17 +93,50 @@ describe('SettingsLiveVoicePanel', () => {
   });
 
   function render(props = {}) {
+    const state = reactiveProps({ settings: { model_tasks: {} }, ...props });
     mountedComponent = mount(SettingsLiveVoicePanel, {
       target: document.body,
-      props: { settings: { model_tasks: {} }, ...props },
+      props: state,
     });
     flushSync();
+    return state;
   }
 
   const calls = (method) =>
     rpcMock.mock.calls
       .filter(([name]) => name === method)
       .map(([, params]) => params);
+
+  it('keeps newer catalogs when superseded Model and Tool reads finish later', async () => {
+    serve();
+    const backend = rpcMock.getMockImplementation();
+    const firstModels = Promise.withResolvers();
+    const firstTools = Promise.withResolvers();
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'model.list' && calls(method).length === 1)
+        return firstModels.promise;
+      if (method === 'tool.list' && calls(method).length === 1)
+        return firstTools.promise;
+      return backend(method, params);
+    });
+    const onError = vi.fn();
+    const props = render({
+      modelsRefreshToken: 0,
+      agentsRefreshToken: 0,
+      onError,
+    });
+    props.modelsRefreshToken++;
+    props.agentsRefreshToken++;
+    flushSync();
+    const tool = () => document.querySelector('[data-tool-name="web_search"]');
+    await waitForCondition(tool);
+    firstModels.reject(new Error('superseded catalog failure'));
+    firstTools.resolve({ tools: [] });
+    await Promise.allSettled([firstModels.promise, firstTools.promise]);
+    flushSync();
+    expect(tool()).toBeTruthy();
+    expect(onError.mock.calls.filter(([message]) => message)).toEqual([]);
+  });
 
   it('saves the Tools of the voice and backend Agents with agent.update', async () => {
     serve();

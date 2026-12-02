@@ -10,6 +10,8 @@ export function createLocalProviderModels(context) {
   // Flagged-local models (model.list → local: true), grouped per provider for
   // the "Context windows" editor inside that provider's details.
   let localModels = $state([]);
+  let catalogRequest = 0;
+  let disposed = false;
 
   // Draft input values for the context editor, keyed by full model id.
   let localContextDrafts = $state({});
@@ -29,6 +31,7 @@ export function createLocalProviderModels(context) {
     return autosave.cancelPendingTimer;
   });
   onDestroy(() => {
+    disposed = true;
     unregister();
     autosave.cancelPendingTimer();
   });
@@ -49,8 +52,10 @@ export function createLocalProviderModels(context) {
   });
 
   async function loadLocalModels() {
+    const request = ++catalogRequest;
     try {
       const result = await listModels();
+      if (disposed || request !== catalogRequest) return;
       localModels = (result?.models ?? []).filter(
         (model) => model?.local === true && isChatModel(model),
       );
@@ -108,8 +113,11 @@ export function createLocalProviderModels(context) {
   }
 
   function hasChanges() {
-    return Object.entries(localContextDrafts).some(
-      ([id, raw]) => normalized(raw) !== baselines[id],
+    return (
+      !disposed &&
+      Object.entries(localContextDrafts).some(
+        ([id, raw]) => normalized(raw) !== baselines[id],
+      )
     );
   }
 
@@ -132,22 +140,39 @@ export function createLocalProviderModels(context) {
     if (!Object.keys(values).length) return true;
     localContextBusy = true;
     try {
-      await updateSettings({ local_models: { context_windows: values } });
-      // Advance only the captured keys. Inputs remain editable while the write
-      // and catalog refresh run, and later keystrokes remain pending.
-      for (const [id, value] of Object.entries(values)) baselines[id] = value;
+      const saved = await updateSettings({
+        local_models: { context_windows: values },
+      });
+      if (disposed) return true;
+      // A successful write acknowledges only the submitted Model ids. Refreshing
+      // the catalog is independent of saving their limits.
+      const windows = { ...localContextWindows };
+      for (const id of Object.keys(values)) {
+        const limit = saved.local_models.context_windows[id] ?? null;
+        baselines[id] = limit;
+        if (limit === null) delete windows[id];
+        else windows[id] = limit;
+      }
+      context.onCommitProviderSettings({
+        ...context.settings,
+        local_models: {
+          ...context.settings.local_models,
+          context_windows: windows,
+        },
+      });
       context.onError('');
-      await context.onRefreshProviderSettings();
-      await loadLocalModels();
       for (const [id, raw] of Object.entries(submitted)) {
         if (localContextDrafts[id] === raw) delete localContextDrafts[id];
       }
+      void loadLocalModels();
       return true;
     } catch (error) {
-      context.onToast({
-        title: error?.message || String(error),
-        variant: 'error',
-      });
+      if (!disposed) {
+        context.onToast({
+          title: error?.message || String(error),
+          variant: 'error',
+        });
+      }
       return false;
     } finally {
       localContextBusy = false;

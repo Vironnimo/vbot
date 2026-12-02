@@ -50,25 +50,24 @@
   }
 
   function fromSettings(rawSettings) {
-    return { retention_days: getRetentionDays(rawSettings) };
+    const days = getRetentionDays(rawSettings);
+    return { retention_days: days === null ? null : String(days) };
   }
 
   let { settings = null, onCommit = noop, onError = noop } = $props();
 
   // Seeded once at mount; saves rebase it onto newer Settings.
   let draft = $state(untrack(() => fromSettings(settings)));
-  // The days field's text, kept while it holds no valid period.
-  let daysText = $state(
-    untrack(() => String(draft.retention_days ?? RETENTION_DEFAULT_DAYS)),
-  );
   // The period automatic deletion returns to when it is turned back on.
   let lastDays = $state(
-    untrack(() => draft.retention_days ?? RETENTION_DEFAULT_DAYS),
+    untrack(() => draft.retention_days ?? String(RETENTION_DEFAULT_DAYS)),
   );
   let saving = $state(false);
 
   let automatic = $derived(draft.retention_days !== null);
-  let daysInvalid = $derived(automatic && !validDays(Number(daysText)));
+  let daysInvalid = $derived(
+    automatic && !validDays(Number(draft.retention_days)),
+  );
 
   const retentionDraft = createSettingsEditorDraft({
     reload: reloadDraftSettings,
@@ -79,21 +78,27 @@
     read: () => draft,
     write: (next) => {
       draft = next;
-      if (next.retention_days !== null) {
+      if (
+        next.retention_days !== null &&
+        validDays(Number(next.retention_days))
+      ) {
         lastDays = next.retention_days;
-        daysText = String(next.retention_days);
       }
     },
-    toPayload: (values) => ({
-      archive: { retention_days: values.retention_days },
-    }),
+    toPayload: ({ retention_days }) => {
+      const days = retention_days === null ? null : Number(retention_days);
+      if (days !== null && !validDays(days))
+        throw new Error(t('settings.archive.invalidDays'));
+      return { archive: { retention_days: days } };
+    },
   });
 
   function hasChanges() {
-    return draft.retention_days !== getRetentionDays(settings);
+    const days = automatic ? Number(draft.retention_days) : null;
+    return daysInvalid || days !== getRetentionDays(settings);
   }
 
-  let saveDisabled = $derived(saving || !hasChanges());
+  let saveDisabled = $derived(saving || daysInvalid || !hasChanges());
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
     getSnapshot: () => ({ ...draft }),
@@ -124,16 +129,13 @@
 
   function setAutomatic(next) {
     draft = { retention_days: next ? lastDays : null };
-    if (next) daysText = String(lastDays);
     onError('');
   }
 
   function setDaysText(next) {
-    daysText = next;
-    const days = Number(next);
-    if (next.trim() !== '' && validDays(days)) {
-      lastDays = days;
-      draft = { retention_days: days };
+    draft = { retention_days: next };
+    if (validDays(Number(next))) {
+      lastDays = next;
       onError('');
     }
   }
@@ -170,7 +172,7 @@
         min={RETENTION_MIN_DAYS}
         max={RETENTION_MAX_DAYS}
         step="1"
-        value={daysText}
+        value={draft.retention_days ?? lastDays}
         invalid={daysInvalid}
         ariaLabel={t('settings.archive.days')}
         onInput={setDaysText}

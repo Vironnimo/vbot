@@ -187,57 +187,63 @@ describe('SettingsProvidersPanel', () => {
     });
   });
 
+  function localProvider() {
+    const model = {
+      id: 'ollama/local',
+      model_id: 'local',
+      provider_id: 'ollama',
+      local: true,
+      capabilities: { tools: true },
+      context_window: 131072,
+    };
+    const settings = {
+      providers: {
+        items: [
+          {
+            id: 'ollama',
+            name: 'Ollama',
+            connections: [
+              {
+                id: 'ollama:local',
+                type: 'none',
+                added: true,
+                configured: true,
+                enabled: true,
+                accounts: [{ id: 'default', usable: true, source: 'none' }],
+              },
+            ],
+          },
+        ],
+      },
+      local_models: { context_windows: {} },
+    };
+    return { modelId: model.id, model, settings };
+  }
+
   it('tracks raw local Context input, waits for number completion, and preserves newer edits through failure and retry', async () => {
     vi.useFakeTimers();
     try {
-      const modelId = 'ollama/local';
-      const model = {
-        id: modelId,
-        model_id: 'local',
-        provider_id: 'ollama',
-        local: true,
-        capabilities: { tools: true },
-        context_window: 131072,
-      };
-      const settings = {
-        providers: {
-          items: [
-            {
-              id: 'ollama',
-              name: 'Ollama',
-              connections: [
-                {
-                  id: 'ollama:local',
-                  type: 'none',
-                  added: true,
-                  configured: true,
-                  enabled: true,
-                  accounts: [{ id: 'default', usable: true, source: 'none' }],
-                },
-              ],
-            },
-          ],
-        },
-        local_models: { context_windows: {} },
-      };
+      const { modelId, model, settings } = localProvider();
       let releaseFirst;
       const firstWrite = new Promise((resolve) => {
         releaseFirst = resolve;
       });
       let serverWindows = {};
       const writes = [];
+      const slowCatalog = Promise.withResolvers();
+      let catalogReads = 0;
       const props = reactiveProps({
         settings,
         visible: true,
-        onRefreshProviderSettings: async () => {
-          props.settings = {
-            ...props.settings,
-            local_models: { context_windows: serverWindows },
-          };
+        onCommitProviderSettings: (next) => {
+          props.settings = next;
         },
       });
       rpcMock.mockImplementation(async (method, params) => {
-        if (method === 'model.list') return { models: [model] };
+        if (method === 'model.list')
+          return ++catalogReads === 2
+            ? slowCatalog.promise
+            : { models: [model] };
         if (method === 'settings.update') {
           writes.push(params);
           if (writes.length === 1) await firstWrite;
@@ -290,6 +296,10 @@ describe('SettingsProvidersPanel', () => {
       expect(input.disabled).toBe(false);
       edit('32768');
       const flushing = coordinator.flushPending();
+      props.settings = {
+        ...props.settings,
+        local_models: { context_windows: { 'ollama/other': 4096 } },
+      };
       releaseFirst();
       expect(await flushing).toBe(false);
       await settle();
@@ -306,10 +316,82 @@ describe('SettingsProvidersPanel', () => {
       });
       expect(coordinator.hasPending()).toBe(false);
       expect(input.value).toBe('32768');
+      expect(props.settings.local_models.context_windows).toEqual({
+        'ollama/other': 4096,
+        [modelId]: 32768,
+      });
+      slowCatalog.resolve({ models: [] });
+      await settle();
+      expect(document.querySelector('.s-local-context-input')).toBe(input);
+      edit('');
+      document.querySelector('.save-status button').click();
+      await settle();
+      expect(props.settings.local_models.context_windows).toEqual({
+        'ollama/other': 4096,
+      });
     } finally {
       vi.useRealTimers();
     }
   });
+
+  it.each(['success', 'failure'])(
+    'settles a released local Context save after unmount without updating the next view (%s)',
+    async (outcome) => {
+      const { model, settings } = localProvider();
+      const response = Promise.withResolvers();
+      const onCommitProviderSettings = vi.fn();
+      const onToast = vi.fn();
+      const coordinator = createAutosaveCoordinator();
+      rpcMock.mockImplementation((method) => {
+        if (method === 'model.list') return { models: [model] };
+        if (method === 'settings.update') return response.promise;
+        return {};
+      });
+      mountedComponent = mount(AutosaveContextHost, {
+        target: document.body,
+        props: {
+          component: SettingsProvidersPanel,
+          componentProps: {
+            settings,
+            visible: true,
+            onCommitProviderSettings,
+            onToast,
+          },
+          coordinator,
+        },
+      });
+      await waitForCondition(() =>
+        document.querySelector('.s-local-context-input'),
+      );
+      const input = document.querySelector('.s-local-context-input');
+      input.value = '8192';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      document.querySelector('.save-status button').click();
+      const flushing = coordinator.flushPending();
+      await waitForCondition(() =>
+        rpcMock.mock.calls.some(([method]) => method === 'settings.update'),
+      );
+      coordinator.releaseRunningSaves();
+      await unmount(mountedComponent);
+      mountedComponent = null;
+      if (outcome === 'success') {
+        response.resolve({
+          ...settings,
+          local_models: { context_windows: { [model.id]: 8192 } },
+        });
+      } else {
+        response.reject(new Error('released save failed'));
+      }
+      await flushing;
+      expect(onCommitProviderSettings).not.toHaveBeenCalled();
+      expect(onToast).not.toHaveBeenCalled();
+      expect(rpcMock.mock.calls.map(([method]) => method)).toEqual([
+        'model.list',
+        'settings.update',
+      ]);
+    },
+  );
 
   it('reflects a provider change via a settings reload when modelsRefreshToken changes', async () => {
     const props = reactiveProps({
