@@ -33,7 +33,7 @@ A bridge connect also rechecks its originating document after probing and before
 
 ## Voice and dictation follow the active server
 
-The effective launch target seeds their server URL; every successful in-window connect calls `VoiceController.set_server_url` and `DictationController.set_server_url` through the connection controller's active-server listener. For Voice a different URL rebuilds an enabled listener, an unchanged URL is a no-op, and an empty target fails the listener with `no_server` before any engine or microphone opens; dictation uses the URL from its next take on (an empty one fails that take with `server_unreachable`).
+Voice and dictation start without a recording destination. The first successful connection supplies it through the active-server listener, including when a launch retry connects after the window opens. At that point both controllers apply the destination's saved enablement. An older global preference applies to the installation server once its local access token is available. A later server switch cancels the pending dictation and applies the new origin's preferences to both controllers.
 
 ## Remembered servers
 
