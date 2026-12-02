@@ -599,14 +599,20 @@ def _sniff_audio_video_media_type(data: bytes) -> str | None:
         return "audio/ogg"
     if (
         data.startswith(b"ID3")
-        and len(data) >= 5
+        and len(data) >= 10
         and data[3] in (2, 3, 4)
         and data[4] != 0xFF
         and all(byte < 0x80 for byte in data[6:10])
     ):
         return "audio/mpeg"
-    if data.startswith((b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")):
-        # Raw MP3 frame sync without an ID3 tag.
+    if (
+        len(data) >= 4
+        and data[0] == 0xFF
+        # MPEG-1, MPEG-2 or MPEG-2.5 Layer III, with or without the CRC.
+        and (data[1] & 0xFE) in (0xFA, 0xF2, 0xE2)
+        and data[2] >> 4 != 0xF  # reserved bitrate
+        and (data[2] & 0x0C) != 0x0C  # reserved sample rate
+    ):
         return "audio/mpeg"
     if (
         data.startswith(b"fLaC")

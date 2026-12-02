@@ -76,6 +76,8 @@ _DOCX_CONTENT_TYPES = (
         # Text that merely starts with a media magic word stays text.
         ("notes.md", b"ID3 tags are read by the player.\n", "text/plain"),
         ("notes.md", b"ID3v2 notes\n", "text/plain"),
+        ("file.bin", b"ID3\x04\x00", "text/plain"),
+        ("file.bin", b"\xff\xfa\xfc\x00", "application/octet-stream"),
         ("notes.md", b"OggS container notes\n", "text/plain"),
         ("notes.md", b"fLaC is the FLAC magic.\n", "text/plain"),
         ("notes.md", b"GIF8 is how a GIF starts.\n", "text/plain"),
@@ -355,7 +357,9 @@ def test_store_names_the_attachment_and_its_blob(
     [
         ("voice.ogg", b"OggS\x00\x02opus-data", "audio/ogg"),
         ("song.mp3", b"ID3\x04\x00mp3-data", "audio/mpeg"),
-        ("raw.mp3", b"\xff\xfbmp3-frame-data", "audio/mpeg"),
+        ("raw.mp3", b"\xff\xfb\x90\x00", "audio/mpeg"),
+        ("raw-crc.mp3", b"\xff\xfa\x90\x00", "audio/mpeg"),
+        ("low-rate.mp3", b"\xff\xe3\x38\xc0", "audio/mpeg"),
         ("clip.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ", "audio/wav"),
         ("track.flac", b"fLaC\x00\x00\x00\x22flac-data", "audio/flac"),
         ("audio.m4a", b"\x00\x00\x00\x18ftypM4A m4a-data", "audio/mp4"),
