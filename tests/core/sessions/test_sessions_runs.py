@@ -262,16 +262,16 @@ async def test_schedule_overview_counts_runs_by_start_window(manager):
     plan = [
         ("week_old", 200, "completed", "schedule_a"),
         ("days_old", 72, "failed", "schedule_a"),
+        ("still_running", 30, None, "schedule_a"),
         ("hours_old", 5, "completed", "schedule_a"),
         ("recent_failure", 2, "interrupted", "schedule_b"),
-        ("still_running", 30, None, "schedule_a"),
         ("foreign", 1, "completed", "other_schedule"),
     ]
     for run_id, hours, status, schedule in plan:
         run = Run(
             run_id=run_id,
             agent_id="coder",
-            session_id=session.id,
+            session_id=manager.create("coder").id if status is None else session.id,
             run_kind=RunKind.CRON,
             schedule_id=schedule,
         )
@@ -285,6 +285,7 @@ async def test_schedule_overview_counts_runs_by_start_window(manager):
         ["schedule_a", "schedule_b"],
         day_since=now - timedelta(days=1),
         week_since=now - timedelta(days=7),
+        timeline_limit=1,
     )
 
     assert overview["summary"] == {
@@ -307,11 +308,10 @@ async def test_schedule_overview_counts_runs_by_start_window(manager):
         "running": 1,
     }
     assert [(row["run_id"], row["schedule_id"]) for row in overview["runs"]] == [
-        ("still_running", "schedule_a"),
         ("recent_failure", "schedule_b"),
-        ("hours_old", "schedule_a"),
+        ("still_running", "schedule_a"),
     ]
-    assert overview["runs"][0]["completed_at"] is None
+    assert overview["runs"][-1]["completed_at"] is None
 
 
 def _summary(run_id: str, change_stats: dict[str, object] | None = None) -> ChatMessage:

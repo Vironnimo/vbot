@@ -127,8 +127,8 @@ class SessionNotifications:
 
         ``summary`` counts Runs by start since ``day_since`` and ``week_since``
         (status counts and the mean duration of finished Runs) plus the Runs
-        still running; ``runs`` lists, newest start first, the Runs started
-        since ``day_since`` and those still running.
+        still running. ``runs`` lists all active Runs and up to ``timeline_limit``
+        finished Runs started since ``day_since``, newest start first.
         """
         from core.sessions import _store_notifications
         from core.utils.timestamps import format_canonical_timestamp

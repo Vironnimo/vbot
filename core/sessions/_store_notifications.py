@@ -227,14 +227,16 @@ def schedule_overview(
         counts["avg_duration_ms"] = None if average is None else round(average)
         summary[window] = counts
     running = connection.execute(
-        "SELECT COUNT(*) " + _SCHEDULE_RUNS + "AND r.status = 'running'", (ids,)
-    ).fetchone()[0]
-    summary["running"] = running
+        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND r.status = 'running'", (ids,)
+    ).fetchall()
+    summary["running"] = len(running)
     rows = connection.execute(
-        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND (r.started_at >= ? OR r.status = 'running') "
+        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND r.started_at >= ? AND r.status != 'running' "
         "ORDER BY n.run_key DESC LIMIT ?",
         (ids, day_since, timeline_limit),
     ).fetchall()
+    rows.extend(running)
+    rows.sort(key=lambda row: row["run_key"], reverse=True)
     return {"summary": summary, "runs": [dict(row) for row in rows]}
 
 
