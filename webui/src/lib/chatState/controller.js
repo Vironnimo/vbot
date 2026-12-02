@@ -951,12 +951,12 @@ export function commandOutcome(
   if (navigation) {
     const move = resolveMoveActionFromResponse(response);
     if (move) {
-      return { kind: 'move', move };
+      return { kind: 'move', move, reply: response.reply };
     }
     const sessionSwitch = commandSwitchFromResponse(response);
     const { projectId } = parseAgentAddress(agentAddress);
     if (sessionSwitch && !projectId) {
-      return { kind: 'switch', sessionSwitch };
+      return { kind: 'switch', sessionSwitch, reply: response.reply };
     }
     // `/new` names no Session: the next conversation starts as a draft.
     if (
