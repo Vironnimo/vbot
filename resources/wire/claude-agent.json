@@ -1,7 +1,8 @@
 {
   "format_version": 1,
-  "_comment": "Claude Code via its public Agent SDK. Native state stays inside the Provider; canonical history reconstruction omits Reasoning. Live subscription inference remains unverified.",
+  "_comment": "Claude Code via its public Agent SDK. Native state stays inside the Provider and canonical history reconstruction omits Reasoning. The MCP bridge accepts only registered Tool names, so on-demand calls use the fixed call_tool transport.",
   "defaults": {
-    "protocol": "claude_agent"
+    "protocol": "claude_agent",
+    "request": {"on_demand_tools": false}
   }
 }
