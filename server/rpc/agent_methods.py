@@ -194,10 +194,15 @@ async def _get_agent_soul(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("agent.soul.get"), "agent.soul.get")
     agent_id = _required_string(params, "id")
 
-    soul = await _run_agent_operation(
-        state, state.runtime.agents.read_soul, agent_id, profile=params
-    )
-    return _soul_response(soul)
+    agents: AgentStore = state.runtime.agents
+
+    def read() -> JsonObject:
+        # A newly opened editor binds to the Agent that owns these exact bytes.
+        with agents.lifecycle_guard():
+            incarnation = agents.capture_creation_identity(agent_id)
+            return {**_soul_response(agents.read_soul(agent_id)), "incarnation": incarnation}
+
+    return await _run_agent_operation(state, read, profile=params)
 
 
 async def _set_agent_soul(state: Any, params: JsonObject) -> JsonObject:

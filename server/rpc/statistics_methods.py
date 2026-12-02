@@ -23,6 +23,7 @@ from core.sessions.errors import SessionNotFoundError
 from core.settings.settings import SettingsValidationError, validate_timezone_name
 from core.skills import project_skill_origin, scan_skill_names
 from core.statistics import REPORT_SECTIONS, StatisticsService, StatisticsWindowBoundsError
+from core.statistics.statistics import MAX_RUN_ACTIVITY
 from core.subagents.links import descendants
 from core.utils.timestamps import parse_timestamp
 from server.rpc._mutations import serialized_mutation, serialized_read
@@ -32,6 +33,7 @@ from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.validation import (
+    _optional_positive_integer,
     _optional_string,
     _reject_unsupported,
     _required_agent_address,
@@ -139,8 +141,16 @@ async def _statistics_run_activity(state: Any, params: JsonObject) -> JsonObject
     until = _required_utc_timestamp(params, "until")
     if since > until:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.since must not be after params.until")
+    limit = _optional_positive_integer(params, "limit", max_value=MAX_RUN_ACTIVITY)
+    offset = params.get("offset", 0)
+    if type(offset) is not int or not 0 <= offset < 2**63:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "params.offset must be a non-negative 64-bit integer"
+        )
     try:
-        report = await statistics_service(state).run_activity_async(since=since, until=until)
+        report = await statistics_service(state).run_activity_async(
+            since=since, until=until, limit=limit, offset=offset
+        )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return report.to_dict()

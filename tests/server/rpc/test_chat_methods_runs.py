@@ -553,7 +553,8 @@ async def test_run_result_reads_the_exact_run_after_the_session_continued(tmp_pa
                     run_id=run_id, status="completed", timing=timing, iteration_count=1
                 ),
             )
-        state = SimpleNamespace(runtime=SimpleNamespace(chat_sessions=manager))
+        state, live = await _held_run(session.address)
+        state.runtime = SimpleNamespace(chat_sessions=manager)
         target = {"agent_id": "joel@project", "session_id": session.id, "run_id": "first"}
 
         response = await call(state, "chat.run_result", **target)
@@ -568,5 +569,39 @@ async def test_run_result_reads_the_exact_run_after_the_session_continued(tmp_pa
         }
         assert missing["result"]["found"] is False
         assert wrong_scope["ok"] is False
+        try:
+            active = await call(
+                state, "chat.run_result", **{**target, "run_id": live.id}, include_live=True
+            )
+            assert active["result"]["status"] == "running"
+            assert active["result"]["sse_url"] == f"/api/runs/{live.id}/events"
+            persisted = await call(state, "chat.run_result", **target, include_live=True)
+            assert persisted["result"]["status"] == "completed"
+            assert persisted["result"]["content"] == "Which option?"
+            assert persisted["result"]["timing"]["duration_ms"] == timing["duration_ms"]
+        finally:
+            await state.chat_runs.cancel(live.id)
+        cancelled = await call(
+            state, "chat.run_result", **{**target, "run_id": live.id}, include_live=True
+        )
+        assert cancelled["result"]["events"][-1]["type"] == "run_cancelled"
+
+        async def finish(_run: Run) -> ChatMessage:
+            return ChatMessage.assistant(model="test/model", content="x" * 7000)
+
+        finished = await state.chat_runs.start(session.address, finish)
+        await finished.wait()
+        retained = await call(
+            state, "chat.run_result", **{**target, "run_id": finished.id}, include_live=True
+        )
+        assert retained["result"]["status"] == "completed"
+        assert retained["result"]["message"]["content"] == "x" * 7000
+        wrong = await call(
+            state,
+            "chat.run_result",
+            **{**target, "run_id": finished.id, "agent_id": "joel"},
+            include_live=True,
+        )
+        assert wrong["ok"] is False
     finally:
         manager.close()

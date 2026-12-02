@@ -1320,7 +1320,13 @@ def test_run_activity_returns_the_newest_bounded_runs_with_the_total(
         ],
     )
 
-    activity = statistics().run_activity(since=BASE, until=BASE + timedelta(days=1))
+    service = statistics()
+    activity = service.run_activity(since=BASE, until=BASE + timedelta(days=1))
+    page = service.run_activity(since=BASE, until=BASE + timedelta(days=1), limit=2, offset=2)
+    assert [row.run_id for row in page.runs] == [
+        f"run-{index}" for index in range(runs - 3, max(-1, runs - 5), -1)
+    ]
+    assert page.total_runs == runs and page.truncated == (runs > 4)
 
     assert activity.total_runs == runs
     assert activity.truncated is truncated

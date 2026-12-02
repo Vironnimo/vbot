@@ -63,7 +63,9 @@ def _retention_days(services: ArchiveServices) -> tuple[int | None, bool]:
         return None, True
 
 
-def show(services: ArchiveServices, entry_id: str, session_limit: int) -> ArchiveEntryDetail:
+def show(
+    services: ArchiveServices, entry_id: str, session_limit: int, session_offset: int = 0
+) -> ArchiveEntryDetail:
     ledger = services.sessions.archive_ledger
     entry = ledger.entry(entry_id)
     if entry is None:
@@ -89,7 +91,7 @@ def show(services: ArchiveServices, entry_id: str, session_limit: int) -> Archiv
     )
     return ArchiveEntryDetail(
         listing=listing(services, entry, _retention_days(services)[0]),
-        sessions=ledger.members(entry.entry_key, limit=session_limit),
+        sessions=ledger.members(entry.entry_key, limit=session_limit, offset=session_offset),
         files=files,
         restore=_restore.check(services, entry_id, None),
         user_folders=_purge.user_folder_trees(entry),

@@ -13,6 +13,7 @@ from core.performance import (
     MAX_RECORDING_SECONDS,
 )
 from core.statistics import REPORT_SECTIONS
+from core.statistics.statistics import MAX_RUN_ACTIVITY
 
 from .common import (
     ServiceDefinition,
@@ -450,7 +451,15 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "statistics.run_activity",
         "query",
-        params({"since": _TIMESTAMP, "until": _TIMESTAMP}, ("since", "until")),
+        params(
+            {
+                "since": _TIMESTAMP,
+                "until": _TIMESTAMP,
+                "limit": integer(1, MAX_RUN_ACTIVITY),
+                "offset": integer(0, 2**63 - 1),
+            },
+            ("since", "until"),
+        ),
         ("statistics",),
         "Read bounded Run activity overlapping a required time window.",
     ),

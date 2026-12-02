@@ -389,6 +389,11 @@ async def test_history_pins_archive_and_revert_go_through_the_scope(
     )
     pinned = await rpc_result(state, "skill.set_pinned", scope=scope, name="demo", pinned=True)
     history = await rpc_result(state, "skill.history", scope=scope, name="demo", limit=2)
+    older = await rpc_result(
+        state, "skill.history", scope=scope, name="demo", limit=2, before=history["next_before"]
+    )
+    assert older["next_before"] is None
+    assert [row["id"] for row in older["revisions"]] == [history["next_before"] - 1]
     reverted = await rpc_result(state, "skill.revert", scope=scope, revisions=[edited["revision"]])
     reverted_text = document.read_text(encoding="utf-8")
     deleted = await rpc_result(state, "skill.delete", scope=scope, name="demo")

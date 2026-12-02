@@ -162,12 +162,23 @@ class SkillRevisions:
                 return None
 
     def history(
-        self, target_root: Path, skill_name: str | None = None, *, limit: int = 50
+        self,
+        target_root: Path,
+        skill_name: str | None = None,
+        *,
+        limit: int = 50,
+        before: int | None = None,
     ) -> list[SkillRevision]:
         """Return a home's revisions, or one Skill's, newest first.
 
         Changes made outside vBot since the last write are recorded first.
         """
+
+        def page(revisions: list[SkillRevision]) -> list[SkillRevision]:
+            if before is not None:
+                revisions = [revision for revision in revisions if revision.id < before]
+            return list(reversed(revisions))[: max(limit, 0)]
+
         with self._owner._write_lock:
             root = self._owner._resolve(target_root)
             history = SkillHistory(root)
@@ -185,7 +196,7 @@ class SkillRevisions:
                         folder = known[-1].package_name if known else skill_name
                 if revert_pending(root):
                     revisions = _settled_revisions(history, package=folder)
-                    return list(reversed(revisions))[: max(limit, 0)]
+                    return page(revisions)
                 intent = read_intent(root)
                 if folder is not None and skill_name is not None:
                     if intent is None or intent.package_name != folder:
@@ -203,7 +214,7 @@ class SkillRevisions:
                 revisions = _settled_revisions(history, package=folder)
             except OSError as error:
                 raise SkillAuthoringError(f"The Skill history cannot be read: {error}") from error
-            return list(reversed(revisions))[: max(limit, 0)]
+            return page(revisions)
 
     def recorded_revisions(self, target_root: Path) -> list[SkillRevision]:
         """Return the revisions a home's history holds, oldest first.

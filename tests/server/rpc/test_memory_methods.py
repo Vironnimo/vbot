@@ -97,6 +97,11 @@ async def test_memory_history_lists_compares_and_reverts_changes(
         assert removed["revision"] == 3
 
     history = await rpc_result(state, "memory.history", agent_id="coder", limit=2)
+    older = await rpc_result(
+        state, "memory.history", agent_id="coder", limit=2, before=history["next_before"]
+    )
+    assert older["total"] == 3 and older["next_before"] is None
+    assert [row["id"] for row in older["revisions"]] == [1]
     shown = await rpc_result(state, "memory.show", agent_id="coder", revision=1)
     diff = await rpc_result(state, "memory.diff", agent_id="coder", **{"from": 1})
     with extension_service_context() if actor == "extension" else nullcontext():

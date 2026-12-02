@@ -744,6 +744,11 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 **_ADDRESS,
                 "query": {**_nonempty(), "maxLength": 256},
                 "include_inherited": _HISTORY_FIELDS["include_inherited"],
+                "limit": integer(1, 200),
+                "cursor": obj(
+                    {"scope": _ID, "time": _ID, "key": integer(1), "end": integer(0)},
+                    ("scope", "time", "key", "end"),
+                ),
             },
             (*_ADDRESS_REQUIRED, "query"),
         ),
@@ -779,9 +784,11 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "chat.run_result",
         "query",
-        params({**_ADDRESS, "run_id": _ID}, (*_ADDRESS_REQUIRED, "run_id")),
+        params(
+            {**_ADDRESS, "run_id": _ID, "include_live": boolean()}, (*_ADDRESS_REQUIRED, "run_id")
+        ),
         ("sessions", "runs"),
-        "Read the final response of an exact completed Run.",
+        "Read the final response of an exact Run or its live events when requested.",
     ),
     service(
         "chat.reflections",
@@ -937,7 +944,13 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "skill.history",
         "query",
         params(
-            {"scope": _SKILL_SCOPE, "name": nullable(_ID), "limit": integer(1, 500)}, ("scope",)
+            {
+                "scope": _SKILL_SCOPE,
+                "name": nullable(_ID),
+                "limit": integer(1, 500),
+                "before": integer(1),
+            },
+            ("scope",),
         ),
         ("skills",),
         "List revisions of a writable Skill home or one package.",

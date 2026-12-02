@@ -235,6 +235,7 @@ async def _remove_memory(state: Any, params: JsonObject) -> JsonObject:
 async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.history"), "memory.history")
     limit = _optional_positive_int(params, "limit")
+    before = _optional_positive_int(params, "before")
     async with _read_owner(state, params) as owner:
         scope = _memory_scope(params, owner) if params.get("scope") is not None else None
         # History services may journal an external file edit while reading it.
@@ -246,10 +247,14 @@ async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
         )
     if scope is not None:
         revisions = [revision for revision in revisions if revision.scope == scope]
+    total = len(revisions)
+    if before is not None:
+        revisions = [revision for revision in revisions if revision.id < before]
     shown = revisions[-limit:] if limit is not None else revisions
     return {
         **owner.fields,
-        "total": len(revisions),
+        "total": total,
+        "next_before": shown[0].id if len(shown) < len(revisions) else None,
         "revisions": [_revision_response(revision) for revision in reversed(shown)],
     }
 

@@ -67,6 +67,7 @@ from server.rpc.permission_methods import cli_permission_errors
 from server.rpc.statistics_methods import statistics_service
 from server.rpc.validation import (
     _optional_bool,
+    _optional_positive_integer,
     _optional_string,
     _reject_unsupported,
     _required_string,
@@ -411,6 +412,7 @@ def _read_history(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("skill.history"), "skill.history")
     scope = _validated_scope(state, params)
     name = _optional_string(params, "name")
+    before = _optional_positive_integer(params, "before")
     limit = params.get("limit", _DEFAULT_HISTORY_LIMIT)
     if (
         isinstance(limit, bool)
@@ -423,11 +425,15 @@ def _read_history(state: Any, params: JsonObject) -> JsonObject:
         )
     try:
         revisions = state.runtime.skill_authoring.history(
-            _scope_root(state, scope), name, limit=limit
+            _scope_root(state, scope), name, limit=limit + 1, before=before
         )
     except (SkillAuthoringError, OSError) as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
-    return {"scope": scope, "revisions": [revision.to_dict() for revision in revisions]}
+    return {
+        "scope": scope,
+        "revisions": [revision.to_dict() for revision in revisions[:limit]],
+        "next_before": revisions[limit - 1].id if len(revisions) > limit else None,
+    }
 
 
 async def _skill_revert(state: Any, params: JsonObject) -> JsonObject:

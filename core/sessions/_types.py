@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from core.runs import RunExecutionOwner
 
@@ -613,6 +613,15 @@ class SessionSearchHit:
     run_id: str | None = None
 
 
+class TimelineSearchView(NamedTuple):
+    """History continuity and exclusive entry bound captured with one search page."""
+
+    generation_id: str
+    floor_sequence: int
+    floor_revision: int
+    end_sequence: int
+
+
 @dataclass(frozen=True)
 class SessionSearchResult:
     """Exactly matching Messages of one Session search, in the requested order.
@@ -631,6 +640,8 @@ class SessionSearchResult:
     fallback_reason: str | None = None
     rank_revision: str | None = None
     agent_revisions: tuple[SessionHistoryRevision, ...] = ()
+    next_candidate: tuple[str, int] | None = None
+    timeline_view: TimelineSearchView | None = None
 
 
 @dataclass(frozen=True)

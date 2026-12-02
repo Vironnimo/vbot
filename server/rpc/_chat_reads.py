@@ -12,6 +12,7 @@ from typing import Any, cast
 from core.automation import LearningError
 from core.automation.cron import CronServiceError
 from core.chat import (
+    ChatMessage,
     latest_session_context_usage,
 )
 from core.chat.file_mentions import resolve_mention_root
@@ -19,7 +20,7 @@ from core.chat.usage import with_context_window
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
 from core.computers.ssh import SshDirectory
 from core.projects import AgentResolutionError, ProjectNotFoundError, format_agent_address
-from core.runs import ChatRunManager, Run
+from core.runs import ChatRunManager, Run, RunNotFoundError
 from core.sessions import (
     ChatSession,
     SessionAddress,
@@ -161,6 +162,23 @@ async def _chat_run_result(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("chat.run_result"), "chat.run_result")
     address = _required_session_address(params)
     run_id = _required_string(params, "run_id")
+    include_live = _optional_bool(params, "include_live", default=False)
+    if include_live:
+        try:
+            retained = state.chat_runs.get(run_id)
+        except RunNotFoundError:
+            retained = None
+        if (
+            retained is not None
+            and SessionAddress(retained.project_id, retained.agent_id, retained.session_id)
+            == address
+        ):
+            return await _run_response(
+                retained,
+                final_message=retained.result if isinstance(retained.result, ChatMessage) else None,
+                sse_url=f"/api/runs/{run_id}/events",
+                file_delivery=state.file_delivery,
+            )
     live_masker = LIVE_OUTPUT_MASKER.get()
 
     def read() -> JsonObject:
@@ -174,6 +192,16 @@ async def _chat_run_result(state: Any, params: JsonObject) -> JsonObject:
             if live_masker
             else content[-6000:],
             "truncated": len(content) > 6000,
+            **(
+                {
+                    "status": result.summary.status,
+                    "timing": result.summary.timing,
+                    "model": result.assistant.model if result.assistant else None,
+                    "completion_reason": result.summary.completion_reason,
+                }
+                if include_live and result
+                else {}
+            ),
         }
 
     try:

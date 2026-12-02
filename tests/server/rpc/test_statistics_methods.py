@@ -214,6 +214,12 @@ async def test_run_activity_returns_correlated_run_details(tmp_path: Path) -> No
     assert result["truncated"] is False
     assert result["runs"][0]["run_id"] == "r1"
     assert result["runs"][0]["measured_input_tokens"] == 30
+    tail = await _result(
+        state,
+        "statistics.run_activity",
+        {"since": "2026-06-01T12:00:00Z", "until": "2026-06-01T12:01:00Z", "limit": 1, "offset": 1},
+    )
+    assert tail["total_runs"] == 1 and tail["runs"] == [] and not tail["truncated"]
 
 
 @pytest.mark.asyncio

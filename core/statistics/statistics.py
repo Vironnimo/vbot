@@ -193,9 +193,13 @@ class StatisticsService:
             period=period,
         )
 
-    async def run_activity_async(self, *, since: datetime, until: datetime) -> RunActivityReport:
+    async def run_activity_async(
+        self, *, since: datetime, until: datetime, limit: int | None = None, offset: int = 0
+    ) -> RunActivityReport:
         """``run_activity`` on the index database's worker pool."""
-        return await self._index.run_async(self.run_activity, since=since, until=until)
+        return await self._index.run_async(
+            self.run_activity, since=since, until=until, limit=limit, offset=offset
+        )
 
     def report(
         self,
@@ -282,8 +286,16 @@ class StatisticsService:
         *,
         since: datetime,
         until: datetime,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> RunActivityReport:
         """Return persisted Runs whose execution overlaps the selected interval."""
+        if limit is None:
+            limit = MAX_RUN_ACTIVITY
+        if type(limit) is not int or not 1 <= limit <= MAX_RUN_ACTIVITY:
+            raise ValueError(f"limit must be an integer between 1 and {MAX_RUN_ACTIVITY}")
+        if type(offset) is not int or not 0 <= offset < 2**63:
+            raise ValueError("offset must be a non-negative 64-bit integer")
         self._import_session_usage()
         scopes = self._statistics_scopes()
         extension_sessions = self._extension_sessions()
@@ -294,7 +306,7 @@ class StatisticsService:
                 for session in _live_sessions(view, scopes, extension_sessions)
             }
             return load_run_activity(
-                view.connection, sessions, since=since, until=until, limit=MAX_RUN_ACTIVITY
+                view.connection, sessions, since=since, until=until, limit=limit, offset=offset
             )
 
         total_runs, runs = self._index.read(
@@ -308,7 +320,7 @@ class StatisticsService:
             generated_at=datetime.now(UTC).isoformat(),
             window=WindowInfo(since=since.isoformat(), until=until.isoformat()),
             total_runs=total_runs,
-            truncated=total_runs > MAX_RUN_ACTIVITY,
+            truncated=offset + len(runs) < total_runs,
             runs=runs,
         )
 

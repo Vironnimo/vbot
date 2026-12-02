@@ -1377,6 +1377,9 @@ class ChatSessionManager:
         timeline_only: bool = False,
         include_inherited: bool = True,
         with_agent_revisions: bool = False,
+        page_timeline: bool = False,
+        before_candidate: tuple[str, int] | None = None,
+        end_sequence: int | None = None,
     ) -> SessionSearchResult:
         """Return up to ``limit`` active Messages whose conversation text matches.
 
@@ -1405,5 +1408,8 @@ class ChatSessionManager:
                 timeline_only=timeline_only,
                 include_inherited=include_inherited,
                 with_agent_revisions=with_agent_revisions,
+                page_timeline=page_timeline,
+                before_candidate=before_candidate,
+                end_sequence=end_sequence,
             )
         )

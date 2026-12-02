@@ -44,13 +44,15 @@ from core.sessions._types import (
     SUBAGENT_PARENT_META_KEY,
     HistoricalOutputLookup,
     JsonObject,
+    SessionAddress,
     SessionChatHistorySnapshot,
     SessionConversationPage,
     SessionDescriptorSource,
     SessionHistoryRevision,
     SessionSearchResult,
+    TimelineSearchView,
 )
-from core.sessions.errors import FtsHealth, SessionNotFoundError
+from core.sessions.errors import FtsHealth, SessionNotFoundError, SessionPageCursorError
 from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
@@ -59,7 +61,6 @@ if TYPE_CHECKING:
     from core.sessions._types import (
         PromptEpoch,
         SeenSkillsUpdate,
-        SessionAddress,
         SessionIdentityReferenceUpdate,
         SessionListCursor,
         SessionListFilters,
@@ -1325,9 +1326,33 @@ class SessionStore:
     def search_messages(self, request: SessionSearchRequest) -> SessionSearchResult:
         def select(*, use_fts: bool, fallback_reason: str | None = None) -> SessionSearchResult:
             def read(connection: sqlite3.Connection) -> SessionSearchResult:
+                selection = request
+                view = None
+                if request.page_timeline:
+                    assert request.agent_id is not None and request.session_id is not None
+                    address = SessionAddress(
+                        request.project_id, request.agent_id, request.session_id
+                    )
+                    state = _store_values._require_live(connection, address)
+                    end = (
+                        state["next_seq"] if request.end_sequence is None else request.end_sequence
+                    )
+                    if not 0 <= end <= state["next_seq"]:
+                        raise SessionPageCursorError(
+                            "The Session history changed. Repeat the search without --cursor."
+                        )
+                    selection = replace(request, end_sequence=end)
+                    view = TimelineSearchView(
+                        state["generation_id"],
+                        state["cursor_floor_seq"],
+                        state["cursor_floor_revision"],
+                        end,
+                    )
                 result = _store_search.search(
-                    connection, request, use_fts=use_fts, fallback_reason=fallback_reason
+                    connection, selection, use_fts=use_fts, fallback_reason=fallback_reason
                 )
+                if view is not None:
+                    result = replace(result, timeline_view=view)
                 if not request.with_agent_revisions:
                     return result
                 assert request.agent_id is not None

@@ -725,6 +725,10 @@ async def test_a_session_archive_takes_its_review_forks_and_moves_the_current_po
     assert detail.listing.accepts_target_id
     assert [shown.address for shown in detail.sessions] == [session]
     assert detail.restores_access is True  # The review fork is outside the displayed page.
+    older = await world.service.show(archived.entry_id, session_limit=1, session_offset=1)
+    assert [member.address for member in older.sessions] == [
+        review
+    ] and older.restores_access is True
     # Channel routing started a new Session at the archived address meanwhile.
     world.sessions.create(session.agent_id, session_id=session.session_id)
     with pytest.raises(ArchiveRestoreConflictError) as taken:

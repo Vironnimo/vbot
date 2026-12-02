@@ -332,7 +332,7 @@ class LibrarianService:
             ],
         }
 
-    async def overview(self) -> dict[str, Any]:
+    async def overview(self, *, all_retained: bool = False) -> dict[str, Any]:
         """Return whether the Librarian is available and its recent passes over all Agents.
 
         ``problem`` says why the Librarian is unavailable, ``None`` while it is
@@ -340,11 +340,14 @@ class LibrarianService:
         ``running_session_id`` the Librarian's Session of that pass once its
         consolidation Run started.
         ``passes`` are the recent passes of every Identity Agent, newest first
-        (at most ``LIBRARIAN_OVERVIEW_PASSES``), each with its ``agent_id`` and
-        ``agent_name``; an Agent whose state cannot be read is left out.
+        (at most ``LIBRARIAN_OVERVIEW_PASSES`` unless all retained passes were
+        requested), each with its ``agent_id`` and ``agent_name``. An Agent
+        whose state cannot be read is skipped only in the recent overview.
         """
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
-        problem, passes = await _LIBRARIAN_WORKERS.run(self._overview_passes, set(self._active))
+        problem, passes = await _LIBRARIAN_WORKERS.run(
+            self._overview_passes, set(self._active), all_retained
+        )
         running = next(iter(self._active.items()), None)
         return {
             "agent_id": LIBRARIAN_AGENT_ID,
@@ -669,7 +672,7 @@ class LibrarianService:
         return root.is_dir() and bool(SkillRegistry.load(root).list_all())
 
     def _overview_passes(
-        self, running: set[str]
+        self, running: set[str], all_retained: bool = False
     ) -> tuple[LibrarianProblem | None, list[dict[str, Any]]]:
         """The Librarian's problem and the recent passes over all Agents. Blocking."""
         problem = self._runtime.agents.librarian_problem()
@@ -678,12 +681,14 @@ class LibrarianService:
             try:
                 state = self._read_state(agent.id)
             except LibrarianStateError:
+                if all_retained:
+                    raise
                 continue
             if agent.id not in running:
                 state = state.settled()
             passes.extend((agent.id, agent.name, record) for record in state.passes)
         passes.sort(key=lambda item: item[2].started_at, reverse=True)
-        recent = passes[:LIBRARIAN_OVERVIEW_PASSES]
+        recent = passes if all_retained else passes[:LIBRARIAN_OVERVIEW_PASSES]
         records = [record for _, _, record in recent]
         history = (
             self._recorded_homes(*(owner for owner, _, _ in recent))
