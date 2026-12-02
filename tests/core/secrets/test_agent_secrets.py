@@ -818,6 +818,10 @@ def test_stored_references_are_projected_for_the_receiving_session(tmp_path: Pat
         "GITHUB_PASSWORD"
     )
     assert owned.mask(text) == text and not owned.contains(ref)
+    assert owned.protected_slice_projector("ordinary conversation") is None
+    # The complete permitted reference reads unchanged, but even its partial
+    # slices need the projector to keep it whole.
+    assert owned.protected_slice_projector(text) is not None
     assert child.contains(ref) and child.mask(text) == "Before [redacted] after"
     for masker in (child, secrets.masker):
         assert masker.mask("{{secret:NEVER_CREATED}} {{!secret:DOC_EXAMPLE}}") == (

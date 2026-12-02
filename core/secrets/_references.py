@@ -427,6 +427,14 @@ class SecretMasker:
         self, text: str, *, preserve_whole: bool = False
     ) -> Callable[[int, int], str]:
         """Find protected spans once for any number of overlapping original-text windows."""
+        return self.protected_slice_projector(text, preserve_whole=preserve_whole) or (
+            lambda start, end: text[start:end]
+        )
+
+    def protected_slice_projector(
+        self, text: str, *, preserve_whole: bool = False
+    ) -> Callable[[int, int], str] | None:
+        """Return the projection, or None when every original slice is safe unchanged."""
         changes: list[tuple[int, int, str]] = []
         ends: list[int] = []
         for start, end, replacement in self._spans(text):
@@ -435,7 +443,7 @@ class SecretMasker:
             changes.append((start, end, text[start:end] if preserve_whole else replacement))
             ends.append(end)
         if not changes:
-            return lambda start, end: text[start:end]
+            return None
 
         def project(start: int, end: int) -> str:
             start, end, _ = slice(start, end).indices(len(text))

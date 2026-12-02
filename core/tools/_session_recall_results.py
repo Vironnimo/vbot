@@ -64,8 +64,7 @@ class _SearchSessionContext:
     descriptor: JsonObject
     conversations: dict[tuple[str, int | None], list[JsonObject]]
     is_subagent: bool
-    excerpts: dict[RecallSearchHit, Callable[[int, int], str]]
-    unmasked: bool
+    excerpts: dict[RecallSearchHit, Callable[[int, int], str] | None]
 
 
 def _no_match_guidance(request: _RequestEcho, *, searched: int) -> list[str]:
@@ -208,7 +207,9 @@ async def _render_search_page(
                     return full
             if _minimum_page_bytes(full, programmatic) > SESSION_SEARCH_RESULT_MAX_BYTES:
                 continue
-            unmasked = all(session_contexts[hit.session_id].unmasked for hit in selected)
+            unmasked = all(
+                session_contexts[hit.session_id].excerpts[hit] is None for hit in selected
+            )
             oversized_by = full_size - SESSION_SEARCH_RESULT_MAX_BYTES
             while width > 1:
                 # A shorter unmasked window loses at most one source character
@@ -423,10 +424,13 @@ def _hit_item(
     excerpt_chars: int,
     target: JsonObject,
     context: list[JsonObject],
-    project: Callable[[int, int], str],
+    project: Callable[[int, int], str] | None,
 ) -> JsonObject:
     start, end = _excerpt_bounds(hit, excerpt_chars)
-    shown, end = _bounded_window(project, start, end, excerpt_chars)
+    if project is None:
+        shown = hit.text[start:end]
+    else:
+        shown, end = _bounded_window(project, start, end, excerpt_chars)
     single_message = hit.end_message_id in (None, hit.message_id)
     known_boundaries = hit.result_type == "message" or (
         single_message and hit.source_length is not None
@@ -529,11 +533,12 @@ def _search_context_for_hits(
             conversations={},
             is_subagent=source.recall_visibility == "subagent",
             excerpts={},
-            unmasked=not masker,
         )
     kept: list[RecallSearchHit] = []
     targets: list[JsonObject] = []
-    sources_by_anchor: dict[tuple[str, str, int | None], tuple[str, Callable[[int, int], str]]] = {}
+    sources_by_anchor: dict[
+        tuple[str, str, int | None], tuple[str, Callable[[int, int], str] | None]
+    ] = {}
     for hit in hits:
         context = loaded.get(hit.session_id)
         if context is None:
@@ -555,7 +560,7 @@ def _search_context_for_hits(
                 if item.get("anchor"):
                     sources_by_anchor[(hit.session_id, *anchor)] = (
                         text,
-                        masker.slice_projector(text),
+                        masker.protected_slice_projector(text),
                     )
                     continue
                 if masker:
@@ -570,7 +575,9 @@ def _search_context_for_hits(
             and hit.end_message_id in (None, hit.message_id)
             and entry[0].startswith(hit.text, hit.source_start)
         ):
-            context.excerpts[hit] = _offset_projector(entry[1], hit.source_start)
+            context.excerpts[hit] = (
+                _offset_projector(entry[1], hit.source_start) if entry[1] else None
+            )
         elif (
             masker
             and hit.source_length is not None
@@ -580,7 +587,7 @@ def _search_context_for_hits(
             # cut at either end of the indexed window.
             continue
         else:
-            context.excerpts[hit] = masker.slice_projector(hit.text)
+            context.excerpts[hit] = masker.protected_slice_projector(hit.text)
         kept.append(hit)
         targets.append(target)
     return kept, targets, loaded
