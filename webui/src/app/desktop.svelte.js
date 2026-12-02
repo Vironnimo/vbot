@@ -96,6 +96,10 @@ function createDesktopVoiceSync({ onEvent, onFirstStatus }) {
     if (stopped || !snapshot) return false;
     if (sequence !== null && snapshot.sequence < sequence) return false;
     const first = sequence === null;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     sequence = snapshot.sequence;
     if (first) eventSequence = snapshot.sequence;
     status = snapshot;
@@ -153,10 +157,10 @@ function createDesktopVoiceSync({ onEvent, onFirstStatus }) {
         do {
           refreshAgain = false;
           try {
-            adopt(await getVoiceStatus());
+            if (!adopt(await getVoiceStatus()) && status?.sequence < sequence)
+              scheduleRetry();
           } catch {
-            // Keep the last snapshot; the first one is retried until it loads.
-            if (sequence === null) scheduleRetry();
+            if (status === null || status.sequence < sequence) scheduleRetry();
           }
         } while (refreshAgain && !stopped);
       } finally {

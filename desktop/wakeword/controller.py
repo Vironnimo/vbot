@@ -177,6 +177,8 @@ class VoiceController:
                 if self._closed:
                     return
                 self._closed = True
+                if self._recording is not None:
+                    self._recording.finish_requested.set()
                 if self._download_cancelled is not None:
                     self._download_cancelled.set()
                 self._generation += 1
@@ -314,10 +316,8 @@ class VoiceController:
     def stop_recording(self) -> dict[str, Any]:
         """End the current command recording and send what was captured; returns the status."""
         with self._lock:
-            session = self._session
-            recording = self._recording
-        if session is not None and session.recorder is not None and recording is not None:
-            session.recorder.stop()
+            if self._recording is not None:
+                self._recording.finish_requested.set()
         return self.status()
 
     # -- Models --------------------------------------------------
@@ -564,6 +564,7 @@ class VoiceController:
 
     def _end_recording_locked(self) -> None:
         if self._recording is not None:
+            self._recording.finish_requested.set()
             self._emit_recording_locked(voice.EVENT_RECORDING_ENDED, self._recording)
             self._recording = None
 
@@ -771,6 +772,7 @@ class VoiceController:
                 detection.pre_roll,
                 subscription,
                 lambda result: self._on_recording_done(generation, recording, result),
+                finish_requested=recording.finish_requested,
             ):
                 return
         except Exception:

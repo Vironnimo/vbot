@@ -87,7 +87,7 @@ Other threads: `vbot-voice-start` / `vbot-voice-stop` (transitions), `vbot-voice
 - `importWakewordModel(filename, content_base64)` -> descriptor plus `activated`. The bridge bounds the base64 length and decodes strictly; the model is selected and activated only while fewer than 8 phrases are active (otherwise selected but disabled).
 - `cancelWakewordModelDownload()` -> `{cancelled: true}`; cancellation leaves the selection unchanged and retains resumable files. Desktop close also cancels an installation.
 - `deleteWakewordModel(model_id)` -> `{deleted: true}`; an active model rejects `wakeword_model_active`.
-- `retryVoice()`, `stopVoiceRecording()` (ends the current recording and keeps its audio, so the command is still sent; no effect without a recording) -> status snapshot.
+- `retryVoice()`, `stopVoiceRecording()` (ends the current recording and keeps its audio for the command, even when the stop arrives immediately after the first recording notification while the recorder is opening. It has no effect without a recording) -> status snapshot.
 - `startVoiceCalibration(model_id)`, `restartVoiceCalibration()`, `stopVoiceCalibration()` -> status snapshot.
 
 Error codes a Voice bridge call can reject with: `voice_config_invalid`, `no_server`, `wakeword_model_invalid`, `wakeword_model_unavailable`, `wakeword_model_active`, `wakeword_model_delete_failed`, `wakeword_model_download_failed`, `wakeword_model_insufficient_space`, `wakeword_model_download_cancelled`, `calibration_unavailable`, `calibration_inactive`.

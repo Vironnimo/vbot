@@ -106,7 +106,7 @@
   function apply(status) {
     dictation = status;
     loadError = false;
-    scheduleRefresh();
+    if (status.state !== 'idle') scheduleRefresh();
   }
 
   // The Desktop pushes only whether it records, so how a dictation ended is
@@ -114,7 +114,6 @@
   // leave a stale state behind.
   function scheduleRefresh() {
     if (destroyed || refreshTimer !== null) return;
-    if (!dictation || dictation.state === 'idle') return;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       void refresh();

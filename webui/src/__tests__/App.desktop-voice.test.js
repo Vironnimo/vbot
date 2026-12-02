@@ -420,14 +420,16 @@ describe('App Desktop Voice feedback', () => {
     expect(microphoneInUse()).toBe(false);
   });
 
-  it('reads the snapshot again when events were missed', async () => {
+  it('recovers the current snapshot after events and a status read were missed', async () => {
     installDesktop();
     await mountApp();
     expect(api.getVoiceStatus).toHaveBeenCalledOnce();
 
-    api.getVoiceStatus.mockResolvedValue(
-      voiceStatus({ sequence: 9, state: 'microphone_disconnected' }),
-    );
+    api.getVoiceStatus
+      .mockRejectedValueOnce(new Error('bridge busy'))
+      .mockResolvedValue(
+        voiceStatus({ sequence: 9, state: 'microphone_disconnected' }),
+      );
     pushEvent(4, 'sent');
     expect(api.getVoiceStatus).toHaveBeenCalledOnce();
 
@@ -436,6 +438,9 @@ describe('App Desktop Voice feedback', () => {
     await settle();
 
     expect(api.getVoiceStatus).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(api.getVoiceStatus).toHaveBeenCalledTimes(3);
     // Missed events are not replayed; the ones received still gave feedback.
     expect(toasts('success')).toHaveLength(1);
     expect(toasts('warn')).toHaveLength(1);

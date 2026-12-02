@@ -47,7 +47,9 @@ class MockListener(threading.Thread):
         if recording is None:
             return
         for stage in ("transcribing", "sending", None):
-            if self._session.stop_event.wait(self._runtime.mock_stage_seconds):
+            if stage == "transcribing":
+                recording.finish_requested.wait(self._runtime.mock_stage_seconds)
+            elif self._session.stop_event.wait(self._runtime.mock_stage_seconds):
                 return
             if not self._events._advance_mock(self._session, recording, stage):
                 return

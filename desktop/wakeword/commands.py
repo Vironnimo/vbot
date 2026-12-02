@@ -137,7 +137,6 @@ class CommandRecorder:
         self._lock = threading.Lock()
         self._busy = False
         self._threads: list[threading.Thread] = []
-        self._user_stop = threading.Event()
         self._detector: Any = _NOT_CREATED
 
     def start(
@@ -145,6 +144,8 @@ class CommandRecorder:
         pre_roll: Sequence[AudioBlock],
         subscription: CaptureSubscription,
         on_done: Callable[[RecordingResult], None],
+        *,
+        finish_requested: threading.Event | None = None,
     ) -> bool:
         """Record from ``subscription`` seeded with ``pre_roll``; ``False`` while busy.
 
@@ -156,11 +157,14 @@ class CommandRecorder:
         with self._lock:
             if self._busy:
                 return False
-            user_stop = threading.Event()
-            self._user_stop = user_stop
             thread = threading.Thread(
                 target=self._run,
-                args=(tuple(pre_roll), subscription, on_done, user_stop),
+                args=(
+                    tuple(pre_roll),
+                    subscription,
+                    on_done,
+                    finish_requested or threading.Event(),
+                ),
                 name="vbot-voice-recorder",
                 daemon=True,
             )
@@ -168,11 +172,6 @@ class CommandRecorder:
             self._busy = True
             self._threads = [*(alive for alive in self._threads if alive.is_alive()), thread]
         return True
-
-    def stop(self) -> None:
-        """End the current recording now and keep the audio captured so far."""
-        with self._lock:
-            self._user_stop.set()
 
     def join(self, timeout: float) -> bool:
         """Wait for the recording threads; ``True`` once none runs."""

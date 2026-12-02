@@ -306,6 +306,21 @@ describe('DesktopDictationSettings', () => {
     );
   });
 
+  it('recovers a missed final status even when the previous take looked idle', async () => {
+    vi.useFakeTimers();
+    await renderWithFakeTimers();
+    api.getDictation
+      .mockRejectedValueOnce(new Error('bridge busy'))
+      .mockResolvedValue(
+        status({ last_failure: { code: 'nothing_heard', at: null } }),
+      );
+    pushRecording(false);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(lastResult()).toBe(t('settings.dictation.result.nothingHeard'));
+  });
+
   async function renderWithFakeTimers() {
     mountedComponent = mount(DesktopDictationSettings, {
       target: document.body,
