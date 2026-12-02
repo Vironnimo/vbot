@@ -218,8 +218,8 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": ["here", "app", "none"],
             "description": (
-                "Where each run's final answer goes: here (this chat, or vBot outside a chat), "
-                "app (vBot) or none. Omit on create for here."
+                "Where each run's final answer goes: here (this Channel chat, otherwise app), "
+                "app (the run's Session in vBot) or none. Omit on create for here."
             ),
         },
         "working_project": {
@@ -648,6 +648,7 @@ async def _handle_update(
         )
     secret_name = arguments.pop(WEBHOOK_SECRET_FIELD, None)
     was_webhook = cron_service.get_job(job_id).schedule_type == "webhook"
+    notes = [note] if note else []
     updates: dict[str, Any] = {}
     updates.update(execution_changes(arguments, creating=False))
     if "target" in arguments:
@@ -692,8 +693,10 @@ async def _handle_update(
             if arguments["session"] == DEDICATED_SESSION:
                 updates["session_rule"] = "same"
         if "deliver" in arguments:
-            delivery, _note = _delivery(context, arguments, agent_id, project_id)
+            delivery, delivery_note = _delivery(context, arguments, agent_id, project_id)
             updates["delivery"] = delivery.stored()
+            if delivery_note:
+                notes.append(delivery_note)
     if "watch" in arguments:
         updates["watch"] = _watch(arguments, cron_service.get_job(job_id).watch)
         # As on create: a mode for a job that stops watching is refused, not dropped.
@@ -743,7 +746,6 @@ async def _handle_update(
         allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
         **updates,
     )
-    notes = [note] if note else []
     # A job that just became a webhook job got its secret with this call.
     secret = None if was_webhook else await _new_webhook_secret(cron_service, job, notes)
     if secret_name:
@@ -943,7 +945,13 @@ def _delivery(
             )
         )
     if chat is None:
-        return CronDelivery(kind="app"), None
+        note = (
+            "Outside a Channel chat, here uses app. "
+            "Each run's answer appears in its Session in vBot."
+            if "deliver" in arguments
+            else None
+        )
+        return CronDelivery(kind="app"), note
     assert chat.channel_id is not None and chat.platform_target is not None
     if (agent_id, project_id) != (context.agent_id, None):
         target = format_agent_address(agent_id, project_id)

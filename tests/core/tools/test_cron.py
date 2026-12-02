@@ -828,6 +828,7 @@ def _chat(thread_id: str | None = None) -> ReplySurface:
     ("surface", "fields", "delivery", "shown"),
     [
         pytest.param(None, {}, CronDelivery(kind="app"), "app", id="vbot"),
+        pytest.param(None, {"deliver": "here"}, CronDelivery(kind="app"), "app", id="here-in-vbot"),
         pytest.param(
             _chat(),
             {},
@@ -886,6 +887,11 @@ def test_answers_go_to_the_conversation_the_job_was_made_in_unless_told_otherwis
     assert tool.only_job().delivery == delivery
     assert f"deliver: {shown}" in text
     assert ("not to builder" in text) == ("target" in fields)
+    explicit_here_in_app = surface is None and fields.get("deliver") == "here"
+    assert ("its Session in vBot" in text) == explicit_here_in_app
+    if explicit_here_in_app:
+        updated = tool.succeeded({"action": "update", "id": tool.only_job().id, "deliver": "here"})
+        assert "its Session in vBot" in updated and tool.only_job().delivery == delivery
 
 
 @pytest.mark.parametrize(
