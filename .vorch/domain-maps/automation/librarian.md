@@ -86,5 +86,4 @@ Read when changing or debugging Librarian passes: the schedule, aging, the conso
 ## Known gaps
 
 - A merge moves the deleted Skill's shares and the triggers of the Agent's live automations to the umbrella at delete time (`core/runtime/_skill_merge.py`). A reference that could not move keeps the old name, and a `/name` or `$name` trigger is looked up in the registry only, so it no longer finds the Skill; the `skill_manage` result names such references, and undoing the merge moves nothing back.
-- `absorbed_into` is unadvertised in the `skill_manage` schema; the brief names it, and the refusal explains it when a Model omits it.
 - The evaluation covers consolidation only; aging is checked by unit tests.

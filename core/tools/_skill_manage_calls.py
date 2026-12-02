@@ -89,6 +89,14 @@ SKILL_MANAGE_TOOL_PARAMETERS: JsonObject = {
                 "write_file and remove_file; omit to patch SKILL.md."
             ),
         },
+        "absorbed_into": {
+            "type": "string",
+            "description": (
+                "For delete after merging two of your own Skills, name the Skill that now "
+                "holds the instructions. vBot tries to move shares and automation triggers "
+                "from the deleted Skill to this one."
+            ),
+        },
     },
     "required": ["action", "name"],
 }
@@ -97,8 +105,6 @@ _UNADVERTISED_PARAMETERS: JsonObject = {
     "description": {"type": "string"},
     "scope": {"type": "string"},
     "category": {"type": "string"},
-    # Named in the Librarian and Reflection briefs: the Skill that absorbed a deleted one.
-    "absorbed_into": {"type": "string"},
 }
 _FIELD_ALIASES = {
     "match": "old_string",

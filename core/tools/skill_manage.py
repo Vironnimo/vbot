@@ -900,6 +900,7 @@ def register_skill_manage_tool(
         family="skills",
         constraints=("identity_agent",),
         open_input_schema=True,
+        announce_changes=("parameters.absorbed_into",),
         unadvertised_parameters=_UNADVERTISED_PARAMETERS,
         argument_normalizer=_normalize_skill_manage_arguments,
         result_schema={"type": "object", "required": ["content"]},
