@@ -294,10 +294,14 @@ def test_a_job_with_unsatisfied_persistence_or_delivery_constraints_is_not_creat
 ) -> None:
     call = {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h"}
     assert "persist" in tool.refused({**call, "durable": False})
+    assert "persist" in tool.refused(
+        {"prompt": JOB_PROMPT, "schedule": "every 2h", "durable": False}
+    )
     assert "deliver" in tool.refused(
         {**call, "delivery": {"mode": "webhook", "url": "https://example.org/inbox"}}
     )
     assert "archive" in tool.refused({**call, "delivery": {"mode": "archive"}})
+    assert not tool.jobs()
 
 
 _STATUS_URL = "https://status.example/health"
@@ -826,6 +830,8 @@ def test_list_filters_by_status_and_legacy_flags_without_widening_the_scope(tool
     for fields in ({}, {"includeDisabled": True}):
         result, _ = tool.call({"action": "list", **fields})
         assert result["data"]["jobs"] == 2 and "note" not in result["data"]
+    implicit, _ = tool.call({"status": "paused", "durable": False})
+    assert implicit["data"]["jobs"] == 1 and paused in implicit["data"]["content"]
     display = tool.registry.display_for_call(CRON_TOOL_NAME, {"action": "list", "enabled": False})
     assert [part["value"] for part in display["primary"]] == ["list", "paused"]
 
@@ -833,15 +839,16 @@ def test_list_filters_by_status_and_legacy_flags_without_widening_the_scope(tool
         tool.service._jobs[paused].status = state
         result, _ = tool.call({"status": state.upper()})
         assert result["data"]["jobs"] == 1 and paused in result["data"]["content"]
-    assert "active, paused, completed, failed, missed" in tool.refused(
-        {"action": "list", "status": "broken"}
-    )
+    invalid = tool.refused({"status": "broken", "max_delay": "1h"})
+    assert "active, paused, completed, failed, missed" in invalid
+    assert '"max_delay" has no effect.' in invalid
     assert "includeDisabled" in tool.refused(
         {"action": "list", "status": "paused", "includeDisabled": False}
     )
     assert "true or false" in tool.refused({"action": "list", "includeDisabled": "sometimes"})
     ambiguous = tool.refused({"id": active, "status": "paused"})
     assert '"action":"list"' in ambiguous and '"action":"update"' in ambiguous
+    assert "persist" in tool.refused({"id": active, "status": "paused", "durable": False})
     for guard in ({"status": "paused"}, {"disabled": True}, {"enabled": False}):
         guarded_delete = tool.refused({"action": "delete", "id": active, **guard})
         assert f'{{"action":"list","id":"{active}","status":"paused"}}' in guarded_delete

@@ -373,6 +373,30 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    late_limits = take_late_limits(normalized, _LATE_START)
+    try:
+        _read_job_fields(normalized, problems, actions)
+    except ToolContractError as exc:
+        if late_limits:
+            raise ToolContractError(f"{exc} {late_limits}") from exc
+        raise
+    if problems.texts or problems.choice:
+        # A corrected call must not silently drop what the call also asked for.
+        known = set(contract.input_schema["properties"])
+        for key in normalized:
+            if key not in known:
+                problems.add(f'"{key}" is not a parameter.')
+        if late_limits:
+            problems.add(late_limits)
+    problems.raise_if_any(normalized)
+    if late_limits:
+        normalized[LATE_LIMITS_FIELD] = late_limits
+    return normalized
+
+
+def _read_job_fields(
+    normalized: dict[str, Any], problems: _Problems, actions: tuple[str, ...]
+) -> None:
     action = normalized.get("action")
     if "action" in normalized and (
         action is None or isinstance(action, str) and not action.strip()
@@ -399,10 +423,10 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
     _read_delivery(normalized, problems)
     _read_webhook(normalized, problems)
     _read_email(normalized)
-    late_limits = take_late_limits(normalized, _LATE_START)
-    include_disabled = _read_extras(normalized, late_limits)
+    include_disabled = _read_extras(normalized)
     _omit_placeholders(normalized, problems)
     _read_action(normalized, problems, status, include_disabled)
+    _read_persistence(normalized, problems)
     if normalized.get("action") == "list" and include_disabled is False:
         if normalized.get("status", "active") != "active":
             raise ToolContractError(
@@ -410,18 +434,6 @@ def normalize_cron_arguments(contract: ToolContract, arguments: Any) -> Any:
                 f'"{normalized["status"]}". Send just the status you want to list.'
             )
         normalized["status"] = "active"
-    if problems.texts or problems.choice:
-        # A corrected call must not silently drop what the call also asked for.
-        known = set(contract.input_schema["properties"])
-        for key in normalized:
-            if key not in known:
-                problems.add(f'"{key}" is not a parameter.')
-        if late_limits:
-            problems.add(late_limits)
-    problems.raise_if_any(normalized)
-    if late_limits:
-        normalized[LATE_LIMITS_FIELD] = late_limits
-    return normalized
 
 
 # -- operations and wrappers -------------------------------------------------------------
@@ -902,7 +914,7 @@ def _read_email(arguments: dict[str, Any]) -> None:
     arguments.update(choices)
 
 
-def _read_extras(arguments: dict[str, Any], late_limits: str | None) -> bool | None:
+def _read_extras(arguments: dict[str, Any]) -> bool | None:
     """Read extra fields, retaining the list dialect's explicit includeDisabled choice."""
     include_disabled = None
     for key in list(arguments):
@@ -918,21 +930,9 @@ def _read_extras(arguments: dict[str, Any], late_limits: str | None) -> bool | N
             item = arguments.pop(key)
             names = item if isinstance(item, list) else [item]
             if any(name is not None and str(name).strip() for name in names):
-                message = (
+                raise ToolContractError(
                     f'{REFUSAL_PREFIX}"{key}" cannot assign Skills to a job. To request a '
                     "Skill available to the target Agent, include $skill-name in the job's prompt."
-                )
-                raise ToolContractError(f"{message} {late_limits}" if late_limits else message)
-        elif word in _PERSISTENCE_KEYS:
-            item = arguments.pop(key)
-            if (
-                arguments.get("action") not in ("list", "delete", "enable", "disable")
-                and not is_placeholder(item)
-                and _boolean(item) is not True
-            ):
-                raise ToolContractError(
-                    f"{REFUSAL_PREFIX}jobs persist across restarts. Omit {key} only if a "
-                    "persistent job is intended."
                 )
         elif word == "includedisabled":
             item = arguments.pop(key)
@@ -952,6 +952,24 @@ def _read_extras(arguments: dict[str, Any], late_limits: str | None) -> bool | N
         ):
             del arguments[key]
     return include_disabled
+
+
+def _read_persistence(arguments: dict[str, Any], problems: _Problems) -> None:
+    """A job lifetime matters only to an operation that writes job settings."""
+    action = arguments.get("action")
+    choices = problems.choice[1] if problems.choice else [{}]
+    lifetime_irrelevant = all(
+        choice.get("action", action) in ("list", "delete", "enable", "disable")
+        for choice in choices
+    )
+    for key in list(arguments):
+        if spelling(key) in _PERSISTENCE_KEYS:
+            item = arguments.pop(key)
+            if not lifetime_irrelevant and not is_placeholder(item) and _boolean(item) is not True:
+                raise ToolContractError(
+                    f"{REFUSAL_PREFIX}jobs persist across restarts. Omit {key} only if a "
+                    "persistent job is intended."
+                )
 
 
 def _repeat_value(value: Any) -> Any:
