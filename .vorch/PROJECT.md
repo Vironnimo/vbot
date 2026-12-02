@@ -142,7 +142,7 @@ A git-ignored checkout marker selects dev data `vBot-data/dev` beside the reposi
 
 **Data store:** `python cli/main.py data-store status|snapshot|config-backup|incident|unregister` reports and manages every canonical database (`cli/data-store.md`). A data directory from before Generation 1 (vBot 0.4.4 and earlier) has no converter and is refused at startup (`database.md` -> Evolution contract, item 6).
 
-**Frontend build:** `cd webui && npm ci && npm run build`; it also compiles bundled Extension `ui/page.html` entries to relative `web/` assets (`webui/scripts/build-extension-pages.mjs`), and `npm run format`/`format:check`/`lint` and the commit hook cover those Extension sources too.
+**Frontend build:** `cd webui && npm ci && npm run build` builds the app, widget libraries (`dist/widget-libraries.json`, `dist/assets/widgets/`) and bundled Extension `ui/page.html` entries into relative `web/` assets. Format, lint and commit checks cover the Extension sources too.
 
 **Release:** Read `.vorch/workflows/release-workflow.md` when the user requests a release.
 

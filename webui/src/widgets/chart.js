@@ -50,14 +50,6 @@ export async function render(target, spec) {
         spec.description || title || document.title,
       );
     }
-    if (responsive) {
-      let width = target.clientWidth;
-      new ResizeObserver(() => {
-        if (!target.clientWidth || target.clientWidth === width) return;
-        width = target.clientWidth;
-        view.resize().runAsync();
-      }).observe(target);
-    }
     return view;
   } catch (error) {
     view.finalize();
