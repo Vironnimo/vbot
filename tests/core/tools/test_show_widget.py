@@ -165,16 +165,25 @@ async def test_outside_a_session_nothing_is_shown(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrapper", ["vbot-compare", "div"])
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("<vbot-compare>", "</vbot-compare>"),
+        ("<div>", "</div>"),
+        # Closing the outer group also closes the comparison. The following
+        # design is outside it and must not become a third tab.
+        ("<vbot-tabs><vbot-compare>", '</vbot-tabs><div data-variant="Outside"></div>'),
+    ],
+)
 async def test_file_backed_comparison_keeps_the_shown_revision(
-    tmp_path: Path, wrapper: str
+    tmp_path: Path, opening: str, closing: str
 ) -> None:
     code = (
-        f'<{wrapper}><template><section data-variant="Unused"></section></template>'
+        f'{opening}<template><section data-variant="Unused"></section></template>'
         '<section data-variant="Timeline" data-variant="Ignored">'
         '<button data-variant="primary">Open</button></section>'
         '<section data-variant="Cards"><button data-variant="primary">Open</button></section>'
-        f"</{wrapper}>"
+        f"{closing}"
     )
     code = '<button data-variant="primary">Save</button>' + code
     source = tmp_path / "preview.html"
@@ -225,6 +234,10 @@ async def test_designs_outside_a_comparison_are_reported_as_plain_markup(tmp_pat
             "<vbot-compare><section>One</section><section>Two</section></vbot-compare>",
             "<vbot-compare> holds no design with a data-variant name",
         ),
+        (
+            '<vbot-tabs><vbot-compare></vbot-tabs><div data-variant="Outside"></div>',
+            "<vbot-compare> holds no design with a data-variant name",
+        ),
         ("<p>x</p>\n<script>draw(", "line 2: Close the <script> with </script>."),
     ],
     ids=[
@@ -232,6 +245,7 @@ async def test_designs_outside_a_comparison_are_reported_as_plain_markup(tmp_pat
         "theme-range-name",
         "duplicate-design-name",
         "comparison-without-names",
+        "implicitly-closed-empty-comparison",
         "unclosed-script",
     ],
 )
