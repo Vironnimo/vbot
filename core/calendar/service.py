@@ -52,6 +52,7 @@ from core.calendar._time import (
     _resolve_zone,
     _utc_now_iso,
     input_span,
+    span_in_new_zone,
     span_length,
 )
 from core.calendar.errors import (
@@ -656,15 +657,19 @@ class CalendarService(CalendarProjection):
             _resolve_zone(event.tz_name) if event and event.tz_name else system_zone
         )
         input_zone = requested or system_zone
+        existing_span = None
         if "start" in fields:
             start, own_zone = self._input_time(fields["start"], "start", zone, input_zone)
         else:
             assert event is not None
             start = local_time(event.start)
             own_zone = None if event.all_day else zone
-            if event.start_utc and (requested is None or str(requested) == event.tz_name):
-                fold = datetime.fromisoformat(event.start_utc).astimezone(zone).fold
-                start = start.replace(fold=fold)
+            if own_zone is not None and event.start_utc is not None and event.end_utc is not None:
+                existing_span = (event.start_utc, event.end_utc)
+                if requested is not None and str(requested) != event.tz_name:
+                    existing_span = span_in_new_zone(
+                        start, local_time(event.end), *existing_span, own_zone
+                    )
         all_day = own_zone is None
         if all_day and requested is not None:
             raise CalendarValidationError(
@@ -681,9 +686,6 @@ class CalendarService(CalendarProjection):
         elif event is not None and event.all_day == all_day:
             if "start" not in fields:
                 end = local_time(event.end)
-                if event.end_utc and (requested is None or str(requested) == event.tz_name):
-                    fold = datetime.fromisoformat(event.end_utc).astimezone(zone).fold
-                    end = end.replace(fold=fold)
             else:
                 end = (
                     start + span_length(event.start, event.end, event.start_utc, event.end_utc)
@@ -693,16 +695,10 @@ class CalendarService(CalendarProjection):
         if all_day and end == start and not point:
             end = start + _ONE_DAY
         first, last = self._span_instants(start, end, own_zone, fields)
-        if (
-            event is not None
-            and all_day == event.all_day
-            and (requested is None or str(requested) == event.tz_name)
-            and "start" not in fields
-            and event.start_utc is not None
-        ):
-            first = event.start_utc
-            if "end" not in fields:
-                last = event.end_utc
+        if existing_span is not None:
+            first = existing_span[0]
+            if fields.get("end") is None:
+                last = existing_span[1]
         if first is not None and last is not None and end <= start:
             end = start + (datetime.fromisoformat(last) - datetime.fromisoformat(first))
         _check_stored_span(start, end, first, last, all_day=all_day, point=point)
@@ -1140,9 +1136,11 @@ def _carry_occurrence_changes(candidate: CalendarEvent, event: CalendarEvent) ->
             value.pop("start_utc", None)
             value.pop("end_utc", None)
         elif candidate.tz_name != event.tz_name and "start" in value:
-            first, last = input_span(
+            first, last = span_in_new_zone(
                 local_time(value["start"]),
                 local_time(value["end"]),
+                value.get("start_utc"),
+                value.get("end_utc"),
                 _resolve_zone(candidate.tz_name or "UTC"),
             )
             value.update(start_utc=first, end_utc=last)

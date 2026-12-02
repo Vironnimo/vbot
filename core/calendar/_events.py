@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, cast
 
-from core.calendar._time import _resolve_zone, _utc_now_iso
+from core.calendar._time import _resolve_zone, _utc_now_iso, endpoints_match_zone
 from core.calendar.errors import CalendarStorageError, CalendarValidationError
 from core.calendar.recurrence import FIRST_EVENT_YEAR, LAST_EVENT_YEAR, normalize_rrule
 from core.config_validation import (
@@ -591,24 +591,10 @@ def _check_stored_span(
         if first.utcoffset() != timedelta(0) or last.utcoffset() != timedelta(0):
             raise CalendarValidationError("UTC endpoints must carry the UTC offset")
         _check_span(first, last, all_day=False, point=point)
-        if zone is not None:
-
-            def wall(moment: datetime) -> datetime:
-                return moment.astimezone(zone).replace(tzinfo=None)
-
-            # Force a UTC round-trip, including nonexistent local wall times.
-            normalized_start = wall(start.replace(tzinfo=zone).astimezone(UTC))
-            shift = normalized_start - start
-            possible_ends = {
-                wall(value.replace(tzinfo=zone).astimezone(UTC)) for value in (end, end + shift)
-            }
-            backwards_overlap = wall(last) <= wall(first) and last - first == end - start
-            if wall(first) != normalized_start or (
-                wall(last) not in possible_ends and not backwards_overlap
-            ):
-                raise CalendarValidationError(
-                    "UTC endpoints disagree with the event's local times and timezone"
-                )
+        if zone is not None and not endpoints_match_zone(start, end, first, last, zone):
+            raise CalendarValidationError(
+                "UTC endpoints disagree with the event's local times and timezone"
+            )
     else:
         _check_span(start, end, all_day=all_day, point=point)
 

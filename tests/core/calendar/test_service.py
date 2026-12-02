@@ -1184,9 +1184,10 @@ def test_exact_overlap_endpoints_survive_persistence_and_edits(
     assert datetime.fromisoformat(event.end) > datetime.fromisoformat(event.start)
     asyncio.run(reloaded.update_event(event.id, title="Renamed"))
     assert reloaded.get_occurrence(target).start_utc == item.start_utc
-    asyncio.run(reloaded.update_event(event.id, timezone="Europe/Berlin"))
-    unchanged = reloaded.get_occurrence(target)
-    assert (unchanged.start_utc, unchanged.end_utc) == (item.start_utc, item.end_utc)
+    for zone in ("Europe/Berlin", "Europe/Vienna"):
+        asyncio.run(reloaded.update_event(event.id, timezone=zone))
+        unchanged = reloaded.get_occurrence(target)
+        assert (unchanged.start_utc, unchanged.end_utc) == (item.start_utc, item.end_utc)
     asyncio.run(
         reloaded.update_event(event.id, end="2026-10-25T04:00+01:00", timezone="Europe/Berlin")
     )
@@ -1206,6 +1207,12 @@ def test_exact_overlap_endpoints_survive_persistence_and_edits(
             moved.end_utc.hour,
             moved.end_utc.minute,
         ) == (1, 10, 1, 25)
+        asyncio.run(reloaded.update_event(event.id, timezone="Europe/Vienna"))
+        moved_in_vienna = CalendarService(tmp_path, tz="UTC").get_occurrence(target)
+        assert (moved_in_vienna.start_utc, moved_in_vienna.end_utc) == (
+            moved.start_utc,
+            moved.end_utc,
+        )
 
 
 def test_endpoint_metadata_survives_old_text_edits_and_invalidates_after_old_time_edits(tmp_path):
